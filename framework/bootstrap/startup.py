@@ -12,12 +12,12 @@ Startup runs in two phases:
 
 import asyncio
 from dataclasses import asdict, dataclass
-import os
 import re
 from typing import Literal
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from config import environment as envvars
 from config.settings import (
     AGENTFLOW_ALLOW_NO_DATABASE,
     AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
@@ -67,9 +67,9 @@ class StartupTenantReadiness:
 
 def database_configured() -> bool:
     """True when DATABASE_URL, or every Aurora connection piece, is set to a non-empty value."""
-    if os.getenv("DATABASE_URL"):
+    if envvars.DATABASE_URL.get():
         return True
-    return bool(os.getenv("AURORA_ENDPOINT") and os.getenv("AURORA_USERNAME") and os.getenv("AURORA_PASSWORD"))
+    return bool(envvars.AURORA_ENDPOINT.get() and envvars.AURORA_USERNAME.get() and envvars.AURORA_PASSWORD.get())
 
 
 class Application:
@@ -197,7 +197,7 @@ class Application:
         PREWARM_TENANTS accepts comma or whitespace separators so it matches
         TENANT_NAMES and the Docker/Postgres init scripts.
         """
-        raw = os.getenv("PREWARM_TENANTS") or os.getenv("TENANT") or ""
+        raw = envvars.PREWARM_TENANTS.get() or envvars.TENANT.get() or ""
         names: list[str] = []
         seen: set[str] = set()
         for part in re.split(r"[\s,]+", raw):

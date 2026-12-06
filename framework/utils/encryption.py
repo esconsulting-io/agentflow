@@ -9,6 +9,7 @@ import os
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from config import environment as envvars
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -24,7 +25,7 @@ class EncryptionService:
     """
 
     def __init__(self):
-        key_hex = os.getenv("ENCRYPTION_KEY")
+        key_hex = envvars.ENCRYPTION_KEY.get()
         if not key_hex:
             raise ValueError("ENCRYPTION_KEY environment variable not set")
 

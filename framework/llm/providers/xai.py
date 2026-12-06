@@ -4,12 +4,12 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from copy import deepcopy
 import json
-import os
 from typing import cast
 
 import httpx
 from httpx_sse import EventSource, SSEError
 
+from config import environment as envvars
 from framework.billing.provider_receipts import ProviderBillingEvidence
 from framework.llm.providers.chat import ChatOutput, ChatRequest, ChatStream, NativeChatTransport, project_chat_output
 from framework.llm.providers.errors import ProviderRequestNotSent, ProviderTransportError
@@ -141,7 +141,7 @@ class XAIChatAdapter(NativeChatTransport):
         if "base_url" in params and "api_base" in params:
             raise ProviderRequestNotSent("xAI requires a single API base URL")
         # Preserve the installation endpoint identity previously resolved by the SDK.
-        base_url = params.get("base_url") or params.get("api_base") or os.getenv("XAI_API_BASE", "https://api.x.ai/v1")
+        base_url = params.get("base_url") or params.get("api_base") or envvars.XAI_API_BASE.get("https://api.x.ai/v1")
         url = base_url.rstrip("/") + "/chat/completions"
         options = {"timeout": params["timeout"]} if "timeout" in params else {}
         return await open_provider_response(

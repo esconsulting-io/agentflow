@@ -167,7 +167,7 @@ def test_ratchet_allows_shrinking_and_rejects_growth(repo: Path, capsys: pytest.
     out = capsys.readouterr().out
     assert "[CFG-1/env-access] framework/a.py: 3 violation(s), baseline allows 2" in out
     assert "framework/a.py:4: os.getenv" in out
-    assert "Good example: config/tenant_database.py:38" in out
+    assert "Good example: config/environment.py:25" in out
 
     _write(repo, "framework/new.py", "import os\nA = os.getenv('A')\n")
     assert check_ratchet.main(["--paths", "framework/new.py"]) == 1

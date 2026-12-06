@@ -6,9 +6,9 @@ from collections.abc import Iterator
 import contextlib
 from functools import cache
 from itertools import count
-import os
 from typing import Any
 
+from config import environment as envvars
 from framework.context.tool_context import get_tenant_id
 
 
@@ -28,14 +28,14 @@ class MetricsClient:
         return _cached_metrics_client()
 
     def __init__(self) -> None:
-        self._enabled = os.environ.get("DD_TRACE_ENABLED", "").lower() == "true"
+        self._enabled = envvars.DD_TRACE_ENABLED.get("").lower() == "true"
         self._statsd: Any = None
         if self._enabled:
             try:
                 from datadog.dogstatsd.base import DogStatsd
 
-                host = os.environ.get("DD_AGENT_HOST", "localhost")
-                port = int(os.environ.get("DD_DOGSTATSD_PORT", "8125"))
+                host = envvars.DD_AGENT_HOST.get("localhost")
+                port = int(envvars.DD_DOGSTATSD_PORT.get("8125"))
                 self._statsd = DogStatsd(host=host, port=port, namespace="agentflow")
             except ImportError:
                 self._enabled = False

@@ -6,7 +6,6 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import logging
-import os
 from queue import Empty, Full, Queue
 import threading
 from typing import Any
@@ -14,6 +13,7 @@ from typing import Any
 import pydantic
 import requests
 
+from config import environment as envvars
 from framework.security.redaction import redact_value
 
 
@@ -210,7 +210,7 @@ class DatadogHandler(logging.Handler):
         batch_size: int = 10,
         flush_interval: float = 5.0,
     ):
-        site = os.environ.get("DD_SITE", "datadoghq.com")
+        site = envvars.DD_SITE.get("datadoghq.com")
         if site not in self._SITES:
             raise ValueError("DD_SITE must identify a supported Datadog intake site")
         super().__init__()
@@ -259,7 +259,7 @@ class DatadogHandler(logging.Handler):
             "logger": record.name,
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             "ddsource": "python",
-            "service": os.environ.get("DD_SERVICE", "agentflow"),
+            "service": envvars.DD_SERVICE.get("agentflow"),
             "env": self._env,
         }
 
@@ -356,11 +356,11 @@ class EnhancedLogger:
             self.logger.propagate = False
 
             # Add Datadog handler when API key is configured
-            dd_api_key = os.environ.get("DATADOG_API_KEY")
+            dd_api_key = envvars.DATADOG_API_KEY.get()
             if dd_api_key:
                 dd_handler = DatadogHandler(
                     api_key=dd_api_key,
-                    env=os.environ.get("DD_ENV", os.environ.get("ENVIRONMENT", "dev")),
+                    env=envvars.DD_ENV.get(envvars.ENVIRONMENT.get("dev")),
                 )
                 self.logger.addHandler(dd_handler)
 

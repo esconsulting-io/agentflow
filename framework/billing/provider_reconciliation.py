@@ -6,19 +6,19 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 import json
-import os
 
 import httpx
 from sqlalchemy import text
 
+from config import environment as envvars
 from framework.database.connection import get_database, tenant_context
 
 
 def provider_billing_headers(provider: str) -> dict[str, str]:
     if provider == "openai":
-        return {"Authorization": f"Bearer {os.environ['OPENAI_ADMIN_KEY']}"}
+        return {"Authorization": f"Bearer {envvars.OPENAI_ADMIN_KEY.require()}"}
     if provider == "anthropic":
-        return {"x-api-key": os.environ["ANTHROPIC_ADMIN_KEY"]}
+        return {"x-api-key": envvars.ANTHROPIC_ADMIN_KEY.require()}
     if provider == "bedrock":
         return {}
     raise ValueError(f"Unknown billing provider: {provider}")

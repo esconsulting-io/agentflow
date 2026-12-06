@@ -6,12 +6,12 @@ import asyncio
 from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass
-import os
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
+from config import environment as envvars
 from framework.llm.model_registry import get_model_category, get_model_provider
 from framework.llm.provider_metadata_http import get_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
@@ -191,7 +191,7 @@ def _provider_env_api_key(provider: str) -> str | None:
     env_name = _PROVIDER_ENV_KEYS.get(provider)
     if not env_name:
         return None
-    value = os.getenv(env_name, "").strip()
+    value = envvars.read_env(env_name, "").strip()
     return value or None
 
 

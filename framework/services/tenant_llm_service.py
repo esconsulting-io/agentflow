@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
 import json
-import os
 import time
 from typing import TYPE_CHECKING, Any, Literal, cast
 import uuid
@@ -18,7 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import settings as config_settings
+from config import environment as envvars, settings as config_settings
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.billing.bedrock_billing_dimensions import (
@@ -476,7 +475,7 @@ def resolve_model_pricing(model_id: str) -> ResolvedModelPricing:
 def resolve_effective_platform_bedrock_region() -> str:
     """Resolve one explicit AWS source region before Bedrock dispatch."""
     configured = {
-        env_name: value for env_name in _BEDROCK_REGION_ENV_NAMES if (value := os.getenv(env_name, "").strip())
+        env_name: value for env_name in _BEDROCK_REGION_ENV_NAMES if (value := envvars.read_env(env_name, "").strip())
     }
     distinct_regions = set(configured.values())
     if len(distinct_regions) > 1:
@@ -578,15 +577,15 @@ def openrouter_litellm_params(api_key: str | None = None) -> dict[str, Any]:
     if api_key:
         params["api_key"] = api_key
 
-    base_url = os.getenv("OPENROUTER_API_BASE", "").strip()
+    base_url = envvars.OPENROUTER_API_BASE.get("").strip()
     if base_url:
         params["base_url"] = base_url
 
     extra_headers: dict[str, str] = {}
-    site_url = os.getenv("OR_SITE_URL", "").strip()
+    site_url = envvars.OR_SITE_URL.get("").strip()
     if site_url:
         extra_headers["HTTP-Referer"] = site_url
-    app_name = os.getenv("OR_APP_NAME", "").strip()
+    app_name = envvars.OR_APP_NAME.get("").strip()
     if app_name:
         extra_headers["X-OpenRouter-Title"] = app_name
     if extra_headers:

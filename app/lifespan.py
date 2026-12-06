@@ -2,11 +2,11 @@ import asyncio
 from collections.abc import AsyncIterator
 import contextlib
 from contextlib import asynccontextmanager
-import os
 import sys
 
 from fastapi import FastAPI
 
+from config import environment as envvars
 from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, REDIS_URL, settings
 from framework.knowledge import kb_registry
 from framework.logging.enhanced_logger import get_logger
@@ -23,7 +23,7 @@ _worker_tenant_discovery_task: asyncio.Task[list[str]] | None = None
 
 
 def _explicit_worker_tenant_configured() -> bool:
-    return any(os.getenv(name, "").strip() for name in ("TENANT", "TENANT_NAMES", "TENANT_DATABASES"))
+    return any(var.get("").strip() for var in (envvars.TENANT, envvars.TENANT_NAMES, envvars.TENANT_DATABASES))
 
 
 def resolve_worker_mode() -> str:
@@ -63,12 +63,12 @@ def _report_budget_enforcement_unconfigured() -> None:
 
 def _enable_llmobs() -> None:
     """Enable Datadog LLM Observability if configured."""
-    if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+    if envvars.DD_LLMOBS_ENABLED.get("").strip().lower() not in {"1", "true", "yes", "on"}:
         return
     try:
         from ddtrace.llmobs import LLMObs
 
-        ml_app = os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow"
+        ml_app = envvars.DD_LLMOBS_ML_APP.get() or envvars.DD_SERVICE.get() or "agentflow"
         LLMObs.enable(ml_app=ml_app)
         logger.info(f"Datadog LLM Observability enabled (ml_app={ml_app})")
     except (ImportError, OSError, RuntimeError, ValueError) as error:

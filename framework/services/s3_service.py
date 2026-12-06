@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 import boto3
 from botocore.exceptions import ClientError
 
+from config import environment as envvars
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
@@ -187,12 +188,12 @@ class S3Service:
         """
         tenant = validate_tenant_name(tenant)
         self.tenant = tenant
-        self.aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
-        self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
-        self.aws_session_token = os.getenv("AWS_SESSION_TOKEN")
-        self.aws_region = os.getenv("AWS_REGION", "us-east-1")
+        self.aws_access_key_id = envvars.AWS_ACCESS_KEY_ID.get()
+        self.aws_secret_access_key = envvars.AWS_SECRET_ACCESS_KEY.get()
+        self.aws_session_token = envvars.AWS_SESSION_TOKEN.get()
+        self.aws_region = envvars.AWS_REGION.get("us-east-1")
 
-        resolved_endpoint = endpoint_url or os.getenv("S3_ENDPOINT_URL") or os.getenv("AWS_ENDPOINT_URL_S3") or None
+        resolved_endpoint = endpoint_url or envvars.S3_ENDPOINT_URL.get() or envvars.AWS_ENDPOINT_URL_S3.get() or None
         self.endpoint_url = resolved_endpoint if resolved_endpoint else None
 
         self.bucket_name = get_tenant_s3_bucket_name(tenant)

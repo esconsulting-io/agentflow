@@ -2,12 +2,12 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import os
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from config import environment as envvars
 from framework.database.base import (
     asyncpg_pgbouncer_connect_args,
     db_pgbouncer_mode_enabled,
@@ -25,7 +25,7 @@ async def readonly_tenant_connection(tenant: str) -> AsyncIterator[AsyncConnecti
     read-only transactions and bounded statements; an audit owns one connection
     and releases it even when its SQL fails or the task is cancelled.
     """
-    reject_control_database_tenants([tenant], os.environ)
+    reject_control_database_tenants([tenant], envvars.process_environment())
     pgbouncer_mode = db_pgbouncer_mode_enabled()
     url = DatabaseEndpoint.from_env().url_for(tenant).render_as_string(hide_password=False)
     engine = create_async_engine(

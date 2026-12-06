@@ -8,11 +8,11 @@ aliases live in ``framework.database``.
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-import os
 from typing import Annotated, Any, Literal, Self, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from config import environment as envvars
 from framework.conversation_scope import ConversationCreationScope
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
 
@@ -42,7 +42,7 @@ DB_MAX_OVERFLOW_DEFAULT = 10
 
 
 def parse_env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
+    raw = envvars.read_env(name)
     if raw is None:
         return default
     value = raw.strip().lower()
@@ -60,7 +60,7 @@ def parse_env_int(name: str, default: int, *, minimum: int) -> int:
     default: a typo in a pool/concurrency knob must not silently ship the
     shipped-default sizing under an operator who believes they retuned it.
     """
-    raw = os.getenv(name)
+    raw = envvars.read_env(name)
     if raw is None:
         return default
     try:

@@ -20,11 +20,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
-import os
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import environment as envvars
 from framework.connections.key_provider import ConnectionSecretDecryptionError
 from framework.connections.store import (
     WORKSPACE_PLATFORM_ACCOUNT,
@@ -148,7 +148,7 @@ def api_key_manifest(provider_id: str) -> IntegrationManifest:
 
 def _platform_field_value(spec_field: IntegrationField) -> str | None:
     for env_var in spec_field.env_vars:
-        value = os.getenv(env_var)
+        value = envvars.read_env(env_var)
         if value and value.strip():
             return value.strip()
     return None

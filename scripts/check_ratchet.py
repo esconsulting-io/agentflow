@@ -130,9 +130,11 @@ RULES: dict[str, Rule] = {
         Rule(
             "CFG-1/env-access",
             "process environment read outside config/",
-            'Declare a typed, described `Field(..., alias="ENV_NAME")` in config/ and read it through the '
-            "`settings` instance. Tenant scope goes through framework.tenant_discovery.resolve_tenants().",
-            "config/tenant_database.py:38",
+            "Read the environment only through config/: a typed `settings` field for startup configuration, or "
+            "an `EnvVar` declared with a description in config/environment.py (`envvars.NAME.get()`, read at call "
+            "time). Data-chosen names use `envvars.read_env(name)`; whole-environment forwarding uses "
+            "`envvars.process_environment()`. Tenant scope goes through framework.tenant_discovery.resolve_tenants().",
+            "config/environment.py:25",
         ),
         Rule(
             "STRM-1/streaming-response",

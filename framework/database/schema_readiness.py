@@ -1,11 +1,11 @@
 """Migration evidence for single databases and installations with a tenant fleet."""
 
-import os
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import dialect
 
+from config import environment as envvars
 from framework.database.errors import TenantSchemaNotReady
 from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
 from framework.extensions.migrations import MigrationPlan, build_migration_plan
@@ -19,8 +19,8 @@ _QUOTE = dialect().identifier_preparer.quote_identifier
 def uses_fleet_readiness() -> bool:
     from config.settings import production_like_environment
 
-    return not os.environ.get("TENANT", "").strip() and (
-        any(os.environ.get(key) for key in (*TENANT_LIST_ENV_VARS, "DB_HEALTHCHECK_DATABASE"))
+    return not envvars.TENANT.get("").strip() and (
+        any(envvars.read_env(key) for key in (*TENANT_LIST_ENV_VARS, "DB_HEALTHCHECK_DATABASE"))
         or production_like_environment()
     )
 

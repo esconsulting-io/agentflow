@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
 import hmac
-import os
 import secrets
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
@@ -51,6 +50,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import environment as envvars
 from framework.database.connection import get_database, validate_tenant_name
 from framework.database.migration_models import McpCredential, McpOauthState, McpRegisteredOauthClient
 from framework.logging.enhanced_logger import get_logger
@@ -91,11 +91,11 @@ _TOKEN_AUTH_PREFERENCE: tuple[TokenEndpointAuthMethod, ...] = ("client_secret_ba
 
 
 def _oauth_state_signing_key(*, tenant: str) -> bytes:
-    signing_secret = os.getenv("MCP_OAUTH_STATE_SIGNING_SECRET")
+    signing_secret = envvars.MCP_OAUTH_STATE_SIGNING_SECRET.get()
     if signing_secret:
         master_key = signing_secret.encode("utf-8")
     else:
-        encryption_key = os.getenv("ENCRYPTION_KEY")
+        encryption_key = envvars.ENCRYPTION_KEY.get()
         if not encryption_key:
             raise _redacted("MCP OAuth state signing is not configured")
         master_key = hmac.new(

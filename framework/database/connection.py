@@ -9,7 +9,6 @@ import asyncio
 from collections.abc import AsyncIterator
 import contextlib
 from contextvars import ContextVar, Token
-import os
 from typing import cast
 
 import asyncpg
@@ -17,6 +16,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import environment as envvars
 from framework.database.base import (
     DB_MAX_OVERFLOW_DEFAULT,
     DB_POOL_SIZE_DEFAULT,
@@ -105,20 +105,20 @@ def _build_tenant_database_url(tenant_name: str) -> str:
 
 def _build_healthcheck_database_url() -> str:
     """Build a DSN for readiness checks when no tenant context is bound."""
-    database_url = os.getenv("DATABASE_URL")
+    database_url = envvars.DATABASE_URL.get()
     if database_url:
         parsed = make_url(database_url)
         if parsed.drivername in ("postgresql", "postgres"):
             parsed = parsed.set(drivername="postgresql+asyncpg")
         return parsed.render_as_string(hide_password=False)
 
-    host = os.getenv("AURORA_ENDPOINT")
-    username = os.getenv("AURORA_USERNAME")
-    password = os.getenv("AURORA_PASSWORD")
-    port = os.getenv("AURORA_PORT", "5432")
+    host = envvars.AURORA_ENDPOINT.get()
+    username = envvars.AURORA_USERNAME.get()
+    password = envvars.AURORA_PASSWORD.get()
+    port = envvars.AURORA_PORT.get("5432")
 
     if host and username and password is not None:
-        database = os.getenv("DB_HEALTHCHECK_DATABASE", "postgres").strip() or "postgres"
+        database = envvars.DB_HEALTHCHECK_DATABASE.get("postgres").strip() or "postgres"
         url = URL.create(
             drivername="postgresql+asyncpg",
             username=username,
@@ -262,10 +262,10 @@ def resolved_tenant_name() -> str | None:
 
         if settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
             return None
-        tenant_name = os.getenv("TENANT")
+        tenant_name = envvars.TENANT.get()
     if not tenant_name:
         # Use the configured database when neither request context nor TENANT is set.
-        database_url = os.getenv("DATABASE_URL", "")
+        database_url = envvars.DATABASE_URL.get("")
         if database_url:
             try:
                 tenant_name = make_url(database_url).database or None
@@ -440,7 +440,7 @@ async def check_migrations_current() -> bool:
         db = await _readiness_database()
         async with db.async_session_factory() as session:
             if uses_fleet_readiness():
-                return await fleet_migrations_current(session, plan, dict(os.environ))
+                return await fleet_migrations_current(session, plan, dict(envvars.process_environment()))
             return await database_migrations_current(session, plan)
     except ExtensionMigrationError as exc:
         logger.error(f"Migration readiness configuration is invalid: {exc}")

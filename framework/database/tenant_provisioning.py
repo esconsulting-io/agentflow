@@ -28,6 +28,7 @@ import psycopg
 from psycopg import sql
 from sqlalchemy.engine.url import URL
 
+from config import environment as envvars
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
@@ -77,7 +78,7 @@ class TenantProvisioner:
         self.port = url.port or 5432
         self.username = url.username
         self.password = url.password
-        self.admin_database = os.environ.get("POSTGRES_ADMIN_DB", "postgres")
+        self.admin_database = envvars.POSTGRES_ADMIN_DB.get("postgres")
         if not self.host or not self.username or self.password is None:
             raise RuntimeError("Tenant provisioning database configuration is incomplete")
 
@@ -106,8 +107,10 @@ class TenantProvisioner:
 
     def _tenant_resource_name(self, tenant: str) -> str:
         tenant = validate_tenant_name(tenant)
-        protected = excluded_tenant_database_names(os.environ) | {self.admin_database.strip().lower()}
-        health_database = os.environ.get("DB_HEALTHCHECK_DATABASE", "").strip().lower()
+        protected = excluded_tenant_database_names(envvars.process_environment()) | {
+            self.admin_database.strip().lower()
+        }
+        health_database = envvars.DB_HEALTHCHECK_DATABASE.get("").strip().lower()
         if health_database:
             protected.add(health_database)
         if tenant in protected:
@@ -222,7 +225,7 @@ class TenantProvisioner:
         # than string-replacing the scheme prefix on the asyncpg DSN.
         sync_url = self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False)
 
-        env = os.environ.copy()
+        env = dict(envvars.process_environment())
         env["DATABASE_URL"] = sync_url
 
         proc = await asyncio.create_subprocess_exec(

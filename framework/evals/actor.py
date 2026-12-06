@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import os
 
+from config import environment as envvars
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
 
 EVAL_ENVIRONMENT_HEADER = "X-AgentFlow-Eval-Environment"
@@ -17,15 +17,15 @@ DEFAULT_EVAL_ACTOR_EMAIL = "alex.morgan@example.com"
 
 
 def eval_actor_subject() -> str:
-    return os.environ.get("EVAL_ACTOR_USER_ID", DEFAULT_EVAL_ACTOR_SUBJECT).strip() or DEFAULT_EVAL_ACTOR_SUBJECT
+    return envvars.EVAL_ACTOR_USER_ID.get(DEFAULT_EVAL_ACTOR_SUBJECT).strip() or DEFAULT_EVAL_ACTOR_SUBJECT
 
 
 def eval_actor_name() -> str:
-    return os.environ.get("EVAL_ACTOR_NAME", DEFAULT_EVAL_ACTOR_NAME).strip() or DEFAULT_EVAL_ACTOR_NAME
+    return envvars.EVAL_ACTOR_NAME.get(DEFAULT_EVAL_ACTOR_NAME).strip() or DEFAULT_EVAL_ACTOR_NAME
 
 
 def eval_actor_email() -> str:
-    return os.environ.get("EVAL_ACTOR_EMAIL", DEFAULT_EVAL_ACTOR_EMAIL).strip() or DEFAULT_EVAL_ACTOR_EMAIL
+    return envvars.EVAL_ACTOR_EMAIL.get(DEFAULT_EVAL_ACTOR_EMAIL).strip() or DEFAULT_EVAL_ACTOR_EMAIL
 
 
 def eval_actor_identity() -> PrincipalRef:

@@ -21,6 +21,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from config import environment as envvars
+
 ENVIRONMENT_KEY_ID = "env-hkdf-v1"
 _ENVIRONMENT_KEY_INFO = b"agentflow:connections:secret-encryption:v1"
 _NONCE_BYTES = 12
@@ -128,7 +130,7 @@ class EnvironmentKeyProvider:
 @cache
 def get_key_provider() -> KeyProvider:
     """The process-wide connection key provider. Tests reset it with ``get_key_provider.cache_clear()``."""
-    return EnvironmentKeyProvider(os.getenv("ENCRYPTION_KEY"))
+    return EnvironmentKeyProvider(envvars.ENCRYPTION_KEY.get())
 
 
 __all__ = [

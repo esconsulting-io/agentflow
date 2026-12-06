@@ -11,9 +11,9 @@ import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
-import os
 from typing import TYPE_CHECKING, Any
 
+from config import environment as envvars
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.observability._noop import NOOP_SPAN
 from framework.observability.metrics import suppress_telemetry_errors
@@ -29,8 +29,8 @@ _LLMOBS_LOAD_ERROR: Exception | None = None
 _NOOP_SPAN = NOOP_SPAN
 
 # Cached at module import — these env vars don't change during process lifetime.
-_DD_ML_APP_ENV = (os.environ.get("DD_LLMOBS_ML_APP") or "").strip() or None
-_DD_SERVICE_ENV = (os.environ.get("DD_SERVICE") or "").strip() or None
+_DD_ML_APP_ENV = (envvars.DD_LLMOBS_ML_APP.get() or "").strip() or None
+_DD_SERVICE_ENV = (envvars.DD_SERVICE.get() or "").strip() or None
 
 
 # Read through ``settings`` so this stays in lockstep with the Pydantic
@@ -73,7 +73,7 @@ def _llmobs_enabled() -> bool:
     # If this accepts a value lifespan doesn't, startup won't call
     # LLMObs.enable() and per-call helpers would attempt spans against an
     # uninitialized backend.
-    return os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    return envvars.DD_LLMOBS_ENABLED.get("").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def llmobs_capture_content_enabled() -> bool:

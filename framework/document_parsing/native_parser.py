@@ -14,6 +14,7 @@ from typing import Any, Literal
 from weakref import WeakValueDictionary
 import zipfile
 
+from config import environment as envvars
 from config.settings import settings
 from framework.document_parsing.office_package import MAX_EXPANDED_PACKAGE_BYTES, OfficePackageError
 from framework.document_parsing.parser_transport import (
@@ -120,9 +121,8 @@ async def _run_native_parser_admitted(
                 "OMP_NUM_THREADS": "1",
                 "MKL_NUM_THREADS": "1",
                 # Token sizing uses the host's existing asset cache, including a configured or platform temp directory.
-                "TIKTOKEN_CACHE_DIR": os.environ.get(
-                    "TIKTOKEN_CACHE_DIR",
-                    os.environ.get("DATA_GYM_CACHE_DIR", str(Path(tempfile.gettempdir()) / "data-gym-cache")),
+                "TIKTOKEN_CACHE_DIR": envvars.TIKTOKEN_CACHE_DIR.get(
+                    envvars.DATA_GYM_CACHE_DIR.get(str(Path(tempfile.gettempdir()) / "data-gym-cache")),
                 ),
             },
         )

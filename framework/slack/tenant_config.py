@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import re
 from urllib.parse import urlparse
 
+from config import environment as envvars
 from framework.database.connection import get_initialized_tenants, validate_tenant_name
 
 
@@ -20,9 +20,9 @@ def configured_slack_tenants(
     if include_process_tenants:
         raw_sources.extend(
             [
-                os.getenv("TENANT_NAMES"),
-                os.getenv("PREWARM_TENANTS"),
-                os.getenv("TENANT"),
+                envvars.TENANT_NAMES.get(),
+                envvars.PREWARM_TENANTS.get(),
+                envvars.TENANT.get(),
                 _database_url_tenant(),
             ]
         )
@@ -50,7 +50,7 @@ def configured_slack_tenants(
 
 
 def _database_url_tenant() -> str | None:
-    database_url = os.getenv("DATABASE_URL")
+    database_url = envvars.DATABASE_URL.get()
     if not database_url:
         return None
     return (urlparse(database_url).path or "").lstrip("/") or None

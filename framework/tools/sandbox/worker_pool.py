@@ -16,6 +16,7 @@ import time
 from typing import Any
 import uuid
 
+from config import environment as envvars
 from framework.database.base import parse_env_int
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_known_secrets
@@ -74,7 +75,7 @@ class WorkerPoolKey:
 
 def worker_environment() -> dict[str, str]:
     """The environment a sandbox worker process starts with: only ``_WORKER_ENVIRONMENT_KEYS`` from the host."""
-    return {key: value for key, value in os.environ.items() if key in _WORKER_ENVIRONMENT_KEYS}
+    return {key: value for key, value in envvars.process_environment().items() if key in _WORKER_ENVIRONMENT_KEYS}
 
 
 class SandboxWorker:

@@ -13,11 +13,11 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
-import os
 import time
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 import uuid
 
+from config import environment as envvars
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.billing.execution_charges import canonical_decimal
 from framework.budget.context import BudgetContext
@@ -1067,7 +1067,7 @@ class Executable(ABC):
                 llmobs_handle = start_llmobs_span(
                     llmobs_kind,
                     name=self.name,
-                    ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
+                    ml_app=envvars.DD_LLMOBS_ML_APP.get() or envvars.DD_SERVICE.get() or self.name,
                     session_id=context.conversation_id or context.root_call_id or context.call_id,
                     input_data=input,
                     tags=span_tags,

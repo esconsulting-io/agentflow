@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from typing import Any, NoReturn
 
+from config import environment as envvars
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle, sandbox_bundle_config_path
 from framework.tools.sandbox.deno_argv import require_deno_executable
 from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
@@ -115,7 +116,7 @@ def _validate_sandbox_runtime_binding(deno_path: str, module_path: str, bundle_c
 def _run_deno(argv: list[str]) -> subprocess.CompletedProcess[str]:
     # Compiler diagnostics are parsed below; terminal styling must not change
     # their wire shape when the host/CI forces colored command output.
-    environment = {key: value for key, value in os.environ.items() if key != "FORCE_COLOR"}
+    environment = {key: value for key, value in envvars.process_environment().items() if key != "FORCE_COLOR"}
     environment["NO_COLOR"] = "1"
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False, env=environment)

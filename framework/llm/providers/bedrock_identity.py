@@ -3,7 +3,6 @@
 from collections import OrderedDict
 import hashlib
 import json
-import os
 from threading import Lock, Thread
 import time
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 import boto3
 from botocore.config import Config
 
+from config import environment as envvars
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -32,7 +32,9 @@ def _digest(value: Any) -> str:
 
 
 def _session_key(region: str) -> str:
-    return _digest([region, {k: v for k, v in os.environ.items() if k.startswith("AWS_") or k == "BOTO_CONFIG"}])
+    return _digest(
+        [region, {k: v for k, v in envvars.process_environment().items() if k.startswith("AWS_") or k == "BOTO_CONFIG"}]
+    )
 
 
 def _session(session_key: str, region: str) -> Any:

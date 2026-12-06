@@ -2,10 +2,11 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-import os
 import re
 
 from sqlalchemy.engine import URL, make_url
+
+from config import environment as envvars
 
 TENANT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
@@ -28,7 +29,7 @@ class DatabaseEndpoint:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "DatabaseEndpoint":
-        values = os.environ if env is None else env
+        values = envvars.process_environment() if env is None else env
         host = values.get("AURORA_ENDPOINT")
         username = values.get("AURORA_USERNAME")
         password = values.get("AURORA_PASSWORD")

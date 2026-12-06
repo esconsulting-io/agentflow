@@ -15,9 +15,9 @@ manifest, no tools, and no default assignments. Copy ``connection_providers/_tem
 from __future__ import annotations
 
 import importlib
-import os
 import pkgutil
 
+from config import environment as envvars
 from config.settings import AGENTFLOW_CONNECTION_PROVIDERS
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
 from framework.logging.enhanced_logger import get_logger
@@ -81,7 +81,7 @@ def connection_provider_public_settings(manifest: IntegrationManifest) -> dict[s
         raise ValueError(f"Provider {manifest.provider_id!r} has no connection section")
     values: dict[str, str] = {}
     for setting in spec.public_settings:
-        value = os.getenv(setting.env)
+        value = envvars.read_env(setting.env)
         if not value:
             raise ConnectionProviderConfigurationError(f"{setting.env} is not configured")
         values[setting.name] = value
@@ -108,7 +108,7 @@ def load_connection_providers(provider_ids: tuple[str, ...]) -> None:
     """Register each named bundled provider and import its tools. Idempotent per provider."""
     for provider_id in provider_ids:
         manifest = bundled_connection_provider(provider_id)
-        missing = [name for name in connection_provider_setting_names(manifest) if not os.getenv(name)]
+        missing = [name for name in connection_provider_setting_names(manifest) if not envvars.read_env(name)]
         if missing:
             raise ConnectionProviderConfigurationError(
                 f"Connection provider {provider_id!r} is enabled but not configured; set: {', '.join(missing)}"

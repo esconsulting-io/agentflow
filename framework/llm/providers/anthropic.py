@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, AsyncIterator
 from copy import deepcopy
 import json
-import os
 from typing import Any
 
 import httpx
 from httpx_sse import EventSource
 
+from config import environment as envvars
 from framework.billing.provider_receipts import ProviderBillingEvidence
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers.chat import (
@@ -391,7 +391,7 @@ class AnthropicChatAdapter(NativeChatTransport):
             headers["anthropic-beta"] = ",".join(
                 dict.fromkeys([beta for beta in betas if beta] + [CONTEXT_MANAGEMENT_BETA])
             )
-        base_url = (params.get("api_base") or os.getenv("ANTHROPIC_API_BASE") or "https://api.anthropic.com").rstrip(
+        base_url = (params.get("api_base") or envvars.ANTHROPIC_API_BASE.get() or "https://api.anthropic.com").rstrip(
             "/"
         )
         if base_url.endswith("/v1/messages"):

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import os
 import threading
 from typing import Any, Literal, TypedDict
 import uuid
@@ -24,7 +23,7 @@ from app.scope_headers import (
     InvalidSelectedScopeHeaders,
     selected_scope_ref_from_headers,
 )
-from config import settings as config_settings
+from config import environment as envvars, settings as config_settings
 from config.settings import (
     AUTH0_CLAIM_KEY,
     AUTH0_CLAIM_NAMESPACE,
@@ -1750,7 +1749,7 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
     Override ``DEV_USER_NAME`` and ``DEV_USER_EMAIL`` to customize the
     principal's display name and email.
     """
-    tenant_name = os.environ.get("DEV_TENANT_NAME")
+    tenant_name = envvars.DEV_TENANT_NAME.get()
     user_id = DEFAULT_LOCAL_DEV_SUBJECT
     if request is not None and local_development_features_enabled():
         requested_tenant = read_identity_header(request, TENANT_HEADER)
@@ -1767,9 +1766,9 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
     return await _bind_principal_with_budget_identity(
         AuthenticatedPrincipal(
             identity=local_dev_principal_ref(subject=user_id),
-            email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
+            email=envvars.DEV_USER_EMAIL.get("dev@localhost"),
             tenant_name=tenant_name,
-            name=os.environ.get("DEV_USER_NAME", "Dev User"),
+            name=envvars.DEV_USER_NAME.get("Dev User"),
             runtime_budget_context=tenant_budget_context(tenant_name),
         )
     )

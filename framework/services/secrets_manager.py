@@ -2,13 +2,13 @@
 
 import asyncio
 import json
-import os
 import threading
 import time
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+from config import environment as envvars
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
@@ -226,5 +226,5 @@ async def resolve_platform_provider_api_key(
         if source == "secrets_manager":
             return None
     environment_name = _PLATFORM_PROVIDER_API_KEY_ENV_NAMES.get(provider)
-    environment_value = os.getenv(environment_name, "").strip() if environment_name else ""
+    environment_value = envvars.read_env(environment_name, "").strip() if environment_name else ""
     return environment_value or None

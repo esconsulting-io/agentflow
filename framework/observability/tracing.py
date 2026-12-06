@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Generator
 import contextlib
-import os
 from typing import Any
 
+from config import environment as envvars
 from framework.observability._noop import NOOP_SPAN
 
 try:
@@ -17,7 +17,7 @@ except ImportError:
 # Module-level tracer: either ddtrace.tracer or None.
 _tracer: Any = None
 
-if os.environ.get("DD_TRACE_ENABLED", "").lower() == "true" and _dd_tracer is not None:
+if envvars.DD_TRACE_ENABLED.get("").lower() == "true" and _dd_tracer is not None:
     _tracer = _dd_tracer
 
 _NOOP_SPAN = NOOP_SPAN

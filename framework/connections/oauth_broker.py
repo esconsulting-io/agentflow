@@ -27,7 +27,6 @@ from datetime import datetime, timedelta
 import hashlib
 import hmac
 import json
-import os
 import secrets
 from typing import Any, Literal
 import uuid
@@ -38,6 +37,7 @@ from mcp.shared.auth import OAuthToken
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import environment as envvars
 from config.settings import settings
 from framework.connections.audit import record_connection_lifecycle_event
 from framework.connections.key_provider import EncryptedSecret, get_key_provider
@@ -178,7 +178,7 @@ def _provider(provider_id: str) -> tuple[IntegrationManifest, ConnectionProvider
 
 
 def _required_env(name: str) -> str:
-    value = os.getenv(name)
+    value = envvars.read_env(name)
     if not value:
         raise ConnectionOAuthNotConfiguredError(f"OAuth client setting {name} is not configured")
     return value
