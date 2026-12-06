@@ -102,6 +102,29 @@ async def test_new_registration_requires_an_available_knowledge_base() -> None:
     assert "agent_knowledge_bases" not in query
 
 
+@pytest.mark.parametrize("token_use", ["user_exchange", "runtime_session"])
+async def test_admin_configuration_is_not_limited_to_chat_retrieval_selection(token_use) -> None:
+    from framework.context.tool_context import set_knowledge_bases
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    knowledge_base_id = str(uuid.uuid4())
+    set_auth_principal(
+        authenticated_principal_fixture(
+            user_id="kb-author", tenant_name="tenant-a", token_use=token_use, token_scopes=("agentflow:admin",)
+        )
+    )
+    set_knowledge_bases([])
+    try:
+        db = _Database(_Session([uuid.UUID(knowledge_base_id)]))
+        if token_use == "user_exchange":
+            assert await validate_knowledge_base_ids(db, [knowledge_base_id]) == [knowledge_base_id]
+        else:
+            with pytest.raises(ValueError, match="unavailable in this execution scope"):
+                await validate_knowledge_base_ids(db, [knowledge_base_id])
+    finally:
+        clear_context()
+
+
 @pytest.mark.asyncio
 async def test_existing_registration_can_retain_an_unavailable_knowledge_base() -> None:
     knowledge_base_id = uuid.uuid4()

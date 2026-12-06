@@ -10,11 +10,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
 from framework.agents.access import agent_is_accessible
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_knowledge_bases
+from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
+from framework.services.knowledge_base_assignments import (
+    knowledge_base_assignment_selection,
+    runtime_visible_knowledge_base_ids,
+)
 from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import (
@@ -385,7 +388,7 @@ async def _load_agent_resource_values(
     if knowledge_base_ids is not None:
         knowledge_base_ids = await runtime_visible_knowledge_base_scope(knowledge_base_ids)
         knowledge_base_ids = runtime_visible_knowledge_base_ids(knowledge_base_ids)
-        scoped_ids = get_knowledge_bases()
+        scoped_ids = knowledge_base_assignment_selection()
         if scoped_ids is not None:
             loaded["resources.knowledgeBaseIds"] = [kb_id for kb_id in knowledge_base_ids if kb_id in scoped_ids]
         else:

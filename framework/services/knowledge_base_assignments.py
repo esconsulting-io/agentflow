@@ -24,6 +24,17 @@ class KnowledgeBaseAssignmentAuthorization:
 KnowledgeBaseAssignmentAuthorizer = Callable[[list[str], Any | None], Awaitable[KnowledgeBaseAssignmentAuthorization]]
 
 
+def knowledge_base_assignment_selection() -> list[str] | None:
+    """Control-plane administrators manage assignments independently of their chat's retrieval selection."""
+    from framework.context.tool_context import get_auth_principal, get_knowledge_bases
+    from framework.identity.authorization import principal_can_administer_agent_resources
+
+    selected = get_knowledge_bases()
+    if selected is not None and principal_can_administer_agent_resources(get_auth_principal()):
+        return None
+    return selected
+
+
 def runtime_visible_knowledge_base_ids(
     knowledge_base_ids: list[str],
     *,
@@ -90,11 +101,11 @@ async def validate_knowledge_base_ids(
     # active registrations may remain attached while scoped off so an unrelated
     # agent edit does not silently remove durable configuration; execution paths
     # still filter those registrations through the signed runtime policy.
-    from framework.context.tool_context import get_auth_principal, get_knowledge_bases
+    from framework.context.tool_context import get_auth_principal
     from framework.execution.scoped_runtime import runtime_resource_is_enabled
 
     principal = get_auth_principal()
-    selected_kb_ids = get_knowledge_bases()
+    selected_kb_ids = knowledge_base_assignment_selection()
 
     async def load_retained(active_session: Any) -> set[str]:
         if agent_id is None:

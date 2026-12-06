@@ -175,3 +175,79 @@ async def test_knowledge_base_edit_and_index_job(author, source_kb, operation, s
     assert metadata["config"]["kb_id"] == kb.id
     repeated = await execute_resource_operation("update", "knowledge_base", kb.id, {"index_operation": operation})
     assert repeated["result"]["job_id"] == result["job_id"]
+
+
+async def test_admin_assigns_and_reads_kb_outside_executing_agents_retrieval_selection(
+    author, source_kb, processing_tool_catalog, monkeypatch
+):
+    """A newly authored KB can be assigned through approval without first granting it to the authoring agent."""
+    from framework.context.tool_context import get_knowledge_bases, set_knowledge_bases
+    from framework.database.connection import get_database
+    from framework.execution.runtime_context import RuntimeContext
+    from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+    from framework.models.executable import EventType
+    from framework.services import executable_approval
+    from framework.services.approval_manager import get_approval_manager
+    from framework.services.conversation_service import ConversationService
+    from framework.tools.runtime_context import build_tool_runtime_context
+    from tests.fixtures.principals import set_full_context_fixture
+    from tools.settings.edit_settings import edit_settings
+    from tools.settings.read_settings import read_settings
+
+    kb, _ = source_kb
+    created = await execute_resource_operation(
+        "create",
+        "agent",
+        definition={
+            "name": f"KBAssignment{uuid4().hex[:12]}",
+            "description": "Knowledge-base assignment integration test",
+            "knowledge_base_ids": [],
+            "tool_ids": [],
+            "skill_ids": [],
+            "artifact_type_ids": [],
+            "prompt_block_ids": [],
+            "parent_ids": [],
+        },
+    )
+    agent_id = created["resource_id"]
+    set_full_context_fixture(
+        None, author.tenant_name, author.user_id, agent_id=agent_id, is_tenant_admin=True, auth_principal=author
+    )
+    set_knowledge_bases([])
+    conversation = await ConversationService.create_conversation(owner_user_id=author.user_id)
+    runtime = build_tool_runtime_context(
+        call_id=f"call_{uuid4().hex}",
+        tenant_id=author.tenant_name,
+        user_id=author.user_id,
+        agent_id=agent_id,
+        conversation_id=conversation.id,
+        request_context=RuntimeContext(
+            memory_enabled=False,
+            interactive_client=True,
+            knowledge_bases=[],
+            budget_context=author.runtime_budget_context,
+        ),
+    )
+    monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
+    events = []
+    async for event in edit_settings.get().run(
+        {"scope": "agent", "agent_id": agent_id, "changes": [{"path": "resources.knowledgeBaseIds", "value": [kb.id]}]},
+        runtime=runtime,
+    ):
+        events.append(event)
+        if event.type == EventType.APPROVAL_REQUIRED:
+            assert (
+                await get_approval_manager().respond_to_approval(
+                    event.content["id"], ApprovalStatus.APPROVED, author.user_id
+                )
+                == ApprovalDecisionOutcome.APPLIED
+            )
+    assert [event.content for event in events if event.type == EventType.ERROR] == []
+    assert [event.type for event in events].count(EventType.APPROVAL_REQUIRED) == 1
+    assert [event.type for event in events].count(EventType.END) == 1
+    assert await (await get_database()).get_knowledge_bases(agent_id) == [kb.id]
+    read = await read_settings.func(
+        scope="agent", agent_id=agent_id, paths=["resources.knowledgeBaseIds"], runtime=runtime
+    )
+    assert [value.model_dump() for value in read.values] == [{"path": "resources.knowledgeBaseIds", "value": [kb.id]}]
+    assert get_knowledge_bases() == []
