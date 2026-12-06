@@ -4,7 +4,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 from config import settings
-from framework.batch.job_store import parse_metadata_dict
 from framework.services import outbox_service
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER
 
@@ -21,6 +20,9 @@ def validate_callback_url(url: str) -> None:
 
 
 async def enqueue_batch_completion(session: Any, job_id: str, metadata: Any, status: str) -> None:
+    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: job_store imports this module at load time
+        parse_metadata_dict,
+    )
 
     decoded = parse_metadata_dict(metadata)
     if decoded is None:

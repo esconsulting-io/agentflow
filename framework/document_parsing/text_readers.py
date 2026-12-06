@@ -18,7 +18,6 @@ from framework.document_parsing.preview import (
     _truncate_preview_cell,
     truncate_context_text,
 )
-from framework.knowledge.sources.html_text import extract_html_text
 
 
 def _drop_partial_utf8_tail(chunk: bytes) -> bytes:
@@ -247,6 +246,10 @@ def extract_website_links(soup: BeautifulSoup, base_url: str) -> list[str]:
 
 
 def read_website_html(file_path: str, *, base_url: str) -> dict:
+    # html_text loads the host parser stack, which plain-text and CSV workers do not need.
+    from framework.knowledge.sources.html_text import (  # noqa: PLC0415  # LAYER-1: website-only parser load
+        extract_html_text,
+    )
 
     content = Path(file_path).read_text(encoding="utf-8")
     soup = BeautifulSoup(content, "html.parser")
