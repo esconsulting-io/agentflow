@@ -4,8 +4,11 @@ import json
 from typing import Any
 from uuid import UUID
 
+from framework.budget import funder_runtime
 from framework.budget.audit import audit_budget_change
 from framework.budget.contributed_context import validate_scoped_budget_definition
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_scoped_cap_changes_in_session
 from framework.extensions.scoped_config import ScopedConfigSectionHandler
 from framework.plugins.contracts import ScopeRef
 
@@ -39,7 +42,6 @@ class BudgetScopedConfigSection(ScopedConfigSectionHandler):
             old_value=old,
             new_value=new,
         )
-        from framework.budget.funder_policy_changes import prepare_scoped_cap_changes_in_session
 
         return await prepare_scoped_cap_changes_in_session(
             session,
@@ -52,12 +54,9 @@ class BudgetScopedConfigSection(ScopedConfigSectionHandler):
     async def deliver(self, db: Any, changes: tuple[UUID, ...]) -> None:
         if not changes:
             return
-        from framework.budget.funder_authority import AuthorityUnavailable
-        from framework.budget.funder_policy_changes import deliver_funder_policy_change
-        from framework.budget.funder_runtime import runtime_authority
 
         try:
-            authority = runtime_authority()
+            authority = funder_runtime.runtime_authority()
             for change_id in changes:
                 await deliver_funder_policy_change(db.async_session_factory, authority, change_id=change_id)
         except AuthorityUnavailable as exc:

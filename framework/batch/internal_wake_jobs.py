@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from framework.batch import processor
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
@@ -25,6 +26,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
+from framework.batch.processor import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
 from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call, register_call
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.logging.enhanced_logger import get_logger
@@ -85,10 +87,6 @@ async def run_internal_wake_job(
         try:
             if cancellation_token.is_set():
                 raise OperationCancelled(call_id, cancellation_token=cancellation_token)
-            from framework.batch.processor import (
-                ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
-                BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
-            )
 
             # Bound the turn so a stuck root agent cannot renew the claim indefinitely.
             async with asyncio.timeout(BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS):
@@ -98,7 +96,7 @@ async def run_internal_wake_job(
                             work(ownership), cancellation_token=cancellation_token, call_id=call_id
                         ),
                         ownership,
-                        interval_seconds=ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
+                        interval_seconds=processor.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
                     )
             result = {"status": status} if isinstance(status, str) else status
             await save_results(ownership, _result(True, result))

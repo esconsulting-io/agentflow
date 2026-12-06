@@ -16,12 +16,18 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.context import BudgetContext
+from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
+from framework.budget.funder_opening import opening_settled_in_session
 from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.policy import require_single_funder_policy
+from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS
 from framework.database.connection import get_current_tenant
+from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
 LEASE_SECONDS = 600
 PAGE_SIZE = 100
@@ -182,11 +188,6 @@ async def _lock_repair_context(
     Existing worker/recovery callers retain their captured-fence contract. The
     explicit repair caller additionally fences the inspected owner document.
     """
-    from framework.billing.canonical_json import canonical_json_digest
-    from framework.budget.contributed_context import resolve_scoped_budget_funding
-    from framework.budget.policy import require_single_funder_policy
-    from framework.budget.policy_store import get_active_budget_policy_in_session
-    from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
     if canonical_budget_subject_key(context) != fence.subject_key:
         raise AuthorityUnavailable("Repair context subject changed")
@@ -353,7 +354,6 @@ async def rebuild_funder(
             ):
                 raise AuthorityUnavailable("Rebuild shard identity differs from durable authority")
             epoch = current["epoch"] + 1
-            from framework.budget.funder_opening import opening_settled_in_session
 
             opening = await opening_settled_in_session(
                 session,
@@ -627,7 +627,10 @@ async def rebuild_funder(
     # Advancing the replay cutoff acknowledges these outcomes for every member
     # projection too. Publish their SQL baselines before READY, or an old-month
     # correction can disappear from user/run accounting without another delivery.
-    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
+    from framework.budget.user_reconciliation import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.user_reconciliation
+        reconcile_runs,
+        reconcile_users,
+    )
 
     if member_refresh["users"] and not await reconcile_users(
         sessions, authority, tenant_id=tenant, shard=target.shard, period_start=target.period_start

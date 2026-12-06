@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -17,6 +18,7 @@ from framework.document_parsing.preview import (
     _truncate_preview_cell,
     truncate_context_text,
 )
+from framework.knowledge.sources.html_text import extract_html_text
 
 
 def _drop_partial_utf8_tail(chunk: bytes) -> bytes:
@@ -181,7 +183,7 @@ def _parse_html_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -
 
 
 def _parse_csv_file(file_path: str, *, full: bool) -> dict[str, Any]:
-    import pandas as pd
+    import pandas as pd  # noqa: PLC0415  # LAYER-1: pandas loads only in the parser worker; text_readers is also imported in-process
 
     if full:
         return {
@@ -220,7 +222,6 @@ def _parse_csv_file(file_path: str, *, full: bool) -> dict[str, Any]:
 
 
 def extract_website_links(soup: BeautifulSoup, base_url: str) -> list[str]:
-    from urllib.parse import urljoin, urlparse
 
     links: list[str] = []
     seen: set[str] = set()
@@ -246,7 +247,6 @@ def extract_website_links(soup: BeautifulSoup, base_url: str) -> list[str]:
 
 
 def read_website_html(file_path: str, *, base_url: str) -> dict:
-    from framework.knowledge.sources.html_text import extract_html_text
 
     content = Path(file_path).read_text(encoding="utf-8")
     soup = BeautifulSoup(content, "html.parser")

@@ -15,10 +15,23 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
 from config import settings as config
+from framework.budget import funder_enrollment_requests
 from framework.budget.context import BudgetContext
+from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
+from framework.budget.funder_runtime import (
+    AuthorityInitializing,
+    AuthorityNotEnrolled,
+    claim_funding_provider,
+    load_runtime_fence,
+)
+from framework.budget.identity import (
+    BudgetPeriod,
+    TenantShardIdentity,
+    canonical_budget_subject_key,
+    canonical_budget_subject_key_for,
+)
 from framework.budget.policy import require_single_funder_policy
 from framework.budget.policy_initialization import (
     BudgetPolicyInitializationConflict,
@@ -31,6 +44,7 @@ from framework.budget.policy_store import (
 )
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
+from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
 _OPEN_EMPTY = """
 if redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then return 0 end
@@ -57,12 +71,6 @@ async def ensure_runtime_fence(
     ``explicit_enrollment`` is an administrator's decision that ``context`` now
     funds the tenant, including core funding after an extension was withdrawn.
     """
-    from framework.budget.funder_runtime import (
-        AuthorityInitializing,
-        AuthorityNotEnrolled,
-        claim_funding_provider,
-        load_runtime_fence,
-    )
 
     tenant = get_current_tenant()
     require_tenant(tenant)
@@ -159,12 +167,12 @@ async def ensure_runtime_fence(
         ValueError,
     ) as exc:
         if isinstance(exc, (_EnrollmentRequired, BudgetPolicyNotProvisionedError)):
-            from framework.budget.funder_enrollment_requests import request_funder_enrollment
-
             # The first-use transaction/lock has unwound. Publish only contexts
             # that require worker enrollment; a fresh pool has already returned.
             try:
-                await request_funder_enrollment(sessions, context=context, period_start=identity.period_start)
+                await funder_enrollment_requests.request_funder_enrollment(
+                    sessions, context=context, period_start=identity.period_start
+                )
             except (SQLAlchemyError, TimeoutError) as queue_error:
                 raise AuthorityUnavailable(
                     "Budget enrollment request unavailable; retry initialization"
@@ -184,7 +192,6 @@ async def ensure_runtime_fence(
 async def _create_empty_pool(
     sessions: SessionFactory, identity: FunderFence, *, context: BudgetContext, tenant: str
 ) -> FunderFence:
-    from framework.budget.funder_runtime import claim_funding_provider
 
     include_unscoped = context.funder_subject.subject_type == "tenant"
     owner = context.allowance_override_scope or (
@@ -199,10 +206,6 @@ async def _create_empty_pool(
     async with bounded_session(sessions) as session:
         # Match scope editor -> policy editor -> authority ordering.
         if owner is not None:
-            from framework.budget.contributed_context import resolve_scoped_budget_funding
-            from framework.budget.identity import canonical_budget_subject_key_for
-            from framework.services.scoped_config_override_service import ScopedConfigOverrideService
-
             await ScopedConfigOverrideService._lock(session, owner.provider, owner.scope_type, owner.scope_id)
             document = await session.scalar(
                 sa.text("""SELECT override_document FROM scoped_config_overrides

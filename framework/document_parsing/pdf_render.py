@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
+from framework.utils import pdf_pages
+
 RENDER_WIDTH = 1600
 
 
@@ -25,7 +27,6 @@ class SlideCrop(BaseModel):
 
 def render_pages(pdf: bytes, numbers: list[int], *, crop: SlideCrop | None = None) -> list[bytes]:
     """Render 1-based PDF pages (a deck's rendered slides or a PDF file) at the slide viewing width."""
-    from framework.utils import pdf_pages
 
     with pdf_pages.open_pdf(pdf) as document:
         if max(numbers) > len(document):

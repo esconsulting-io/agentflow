@@ -13,7 +13,17 @@ from config import settings as config
 from framework.billing.attempt_evidence import claim_prepared_attempt_in_session, transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.billing.provider_dispatch_attempt import (
+    ProviderDispatchAttempt,
+    observe_prepared_provider_dispatch_attempt,
+    prepare_provider_dispatch_attempt_in_session,
+)
+from framework.billing.request_price_ceiling import (
+    estimate_chat_reservation,
+    estimate_image_reservation,
+    estimate_provider_batch_reservation,
+)
+from framework.budget import funder_first_use
 from framework.budget.funder_authority import (
     MAX_COUNTER_USD,
     AuthorityConflict,
@@ -29,7 +39,7 @@ from framework.budget.funder_delivery import (
     require_tenant,
     verify_funder_enrollment_in_session,
 )
-from framework.budget.funder_runtime import load_runtime_fence_in_session
+from framework.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled, load_runtime_fence_in_session
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.member_first_use import open_unused_run_projection, open_unused_user_projection
 from framework.budget.principals import has_individual_budget
@@ -222,12 +232,6 @@ async def _capture_admission_in_session(
     if snapshot is None or (snapshot.conservative and snapshot.ceiling_usd <= 0):
         raise AuthorityConflict("Admission requires a captured request reservation")
     if not snapshot.conservative:
-        from framework.billing.request_price_ceiling import (
-            estimate_chat_reservation,
-            estimate_image_reservation,
-            estimate_provider_batch_reservation,
-        )
-
         estimate = row["evidence"]["dispatch_evidence"].get("reservation_estimate")
         if not isinstance(estimate, dict):
             raise AuthorityConflict("Admission requires captured request estimate inputs")
@@ -286,16 +290,6 @@ async def prepare_and_admit_provider_attempt(
     No database lease survives a Redis operation. Current policy locks, estimates and final
     dispatch CAS remain shared with admission of already-prepared attempts.
     """
-    from framework.billing.provider_dispatch_attempt import (
-        observe_prepared_provider_dispatch_attempt,
-        prepare_provider_dispatch_attempt_in_session,
-    )
-    from framework.budget.funder_first_use import ensure_runtime_fence
-    from framework.budget.funder_runtime import (
-        AuthorityInitializing,
-        AuthorityNotEnrolled,
-        load_runtime_fence_in_session,
-    )
 
     require_tenant(tenant_id)
     captured = AttemptFundingEvidence.model_validate(dispatch_evidence["funding"])
@@ -321,7 +315,7 @@ async def prepare_and_admit_provider_attempt(
     try:
         prepared = await prepare()
     except (AuthorityNotEnrolled, AuthorityInitializing):
-        await ensure_runtime_fence(sessions, authority, context=context, instant=captured.captured_at)
+        await funder_first_use.ensure_runtime_fence(sessions, authority, context=context, instant=captured.captured_at)
         prepared = await prepare()
     await _reserve_and_claim(sessions, authority, prepared)
     return prepared.attempt

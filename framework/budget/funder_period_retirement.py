@@ -9,9 +9,11 @@ from dataclasses import replace
 
 import sqlalchemy as sa
 
+from framework.budget import user_reconciliation
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import _run_script, require_recovery_role
+from framework.budget.user_reconciliation import reconcile_users
 from framework.database.connection import get_current_tenant
 
 _CLOSE = """
@@ -266,13 +268,14 @@ async def retire_closed_funder_receipts(sessions: SessionFactory, authority: Fun
         # Retain the existing pending checkpoint until both member projections
         # include the closed period without its now-redundant replay journals.
         # These full ledger reads/publications run with no managed PG lease held.
-        from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 
         if not await reconcile_users(
             sessions, authority, tenant_id=row["tenant_name"], shard=fence.shard, period_start=fence.period_start
         ):
             raise AuthorityUnavailable("User baseline changed during receipt retirement")
-        if not await reconcile_runs(sessions, authority, tenant_id=row["tenant_name"], shard=fence.shard):
+        if not await user_reconciliation.reconcile_runs(
+            sessions, authority, tenant_id=row["tenant_name"], shard=fence.shard
+        ):
             raise AuthorityUnavailable("Run baseline changed during receipt retirement")
         async with bounded_session(sessions) as session:
             await session.execute(

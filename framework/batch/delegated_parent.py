@@ -8,11 +8,21 @@ import sqlalchemy as sa
 
 from framework.batch.background_follow_up import owned_background_source
 from framework.batch.job_store import sub_agent_async_job_id
+from framework.cancellation import OperationCancelled
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ConversationPart
+from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.services.agent_message_service import send_task_message
 from framework.services.conversation_service import ConversationService
+from framework.services.sub_agent_messaging_service import (
+    TASK_NOT_RUNNING,
+    RuntimeScope,
+    delegated_conversation_is_stopped,
+)
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.validation import require_non_empty_str
 
@@ -38,16 +48,6 @@ async def deliver_to_delegated_manager(
     user_id: str,
 ) -> ManagerDelivery:
     """Keep notice identity and route active and idle recipients through ordinary message scheduling."""
-    from framework.cancellation import OperationCancelled
-    from framework.exceptions import ToolError
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.services.agent_message_service import send_task_message
-    from framework.services.sub_agent_messaging_service import (
-        TASK_NOT_RUNNING,
-        RuntimeScope,
-        delegated_conversation_is_stopped,
-    )
-    from framework.tools.runtime_context import build_tool_runtime_context
 
     if message_kind not in MANAGER_NOTICE_KINDS:
         raise ValueError(f"Unsupported manager notice kind: {message_kind!r}")

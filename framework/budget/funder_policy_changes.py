@@ -11,10 +11,12 @@ import sqlalchemy as sa
 
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.context import BudgetContext
+from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import LEASE_SECONDS, RebuildPending, _operator_text, rebuild_funder
-from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key
+from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key, canonical_budget_subject_key_for
+from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -30,9 +32,6 @@ async def prepare_scoped_cap_changes_in_session(
     The extension maps identities without I/O. Policy heads are locked before
     authority rows, in the same order used by template edits and cutover.
     """
-    from framework.budget.contributed_context import resolve_scoped_budget_funding
-    from framework.budget.identity import canonical_budget_subject_key_for
-    from framework.budget.policy_store import get_active_budget_policy_in_session
 
     definition = resolve_scoped_budget_funding(scope=scope, document=document)
     tenant = get_current_tenant()

@@ -65,7 +65,10 @@ class GoalProgressPayload(GoalVersionPayload):
             raise ValueError("wake_reason and wake_payload must be provided together")
         if self.wake_reason is not None:
             # goal_wake calls the enqueue service; defer this import until validation.
-            from framework.services.goal_wake import PROGRESS_WAKE_REASONS, WakeReason
+            from framework.services.goal_wake import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.goal_wake
+                PROGRESS_WAKE_REASONS,
+                WakeReason,
+            )
 
             reason = WakeReason(self.wake_reason)
             if reason not in PROGRESS_WAKE_REASONS:

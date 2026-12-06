@@ -18,6 +18,7 @@ from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_budget_primary_context
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
+from framework.budget.funder_enrollment import reconcile_missing_funder
 from framework.budget.funder_rebuild import require_recovery_role
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
@@ -74,7 +75,6 @@ async def reconcile_requested_funders(sessions: SessionFactory, authority: Funde
     after a lease expires. Failed contexts rotate behind others and retain their
     reason for inspection; no all-account directory scan or provider call occurs.
     """
-    from framework.budget.funder_enrollment import reconcile_missing_funder
 
     tenant = get_current_tenant()
     require_tenant(tenant)

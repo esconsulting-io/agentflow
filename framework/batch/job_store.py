@@ -23,6 +23,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql.asyncpg import dialect as asyncpg_dialect
 from sqlalchemy.exc import IntegrityError
 
+from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
@@ -36,11 +37,19 @@ from framework.batch.subtree_cancellation import (
     enqueue_subtree_cancellation_job_in_session,
     schedule_subtree_cancellation,
 )
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import (
+    get_current_tenant,
+    get_database,
+    require_resolved_tenant_name,
+    resolved_tenant_name,
+)
+from framework.execution.completion_callback import enqueue_batch_completion
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.services import conversation_root_turn_service
+from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
@@ -49,6 +58,18 @@ from framework.services.execution_contract import (
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.services.response_write_fences import (
+    _RECLAIMED_NESTED_REQUEST_ERROR,
+    _RECLAIMED_NESTED_REQUEST_METADATA,
+    cancelled_job_settlement_in_session,
+    fence_generated_writer_in_session,
+    fence_run_admission_in_session,
+    load_reclaimed_sub_agent_nested_requests_in_session,
+    load_recovered_job_settlements_in_session,
+    reclaimed_sub_agent_nested_request_settlement_in_session,
+    recovered_job_settlement_in_session,
+    seal_job_writer_in_session,
+)
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.validation import require_non_empty_str
@@ -644,7 +665,6 @@ async def create_maintenance_job_on_connection(connection: Any, *, job_id: str, 
     """Create a fresh empty cleanup job inside an owned asyncpg mutation transaction."""
     if metadata.operation != "kb_object_purge":
         raise ValueError("This transaction seam only supports code-owned KB object cleanup")
-    from framework.database.connection import require_resolved_tenant_name
 
     if metadata.tenant_id != require_resolved_tenant_name():
         raise ValueError("Maintenance job tenant differs from its transaction")
@@ -687,8 +707,6 @@ async def create_job_in_session(
             raise ValueError("An evaluation_run job requires config.run_id")
 
     if conversation_input is not None:
-        from framework.services.response_write_fences import fence_run_admission_in_session
-
         config = metadata_payload["config"]
         previous = (
             await session.execute(
@@ -719,11 +737,8 @@ async def create_job_in_session(
     elif metadata.operation in {"sub_agent_async", "tool_async"} or (
         metadata.operation == "decision" and metadata_payload["config"].get("conversation_id") is not None
     ):
-        from framework.services.conversation_root_turn_service import check_current_root_turn, current_root_turn
-        from framework.services.response_write_fences import fence_generated_writer_in_session
-
         check_current_root_turn()
-        if current_root_turn() is not None or current_job_claim() is not None:
+        if conversation_root_turn_service.current_root_turn() is not None or current_job_claim() is not None:
             config = metadata_payload["config"]
             conversation_id = config.get("conversation_id")
             if not isinstance(conversation_id, str) or not conversation_id:
@@ -1447,7 +1462,6 @@ async def mark_completed_in_session(session: Any, ownership: BatchJobOwnership) 
     if not _owned_mutation_applied(result, ownership, "complete"):
         return False
     completed = result.one()
-    from framework.execution.completion_callback import enqueue_batch_completion
 
     await enqueue_batch_completion(session, ownership.job_id, completed.metadata, "completed")
     return True
@@ -1479,7 +1493,6 @@ async def mark_async_job_terminal_in_session(
     if producer_outcome is not None:
         if producer_outcome not in {"completed", "failed"} or producer_outcome != status:
             raise ValueError("Producer seal must match its normal terminal outcome")
-        from framework.services.response_write_fences import seal_job_writer_in_session
 
         await seal_job_writer_in_session(session, ownership, outcome=producer_outcome)
     now = completed_at or datetime.now(timezone.utc)
@@ -1516,7 +1529,9 @@ async def mark_async_job_terminal_in_session(
 
 async def mark_failed_in_session(session: Any, ownership: BatchJobOwnership, error: str) -> bool:
     """Fail a processing job and its unfinished items in the caller's transaction."""
-    from framework.knowledge.source_jobs import fail_source_job_in_session
+    from framework.knowledge.source_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.knowledge.source_jobs
+        fail_source_job_in_session,
+    )
 
     now = datetime.now(timezone.utc)
     result = await session.execute(
@@ -1557,7 +1572,6 @@ async def mark_failed_in_session(session: Any, ownership: BatchJobOwnership, err
         ),
         {"job_id": ownership.job_id, "error": error, "now": now},
     )
-    from framework.execution.completion_callback import enqueue_batch_completion
 
     await enqueue_batch_completion(session, ownership.job_id, failed.metadata, "failed")
     return True
@@ -1616,7 +1630,6 @@ async def retry_processing_job(
                 return RetryProcessingOutcome.CLAIM_LOST
             if owned["failed_attempts"] + 1 >= max_attempts:
                 return RetryProcessingOutcome.EXHAUSTED
-            from framework.services.response_write_fences import seal_job_writer_in_session
 
             await seal_job_writer_in_session(session, ownership, outcome="deferred")
         result = await session.execute(
@@ -2125,7 +2138,9 @@ async def mark_cancelled_in_session(session: Any, job_id: str, reason: str | Non
 async def _mark_cancelled_with_cascade_in_session(
     session: Any, job_id: str, reason: str | None
 ) -> tuple[bool, tuple[str, dict[str, Any], str, str] | None]:
-    from framework.knowledge.source_jobs import fail_source_job_in_session
+    from framework.knowledge.source_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.knowledge.source_jobs
+        fail_source_job_in_session,
+    )
 
     now = datetime.now(timezone.utc)
     cancel_reason = reason or "Operation cancelled by user request"
@@ -2158,8 +2173,6 @@ async def _mark_cancelled_with_cascade_in_session(
     cancelled = status_result.first()
     if cancelled is None:
         return False, None
-
-    from framework.execution.completion_callback import enqueue_batch_completion
 
     await enqueue_batch_completion(session, job_id, cancelled.metadata, "cancelled")
 
@@ -2221,7 +2234,6 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
 
 async def cancel_processing_sub_agent(job_id: str, user_id: str) -> tuple[str, bool]:
     """Durably cancel an owned sub-agent job before its runtime signal is sent."""
-    from framework.database.connection import resolved_tenant_name
 
     db = await get_database()
     subtree_stop = None
@@ -2323,7 +2335,6 @@ async def _cancel_background_source_in_session(
     if conversation_id is None:
         return None
     result = {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
-    from framework.services.response_write_fences import cancelled_job_settlement_in_session
 
     async with cancelled_job_settlement_in_session(
         session, job_id=job_id, owner_id=user_id, metadata=metadata
@@ -3225,7 +3236,6 @@ async def recover_stale_async_jobs(
     limit: int = STALE_RECOVERY_BATCH_SIZE,
 ) -> int:
     """Recover one bounded batch of stale async jobs left processing across restarts."""
-    from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
 
     if limit <= 0:
         raise ValueError("Stale async recovery limit must be positive")
@@ -3514,13 +3524,6 @@ async def recover_stale_async_jobs(
                         row for row in requeued_job_rows if str(row["id"]) in reclaimed_sub_agent_ids
                     ]
                     if reclaimed_sub_agent_rows:
-                        from framework.services.response_write_fences import (
-                            _RECLAIMED_NESTED_REQUEST_ERROR,
-                            _RECLAIMED_NESTED_REQUEST_METADATA,
-                            load_reclaimed_sub_agent_nested_requests_in_session,
-                            reclaimed_sub_agent_nested_request_settlement_in_session,
-                        )
-
                         nested_request_sources = await load_reclaimed_sub_agent_nested_requests_in_session(
                             session, reclaimed_sub_agent_rows, completed_at=now
                         )
@@ -3617,11 +3620,6 @@ async def recover_stale_async_jobs(
                     {"part_ids": terminal_part_ids},
                 )
                 request_rows_by_id = {str(request_row.id): request_row for request_row in request_result.fetchall()}
-
-            from framework.services.response_write_fences import (
-                load_recovered_job_settlements_in_session,
-                recovered_job_settlement_in_session,
-            )
 
             recovery_sources = await load_recovered_job_settlements_in_session(
                 session,
@@ -3725,7 +3723,7 @@ async def recover_stale_async_jobs(
                             knowledge_base_scope=knowledge_base_scope_from_async_job_config(candidate.config),
                         )
                         if candidate.config["parent_call_id"] == candidate.config["root_call_id"]:
-                            from framework.services.background_follow_up_jobs import (
+                            from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
                                 BackgroundCompletion,
                                 persist_background_completion_receipt_in_session,
                             )

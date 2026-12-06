@@ -9,10 +9,12 @@ import uuid
 import sqlalchemy as sa
 
 from config import settings as config
+from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
+from framework.budget.funder_enrollment import enroll_funder, resolve_tenant_budget_context
 from framework.budget.funder_rebuild import RebuildPending
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key_for
@@ -108,7 +110,6 @@ async def roll_over_due_funders(
                         definition = resolve_scoped_budget_funding(
                             scope=owner, document=(document or {}).get("budget") or {}
                         )
-                        from framework.billing.canonical_json import canonical_json_digest
 
                         subject = next(
                             (
@@ -137,8 +138,6 @@ async def roll_over_due_funders(
                     elif row["has_cap_override"]:
                         raise AuthorityUnavailable("Month rollover requires the retained cap-owning scope")
                     else:
-                        from framework.budget.funder_enrollment import resolve_tenant_budget_context
-
                         context = await resolve_tenant_budget_context()
                     await session.commit()
                 target = replace(
@@ -148,7 +147,6 @@ async def roll_over_due_funders(
                     policy_digest=policy.digest,
                     cap_usd=cap,
                 )
-                from framework.budget.funder_enrollment import enroll_funder
 
                 await enroll_funder(
                     sessions,

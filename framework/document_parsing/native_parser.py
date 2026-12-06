@@ -23,7 +23,11 @@ from framework.document_parsing.parser_transport import (
     MAX_NATIVE_SLIDE_DECODE_BYTES,
     decode_result,
 )
+from framework.document_parsing.slide_archive import SlideAssetError
+from framework.knowledge.exceptions import ChunkingError
+from framework.knowledge.sources.image_text import ImageTextExtractionError
 from framework.knowledge.sources.slide_errors import SlidePreparationError
+from framework.knowledge.upload_staging import ZipExtractionError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -152,31 +156,23 @@ async def _run_native_parser_admitted(
         if envelope.get("error") == "slide_package":
             raise SlidePreparationError(envelope["message"])
         if envelope.get("error") == "slide_assets":
-            from framework.document_parsing.slide_archive import SlideAssetError
-
             raise SlideAssetError(envelope["message"])
         if envelope.get("error") == "chunking":
-            from framework.knowledge.exceptions import ChunkingError
-
             raise ChunkingError(envelope["message"], chunking_strategy=envelope["strategy"])
         if envelope.get("error") == "source_zip":
-            from framework.knowledge.upload_staging import ZipExtractionError
-
             raise ZipExtractionError(envelope["message"], status_code=envelope["status_code"])
         if envelope.get("error") == "bad_zip":
             raise zipfile.BadZipFile("Document is not a valid ZIP package.")
         if envelope.get("error") == "missing_file":
             raise FileNotFoundError("Document file was not found.")
         if envelope.get("error") == "image_text":
-            from framework.knowledge.sources.image_text import ImageTextExtractionError
-
             raise ImageTextExtractionError(envelope["message"])
         if envelope.get("error") == "image_input":
             raise ValueError(envelope["message"])
         if envelope.get("error") == "encrypted_pdf":
             raise ValueError("PDF is encrypted and cannot be read without a password")
         if envelope.get("error") == "pdfium":
-            import pypdfium2 as pdfium
+            import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1: native pdfium loads only to re-raise a worker error
 
             raise pdfium.PdfiumError(envelope["message"], err_code=envelope["code"])
         if "error" in envelope:

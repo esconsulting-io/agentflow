@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import redis.asyncio as aioredis
+
 
 def create_budget_redis_client(
     redis_url: str,
@@ -16,7 +18,6 @@ def create_budget_redis_client(
         raise ValueError("redis_url is required")
     if max_connections <= 0 or pool_wait_seconds <= 0 or socket_timeout_seconds <= 0:
         raise ValueError("Budget Redis pool and timeout settings must be positive")
-    import redis.asyncio as aioredis  # type: ignore[import-not-found]
 
     pool = aioredis.BlockingConnectionPool.from_url(
         redis_url,

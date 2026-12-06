@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from framework.document_parsing.parser_transport import SLIDE_DECODE_HEADER_BYTES
 from framework.document_parsing.pdf_render import RENDER_WIDTH
 from framework.knowledge.sources.slide_errors import SlidePreparationError
+from framework.utils import pdf_pages
 
 MAX_DECK_BYTES = 128 * 1024 * 1024
 MAX_DECK_SLIDES = 200
@@ -119,7 +120,6 @@ def _ocr_image(image: Path, dpi: int, *, executable: str | None = None) -> str:
 def _render_archive(
     pdf_path: Path, native: list[str], original_key: str, original_hash: str, *, ocr_executable: str | None = None
 ) -> bytes:
-    from framework.utils import pdf_pages
 
     if pdf_path.stat().st_size > MAX_DECK_BYTES:
         raise SlidePreparationError("Rendered slide PDF exceeds the byte limit")

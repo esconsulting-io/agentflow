@@ -16,6 +16,7 @@ from framework.knowledge.sources.image_text import (
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
 )
+from framework.utils import pdf_pages
 
 if TYPE_CHECKING:
     import pypdfium2 as pdfium
@@ -85,7 +86,6 @@ def format_pdf_pages(page_texts: list[str]) -> tuple[str, list[tuple[int, int, i
 def read_pdf_text(
     file_path: str, *, style: Literal["knowledge", "attachment"], max_length: int | None = None
 ) -> tuple[str, dict]:
-    from framework.utils import pdf_pages
 
     with pdf_pages.open_pdf(file_path) as document:
         metadata = pdf_metadata(document) if style == "knowledge" else {"page_count": len(document)}
@@ -108,7 +108,6 @@ def read_pdf_text(
 
 def _render_pdf_page(file_path: str, page_number: int) -> bytes:
     """Own the parser within the offloaded call; retain only one bounded page image."""
-    from framework.utils import pdf_pages
 
     # These rendering and transcription limits belong to the persisted pdf-page-v1 policy.
     with pdf_pages.open_pdf(file_path) as document:
@@ -128,7 +127,6 @@ def _is_empty(box: Box) -> bool:
 
 def _complete_native_word_crop(page: pdfium.PdfPage, bbox: Box, words: list[Box]) -> Box:
     """Keep complete intersecting native words; newly exposed words also belong to the crop."""
-    from framework.utils import pdf_pages
 
     visible = (0.0, 0.0, *pdf_pages.unrotated_size(page))
     clip = _intersect(bbox, visible)
@@ -152,7 +150,6 @@ def _complete_native_word_crop(page: pdfium.PdfPage, bbox: Box, words: list[Box]
 
 def _render_region_on_page(page: pdfium.PdfPage, bbox: Box) -> bytes | None:
     """Render visible pixels so crops, masks, rotation and overlays participate in deduplication."""
-    from framework.utils import pdf_pages
 
     # Image bboxes are unrotated; render clips use the rendered page's coordinates.
     clip = _intersect(pdf_pages.to_rendered(page, bbox), (0.0, 0.0, *page.get_size()))
@@ -167,8 +164,6 @@ def _render_region_on_page(page: pdfium.PdfPage, bbox: Box) -> bytes | None:
 def preflight_pdf_images(file_path: str, *, image_text: dict, image_output_path: str) -> dict:
     policy = TypeAdapter(ImageTextConfig).validate_python(image_text)
     with open(image_output_path, "w+b") as image_buffer:
-        from framework.utils import pdf_pages
-
         page_texts = []
         image_pages = []
         image_regions = []

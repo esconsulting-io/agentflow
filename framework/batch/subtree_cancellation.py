@@ -16,20 +16,31 @@ import json
 import time
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 import uuid
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
 from config import settings as config_settings
+from framework.artifacts.json_contract import json_values_equal
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.response_write_fences import (
+    RUN_WRITER_KEY,
+    WriterIntentTarget,
+    WriterIssuer,
+    _parsed_run_fence,
+    _run_fence,
+)
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.validation import require_non_empty_str
 
 if TYPE_CHECKING:
@@ -186,7 +197,7 @@ async def enqueue_retained_root_stops_in_session(
     this same transaction. Individual producer/drain work remains owned by
     the existing claimed internal-job executor.
     """
-    from framework.batch.job_store import JobMetadata
+    from framework.batch.job_store import JobMetadata  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
 
     if not 1 <= len(stops) <= 100:
         raise ValueError("Retained Stop delivery requires between one and 100 owned admissions")
@@ -273,7 +284,10 @@ async def enqueue_subtree_cancellation_job_in_session(
     retry_of_job_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Commit descendant cleanup; an explicit Stop also closes the retained conversation's input."""
-    from framework.batch.job_store import JobMetadata, create_job_in_session
+    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
+        JobMetadata,
+        create_job_in_session,
+    )
 
     if root_scope is not None and root_scope.root_call_id != parent_call_id:
         raise ValueError("Root cancellation scope must match its exact parent handle")
@@ -306,9 +320,6 @@ async def enqueue_subtree_cancellation_job_in_session(
 
 def _owned_response_fence(row: Any, *, conversation_id: str, user_id: str, tenant_id: str) -> dict[str, Any]:
     """Validate recorded producer identity without granting a revoked/cancelled writer permission."""
-    from uuid import UUID
-
-    from framework.services.response_write_fences import WriterIntentTarget, WriterIssuer, _parsed_run_fence
 
     _, fence = _parsed_run_fence(row)
     issuer = WriterIssuer(
@@ -346,9 +357,6 @@ async def enqueue_response_stops_in_session(
     actual editor. This helper records that selector separately from the saved
     producer; neither a response reference nor this internal value grants access.
     """
-    from framework.artifacts.json_contract import json_values_equal
-    from framework.identity.principal import parse_canonical_principal_id
-    from framework.services.response_write_fences import RUN_WRITER_KEY, _run_fence
 
     parse_canonical_principal_id(selector_user_id)
     row, _ = await _run_fence(session, selected.run_id, exclusive=True)
@@ -500,8 +508,6 @@ async def _response_stop_proof(
     user_id: str,
 ) -> tuple[datetime, str]:
     """Revalidate the admitted loser and recorded handle; never borrow the public turn token."""
-    from framework.identity.principal import parse_canonical_principal_id
-    from framework.services.response_write_fences import _run_fence
 
     row, _ = await _run_fence(session, source.run_id)
     fence = _owned_response_fence(row, conversation_id=conversation_id, user_id=user_id, tenant_id=tenant_id)
@@ -553,8 +559,9 @@ def schedule_subtree_cancellation(
     job_id: str, request_payload: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> None:
     """Low-latency post-commit start; the batch worker recovers the queued job if this is lost."""
-    from framework.batch.processor import process_async_job
-    from framework.utils.async_tasks import fire_and_forget
+    from framework.batch.processor import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.processor
+        process_async_job,
+    )
 
     fire_and_forget(
         process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id),
@@ -1000,7 +1007,9 @@ async def subtree_stopped_since(
 async def process_subtree_cancellation_job(
     *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str
 ) -> None:
-    from framework.batch.internal_wake_jobs import run_internal_wake_job
+    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
+        run_internal_wake_job,
+    )
 
     conversation_id = require_non_empty_str(request_payload.get("conversation_id"), "conversation_id")
     parent_call_id = require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
@@ -1078,7 +1087,9 @@ async def _retained_scope_started_at(
                 user_id=user_id,
             )
         elif isinstance(source, BackgroundCancellationSource):
-            from framework.batch.job_store import sub_agent_async_job_id
+            from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
+                sub_agent_async_job_id,
+            )
 
             if root_scope is not None or source.task_id != sub_agent_async_job_id(conversation_id, parent_call_id):
                 raise PermissionError("Retained cancellation source does not match its invocation")

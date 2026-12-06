@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from html import escape as html_escape
 import json
 from typing import Any
 
 from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database._grants_mixin import _GrantsMixin
 from framework.database.migration_models import BatchJob, Conversation
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.security.redaction import redact_value
+from framework.services import outbox_service
 from framework.services.execution_contract import (
     TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_BLOCKED,
@@ -20,6 +24,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     TERMINAL_OUTCOMES,
 )
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.validation import require_non_empty_str
 
@@ -118,7 +123,6 @@ def knowledge_base_scope_from_async_job_config(config: Mapping[str, Any]) -> Kno
 
 def owned_background_source(*, source_job_id: str, user_id: str) -> Select:
     """The background job and its conversation, while its owner may still edit that conversation."""
-    from framework.database._grants_mixin import _GrantsMixin
 
     return (
         select(
@@ -221,8 +225,6 @@ async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, jo
     source must still be owned in an editable conversation, its parent sub-agent
     must still be running, and its root must not have been Stopped.
     """
-    from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-    from framework.services.outbox_service import enqueue_outbox_in_session
 
     source = (
         await session.execute(
@@ -270,16 +272,13 @@ async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, jo
         trigger_display="Background sub-agent cancelled",
         knowledge_base_scope=knowledge_base_scope_from_async_job_config(job_config),
     )
-    await enqueue_outbox_in_session(session, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, payload)
+    await outbox_service.enqueue_outbox_in_session(session, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, payload)
 
 
 def manager_completion_notice(
     *, role: str, tool_name: str, tool_call_id: str, job_id: str, result: Any, success: bool
 ) -> str:
     """Ordinary completion input, including the result missing from a delegated recipient's scoped history."""
-    from html import escape as html_escape
-
-    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 
     status = _completion_status(result, success)
     result_block = named_context_block(

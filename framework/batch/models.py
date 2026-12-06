@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentSchema, EnrichmentType
+from framework.knowledge.enrichment.processor import _field_json_schema
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem
@@ -67,7 +68,6 @@ def _enrichment_field_schema(field, runtime_categories: dict[str, list[str]] | N
     pre-resolved, this caller has the full ``{field_name: [...]}`` dict
     from the batch payload, so we resolve the lookup here and delegate.
     """
-    from framework.knowledge.enrichment.processor import _field_json_schema
 
     return _field_json_schema(field, (runtime_categories or {}).get(field.name))
 

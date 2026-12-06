@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
+from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER, LLM_BUDGET_PER_USER_ENABLED_DEFAULT
 from framework.budget.audit import audit_budget_change
 from framework.budget.policy import BudgetPolicyDocument
 
@@ -151,7 +152,9 @@ async def append_budget_policy_version_in_session(
         raise ValueError("policy_id must be a normalized non-empty string")
     if expected_lock_version <= 0:
         raise ValueError("expected_lock_version must be positive")
-    from framework.budget.policy import require_single_funder_policy
+    from framework.budget.policy import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.policy
+        require_single_funder_policy,
+    )
 
     try:
         require_single_funder_policy(document)
@@ -248,8 +251,12 @@ async def append_budget_policy_version_in_session(
     if next_lock is None:
         raise BudgetPolicyConflictError("Budget policy changed; reload before saving")
     if locked.document.monthly_cap_usd != document.monthly_cap_usd:
-        from framework.budget.funder_authority import AuthorityUnavailable
-        from framework.budget.funder_policy_changes import prepare_template_cap_changes_in_session
+        from framework.budget.funder_authority import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_authority
+            AuthorityUnavailable,
+        )
+        from framework.budget.funder_policy_changes import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_policy_changes
+            prepare_template_cap_changes_in_session,
+        )
 
         try:
             await prepare_template_cap_changes_in_session(
@@ -318,12 +325,9 @@ async def merge_budget_policy_in_session(
 def registered_budget_policy_default(policy_id: str) -> BudgetPolicyDocument:
     """Resolve a core or extension template without customer-specific logic."""
 
-    from config.settings import (
-        LLM_BUDGET_PER_TENANT,
-        LLM_BUDGET_PER_USER,
-        LLM_BUDGET_PER_USER_ENABLED_DEFAULT,
+    from framework.extensions.budget_context import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.budget_context
+        get_budget_policy_template_default,
     )
-    from framework.extensions.budget_context import get_budget_policy_template_default
 
     registered = get_budget_policy_template_default(policy_id)
     if registered is not None:

@@ -25,9 +25,20 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from config import settings
 from framework.agent_request_options import validate_selected_tools
+from framework.agents import shared_registry
 from framework.agents._models import resolve_sub_agent_tool_overrides
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent_model_choice import end_event_run_metadata
+from framework.artifacts import follow_up
+from framework.artifacts.follow_up import (
+    ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+    ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+    GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+    KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
+)
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
@@ -94,6 +105,7 @@ from framework.batch.subtree_cancellation import (
     process_subtree_cancellation_job,
     schedule_subtree_cancellation,
 )
+from framework.billing import usage_recording
 from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
@@ -125,6 +137,7 @@ from framework.database.connection import (
     set_current_tenant,
     validate_tenant_name,
 )
+from framework.database.migration_models import BatchJob
 from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
@@ -143,7 +156,18 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from framework.extensions.registry import extension_registry
+from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
+from framework.knowledge import refresh
+from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.knowledge.source_files import (
+    SourceGenerationConflict,
+    SourceIngestItem,
+    SourceProcessingFailure,
+    begin_source_processing,
+    fail_source_processing,
+)
 from framework.llm._prompt_cache import _cache_write_quantities_for_pricing
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
@@ -168,10 +192,20 @@ from framework.security.url_safety import (
     UnsafeUrlError,
     assert_url_fetch_allowed,
 )
+from framework.services import (
+    goal_background_run_guard,
+    goal_continuation_runner,
+    goal_progress_follow_up,
+    goal_start_follow_up,
+    goal_wake,
+)
 from framework.services.access_control_service import verify_conversation_access
+from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
+from framework.services.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
+from framework.services.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
@@ -187,9 +221,18 @@ from framework.services.execution_contract import (
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
+from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
+from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
+from framework.services.goal_service import GoalService
+from framework.services.goal_wake import WakeReason
+from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.services.question_answer_follow_up import (
+    QUESTION_ANSWER_FOLLOW_UP_OPERATION,
+    trigger_question_answer_follow_up,
+)
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.auth import require_connected_tool_account, validate_tool_execution_policy
@@ -608,8 +651,6 @@ async def _record_provider_batch_usage_event(
         raise ProviderBatchError(f"Provider batch {job_id} billing provider does not match its captured charge plan")
     dispatch_attempt = await _provider_batch_dispatch_attempt(job_id, provider_metadata, tenant_id=tenant_id)
 
-    from framework.billing.usage_recording import record_llm_usage_event
-
     provider_cost = _provider_reported_batch_cost_usd(provider, provider_metadata, item_results)
     if provider == "xai" and provider_cost is None:
         raise ProviderBatchError(f"xAI provider batch {job_id} reached a terminal state without provider-reported cost")
@@ -733,7 +774,7 @@ async def _record_provider_batch_usage_event(
     )
     principal_token = current_auth_principal.set(usage_principal)
     try:
-        usage_recorded = await record_llm_usage_event(
+        usage_recorded = await usage_recording.record_llm_usage_event(
             tenant_id=tenant_id,
             context=None,
             model=served_model,
@@ -870,7 +911,6 @@ async def _record_provider_batch_spend_or_release_for_retry(
 
 
 def _get_async_job_agent_registry() -> Any:
-    from framework.agents.registry_errors import AgentRegistryUnavailable
 
     tenant_key = get_current_tenant()
     if not tenant_key:
@@ -881,9 +921,7 @@ def _get_async_job_agent_registry() -> Any:
     validate_tenant_name(tenant_key)
 
     try:
-        from framework.agents.shared_registry import get_agent_registry
-
-        return get_agent_registry()
+        return shared_registry.get_agent_registry()
     except RuntimeError as exc:
         raise AgentRegistryUnavailable(
             "Async job agent registry is not initialized.",
@@ -893,7 +931,6 @@ def _get_async_job_agent_registry() -> Any:
 
 
 async def _load_async_job_parent_agent(agent_id: str) -> Any:
-    from framework.agents.registry_errors import AgentRegistryUnavailable
 
     operation = "get_agent_by_id"
     fallback_reason = "registry_unavailable"
@@ -924,7 +961,6 @@ async def _load_async_job_parent_agent(agent_id: str) -> Any:
         "Async job registry lookup unavailable; falling back to direct agent factory build",
         data={"agent_id": agent_id, **registry_details},
     )
-    from framework.agents.agent_factory import AgentFactory
 
     try:
         fallback_agent = await AgentFactory.create_from_db(agent_id)
@@ -2000,7 +2036,9 @@ async def process_async_job(
 
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
     if operation == BACKGROUND_FOLLOW_UP_OPERATION:
-        from framework.services.background_follow_up_jobs import process_background_follow_up_job
+        from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
+            process_background_follow_up_job,
+        )
 
         await process_background_follow_up_job(
             job_id=job_id,
@@ -2088,7 +2126,10 @@ async def process_async_job(
                 )
             return
         if operation == "agent_message_wake":
-            from framework.services.agent_message_service import AgentMessageDelivery, process_agent_message_job
+            from framework.services.agent_message_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.agent_message_service
+                AgentMessageDelivery,
+                process_agent_message_job,
+            )
 
             overlay = require_runtime_model_policy_overlay(request_payload, owner="agent message job")
             request = AgentMessageDelivery.model_validate(
@@ -2340,24 +2381,18 @@ async def process_goal_check_now_job(
     tenant_id: str,
 ) -> None:
     """Run goal-check-now through the shared cancellable internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import run_internal_wake_job
+    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
+        run_internal_wake_job,
+    )
 
     async def work(_ownership: BatchJobOwnership) -> str:
         try:
-            from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
-            from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
-            from framework.services.goal_progress_follow_up import (
-                goal_progress_follow_up_call_id,
-                run_goal_progress_follow_up,
-            )
-            from framework.services.goal_service import GoalService
-
             snapshot = await GoalService.get_goal(goal_id)
             if snapshot is None:
                 raise ValueError(f"Goal {goal_id} not found for check-now reassessment")
 
             if snapshot.goal.version == expected_goal_version:
-                await ensure_goal_background_run_slot(
+                await goal_background_run_guard.ensure_goal_background_run_slot(
                     conversation_id=snapshot.goal.conversation_id,
                     root_call_id=goal_progress_follow_up_call_id(
                         goal_id,
@@ -2365,7 +2400,7 @@ async def process_goal_check_now_job(
                         reason_key=GOAL_CHECK_NOW_REASON_KEY,
                     ),
                 )
-                await run_goal_progress_follow_up(
+                await goal_progress_follow_up.run_goal_progress_follow_up(
                     snapshot,
                     reason_key=GOAL_CHECK_NOW_REASON_KEY,
                     seed_note=USER_CHECK_NOW_SEED_NOTE,
@@ -2396,13 +2431,12 @@ async def process_goal_continuation_follow_up_job(
     tenant_id: str,
 ) -> None:
     """Run goal-continuation through the shared cancellable internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import run_internal_wake_job
+    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
+        run_internal_wake_job,
+    )
 
     async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
         try:
-            from framework.services.goal_continuation_runner import run_goal_wake_follow_up
-            from framework.services.goal_service import GoalService
-
             record = await GoalService.get_continuation_request_record(
                 continuation_id,
                 idempotency_key=idempotency_key,
@@ -2419,7 +2453,7 @@ async def process_goal_continuation_follow_up_job(
                     "conversation_id": record.snapshot.goal.conversation_id,
                 },
             )
-            handled_snapshot = await run_goal_wake_follow_up(record)
+            handled_snapshot = await goal_continuation_runner.run_goal_wake_follow_up(record)
             return {
                 "status": "completed",
                 "continuation_id": continuation_id,
@@ -2455,13 +2489,12 @@ async def process_goal_progress_follow_up_job(
     wake_payload: dict[str, Any] | None = None,
 ) -> None:
     """Run a goal progress reassessment through the shared internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import run_internal_wake_job
+    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
+        run_internal_wake_job,
+    )
 
     async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
         try:
-            from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
-            from framework.services.goal_service import GoalService
-
             snapshot = await GoalService.get_goal(goal_id)
             if snapshot is None:
                 raise ValueError(f"Goal {goal_id} not found for progress follow-up")
@@ -2473,7 +2506,7 @@ async def process_goal_progress_follow_up_job(
                 raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
 
             with optional_eval_environment_scope(eval_environment):
-                handled_snapshot = await run_goal_progress_follow_up(
+                handled_snapshot = await goal_progress_follow_up.run_goal_progress_follow_up(
                     snapshot,
                     reason_key=reason_key,
                     allow_waiting_start=wake_reason is not None,
@@ -2514,20 +2547,19 @@ async def process_goal_start_follow_up_job(
     tenant_id: str,
 ) -> None:
     """Run goal-start through the shared cancellable internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import run_internal_wake_job
+    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
+        run_internal_wake_job,
+    )
 
     async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
         try:
-            from framework.services.goal_service import GoalService
-            from framework.services.goal_start_follow_up import run_goal_start_follow_up
-
             snapshot = await GoalService.get_goal(goal_id)
             if snapshot is None:
                 raise ValueError(f"Goal {goal_id} not found for start follow-up")
             if snapshot.goal.created_by_user_id is not None and snapshot.goal.created_by_user_id != user_id:
                 raise ValueError("Goal start follow-up job user does not match the goal owner")
 
-            handled_snapshot = await run_goal_start_follow_up(
+            handled_snapshot = await goal_start_follow_up.run_goal_start_follow_up(
                 snapshot,
                 conversation_run_id=conversation_run_id,
                 root_call_id=root_call_id,
@@ -2565,12 +2597,10 @@ async def process_goal_timer_job(
     if ownership is None:
         return None
     try:
-        from framework.services.goal_wake import WakeReason, wake_goal
-
         reason = WakeReason(wake_reason)
         if reason not in {WakeReason.TIMER_FIRED, WakeReason.SYSTEM_RECHECK}:
             raise ValueError(f"Goal timer cannot dispatch {reason.value}")
-        result = await wake_goal(
+        result = await goal_wake.wake_goal(
             goal_id,
             reason=reason,
             payload=wake_payload,
@@ -2586,12 +2616,10 @@ async def process_goal_timer_job(
     except BatchJobClaimLost:
         return None
     except Exception as exc:  # noqa: BLE001 - delayed wake jobs must persist retry or terminal failure.
-        from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS
-
         retry_outcome = await retry_processing_job(
             ownership,
             str(exc),
-            max_attempts=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
+            max_attempts=settings.GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
             retry_backoff_seconds=30,
         )
         if retry_outcome is RetryProcessingOutcome.REQUEUED:
@@ -2648,21 +2676,6 @@ async def process_artifact_goal_follow_up_job(
     user_id: str | None,
 ) -> None:
     """Run a persisted hidden root follow-up (artifact action, goal progress, or question answer)."""
-    from framework.artifacts.follow_up import (
-        ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
-        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
-        GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
-        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
-        trigger_artifact_action_follow_up,
-        trigger_goal_progress_after_artifact_action,
-    )
-    from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
-    from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
-    from framework.services.question_answer_follow_up import (
-        QUESTION_ANSWER_FOLLOW_UP_OPERATION,
-        trigger_question_answer_follow_up,
-    )
 
     model_policy_overlay = require_runtime_model_policy_overlay(
         request_payload,
@@ -2670,7 +2683,9 @@ async def process_artifact_goal_follow_up_job(
     )
     budget_context = require_runtime_budget_context(request_payload, owner="artifact or question follow-up job")
     runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="artifact or question follow-up job")
-    from framework.batch.internal_wake_jobs import run_internal_wake_job
+    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
+        run_internal_wake_job,
+    )
 
     resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
     resolved_user_id = require_non_empty_str(user_id, "user_id")
@@ -2698,7 +2713,7 @@ async def process_artifact_goal_follow_up_job(
                     else None
                 )
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
-                    await trigger_artifact_action_follow_up(
+                    await follow_up.trigger_artifact_action_follow_up(
                         conversation_id=require_non_empty_str(
                             request_payload.get("conversation_id"), "conversation_id"
                         ),
@@ -2723,7 +2738,7 @@ async def process_artifact_goal_follow_up_job(
                     else None
                 )
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
-                    await trigger_goal_progress_after_artifact_action(
+                    await follow_up.trigger_goal_progress_after_artifact_action(
                         conversation_id=require_non_empty_str(
                             request_payload.get("conversation_id"), "conversation_id"
                         ),
@@ -3404,8 +3419,7 @@ async def _finalize_background_job(
                 if not terminal_applied:
                     raise BatchJobClaimLost("Background producer lost its claim before terminal commit")
                 if follow_up_payload is not None:
-                    from framework.database.migration_models import BatchJob
-                    from framework.services.background_follow_up_jobs import (
+                    from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
                         BackgroundCompletion,
                         persist_background_completion_receipt_in_session,
                     )
@@ -3569,12 +3583,8 @@ async def _execute_background_job(
             try:
                 resume_state = None
                 if ownership.has_native_event_wait:
-                    from framework.services.delegation_events import prepare_delegation_event_resume
-
                     resume_state = await prepare_delegation_event_resume(ownership)
                 elif role == "sub-agent" and ownership.operation == "sub_agent_async" and ownership.generation > 1:
-                    from framework.services.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
-
                     resume_state = await prepare_delegated_turn_resume(ownership)
                 async with (
                     asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
@@ -3717,15 +3727,11 @@ async def _execute_background_job(
                 )
 
             elif approval_parked:
-                from framework.services.approval_dispatch_waits import queue_drained_approval_wait
-
                 await queue_drained_approval_wait(ownership)
             elif delegation_parked:
-                from framework.services.delegation_events import queue_drained_delegation_wait
-
                 await queue_drained_delegation_wait(ownership)
             elif delegation_resume_unavailable:
-                from framework.batch.internal_wake_jobs import (
+                from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
                     INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
                     INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
                 )
@@ -3846,8 +3852,6 @@ async def process_sub_agent_job(
         )
         _apply_sub_agent_controls(sub_agent=sub_agent, tool_args=tool_args, runner_kwargs=runner_kwargs)
         if approval_wait_id is not None:
-            from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
-
             approval_config = await approval_policy_for_dispatch(job_id, approval_wait_id, tool_call_id)
         if approval_config and approval_config.enabled:
             runner = _approved_sub_agent_runner(
@@ -4046,15 +4050,6 @@ async def process_kb_ingest_job(
     Each batch_job_item contains an s3_key to ingest into a KB.
     Downloads from S3, chunks, embeds, and stores in pgvector.
     """
-    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-    from framework.knowledge.knowledge_base import KnowledgeBase
-    from framework.knowledge.source_files import (
-        SourceGenerationConflict,
-        SourceIngestItem,
-        SourceProcessingFailure,
-        begin_source_processing,
-        fail_source_processing,
-    )
 
     set_current_tenant(tenant_id)
     set_tenant_context(tenant_id)
@@ -4219,7 +4214,6 @@ async def process_kb_index_job(
     operation: str,
 ) -> None:
     """Claim one durable KB index job and delegate it to the knowledge domain service."""
-    from framework.knowledge import refresh
 
     runner = {
         "kb_refresh": refresh.process_kb_refresh_job,

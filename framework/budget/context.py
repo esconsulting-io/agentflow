@@ -193,7 +193,9 @@ class BudgetContext(BaseModel):
     def _charged_principal(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        from framework.budget.principals import is_chat_bot_principal
+        from framework.budget.principals import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.principals
+            is_chat_bot_principal,
+        )
 
         if not is_chat_bot_principal(value):
             raise ValueError("An explicit charged principal must identify a chat bot")

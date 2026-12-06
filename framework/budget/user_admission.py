@@ -6,6 +6,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.settings import LLM_BUDGET_PER_USER
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.policy_store import ActiveBudgetPolicy, get_active_budget_policy_in_session
@@ -59,8 +60,6 @@ async def user_caps_in_session(
         if cap is None:
             cap = policy.document.user_monthly_cap_usd
         if cap is None and user_id in bot_ids:
-            from config.settings import LLM_BUDGET_PER_USER
-
             cap = Decimal(str(LLM_BUDGET_PER_USER))
         if cap is None or not cap.is_finite() or cap < 0:
             raise AuthorityUnavailable("Enabled individual admission requires a finite nonnegative cap")

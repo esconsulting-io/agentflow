@@ -5,13 +5,19 @@ from datetime import date
 import sqlalchemy as sa
 
 from config import settings as config
+from framework.billing.canonical_json import canonical_json_digest
+from framework.budget import funder_rebuild
 from framework.budget.context import BudgetContext, BudgetSubject
-from framework.budget.contributed_context import resolve_budget_primary_context, snapshot_budget_policy_defaults
+from framework.budget.contributed_context import (
+    resolve_budget_primary_context,
+    resolve_scoped_budget_funding,
+    snapshot_budget_policy_defaults,
+)
 from framework.budget.deployment_activation import inspect_tenant_activation
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_opening import opening_settled_in_session
-from framework.budget.funder_rebuild import RebuildPending
+from framework.budget.funder_rebuild import RebuildPending, _operator_text, require_recovery_role
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.funder_runtime import claim_funding_provider
 from framework.budget.identity import (
@@ -19,11 +25,14 @@ from framework.budget.identity import (
     canonical_budget_subject_key,
     canonical_budget_subject_key_for,
 )
+from framework.budget.policy import require_single_funder_policy
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
+from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant
 from framework.extensions.loader import load_configured_extensions
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
+from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
 
 async def enroll_funder(
@@ -43,7 +52,6 @@ async def enroll_funder(
     SQL locks close the first-authority insertion race with late opening receipts
     and adjustments. Redis publication runs only after this transaction commits.
     """
-    from framework.budget.funder_rebuild import _operator_text, rebuild_funder, require_recovery_role
 
     policy_template_id = context.policy_template_id
     has_cap_override = context.allowance_override_usd is not None
@@ -77,9 +85,6 @@ async def enroll_funder(
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)
         if cap_scope is not None:
-            from framework.budget.contributed_context import resolve_scoped_budget_funding
-            from framework.services.scoped_config_override_service import ScopedConfigOverrideService
-
             # Same scope -> policy -> authority lock order as a scoped edit.
             await ScopedConfigOverrideService._lock(
                 session, cap_scope.provider, cap_scope.scope_type, cap_scope.scope_id
@@ -89,11 +94,10 @@ async def enroll_funder(
                     WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),
                 {"provider": cap_scope.provider, "type": cap_scope.scope_type, "id": cap_scope.scope_id},
             )
-            if expected_cap_owner_digest is not None:
-                from framework.billing.canonical_json import canonical_json_digest
-
-                if document is None or canonical_json_digest(document) != expected_cap_owner_digest:
-                    raise AuthorityUnavailable("Enrollment cap owner changed after inspection")
+            if expected_cap_owner_digest is not None and (
+                document is None or canonical_json_digest(document) != expected_cap_owner_digest
+            ):
+                raise AuthorityUnavailable("Enrollment cap owner changed after inspection")
             definition = resolve_scoped_budget_funding(scope=cap_scope, document=(document or {}).get("budget") or {})
             subjects = {
                 canonical_budget_subject_key_for(subject, context_provider=cap_scope.provider)
@@ -109,7 +113,6 @@ async def enroll_funder(
         # Serialize enrollment with the policy editor's head lock. Otherwise an
         # editor can finish its authority fanout before this new row exists,
         # leaving a newly opened funder on an obsolete cap indefinitely.
-        from framework.budget.policy_store import get_active_budget_policy_in_session
 
         locked_policy = await session.scalar(
             sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:policy FOR UPDATE"),
@@ -118,7 +121,6 @@ async def enroll_funder(
         if locked_policy is None:
             raise AuthorityUnavailable("Enrollment requires a provisioned budget policy")
         policy = await get_active_budget_policy_in_session(session, policy_id=policy_template_id)
-        from framework.budget.policy import require_single_funder_policy
 
         try:
             require_single_funder_policy(policy.document)
@@ -205,7 +207,7 @@ async def enroll_funder(
             },
         )
         await session.commit()
-    return await rebuild_funder(
+    return await funder_rebuild.rebuild_funder(
         sessions, authority, fence, actor=actor, reason=reason, initial=True, max_pages=max_pages
     )
 

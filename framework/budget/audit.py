@@ -25,7 +25,9 @@ async def audit_budget_change(
     request_id: str | None = None,
     reason: str = "Administrative budget update",
 ) -> datetime:
-    from framework.database.connection import get_current_tenant
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle via framework.database.connection
+        get_current_tenant,
+    )
 
     tenant_name = get_current_tenant()
     if tenant_name is None:
