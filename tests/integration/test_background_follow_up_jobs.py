@@ -20,7 +20,8 @@ from app.endpoints.batches import router as batch_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agents.agent import Agent
-from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status, recover_stale_async_jobs
+from framework.batch.async_job_recovery import recover_stale_async_jobs
+from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status
 from framework.budget.providers import tenant_budget_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context

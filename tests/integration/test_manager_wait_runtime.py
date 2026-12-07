@@ -19,7 +19,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.agents.tool_executor import _background_child_context
-from framework.batch import job_store
+from framework.batch import async_job_recovery, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.execution.root_turn import hold_root_turn
@@ -701,7 +701,7 @@ async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
                 {"id": child_job},
             )
             assert expired.scalar_one() == child_job
-        assert await job_store.recover_stale_async_jobs(tenant_id=state.tenant) == 1
+        assert await async_job_recovery.recover_stale_async_jobs(tenant_id=state.tenant) == 1
         async with asyncio.timeout(15):
             while await job_status(child_job) not in {"completed", "failed"}:
                 await worker.poll()

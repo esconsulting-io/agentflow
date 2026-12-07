@@ -15,6 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch import job_store
+from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     SELF_MANAGED_JOB_MARKER,
@@ -34,7 +35,6 @@ from framework.batch.job_store import (
     mark_failed,
     mark_processing,
     mark_provider_batch_submitted,
-    recover_stale_async_jobs,
     recover_stale_batch_jobs,
     refresh_processing_lease,
     reset_failed_job_to_queued,

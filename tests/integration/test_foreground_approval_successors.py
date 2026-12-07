@@ -126,11 +126,11 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     from app.endpoints import approval, conversations, execution, runs, shared
     from app.job_runtimes import register_app_job_runtimes
     from config import settings
+    from framework.batch.async_job_recovery import recover_stale_async_jobs
     from framework.batch.job_store import (
         BatchJobDeletionConflict,
         delete_job,
         get_status,
-        recover_stale_async_jobs,
     )
     from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
     from framework.budget.funder_runtime import (

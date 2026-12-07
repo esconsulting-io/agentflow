@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import background_follow_up, job_store
+from framework.batch import async_job_recovery, background_follow_up, job_store
 from framework.database.connection import get_database
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.runtime_partition import bound_scope_partition
@@ -58,7 +58,7 @@ async def recover_dead_claim(job_id: str, state: CompletionIntent) -> None:
             sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=:id"), {"id": job_id}
         )
         await session.commit()
-    assert await job_store.recover_stale_async_jobs(tenant_id=state.tenant) == 1
+    assert await async_job_recovery.recover_stale_async_jobs(tenant_id=state.tenant) == 1
 
 
 async def make_runnable(job_id: str) -> None:

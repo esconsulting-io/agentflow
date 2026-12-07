@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import background_follow_up, job_store
+from framework.batch import async_job_recovery, background_follow_up, job_store
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
@@ -92,7 +92,7 @@ async def recover_dead_claim(state: CompletionIntent, job_id: str) -> None:
             sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=:id"), {"id": job_id}
         )
         await session.commit()
-    assert await job_store.recover_stale_async_jobs(tenant_id=state.tenant) == 1
+    assert await async_job_recovery.recover_stale_async_jobs(tenant_id=state.tenant) == 1
     assert (await job_store.get_status(job_id))["status"] == "queued"
 
 

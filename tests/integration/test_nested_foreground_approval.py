@@ -56,7 +56,8 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     from app.job_runtimes import register_app_job_runtimes
     from config import settings
     from framework.agents.configuration_service import AgentConfigurationService
-    from framework.batch.job_store import get_status, recover_stale_async_jobs
+    from framework.batch.async_job_recovery import recover_stale_async_jobs
+    from framework.batch.job_store import get_status
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
     from framework.database.connection import get_async_session, get_database
     from framework.database.migration_models import ToolModel

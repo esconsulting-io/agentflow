@@ -367,7 +367,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 stale = await ConversationService.get_run(run.id)
                 assert await ConversationService.reap_orphaned_run(stale) is None
                 assert conversation_id not in await ConversationService.sweep_orphaned_runs()
-            from framework.batch.job_store import recover_stale_async_jobs
+            from framework.batch.async_job_recovery import recover_stale_async_jobs
             from framework.execution.root_turn import _LegacyTurnKey
             from framework.utils.redis_pool import get_shared_redis
 

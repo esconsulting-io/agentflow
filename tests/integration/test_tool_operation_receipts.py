@@ -10,7 +10,7 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
+from framework.batch import async_job_recovery, job_store
 from framework.database.connection import get_async_session
 from framework.execution.root_turn import hold_root_turn
 from framework.services.conversation_root_turn_service import bind_root_turn
@@ -121,7 +121,7 @@ async def test_crashed_once_worker_is_not_reexecuted_after_stale_recovery(
                 sa.text("UPDATE batch_jobs SET lease_expires_at=:expired,heartbeat_at=:expired WHERE id=:id"),
                 {"id": job_id, "expired": datetime.now(timezone.utc) - timedelta(minutes=10)},
             )
-        recovered = await job_store.recover_stale_async_jobs()
+        recovered = await async_job_recovery.recover_stale_async_jobs()
         assert recovered == 1
         assert (await job_store.get_status(job_id))["status"] == "queued"
         code, output = await worker("replay", replay_policy)

@@ -16,6 +16,7 @@ from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
+from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import (
     ASYNC_JOB_OPERATIONS,
     SubmittedProviderJobClaim,
@@ -24,7 +25,6 @@ from framework.batch.job_store import (
     expire_stopped_dispatch_claim,
     fail_queued_job_if_generation,
     get_pending_jobs,
-    recover_stale_async_jobs,
     recover_stale_batch_jobs,
 )
 from framework.batch.processor import (

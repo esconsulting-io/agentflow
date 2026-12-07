@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
+from framework.batch import async_job_recovery, job_store
 from framework.database.connection import get_async_session
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -62,7 +62,7 @@ async def test_short_lease_root_wakes_cannot_escape_the_failed_attempt_cap(proce
         # The generic path neither requeues these wakes forever nor consumes the
         # row before the canonical async recovery can count its failed attempt.
         assert await job_store.recover_stale_batch_jobs(tenant_id=processing_tenant) == 0
-        assert await job_store.recover_stale_async_jobs(tenant_id=processing_tenant) == len(jobs)
+        assert await async_job_recovery.recover_stale_async_jobs(tenant_id=processing_tenant) == len(jobs)
         recovered = await rows()
         assert all(row["failed_attempts"] == attempt for row in recovered)
         if attempt < 3:

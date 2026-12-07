@@ -35,13 +35,13 @@ from asyncpg.exceptions import InvalidCatalogNameError
 import pytest
 import sqlalchemy as sa
 
+from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import (
     TOOL_ASYNC_JOB_ID_PREFIX,
     JobMetadata,
     async_job_id,
     create_job,
     mark_processing,
-    recover_stale_async_jobs,
     save_results,
 )
 from framework.context.tool_context import clear_context

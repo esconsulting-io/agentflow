@@ -33,14 +33,14 @@ from app.endpoints import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch import job_store
+from framework.batch import async_job_recovery, job_store
+from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import (
     BatchJobClaimLost,
     get_status,
     mark_completed,
     mark_processing,
     parse_metadata_dict,
-    recover_stale_async_jobs,
     save_results,
 )
 from framework.billing import usage_recording
@@ -267,6 +267,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
+    monkeypatch.setattr(async_job_recovery, "get_database", get_test_database)
     owner_user_id = canonical_test_user_id(f"eval-run-{uuid4().hex}")
     principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-test-{uuid4().hex}")
     run_id: str | None = None
@@ -1362,6 +1363,7 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
+    monkeypatch.setattr(async_job_recovery, "get_database", get_test_database)
     owner_user_id = canonical_test_user_id(f"eval-recovery-{uuid4().hex}")
     principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-recovery-{uuid4().hex}")
     question_set_id: str | None = None
