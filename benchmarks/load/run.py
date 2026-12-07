@@ -629,6 +629,9 @@ def acceptance_violations(result: dict[str, Any], limits: dict[str, Any]) -> lis
     if not result["endpoints"]:
         violations.append("The workload is empty: no operation could be measured")
         return violations
+    if result.get("serial_only"):
+        # Counting run (the PR checkout-budget job): no load was applied on purpose, so nothing under load is judged.
+        return violations
     load = result["load"]
     if load["k6_exit_code"] != 0:
         violations.append(f"k6 exited {load['k6_exit_code']}")
@@ -778,7 +781,7 @@ def command_run(args: argparse.Namespace) -> int:
         if not args.latency_only:
             print("warning: no pool checkout metrics received; see the server requirements in --help", file=sys.stderr)
     load = None
-    if profiled.endpoints and profiled.stop_before_load is None:
+    if profiled.endpoints and profiled.stop_before_load is None and not args.serial_only:
         load = run_k6(args, profiled, watch)
 
     # The local checkout says nothing about what a deployed environment is running.
@@ -822,6 +825,7 @@ def command_run(args: argparse.Namespace) -> int:
         "checkout_metrics": checkout_metrics,
         "coverage": profiled.coverage,
         "stopped_before_load": profiled.stop_before_load,
+        "serial_only": args.serial_only,
         "load": {key: value for key, value in load.items() if key != "endpoints"} if load else None,
         "endpoints": {
             name: {**values, **load_endpoints.get(name, unmeasured_under_load)}
@@ -1032,6 +1036,12 @@ def main() -> int:
     run.add_argument("--acceptance", type=Path, help="Limits overriding acceptance.json for this run")
     run.add_argument("--budget", type=Path, help="Defaults to checkout_budget.<profile>.json next to this script")
     run.add_argument("--enforce-budget", action="store_true", help="Also fail when a route breaks the checkout budget")
+    run.add_argument(
+        "--serial-only",
+        action="store_true",
+        help="Count checkouts in the serial phase and skip the k6 load phase. The counts are deterministic, so this "
+        "is what pull requests gate on (--enforce-budget); latency and error rates under load need the full run",
+    )
     run.add_argument(
         "--write-budget",
         type=int,

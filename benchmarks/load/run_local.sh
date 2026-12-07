@@ -4,7 +4,7 @@
 #   benchmarks/load/run_local.sh                        # all three profiles
 #   PROFILES="read_path" benchmarks/load/run_local.sh --enforce-budget
 #
-# Extra arguments are passed to every `run.py run` call. Needs docker, uv and k6.
+# Extra arguments are passed to every `run.py run` call. Needs docker and uv, and k6 unless --serial-only.
 #
 # Isolation: every variable the application can resolve a database, cache or model provider from
 # is pinned below, so nothing inherited from the shell or a developer's .env is used, and

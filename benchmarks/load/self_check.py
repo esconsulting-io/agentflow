@@ -248,6 +248,14 @@ def check_acceptance(checks: Checks) -> None:
         "a declared failure with a different status is a violation",
         len(acceptance_violations(known, {**LIMITS, "known_failing": {"GET /x": 404}})) == 1,
     )
+    serial = result_fixture()
+    serial["serial_only"] = True
+    serial["load"] = None
+    checks.expect("a serial-only counting run is not judged under load", violations(serial) == [], violations(serial))
+    serial_failing = {**serial, "coverage": {"failing": [{"route": "GET /api/v1/agents", "status": 500}]}}
+    checks.expect("a serial-only run still rejects an unexpected failure", len(violations(serial_failing)) == 1)
+    serial_empty = {**serial, "endpoints": {}}
+    checks.expect("a serial-only run still rejects an empty workload", len(violations(serial_empty)) == 1)
     budget = {"default_max_checkouts": 1, "allowed": {}, "uncovered": []}
     over = result_fixture()
     over["endpoints"]["chat.turn"]["checkouts_per_request"] = 3.0
