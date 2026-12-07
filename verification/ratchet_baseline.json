@@ -26,10 +26,7 @@
       "framework/agents/history_rebuilder.py": 1,
       "framework/agents/tool_executor.py": 3,
       "framework/llm/litellm_service.py": 5,
-      "framework/llm/providers/anthropic.py": 1,
-      "framework/llm/providers/bedrock.py": 1,
       "framework/services/evaluation_run_service.py": 1,
-      "framework/tools/builtins/attachment_reads.py": 1,
       "framework/tools/tool.py": 1
     },
     "ORG-1/function-length": {
@@ -61,7 +58,6 @@
       "framework/agents/tool_executor.py": 5,
       "framework/database/postgresql.py": 2,
       "framework/llm/litellm_service.py": 7,
-      "framework/llm/providers/bedrock.py": 1,
       "framework/services/evaluation_run_service.py": 1,
       "framework/tools/registry.py": 1,
       "framework/tools/tool.py": 3,
@@ -328,7 +324,6 @@
       "framework/extensions/api/llm.py": 1,
       "framework/extensions/migrations.py": 1,
       "framework/extensions/scoped_config.py": 1,
-      "framework/first_party/__init__.py": 2,
       "framework/first_party/brand/website.py": 1,
       "framework/first_party/model_council/__init__.py": 3,
       "framework/integrations/action_completion.py": 1,
