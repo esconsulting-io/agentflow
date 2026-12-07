@@ -7,8 +7,8 @@ handler registrations in ``framework.services.outbox_handlers``.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable, Collection
+from typing import Final, NoReturn
 
 from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import get_logger
@@ -17,6 +17,7 @@ from framework.logging.enhanced_logger import get_logger
 # callbacks, are registered by the lifespan worker before polling begins.
 from framework.services import outbox_handlers  # noqa: F401 — side-effect import
 from framework.services.outbox_service import OutboxQueue, drain_outbox
+from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
 
 logger = get_logger()
 
@@ -41,30 +42,29 @@ _FINANCIAL_TENANT_CONCURRENCY = 2
 IDLE_POLL_SECONDS = 10
 
 
-async def run_financial_projection_worker(tenant_names: Callable[[], Collection[str]]) -> None:
+async def _poll_financial_projections(name: str) -> int:
+    return await poll_tenant(name, queue=OutboxQueue.FINANCIAL_PROJECTIONS)
+
+
+_FINANCIAL_PROJECTIONS: Final = PerTenantPoller(
+    name="workers.financial_projection",
+    poll=_poll_financial_projections,
+    interval_seconds=IDLE_POLL_SECONDS,
+    tenant_timeout_seconds=30,
+    concurrency=_FINANCIAL_TENANT_CONCURRENCY,
+    bind_tenant_context=False,
+    drain_while_productive=True,
+)
+
+
+async def run_financial_projection_worker(tenant_names: Callable[[], Collection[str]]) -> NoReturn:
     """Project durable financial receipts without executing provider/callback jobs.
 
     This lane is owned by financial-only and full-worker compositions alike.
     Existing atomic outbox claims coordinate competing consumers. It does not
     share a transaction or scheduling cadence with settlement or reconciliation.
     """
-    while True:
-        names = sorted(tenant_names())
-        processed = 0
-        for start in range(0, len(names), _FINANCIAL_TENANT_CONCURRENCY):
-
-            async def project(name: str) -> int:
-                try:
-                    async with asyncio.timeout(30):
-                        return await poll_tenant(name, queue=OutboxQueue.FINANCIAL_PROJECTIONS)
-                except Exception:
-                    logger.error("Financial receipt projection failed", data={"tenant": name}, exc_info=True)
-                    return 0
-
-            processed += sum(
-                await asyncio.gather(*(project(name) for name in names[start : start + _FINANCIAL_TENANT_CONCURRENCY]))
-            )
-        await asyncio.sleep(0 if processed else IDLE_POLL_SECONDS)
+    await run_per_tenant_poller(_FINANCIAL_PROJECTIONS, tenant_names)
 
 
 __all__ = ["IDLE_POLL_SECONDS", "poll_tenant", "run_financial_projection_worker"]

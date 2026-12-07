@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 import contextlib
 from contextlib import asynccontextmanager
 import sys
+from typing import NoReturn
 
 from fastapi import FastAPI
 from psycopg import Error as PsycopgError
@@ -26,7 +27,7 @@ from config.settings import (
 from framework.agent_mcp.run_service import maintain_runs
 from framework.bootstrap.startup import database_configured, get_application
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-from framework.database.connection import get_current_tenant, get_initialized_tenants, tenant_context
+from framework.database.connection import get_initialized_tenants
 from framework.database.tenant_provisioning_jobs import run_tenant_provisioning_worker
 from framework.extensions.api_routes import mount_extension_api_routers
 from framework.extensions.loader import load_configured_extensions
@@ -58,6 +59,7 @@ from framework.workers.funder_recovery_worker import run_funder_recovery_worker
 from framework.workers.outbox_worker import run_financial_projection_worker
 from framework.workers.scheduled_job_handlers import register_all_handlers
 from framework.workers.scheduled_job_worker import POLL_TENANT_TIMEOUT_SECONDS, poll_tenant
+from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller, run_periodic, supervise
 
 logger = get_logger()
 
@@ -208,46 +210,56 @@ async def lifespan(app: FastAPI):
 
         if worker_mode in ("both", "worker"):
             if settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
-                app.state.worker_tasks.append(asyncio.create_task(run_tenant_provisioning_worker()))
-            app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
+                app.state.worker_tasks.append(supervise("workers.tenant_provisioning", run_tenant_provisioning_worker))
+            app.state.worker_tasks.append(supervise("workers.tenant_discovery", _run_worker_tenant_discovery))
             logger.info("Worker tenant discovery refresh started")
 
-            app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
+            app.state.worker_tasks.append(supervise("workers.batch", _run_batch_worker))
             logger.info("Background batch worker started")
 
-            app.state.worker_tasks.append(asyncio.create_task(_run_approval_cleanup()))
+            app.state.worker_tasks.append(supervise("workers.approval_cleanup", _run_approval_cleanup))
             logger.info("Approval cleanup task started")
 
-            app.state.worker_tasks.append(asyncio.create_task(_run_expired_cache_cleanup()))
+            app.state.worker_tasks.append(supervise("workers.expired_cache_cleanup", _run_expired_cache_cleanup))
             logger.info("Expired cache cleanup task started")
 
-            app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
+            app.state.worker_tasks.append(supervise("workers.scheduled_jobs", _run_scheduled_job_worker))
             logger.info("Scheduled job worker started")
 
             if REDIS_URL:
+                redis_url = REDIS_URL
                 app.state.worker_tasks.append(
-                    asyncio.create_task(
-                        run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names, project_financial_outbox=False)
+                    supervise(
+                        "workers.funder_recovery",
+                        lambda: run_funder_recovery_worker(
+                            redis_url, _get_all_tenant_names, project_financial_outbox=False
+                        ),
                     )
                 )
                 logger.info(
                     "Dedicated funder reconciliation lane started; saved primary budgets initialize automatically"
                 )
 
-            app.state.worker_tasks.append(asyncio.create_task(run_financial_projection_worker(_get_all_tenant_names)))
-            app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
+            app.state.worker_tasks.append(
+                supervise(
+                    "workers.financial_projection", lambda: run_financial_projection_worker(_get_all_tenant_names)
+                )
+            )
+            app.state.worker_tasks.append(supervise("workers.outbox", _run_outbox_worker))
             logger.info("Persistence outbox worker started")
 
-            app.state.worker_tasks.append(asyncio.create_task(_run_conversation_run_reaper()))
+            app.state.worker_tasks.append(supervise("workers.conversation_run_reaper", _run_conversation_run_reaper))
             logger.info("Conversation run reaper started")
 
             if MCP_TOKEN_REFRESH_WORKER_ENABLED:
-                app.state.worker_tasks.append(asyncio.create_task(_run_mcp_token_refresh_worker()))
+                app.state.worker_tasks.append(supervise("workers.mcp_token_refresh", _run_mcp_token_refresh_worker))
                 logger.info("MCP OAuth token refresh worker started")
             else:
                 logger.info("MCP OAuth token refresh worker disabled (MCP_TOKEN_REFRESH_WORKER_ENABLED=false)")
             if MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED:
-                app.state.worker_tasks.append(asyncio.create_task(_run_mcp_projection_refresh_worker()))
+                app.state.worker_tasks.append(
+                    supervise("workers.mcp_projection_refresh", _run_mcp_projection_refresh_worker)
+                )
                 logger.info("MCP user tool projection refresh worker started")
             else:
                 logger.info(
@@ -490,121 +502,128 @@ async def _initialize_worker_tenant_names() -> None:
     )
 
 
-async def _run_worker_tenant_discovery() -> None:
-    """Refresh the shared worker tenant cache without multiplying per-loop I/O."""
+async def _refresh_worker_tenant_names() -> None:
+    """One discovery refresh; a failure retains the last-good tenants."""
     global _discovered_worker_tenant_names, _removed_worker_tenant_names
 
-    while True:
-        await asyncio.sleep(_WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS)
-        try:
-            tenant_names = await _discover_worker_tenant_names()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — refresh must retain last-good tenants after unexpected failures
-            logger.warning(
-                "Worker tenant discovery refresh failed; retaining previous tenants",
-                event="worker_tenant_discovery_refresh_failed",
-                data={"tenant_count": len(_discovered_worker_tenant_names)},
-                exc_info=True,
-            )
-            continue
+    try:
+        tenant_names = await _discover_worker_tenant_names()
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — refresh must retain last-good tenants after unexpected failures
+        logger.warning(
+            "Worker tenant discovery refresh failed; retaining previous tenants",
+            event="worker_tenant_discovery_refresh_failed",
+            data={"tenant_count": len(_discovered_worker_tenant_names)},
+            exc_info=True,
+        )
+        return
 
-        if tenant_names != _discovered_worker_tenant_names:
-            removed_tenant_names = _discovered_worker_tenant_names.difference(tenant_names)
-            logger.info(
-                "Worker tenant discovery changed",
-                event="worker_tenant_discovery_changed",
-                data={
-                    "previous_tenant_count": len(_discovered_worker_tenant_names),
-                    "removed_tenant_count": len(removed_tenant_names),
-                    "tenant_count": len(tenant_names),
-                },
-            )
-            _removed_worker_tenant_names = _removed_worker_tenant_names.union(removed_tenant_names).difference(
-                tenant_names
-            )
-            _discovered_worker_tenant_names = tenant_names
+    if tenant_names != _discovered_worker_tenant_names:
+        removed_tenant_names = _discovered_worker_tenant_names.difference(tenant_names)
+        logger.info(
+            "Worker tenant discovery changed",
+            event="worker_tenant_discovery_changed",
+            data={
+                "previous_tenant_count": len(_discovered_worker_tenant_names),
+                "removed_tenant_count": len(removed_tenant_names),
+                "tenant_count": len(tenant_names),
+            },
+        )
+        _removed_worker_tenant_names = _removed_worker_tenant_names.union(removed_tenant_names).difference(tenant_names)
+        _discovered_worker_tenant_names = tenant_names
+
+
+async def _run_worker_tenant_discovery() -> NoReturn:
+    """Refresh the shared worker tenant cache without multiplying per-loop I/O."""
+    await run_periodic(
+        "workers.tenant_discovery",
+        _refresh_worker_tenant_names,
+        interval_seconds=_WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS,
+        timeout_seconds=_WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS,
+        sleep_first=True,
+    )
 
 
 _WORKER_CONCURRENCY = settings.WORKER_CONCURRENCY
+# A batch poll dispatches jobs as background tasks; the poll itself only claims and recovers rows and polls submitted
+# provider batches, so five minutes bounds a stuck tenant without cutting off real work.
+_BATCH_POLL_TENANT_TIMEOUT_SECONDS = 300
+_APPROVAL_CLEANUP_INTERVAL_SECONDS = 60
+_APPROVAL_CLEANUP_TENANT_TIMEOUT_SECONDS = 60
+_EXPIRED_CACHE_CLEANUP_INTERVAL_SECONDS = 3600
+_EXPIRED_CACHE_CLEANUP_TENANT_TIMEOUT_SECONDS = 300
+_SCHEDULED_JOB_POLL_INTERVAL_SECONDS = 60
+_OUTBOX_TENANT_TIMEOUT_SECONDS = 30
+_RUN_REAPER_INTERVAL_SECONDS = 60
+_RUN_REAPER_STEP_TIMEOUT_SECONDS = 30
+_MCP_TOKEN_REFRESH_TENANT_TIMEOUT_SECONDS = 60
+_MCP_PROJECTION_REFRESH_TENANT_TIMEOUT_SECONDS = 120
 
 
-async def _run_batch_worker() -> None:
+async def _run_batch_worker() -> NoReturn:
     """Poll queued background tasks across all known tenants concurrently."""
 
-    POLL_INTERVAL = batch_worker_poll_interval_seconds()
     workers: dict[str, BatchJobWorker] = {}
     background_capacity = get_batch_job_background_capacity()
     sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
     warned_missing_tenants = False
 
-    try:
-        while True:
-            try:
-                tenant_names = _get_all_tenant_names()
+    async def stop_removed_workers(tenant_names: frozenset[str]) -> None:
+        nonlocal warned_missing_tenants
+        removed_worker_items = [(name, workers.pop(name)) for name in sorted(set(workers).difference(tenant_names))]
+        if removed_worker_items:
 
-                removed_workers = set(workers).difference(tenant_names)
-                if removed_workers:
-                    removed_worker_items = [
-                        (tenant_name, workers.pop(tenant_name)) for tenant_name in sorted(removed_workers)
-                    ]
+            async def _shutdown_removed_worker(worker: BatchJobWorker) -> None:
+                async with sem:
+                    await worker.shutdown_background_tasks()
 
-                    async def _shutdown_removed_worker(worker: BatchJobWorker) -> None:
-                        async with sem:
-                            await worker.shutdown_background_tasks()
-
-                    shutdown_results = await asyncio.gather(
-                        *(_shutdown_removed_worker(worker) for _, worker in removed_worker_items),
-                        return_exceptions=True,
+            shutdown_results = await asyncio.gather(
+                *(_shutdown_removed_worker(worker) for _, worker in removed_worker_items),
+                return_exceptions=True,
+            )
+            for (tenant_name, _), result in zip(removed_worker_items, shutdown_results, strict=True):
+                if isinstance(result, BaseException):
+                    logger.warning(
+                        "Failed to stop batch worker for removed tenant",
+                        event="worker_tenant_removal_failed",
+                        data={"tenant": tenant_name},
+                        exc_info=(type(result), result, result.__traceback__),
                     )
-                    for (tenant_name, _), result in zip(removed_worker_items, shutdown_results, strict=True):
-                        if isinstance(result, BaseException):
-                            logger.warning(
-                                "Failed to stop batch worker for removed tenant",
-                                event="worker_tenant_removal_failed",
-                                data={"tenant": tenant_name},
-                                exc_info=(type(result), result, result.__traceback__),
-                            )
-                        else:
-                            logger.info(
-                                "Stopped batch worker for removed tenant",
-                                event="worker_tenant_removed",
-                                data={"tenant": tenant_name},
-                            )
-
-                if not tenant_names:
-                    if not warned_missing_tenants:
-                        logger.warning("Background batch worker has no tenant databases to poll yet")
-                        warned_missing_tenants = True
                 else:
-                    warned_missing_tenants = False
+                    logger.info(
+                        "Stopped batch worker for removed tenant",
+                        event="worker_tenant_removed",
+                        data={"tenant": tenant_name},
+                    )
+        if not tenant_names:
+            if not warned_missing_tenants:
+                logger.warning(
+                    "Background batch worker has no tenant databases to poll yet", event="worker.batch.no_tenants"
+                )
+                warned_missing_tenants = True
+        else:
+            warned_missing_tenants = False
 
-                    # Each ``_poll_tenant`` runs in its own ``asyncio.Task`` (via
-                    # ``gather``), which inherits a fresh copy of the caller's
-                    # ``contextvars.Context`` at task creation. Sibling tasks
-                    # cannot see each other's ``set_current_tenant`` calls, and
-                    # the outer worker task never sets the contextvar — so the
-                    # per-iteration leak assertion we'd otherwise add here would
-                    # be dead code. ``tenant_context`` guarantees reset within
-                    # the task even if ``worker.poll`` raises.
-                    async def _poll_tenant(name: str) -> None:
-                        async with sem, tenant_context(name):
-                            try:
-                                worker = workers.get(name)
-                                if worker is None:
-                                    worker = BatchJobWorker(tenant=name, background_capacity=background_capacity)
-                                    workers[name] = worker
-                                await worker.poll()
-                            except Exception:
-                                logger.error(f"Batch worker poll failed for tenant {name}", exc_info=True)
+    async def poll(name: str) -> None:
+        worker = workers.get(name)
+        if worker is None:
+            worker = BatchJobWorker(tenant=name, background_capacity=background_capacity)
+            workers[name] = worker
+        await worker.poll()
 
-                    await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.error("Batch worker poll error", exc_info=True)
-
-            await asyncio.sleep(POLL_INTERVAL)
+    try:
+        await run_per_tenant_poller(
+            PerTenantPoller(
+                name="workers.batch",
+                poll=poll,
+                interval_seconds=batch_worker_poll_interval_seconds(),
+                tenant_timeout_seconds=_BATCH_POLL_TENANT_TIMEOUT_SECONDS,
+                concurrency=_WORKER_CONCURRENCY,
+                before_pass=stop_removed_workers,
+            ),
+            _get_all_tenant_names,
+        )
     finally:
         if workers:
             await asyncio.gather(
@@ -613,244 +632,160 @@ async def _run_batch_worker() -> None:
             )
 
 
-async def _run_approval_cleanup() -> None:
+async def _cleanup_tenant_approvals(tenant_name: str) -> None:
+    manager = get_approval_manager()
+    expired = await manager.cleanup_expired_requests()
+    orphaned = await manager.cleanup_orphaned_requests()
+    resolved_markers = await manager.cleanup_resolved_markers()
+    if expired or orphaned or resolved_markers:
+        logger.info(
+            "Approval cleanup resolved requests",
+            event="worker.approval_cleanup.resolved",
+            data={
+                "tenant": tenant_name,
+                "expired": expired,
+                "orphaned": orphaned,
+                "resolved_markers": resolved_markers,
+            },
+        )
+
+
+async def _run_approval_cleanup() -> NoReturn:
     """Resolve expired or orphaned approvals and repair terminal approval attention."""
-
-    CLEANUP_INTERVAL = 60
-
-    while True:
-        try:
-            await asyncio.sleep(CLEANUP_INTERVAL)
-            tenant_names = _get_all_tenant_names()
-            if tenant_names:
-                for tenant_name in sorted(tenant_names):
-                    async with tenant_context(tenant_name):
-                        manager = get_approval_manager()
-                        expired = await manager.cleanup_expired_requests()
-                        orphaned = await manager.cleanup_orphaned_requests()
-                        resolved_markers = await manager.cleanup_resolved_markers()
-                        if expired or orphaned or resolved_markers:
-                            logger.info(
-                                f"Approval cleanup for tenant {tenant_name}: expired={expired}, "
-                                f"orphaned={orphaned}, resolved_markers={resolved_markers}"
-                            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Approval cleanup error", exc_info=True)
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.approval_cleanup",
+            poll=_cleanup_tenant_approvals,
+            interval_seconds=_APPROVAL_CLEANUP_INTERVAL_SECONDS,
+            tenant_timeout_seconds=_APPROVAL_CLEANUP_TENANT_TIMEOUT_SECONDS,
+            concurrency=1,
+            sleep_first=True,
+        ),
+        _get_all_tenant_names,
+    )
 
 
-async def _run_expired_cache_cleanup() -> None:
+async def _run_expired_cache_cleanup() -> NoReturn:
     """Periodically delete expired entries from the result cache."""
-
-    CLEANUP_INTERVAL = 3600  # 1 hour
     cache = get_result_cache()
 
-    while True:
-        try:
-            await asyncio.sleep(CLEANUP_INTERVAL)
-            tenant_names = _get_all_tenant_names()
-            if not tenant_names:
-                logger.debug("Expired cache cleanup: no tenants to process")
-                continue
-            for tenant_name in sorted(tenant_names):
-                # Sequential loop — the assert fires if a prior iteration
-                # failed to reset. ``tenant_context`` enforces the reset
-                # even on exception, so the assert is defense-in-depth.
-                assert get_current_tenant() is None, (
-                    f"tenant context leaked between cleanup iterations: got {get_current_tenant()!r}, expected None"
-                )
-                async with tenant_context(tenant_name):
-                    try:
-                        await cache.cleanup_expired()
-                    except Exception:
-                        logger.error(f"Expired cache cleanup error for tenant {tenant_name}", exc_info=True)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Expired cache cleanup error", exc_info=True)
+    async def cleanup(_tenant_name: str) -> None:
+        await cache.cleanup_expired()
+
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.expired_cache_cleanup",
+            poll=cleanup,
+            interval_seconds=_EXPIRED_CACHE_CLEANUP_INTERVAL_SECONDS,
+            tenant_timeout_seconds=_EXPIRED_CACHE_CLEANUP_TENANT_TIMEOUT_SECONDS,
+            concurrency=1,
+            sleep_first=True,
+        ),
+        _get_all_tenant_names,
+    )
 
 
-async def _run_scheduled_job_worker() -> None:
+async def _run_scheduled_job_worker() -> NoReturn:
     """Poll for due scheduled jobs across all known tenants concurrently."""
-
     register_all_handlers()
-    POLL_INTERVAL = 60
-    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
-
-    while True:
-        try:
-            tenant_names = _get_all_tenant_names()
-
-            # See ``_run_batch_worker`` — each gather task gets its own
-            # context copy, so cross-sibling tenant leakage is structurally
-            # impossible and a ``get_current_tenant() is None`` assert here
-            # would be dead code.
-            async def _poll_tenant(name: str) -> None:
-                async with sem, tenant_context(name):
-                    try:
-                        await asyncio.wait_for(poll_tenant(name), timeout=POLL_TENANT_TIMEOUT_SECONDS)
-                    except asyncio.TimeoutError:
-                        logger.warning(f"Scheduled job worker poll timed out for tenant {name}")
-                    except Exception:
-                        logger.error(f"Scheduled job worker poll failed for tenant {name}", exc_info=True)
-
-            await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Scheduled job worker poll error", exc_info=True)
-
-        await asyncio.sleep(POLL_INTERVAL)
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.scheduled_jobs",
+            poll=poll_tenant,
+            interval_seconds=_SCHEDULED_JOB_POLL_INTERVAL_SECONDS,
+            tenant_timeout_seconds=POLL_TENANT_TIMEOUT_SECONDS,
+            concurrency=_WORKER_CONCURRENCY,
+        ),
+        _get_all_tenant_names,
+    )
 
 
-async def _run_outbox_worker() -> None:
+async def _poll_general_outbox(name: str) -> int:
+    return await outbox_worker.poll_tenant(name, queue=OutboxQueue.GENERAL)
+
+
+async def _run_outbox_worker() -> NoReturn:
     """Drain persistence_outbox rows across all known tenants concurrently.
 
-    Productive passes continue draining. Empty/error passes idle for ten seconds.
-    Bound both tenant task count and per-tenant time so one slow tenant cannot
-    starve other tenants or strand newly committed projections behind a timer.
+    Productive passes continue draining. Empty/error passes idle for ten seconds. Each tenant has its own time
+    budget, so one slow tenant cannot starve the others or strand projections behind a timer.
     """
-
-    PER_TENANT_TIMEOUT = 30
-
-    while True:
-        processed = 0
-        try:
-            tenant_names = sorted(_get_all_tenant_names())
-
-            async def _poll_one(name: str) -> int:
-                try:
-                    return await asyncio.wait_for(
-                        outbox_worker.poll_tenant(name, queue=OutboxQueue.GENERAL), timeout=PER_TENANT_TIMEOUT
-                    )
-                except asyncio.TimeoutError:
-                    logger.warning(f"Outbox worker poll timed out for tenant {name}")
-                except Exception:
-                    logger.error(f"Outbox worker poll failed for tenant {name}", exc_info=True)
-                return 0
-
-            for start in range(0, len(tenant_names), _WORKER_CONCURRENCY):
-                processed += sum(
-                    await asyncio.gather(*(_poll_one(t) for t in tenant_names[start : start + _WORKER_CONCURRENCY]))
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Outbox worker poll error", exc_info=True)
-
-        await asyncio.sleep(0 if processed else outbox_worker.IDLE_POLL_SECONDS)
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.outbox",
+            poll=_poll_general_outbox,
+            interval_seconds=outbox_worker.IDLE_POLL_SECONDS,
+            tenant_timeout_seconds=_OUTBOX_TENANT_TIMEOUT_SECONDS,
+            concurrency=_WORKER_CONCURRENCY,
+            bind_tenant_context=False,
+            drain_while_productive=True,
+        ),
+        _get_all_tenant_names,
+    )
 
 
-async def _run_conversation_run_reaper() -> None:
+async def _reap_tenant_runs(name: str) -> None:
+    async with asyncio.timeout(_RUN_REAPER_STEP_TIMEOUT_SECONDS):
+        await conversation_run_reaper.poll_tenant(name)
+    async with asyncio.timeout(_RUN_REAPER_STEP_TIMEOUT_SECONDS):
+        expired, deleted = await maintain_runs()
+    if expired or deleted:
+        logger.info(
+            "Agent MCP run maintenance completed",
+            event="agent_mcp.runs.maintained",
+            data={"tenant": name, "expired": expired, "deleted": deleted},
+        )
+
+
+async def _run_conversation_run_reaper() -> NoReturn:
     """Terminalise abandoned conversation runs across all known tenants.
 
-    Shape mirrors ``_run_outbox_worker``. The poll interval is deliberately
-    coarse: the staleness window is measured in minutes, so a sweep that lags
-    it by a minute costs nothing, while a tight loop would spend queries on a
-    table that is empty of stale rows on a healthy deployment.
+    The poll interval is deliberately coarse: the staleness window is measured in minutes, so a sweep that lags it
+    by a minute costs nothing, while a tight loop would query a table that is empty of stale rows when healthy.
     """
-
-    POLL_INTERVAL = 60
-    PER_TENANT_TIMEOUT = 30
-    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
-
-    while True:
-        try:
-            tenant_names = _get_all_tenant_names()
-
-            async def _poll_one(name: str) -> None:
-                async with sem, tenant_context(name):
-                    try:
-                        await asyncio.wait_for(conversation_run_reaper.poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
-                        expired, deleted = await asyncio.wait_for(maintain_runs(), timeout=PER_TENANT_TIMEOUT)
-                        if expired or deleted:
-                            logger.info(
-                                "Agent MCP run maintenance completed",
-                                event="agent_mcp.runs.maintained",
-                                data={"tenant": name, "expired": expired, "deleted": deleted},
-                            )
-                    except asyncio.TimeoutError:
-                        logger.warning(f"Conversation run reaper timed out for tenant {name}")
-                    except Exception:
-                        logger.error(f"Conversation run reaper failed for tenant {name}", exc_info=True)
-
-            if tenant_names:
-                await asyncio.gather(*[_poll_one(t) for t in sorted(tenant_names)])
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Conversation run reaper poll error", exc_info=True)
-
-        await asyncio.sleep(POLL_INTERVAL)
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.conversation_run_reaper",
+            poll=_reap_tenant_runs,
+            interval_seconds=_RUN_REAPER_INTERVAL_SECONDS,
+            tenant_timeout_seconds=2 * _RUN_REAPER_STEP_TIMEOUT_SECONDS,
+            concurrency=_WORKER_CONCURRENCY,
+        ),
+        _get_all_tenant_names,
+    )
 
 
-async def _run_mcp_token_refresh_worker() -> None:
+async def _run_mcp_token_refresh_worker() -> NoReturn:
     """Proactively refresh expiring MCP OAuth credentials across all tenants.
 
-    Shape mirrors ``_run_outbox_worker`` — one asyncio task per replica that
-    iterates initialised tenants concurrently (semaphore-bounded), each within a
-    bounded time budget so one slow tenant can't starve the rest. The single-
-    flight refresh lock makes this safe alongside request-path refreshes.
+    The single-flight refresh lock makes this safe alongside request-path refreshes.
     """
-
-    POLL_INTERVAL = MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS
-    PER_TENANT_TIMEOUT = 60
-    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
-
-    while True:
-        try:
-            tenant_names = _get_all_tenant_names()
-
-            async def _poll_one(name: str) -> None:
-                async with sem:
-                    try:
-                        await asyncio.wait_for(mcp_token_refresh_worker.poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
-                    except asyncio.TimeoutError:
-                        logger.warning(f"MCP token refresh worker poll timed out for tenant {name}")
-                    except Exception:
-                        logger.error(f"MCP token refresh worker poll failed for tenant {name}", exc_info=True)
-
-            if tenant_names:
-                await asyncio.gather(*[_poll_one(t) for t in sorted(tenant_names)])
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("MCP token refresh worker poll error", exc_info=True)
-
-        await asyncio.sleep(POLL_INTERVAL)
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.mcp_token_refresh",
+            poll=mcp_token_refresh_worker.poll_tenant,
+            interval_seconds=MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS,
+            tenant_timeout_seconds=_MCP_TOKEN_REFRESH_TENANT_TIMEOUT_SECONDS,
+            concurrency=_WORKER_CONCURRENCY,
+            bind_tenant_context=False,
+        ),
+        _get_all_tenant_names,
+    )
 
 
-async def _run_mcp_projection_refresh_worker() -> None:
+async def _run_mcp_projection_refresh_worker() -> NoReturn:
     """Refresh stale per-user MCP projections across initialized tenants."""
-
-    poll_interval = MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS
-    per_tenant_timeout = 120
-    semaphore = asyncio.Semaphore(_WORKER_CONCURRENCY)
-
-    while True:
-        try:
-            tenant_names = _get_all_tenant_names()
-
-            async def poll_one(name: str) -> None:
-                async with semaphore:
-                    try:
-                        await asyncio.wait_for(
-                            mcp_projection_refresh_worker.poll_tenant(name), timeout=per_tenant_timeout
-                        )
-                    except asyncio.TimeoutError:
-                        logger.warning(f"MCP projection refresh worker poll timed out for tenant {name}")
-                    except Exception:
-                        logger.error(f"MCP projection refresh worker poll failed for tenant {name}", exc_info=True)
-
-            if tenant_names:
-                await asyncio.gather(*(poll_one(name) for name in sorted(tenant_names)))
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("MCP projection refresh worker poll error", exc_info=True)
-
-        await asyncio.sleep(poll_interval)
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.mcp_projection_refresh",
+            poll=mcp_projection_refresh_worker.poll_tenant,
+            interval_seconds=MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS,
+            tenant_timeout_seconds=_MCP_PROJECTION_REFRESH_TENANT_TIMEOUT_SECONDS,
+            concurrency=_WORKER_CONCURRENCY,
+            bind_tenant_context=False,
+        ),
+        _get_all_tenant_names,
+    )
 
 
 async def _cleanup_services():

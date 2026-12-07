@@ -9,6 +9,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | ratchet | visitor |
+| [ASYNC-3/while-true](#async_3_while_true) | unsupervised worker loop | block | visitor |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | ratchet | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | ratchet | visitor |
@@ -139,6 +140,56 @@ async def start(work) -> None:
         group.create_task(work())
     task = asyncio.create_task(work())
     await task
+```
+
+<a id="async_3_while_true"></a>
+
+## ASYNC-3/while-true: unsupervised worker loop
+
+- Mode: block
+- Detector: visitor in `rules/async_3_while_true.py`
+- Scope: app/lifespan.py, framework/workers/**; excluding framework/workers/supervision.py
+- Waiver: `# allow[ASYNC-3/while-true]: <reason>` on the line or the comment line above (not counted)
+- Why: A bare loop that raises is gone for good, and one slow tenant stalls the rest; the supervisor restarts loops and gives each tenant its own timeout and backoff.
+- Fix: Write one bounded pass and let the framework loop it: `run_per_tenant_poller(PerTenantPoller(...), names)` for per-tenant work or `run_periodic(...)` otherwise, started with `supervise('workers.<name>', ...)` (framework.workers.supervision; docs/supervised-workers.md).
+- Good example in the tree: `framework/workers/outbox_worker.py`
+
+Violation (`framework/workers/example_worker.py`):
+
+```python
+import asyncio
+
+
+async def run_example_worker(poll) -> None:
+    while True:
+        await poll()
+        await asyncio.sleep(30)
+```
+
+Compliant (`framework/workers/supervision.py`):
+
+```python
+async def run_periodic(step) -> None:
+    while True:
+        await step()
+```
+
+Compliant (`framework/workers/example_worker.py`):
+
+```python
+from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
+
+
+async def run_example_worker(poll, tenant_names) -> None:
+    spec = PerTenantPoller(
+        name="workers.example", poll=poll, interval_seconds=30, tenant_timeout_seconds=10, concurrency=4
+    )
+    await run_per_tenant_poller(spec, tenant_names)
+
+
+async def drain(queue) -> None:
+    while not queue.empty():
+        await queue.get()
 ```
 
 <a id="cfg_1_env_access"></a>

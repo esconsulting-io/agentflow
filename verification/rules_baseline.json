@@ -611,7 +611,7 @@
       "app/endpoints/runtime_auth.py": 3,
       "app/endpoints/shared.py": 2,
       "app/endpoints/tools.py": 1,
-      "app/lifespan.py": 29,
+      "app/lifespan.py": 8,
       "app/middleware/auth0_middleware.py": 13,
       "app/sub_agent_start_service.py": 1,
       "framework/agents/_prompt_mixin.py": 4,
@@ -704,9 +704,7 @@
       "framework/utils/redis_pool.py": 1,
       "framework/utils/shared_cache.py": 6,
       "framework/vision/image_utils.py": 2,
-      "framework/vision/message_formatter.py": 2,
-      "framework/workers/funder_recovery_worker.py": 2,
-      "framework/workers/outbox_worker.py": 1
+      "framework/vision/message_formatter.py": 2
     },
     "OBS-2/warning-event-waived": {},
     "ORG-1/C901": {

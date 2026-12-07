@@ -87,7 +87,13 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
     assert cleanup_seen_tenants == ["tenant-a", "tenant-b", "tenant-c"]
     assert tenant_context_calls == ["tenant-a", "tenant-b", "tenant-c"]
     assert logger_error.call_count == 1
-    assert logger_error.call_args.args == ("Expired cache cleanup error for tenant tenant-b",)
+    assert logger_error.call_args.args == ("Worker poll failed for tenant",)
+    assert logger_error.call_args.kwargs["event"] == "worker.poll.tenant_failed"
+    assert logger_error.call_args.kwargs["data"] == {
+        "worker": "workers.expired_cache_cleanup",
+        "tenant": "tenant-b",
+        "error_type": "RuntimeError",
+    }
 
 
 async def test_worker_tenant_discovery_is_cached_for_all_polling_loops(monkeypatch):

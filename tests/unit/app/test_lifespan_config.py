@@ -206,3 +206,42 @@ async def test_web_lifespan_skips_background_workers(monkeypatch, control_url):
         assert app.state.worker_tasks == []
         for worker_loop in worker_loops:
             worker_loop.assert_not_called()
+
+
+async def test_every_background_loop_is_supervised(monkeypatch):
+    """ASYNC-3 / C27: each worker loop the lifespan starts is owned by ``supervise``, so a crash restarts it."""
+    import asyncio
+
+    from framework.workers.supervision import is_supervised
+
+    app, _initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
+
+    async def forever(*_args, **_kwargs) -> None:
+        await asyncio.Future()
+
+    for name in (
+        "_run_worker_tenant_discovery",
+        "_run_batch_worker",
+        "_run_approval_cleanup",
+        "_run_expired_cache_cleanup",
+        "_run_scheduled_job_worker",
+        "_run_outbox_worker",
+        "_run_conversation_run_reaper",
+        "_run_mcp_token_refresh_worker",
+        "_run_mcp_projection_refresh_worker",
+        "run_tenant_provisioning_worker",
+        "run_funder_recovery_worker",
+        "run_financial_projection_worker",
+    ):
+        monkeypatch.setattr(lifespan_module, name, forever)
+    monkeypatch.setattr(lifespan_module, "REDIS_URL", "redis://unused")
+    monkeypatch.setattr(lifespan_module, "MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED", True)
+    monkeypatch.setattr(lifespan_module.settings, "AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED", True)
+
+    before = asyncio.all_tasks()
+    async with lifespan_module.lifespan(app):
+        await asyncio.sleep(0)
+        started = asyncio.all_tasks() - before - {asyncio.current_task(), app.state.prewarm_task}
+        assert len(app.state.worker_tasks) == 12
+        assert all(is_supervised(task) for task in app.state.worker_tasks)
+        assert {task for task in started if not task.done()} <= set(app.state.worker_tasks)

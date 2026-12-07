@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection
 from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NoReturn
 
 import sqlalchemy as sa
 
@@ -32,12 +32,13 @@ from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.unknown_holds import settle_unknown_from_openrouter
 from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.database.connection import get_async_session, tenant_context
+from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.workers.outbox_worker import IDLE_POLL_SECONDS, run_financial_projection_worker as _projection_loop
 from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
+from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller, supervise
 
 logger = get_logger()
 TENANT_CONCURRENCY = 2
@@ -251,48 +252,47 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
     }
 
 
-async def _delivery_loop(tenant_names: Callable[[], Collection[str]]) -> None:
+async def _deliver_tenant(name: str) -> int:
+    await _reconcile_user_counters(name, only_missing=True)
+    await _reconcile_run_counters(name, only_missing=True)
+    return await deliver_funder_events(get_async_session, _authority.get(), tenant_id=name)
+
+
+async def _delivery_loop(tenant_names: Callable[[], Collection[str]]) -> NoReturn:
     """Drain committed outcomes fairly without waiting for a cron occurrence.
 
-    Each tenant retains the existing 100-event claim and twenty-second Redis
-    budget. Progress triggers another bounded pass, including ordered successors
-    of partially filled batches; empty/error passes idle instead of busy-polling.
+    Each tenant retains the existing 100-event claim and its Redis time budget. Progress triggers another bounded
+    pass, including ordered successors of partially filled batches; empty/error passes idle instead of busy-polling.
     """
-    while True:
-        names = sorted(tenant_names())
-        delivered = 0
-        for start in range(0, len(names), TENANT_CONCURRENCY):
-
-            async def drain(name: str) -> int:
-                try:
-                    async with asyncio.timeout(TENANT_POLL_TIMEOUT_SECONDS), tenant_context(name):
-                        await _reconcile_user_counters(name, only_missing=True)
-                        await _reconcile_run_counters(name, only_missing=True)
-                        return await deliver_funder_events(get_async_session, _authority.get(), tenant_id=name)
-                except Exception:
-                    logger.error("Funder settlement delivery failed", data={"tenant": name}, exc_info=True)
-                    return 0
-
-            delivered += sum(await asyncio.gather(*(drain(name) for name in names[start : start + TENANT_CONCURRENCY])))
-        await asyncio.sleep(0 if delivered else IDLE_POLL_SECONDS)
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.funder_settlement_delivery",
+            poll=_deliver_tenant,
+            interval_seconds=IDLE_POLL_SECONDS,
+            tenant_timeout_seconds=TENANT_POLL_TIMEOUT_SECONDS,
+            concurrency=TENANT_CONCURRENCY,
+            drain_while_productive=True,
+        ),
+        tenant_names,
+    )
 
 
-async def _scheduled_loop(tenant_names: Callable[[], Collection[str]]) -> None:
-    while True:
-        # Chunk tasks, not merely a semaphore over every known tenant.
-        names = sorted(tenant_names())
-        for start in range(0, len(names), TENANT_CONCURRENCY):
+async def _poll_recovery_jobs(name: str) -> None:
+    await poll_tenant(name, lane=ScheduledJobLane.FUNDER_RECOVERY)
 
-            async def poll(name: str) -> None:
-                try:
-                    await asyncio.wait_for(
-                        poll_tenant(name, lane=ScheduledJobLane.FUNDER_RECOVERY), timeout=TENANT_POLL_TIMEOUT_SECONDS
-                    )
-                except Exception:
-                    logger.error("Funder recovery tenant poll failed", data={"tenant": name}, exc_info=True)
 
-            await asyncio.gather(*(poll(name) for name in names[start : start + TENANT_CONCURRENCY]))
-        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+async def _scheduled_loop(tenant_names: Callable[[], Collection[str]]) -> NoReturn:
+    await run_per_tenant_poller(
+        PerTenantPoller(
+            name="workers.funder_scheduled_recovery",
+            poll=_poll_recovery_jobs,
+            interval_seconds=POLL_INTERVAL_SECONDS,
+            tenant_timeout_seconds=TENANT_POLL_TIMEOUT_SECONDS,
+            concurrency=TENANT_CONCURRENCY,
+            bind_tenant_context=False,
+        ),
+        tenant_names,
+    )
 
 
 def register_funder_handlers() -> None:
@@ -324,30 +324,31 @@ async def run_funder_recovery_worker(
     The full application worker starts its own projection lane alongside the general
     outbox worker. Standalone recovery owns financial projection independently of Redis.
     """
+
+    async def redis_lanes() -> None:
+        # No fallback authority: while Redis is unavailable the lanes stay down and the supervisor retries.
+        await supervise(
+            "workers.funder_redis_lanes",
+            lambda: _run_funder_redis_lanes(redis_url, tenant_names),
+            restart_base_seconds=AUTHORITY_RETRY_SECONDS,
+            restart_max_seconds=AUTHORITY_RETRY_SECONDS,
+        )
+
     async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(_run_funder_redis_lanes(redis_url, tenant_names))
+        tasks.create_task(redis_lanes())
         if project_financial_outbox:
             tasks.create_task(_projection_loop(tenant_names), name="funder-financial-projection")
 
 
-async def _run_funder_redis_lanes(redis_url: str, tenant_names: Callable[[], Collection[str]]) -> None:
-    while True:
+async def _run_funder_redis_lanes(redis_url: str, tenant_names: Callable[[], Collection[str]]) -> NoReturn:
+    """One Redis authority session; the supervisor reconnects after ``AUTHORITY_RETRY_SECONDS`` when it fails."""
+    async with FunderRedisAuthority.connect(redis_url, max_connections=2 * TENANT_CONCURRENCY) as authority:
+        register_funder_handlers()
+        token = _authority.set(authority)
         try:
-            async with FunderRedisAuthority.connect(redis_url, max_connections=2 * TENANT_CONCURRENCY) as authority:
-                register_funder_handlers()
-                token = _authority.set(authority)
-                try:
-                    async with asyncio.TaskGroup() as tasks:
-                        tasks.create_task(_delivery_loop(tenant_names), name="funder-settlement-delivery")
-                        tasks.create_task(_scheduled_loop(tenant_names), name="funder-scheduled-recovery")
-                finally:
-                    _authority.reset(token)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error(
-                "Funder recovery Redis authority unavailable; no fallback",
-                event="funder_recovery_authority_unavailable",
-                exc_info=True,
-            )
-            await asyncio.sleep(AUTHORITY_RETRY_SECONDS)
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(_delivery_loop(tenant_names), name="funder-settlement-delivery")
+                tasks.create_task(_scheduled_loop(tenant_names), name="funder-scheduled-recovery")
+        finally:
+            _authority.reset(token)
+    raise RuntimeError("funder Redis lanes stopped")

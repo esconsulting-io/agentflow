@@ -44,6 +44,8 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 - [Packaging and releases](releasing.md).
 - [System KB operations](system-kb-operations.md).
 - [Database query telemetry](database-query-telemetry.md).
+- [Supervised background workers](supervised-workers.md): how worker loops are restarted, time-boxed per tenant,
+  and backed off.
 - [Provider pricing verification](provider-pricing-verification.md).
 
 ## Contributing
