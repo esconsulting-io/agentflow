@@ -419,7 +419,7 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
     monkeypatch.setattr("framework.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
 
     async def _hang(*_args, **_kwargs):
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()
         return []
 
     mark_failed_mock = AsyncMock(return_value=True)
@@ -466,7 +466,7 @@ async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
     monkeypatch.setattr("framework.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
 
     async def _hang(*_args, **_kwargs):
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()
         return []
 
     deliver_webhook = AsyncMock()
@@ -507,7 +507,7 @@ async def test_process_batch_job_timeout_webhook_uses_hydrated_worker_payload(mo
     monkeypatch.setattr("framework.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
 
     async def _hang(*_args, **_kwargs):
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()
         return []
 
     deliver_webhook = AsyncMock()

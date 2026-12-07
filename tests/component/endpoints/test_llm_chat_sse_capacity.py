@@ -137,7 +137,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
             return self
 
         async def __anext__(self):
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()
             raise StopAsyncIteration
 
         async def aclose(self):

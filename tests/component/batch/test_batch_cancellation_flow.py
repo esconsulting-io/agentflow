@@ -45,7 +45,7 @@ class _LongRunningExecutable:
 
     async def run(self, **kwargs):  # type: ignore[override]
         self.kwargs = kwargs
-        await asyncio.sleep(3600)
+        await asyncio.Event().wait()
         if False:
             yield None
 

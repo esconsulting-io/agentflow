@@ -2,7 +2,6 @@ import asyncio
 from datetime import datetime
 import json
 import threading
-import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -182,7 +181,7 @@ async def test_root_agent_run_stops_promptly_during_silent_blocking_tool():
     async def search_web(query: str, *, runtime: ToolRuntimeContext):  # noqa: ARG001
         started.set()
         try:
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.set()
             raise
@@ -292,13 +291,12 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
         await asyncio.sleep(0.01)
     assert started.is_set()
 
-    began_cancel = time.monotonic()
     token.set()
+    # The sync tool thread is still blocked on `release`, so finishing here proves cancellation did not wait for it.
     events = await asyncio.wait_for(collect_task, timeout=0.5)
     release.set()
     await asyncio.sleep(0.05)
 
-    assert time.monotonic() - began_cancel < 0.5
     assert agent.chat_calls == 1
     assert any(
         event.type == EventType.END

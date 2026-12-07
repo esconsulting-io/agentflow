@@ -3,7 +3,6 @@ import contextvars
 from datetime import datetime, timedelta, timezone
 import json
 import threading
-import time
 from typing import Annotated
 import uuid
 import warnings
@@ -555,13 +554,12 @@ async def test_sync_tool_cancellation_does_not_wait_for_blocking_function():
         await asyncio.sleep(0.01)
     assert started.is_set()
 
-    began_cancel = time.monotonic()
     token.set()
+    # The sync tool thread is still blocked on `release`, so finishing here proves cancellation did not wait for it.
     events = await asyncio.wait_for(task, timeout=0.5)
     release.set()
     await asyncio.sleep(0.05)
 
-    assert time.monotonic() - began_cancel < 0.5
     cancelled_end = next(
         event
         for event in events

@@ -496,7 +496,7 @@ async def test_synthesize_segments_cancels_siblings_on_first_failure(monkeypatch
         if text == "fail":
             raise ToolError("xAI TTS request failed", tool_name="podcast_episode")
         try:
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.append(text)
             raise

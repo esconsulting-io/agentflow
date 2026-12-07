@@ -86,7 +86,7 @@ class TestDrainTimeoutDoesNotCancelInFlightWork:
 
         async def slow() -> None:
             try:
-                await asyncio.sleep(10.0)
+                await asyncio.Event().wait()
                 completed.append("slow")
             except asyncio.CancelledError:
                 completed.append("slow-cancelled")
@@ -107,7 +107,7 @@ class TestDrainTimeoutDoesNotCancelInFlightWork:
 
         async def hangs() -> None:
             try:
-                await asyncio.sleep(10.0)
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
                 cancellation_seen.set()
                 raise

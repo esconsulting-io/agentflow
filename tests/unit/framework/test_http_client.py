@@ -139,7 +139,7 @@ async def test_prewarm_tolerates_individual_failures(monkeypatch):
 
 async def test_prewarm_enforces_timeout_budget(monkeypatch):
     async def slow_head(url, timeout=None):
-        await asyncio.sleep(10)
+        await asyncio.Event().wait()
 
     fake_client = MagicMock()
     fake_client.head = AsyncMock(side_effect=slow_head)
@@ -174,7 +174,7 @@ async def test_prewarm_does_not_leak_gather_exception_when_cancelled():
     try:
 
         async def slow_head(url, timeout=None):
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()
             return MagicMock()
 
         fake_client = MagicMock()

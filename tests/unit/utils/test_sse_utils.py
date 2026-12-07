@@ -646,7 +646,7 @@ async def test_create_sse_response_releases_slot_when_closed_after_retry_frame(m
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
 
     async def event_generator():
-        await asyncio.sleep(60)
+        await asyncio.Event().wait()
         yield {"type": "never"}
 
     lease = await capacity.try_acquire_sse_slot()

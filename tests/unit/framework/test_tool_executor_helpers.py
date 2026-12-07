@@ -471,7 +471,7 @@ async def test_consume_runner_events_keeps_artifact_ids_private_and_closes_runne
                     call_id="tool_call_1",
                     result={"artifact_ids": ["art_nested", "art_second"]},
                 )
-            await asyncio.sleep(3600)
+            await asyncio.Event().wait()
             raise StopAsyncIteration
 
         async def aclose(self) -> None:

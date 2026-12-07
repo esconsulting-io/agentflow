@@ -223,7 +223,7 @@ async def test_abandoning_the_merged_stream_cancels_the_variant_pumps():
         yield _delta(TURN_ROOT_CALL_ID, "first")
         started.set()
         try:
-            await asyncio.sleep(30)
+            await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.set()
             raise

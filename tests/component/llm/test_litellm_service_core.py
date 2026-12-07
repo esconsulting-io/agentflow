@@ -3233,7 +3233,7 @@ async def test_wrap_stream_with_metrics_raises_stream_idle_timeout(service):
     async def _stalling_stream():
         started.set()
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
-        await asyncio.sleep(60)  # stall forever between chunks
+        await asyncio.Event().wait()  # stall forever between chunks
         yield SimpleNamespace(choices=[])  # never reached
 
     with patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05):
@@ -3264,7 +3264,7 @@ async def test_idle_stall_releases_slot_through_managed_stream(service):
 
     async def _stalling_stream():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
-        await asyncio.sleep(60)
+        await asyncio.Event().wait()
         yield SimpleNamespace(choices=[])
 
     with (
@@ -3354,7 +3354,7 @@ async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(ser
 
     async def _stall_after_first_chunk():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
-        await asyncio.sleep(60)  # stall between chunks, well past the idle bound
+        await asyncio.Event().wait()  # stall between chunks, well past the idle bound
         yield SimpleNamespace(choices=[])  # never reached
 
     with (
@@ -3551,7 +3551,7 @@ async def test_true_raw_silence_mid_stream_still_raises_idle_timeout(service):
 
     async def _raw_events():
         yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="hi")
-        await asyncio.sleep(60)  # the provider connection goes quiet
+        await asyncio.Event().wait()  # the provider connection goes quiet
         yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_stall", output=[]))
 
     responses_event_heartbeat = _ResponsesEventHeartbeat()
@@ -3594,7 +3594,7 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
     from framework.llm.litellm_service import StreamIdleTimeout, _ResponsesEventHeartbeat
 
     async def _raw_events():
-        await asyncio.sleep(60)  # never emits a single event
+        await asyncio.Event().wait()  # never emits a single event
         yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="late")
 
     responses_event_heartbeat = _ResponsesEventHeartbeat()

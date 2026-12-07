@@ -228,7 +228,7 @@ async def test_process_system_kb_reindex_marks_timeout_durably(monkeypatch: pyte
     ownership = object()
 
     async def block_reindex(**_kwargs):  # noqa: ANN003, ANN202
-        await asyncio.sleep(10)
+        await asyncio.Event().wait()
 
     async def time_out(awaitable, *, timeout):  # noqa: ANN001, ANN202
         assert timeout == reindex_job.SYSTEM_KB_REINDEX_TIMEOUT_SECONDS

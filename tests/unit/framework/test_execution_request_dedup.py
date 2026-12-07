@@ -5462,7 +5462,7 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
     )
 
     async def _hanging_kb_search(**kwargs):  # noqa: ANN003, ARG001
-        await asyncio.sleep(10)
+        await asyncio.Event().wait()
 
     _patch_kb_search(monkeypatch, _hanging_kb_search)
     monkeypatch.setattr(prep_mod, "_GATHER_TIMEOUT_KB_SEARCH", 0.01)

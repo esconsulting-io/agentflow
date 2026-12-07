@@ -212,7 +212,7 @@ async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
 
 async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_the_picker() -> None:
     async def _never_answers(**_kwargs: object) -> set[str]:
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()
         raise AssertionError("probe should have been abandoned")
 
     with (
@@ -222,16 +222,14 @@ async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_th
         ),
         patch("framework.llm.provider_model_access._fetch_provider_model_ids", new=_never_answers),
     ):
-        started = time.monotonic()
+        # The probe never answers, so any result at all proves the deadline abandoned it.
         access = await resolve_provider_model_access(
             tenant_id="tenant-a",
             model_ids=[_MODEL],
             deadline_s=0.05,
         )
-        elapsed = time.monotonic() - started
 
     assert access[_MODEL].accessible is None
-    assert elapsed < 1.0
     for task in list(_provider_model_access_inflight.values()):
         task.cancel()
 

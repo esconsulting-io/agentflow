@@ -146,7 +146,7 @@ class _HangingTool(_FakeTool):
         self.calls.append(kwargs["call_id"])
         self.started.set()
         try:
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()
         except asyncio.CancelledError:
             self.cancelled.set()
             raise
@@ -1009,7 +1009,7 @@ class _FloodingHangTool(_FakeTool):
         try:
             for i in range(self._flood_count):
                 yield Event.delta(call_id=call_id, content=f"chunk-{i}")
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()
         finally:
             self.closed.set()
         yield Event.end(call_id=call_id, result={"ok": True})

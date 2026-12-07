@@ -98,20 +98,21 @@ async def test_shutdown_resets_tool_pool_singletons():
 
 async def test_shutdown_timeout_does_not_block_event_loop():
     shutdown_started = threading.Event()
+    release = threading.Event()
 
     class SlowExecutor:
         def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
             shutdown_started.set()
             if wait:
-                time.sleep(0.2)
+                release.wait()
 
     tool_pool._tool_executor = SlowExecutor()
 
-    started_at = time.monotonic()
+    # The executor's shutdown stays blocked until `release`, so returning proves the pool gave up waiting.
     await tool_pool.shutdown_tool_pools(timeout=0.01)
+    release.set()
 
     assert shutdown_started.is_set()
-    assert time.monotonic() - started_at < 0.15
     assert tool_pool._tool_executor is None
 
 

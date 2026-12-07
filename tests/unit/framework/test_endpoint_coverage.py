@@ -407,7 +407,7 @@ class TestRemovedFieldsRejected:
         import asyncio
 
         async def _hang(*_args, **_kwargs):
-            await asyncio.sleep(10)
+            await asyncio.Event().wait()
 
         monkeypatch.setattr(
             "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
