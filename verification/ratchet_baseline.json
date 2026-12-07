@@ -843,6 +843,7 @@
       "app/agent_lab_response_writes.py": 8,
       "app/agent_lab_sessions.py": 5,
       "app/agent_start_service.py": 33,
+      "app/auth_failures.py": 2,
       "app/domain_errors.py": 1,
       "app/endpoints/_artifact_action_helpers.py": 3,
       "app/endpoints/_artifact_podcast_episode.py": 11,
@@ -900,7 +901,7 @@
       "app/endpoints/outbox_operations.py": 4,
       "app/endpoints/principal_guards.py": 7,
       "app/endpoints/questions.py": 3,
-      "app/endpoints/runtime_auth.py": 16,
+      "app/endpoints/runtime_auth.py": 14,
       "app/endpoints/scheduled_jobs.py": 4,
       "app/endpoints/scope_selection.py": 10,
       "app/endpoints/scope_tenant_authorization.py": 2,
@@ -914,7 +915,7 @@
       "app/endpoints/toolkits.py": 5,
       "app/endpoints/turn_operations.py": 3,
       "app/endpoints/usage.py": 13,
-      "app/middleware/auth0_middleware.py": 97,
+      "app/middleware/auth0_middleware.py": 94,
       "app/sub_agent_start_service.py": 9,
       "framework/streaming/capacity.py": 1
     }
