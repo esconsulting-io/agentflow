@@ -44,7 +44,8 @@ from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_u
 from framework.database.connection import get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm import litellm_service
-from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE, _record_llm_usage
+from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
+from framework.services.outbox_handlers import _record_llm_usage
 from framework.tenant_discovery import build_tenant_database_url
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings

@@ -434,7 +434,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
     scenario = NativeScenario()
     if session_mode is None:
         from framework.services import llm_request_snapshot_service, outbox_service
-        from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+        from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 
         monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
         apply_snapshot = outbox_service._handlers[HANDLER_RECORD_LLM_REQUEST_SNAPSHOT]

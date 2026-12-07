@@ -13,7 +13,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
+from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 
 # ``user_id`` is COALESCE'd to '' on both halves so an unattributed ledger row
 # and an unattributed outbox row land in the same bucket -- the counter already

@@ -66,7 +66,7 @@ from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
 from framework.services.execution_service import ExecutionService
-from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 from framework.tools.runtime_context import ToolRuntimeContext

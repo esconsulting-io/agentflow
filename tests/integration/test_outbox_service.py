@@ -32,10 +32,7 @@ from framework.database.connection import get_current_tenant, get_database, set_
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
-from framework.services.outbox_handlers import (
-    HANDLER_RECORD_LLM_USAGE,
-    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
-)
+from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.outbox_service import (
     TerminalOutboxError,
     _handlers,
@@ -526,7 +523,7 @@ def protected_writer():
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
     from framework.services import llm_request_snapshot_service, outbox_service
     from framework.services.execution_service import ExecutionService
-    from framework.services.outbox_handlers import (
+    from framework.services.outbox_handler_names import (
         HANDLER_COMPLETE_EXECUTION_PART,
         HANDLER_RECORD_AGENT_REASONING_SEGMENT,
         HANDLER_RECORD_AGENT_TEXT_SEGMENT,

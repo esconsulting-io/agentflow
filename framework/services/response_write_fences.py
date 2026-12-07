@@ -1329,7 +1329,7 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
 ) -> list[_ReclaimedNestedRequestSource]:
     """Load nested requests using only rows returned by this transaction's reclaim UPDATE."""
     from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, async_job_id
-    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 
     transaction = _settlement_transaction(session)
     tenant_name = _identity(resolved_tenant_name())

@@ -24,7 +24,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     TERMINAL_OUTCOMES,
 )
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.validation import require_non_empty_str
 

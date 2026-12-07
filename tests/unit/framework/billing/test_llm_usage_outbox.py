@@ -25,7 +25,7 @@ from framework.billing.execution_charges import (
 )
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict
-from framework.services import outbox_handlers, outbox_service
+from framework.services import outbox_handler_names, outbox_handlers, outbox_service
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
@@ -566,7 +566,7 @@ async def test_enqueue_index_and_handler_use_identical_codec_projections(monkeyp
 
     await outbox_service.enqueue_outbox_in_session(
         enqueue_session,
-        outbox_handlers.HANDLER_RECORD_LLM_USAGE,
+        outbox_handler_names.HANDLER_RECORD_LLM_USAGE,
         payload,
     )
     await outbox_handlers._record_llm_usage(payload, session=handler_session)

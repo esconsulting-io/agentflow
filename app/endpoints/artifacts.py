@@ -67,9 +67,7 @@ from framework.services.artifact_service import (
     ArtifactService,
     ArtifactStatePermissionError,
 )
-from framework.services.outbox_handlers import (
-    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
-)
+from framework.services.outbox_handler_names import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
 
 logger = get_logger()
 

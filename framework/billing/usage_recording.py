@@ -30,7 +30,7 @@ from framework.llm.provider_ids import BEDROCK_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
-from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
+from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
 
 logger = get_logger()

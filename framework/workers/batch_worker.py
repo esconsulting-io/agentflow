@@ -49,7 +49,11 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.reembed_job import process_memory_reembed_job
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
-from framework.services import agent_lab_recommendation_jobs, approval_dispatch_waits
+from framework.services import (
+    agent_lab_recommendation_jobs,
+    approval_dispatch_waits,
+    outbox_handlers,  # noqa: F401 - jobs enqueue default outbox handlers; register them
+)
 from framework.services.agent_lab_dispatch_jobs import lab_lane_job_processor
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.foreground_approvals import (

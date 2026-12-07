@@ -25,7 +25,7 @@ from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from tests.fixtures.principals import set_full_context_fixture

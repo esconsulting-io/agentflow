@@ -508,7 +508,7 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
 
 async def test_retry_recovers_a_completed_read_whose_result_was_not_durable(children, agent_registry, monkeypatch):
     from framework.agents import tool_executor
-    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 
     phase = {"retry": False, "calls": 0}
 

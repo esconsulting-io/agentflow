@@ -20,7 +20,7 @@ from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import OutboxQueue, enqueue_outbox
 from framework.utils import async_tasks
 from framework.utils.async_tasks import drain_background_tasks

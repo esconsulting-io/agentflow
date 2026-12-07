@@ -33,7 +33,7 @@ from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session
 from framework.services.system_events import SystemEventKind, write_system_event_in_session
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed

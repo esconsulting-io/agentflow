@@ -219,7 +219,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.execution_service import ExecutionService
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
-from framework.services.outbox_handlers import (
+from framework.services.outbox_handler_names import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )

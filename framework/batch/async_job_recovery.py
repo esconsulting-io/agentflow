@@ -35,7 +35,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_contract import build_execution_part_id, is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import (
     _RECLAIMED_NESTED_REQUEST_ERROR,

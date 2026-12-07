@@ -29,7 +29,7 @@ from framework.database.migration_models import Agent as AgentRow, Conversation,
 from framework.services import outbox_service
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive

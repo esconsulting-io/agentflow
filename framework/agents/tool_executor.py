@@ -122,7 +122,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
-from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments

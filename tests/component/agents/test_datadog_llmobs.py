@@ -20,7 +20,7 @@ from framework.models.executable import (
 )
 from framework.observability.llmobs import _llmobs_enabled
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
-from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 

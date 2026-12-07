@@ -21,7 +21,7 @@ from framework.services.conversation_title_store import (
     TitleState,
     validate_title_metadata,
 )
-from framework.services.outbox_handlers import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from framework.services.outbox_handler_names import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
 from framework.services.run_callback_delivery import enqueue_run_completion_callback

@@ -142,6 +142,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.security.redaction import redact_text
+from framework.services import outbox_handlers  # noqa: F401 - registers the default outbox handlers in the API process
 from framework.services.agent_chat_error_classifier import (
     PLATFORM_SECRET_RETRY_AFTER_SECONDS,
     PLATFORM_SECRET_UNAVAILABLE_MESSAGE,

@@ -27,7 +27,7 @@ from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.artifact_service import ArtifactPresentationContractError
-from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
 from framework.streaming.event_collection import collect_events_to_json
 from tests.fixtures.agent_chat import model_turn_inputs

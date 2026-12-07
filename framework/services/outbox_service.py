@@ -33,6 +33,13 @@ from framework.services.conversation_root_turn_service import (
     register_writer_intent_in_session,
     release_writer_intent_in_session,
 )
+from framework.services.outbox_handler_names import (
+    HANDLER_COMPLETE_EXECUTION_PART,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    protected_outbox_target,
+)
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -143,9 +150,6 @@ async def _invoke_handler(
 
 
 def _protected_target(handler_name: str, payload: dict[str, Any]):
-    # Handler registration imports this service, so defer the reverse import.
-    from framework.services.outbox_handlers import protected_outbox_target
-
     return protected_outbox_target(handler_name, payload)
 
 
@@ -160,13 +164,6 @@ def _decode_writer_intent(handler_name: str, payload: dict[str, Any]):
         raise TerminalOutboxError("Legacy protected outbox intent has no persisted writer issuer")
     # Only the owning four handlers use an envelope. Other handlers keep their
     # established payloads, including unrelated fields named version/intent.
-    from framework.services.outbox_handlers import (
-        HANDLER_COMPLETE_EXECUTION_PART,
-        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-        HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
-    )
-
     if handler_name not in {
         HANDLER_COMPLETE_EXECUTION_PART,
         HANDLER_RECORD_AGENT_TEXT_SEGMENT,

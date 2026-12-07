@@ -35,7 +35,7 @@ from framework.services.conversation_root_turn_service import (
     release_root_turn,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.response_write_fences import RUN_WRITER_KEY, park_root_writer_for_approval_in_session
 from framework.streaming.run_event_journal import RunEventJournal

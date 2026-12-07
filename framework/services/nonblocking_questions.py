@@ -34,7 +34,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import HANDLER_QUESTION_ANSWER_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_QUESTION_ANSWER_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.question_manager import validate_question_answers
 from framework.services.system_events import (

@@ -56,6 +56,7 @@ from framework.services.execution_contract import (
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
+from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
@@ -1687,10 +1688,6 @@ class Executable(ABC):
             or _has_durable_assistant_message_state(context)
         ):
             return
-        from framework.services.outbox_handlers import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.outbox_handlers
-            HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-        )
-
         # Stable across an uncertain commit/replay; ordinary response parts remain untouched.
         part_id = build_terminal_agent_text_part_id(context.conversation_id, context.call_id, status)
         try:

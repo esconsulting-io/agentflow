@@ -242,7 +242,7 @@ from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERAT
 from framework.services.goal_service import GoalService
 from framework.services.goal_wake_types import WakeReason
 from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.question_answer_follow_up import (
     QUESTION_ANSWER_FOLLOW_UP_OPERATION,

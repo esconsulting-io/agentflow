@@ -27,7 +27,7 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
+from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
 

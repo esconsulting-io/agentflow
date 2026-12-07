@@ -17,7 +17,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.background_follow_up_jobs import background_follow_up_job_id
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture

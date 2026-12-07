@@ -18,7 +18,7 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.registry import tool_registry
 from framework.services import background_follow_up_jobs
-from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.settings_service import SettingsPatch, SettingsService
 from tests.integration.test_background_completion_follow_up_recovery import (

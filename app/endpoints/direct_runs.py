@@ -83,7 +83,7 @@ from framework.services.execution_contract import (
 from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
-from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt

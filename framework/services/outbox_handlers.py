@@ -51,7 +51,7 @@ import asyncio
 import base64
 from datetime import datetime
 import json
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -75,14 +75,37 @@ from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, K
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.conversation_root_turn_service import WriterIntentTarget
+from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
+from framework.services.child_message_wake_jobs import (
+    CHILD_MESSAGE_WAKE_OPERATION,
+    child_message_wake_request,
+    enqueue_child_message_wake_job,
+    resolve_child_message_part_id,
+)
 from framework.services.execution_service import ExecutionService
+from framework.services.integration_connected_follow_up import enqueue_integration_connected_follow_up
+from framework.services.llm_request_snapshot_service import provider_request_blob
+from framework.services.outbox_handler_names import (
+    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
+    HANDLER_CLEANUP_DELETED_CONVERSATIONS,
+    HANDLER_COMPLETE_EXECUTION_PART,
+    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
+    HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP,
+    HANDLER_QUESTION_ANSWER_FOLLOW_UP,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    HANDLER_RECORD_LLM_USAGE,
+    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+)
 from framework.services.outbox_service import (
     OutboxPostCommit,
     OutboxRetryPolicy,
     TerminalOutboxError,
     register_outbox_handler,
 )
+from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.tools.result_cache import CACHED_RESULTS_TABLE
@@ -90,40 +113,6 @@ from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
-
-
-if TYPE_CHECKING:
-    from framework.services.conversation_root_turn_service import WriterIntentTarget
-
-
-def protected_outbox_target(handler_name: str, payload: dict[str, Any]) -> WriterIntentTarget | None:
-    """Select only the four original conversation-writer intents from actual producer facts."""
-    kinds: dict[str, Literal["execution_part", "text", "reasoning", "snapshot"]] = {
-        HANDLER_COMPLETE_EXECUTION_PART: "execution_part",
-        HANDLER_RECORD_AGENT_TEXT_SEGMENT: "text",
-        HANDLER_RECORD_AGENT_REASONING_SEGMENT: "reasoning",
-        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT: "snapshot",
-    }
-    kind = kinds.get(handler_name)
-    if kind is None:
-        return None
-    if kind == "snapshot":
-        if "conversation_id" not in payload:
-            raise ValueError("A request snapshot requires its explicit server conversation identity")
-        if payload["conversation_id"] is None:
-            return None
-    part_id = payload.get("part_id")
-    if kind in {"execution_part", "text", "reasoning"} and (
-        not isinstance(part_id, str) or not part_id or part_id != part_id.strip()
-    ):
-        raise ValueError("Protected transcript intents require their exact stable part_id")
-    return WriterIntentTarget(
-        kind=kind,
-        conversation_id=payload.get("conversation_id"),
-        call_id=payload.get("call_id"),
-        root_call_id=payload.get("root_call_id"),
-        part_id=part_id,
-    )
 
 
 async def _conversation_exists(conversation_id: Any) -> bool:
@@ -171,25 +160,6 @@ async def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: di
         )
         return True
     return False
-
-
-# Handler names are stored in the DB as strings; changing them is a
-# rolling-deploy hazard (rows enqueued under the old name would become
-# "unknown handler" on the new code). The Python helpers were renamed to
-# reflect agent_text/agent_reasoning, but these persisted handler names
-# intentionally keep their original values so queued rows continue to drain.
-HANDLER_COMPLETE_EXECUTION_PART = "complete_execution_part"
-HANDLER_RECORD_AGENT_TEXT_SEGMENT = "record_text_segment"
-HANDLER_RECORD_AGENT_REASONING_SEGMENT = "record_reasoning_segment"
-HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
-HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
-HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
-HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
-HANDLER_QUESTION_ANSWER_FOLLOW_UP = "question_answer_follow_up"
-HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP = "integration_connected_follow_up"
-HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
-HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
-HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
 
 
 async def _cleanup_deleted_conversations(payload: dict[str, Any], *, session: AsyncSession) -> OutboxPostCommit:
@@ -504,8 +474,6 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
     provider_hash = None
     if params.get("provider_request") is not None:
-        from framework.services.llm_request_snapshot_service import provider_request_blob
-
         # Keep queued payloads readable by old and new workers during a rolling upgrade.
         params = params.copy()
         provider_blob = await asyncio.to_thread(provider_request_blob, params.pop("provider_request"))
@@ -644,14 +612,10 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
 
 
 async def _integration_connected_follow_up(payload: dict[str, Any]) -> None:
-    from framework.services.integration_connected_follow_up import enqueue_integration_connected_follow_up
-
     await enqueue_integration_connected_follow_up(payload)
 
 
 async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
-    from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
-
     await enqueue_question_answer_follow_up_job(
         conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
         user_id=require_non_empty_str(payload.get("user_id"), "user_id"),
@@ -663,8 +627,6 @@ async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
 
 
 async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
-    from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
-
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
     try:
         job_id, request_payload = await enqueue_background_follow_up_job(
@@ -684,13 +646,6 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
-    from framework.services.child_message_wake_jobs import (
-        CHILD_MESSAGE_WAKE_OPERATION,
-        child_message_wake_request,
-        enqueue_child_message_wake_job,
-        resolve_child_message_part_id,
-    )
-
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     model_policy_overlay = require_runtime_model_policy_overlay(payload, owner="child-message wake outbox")
@@ -799,22 +754,10 @@ def register_default_outbox_handlers() -> None:
 
 # Register at import time so any module that imports
 # ``framework.services.outbox_handlers`` wires the handlers before any
-# enqueue call can run. The outbox worker and every call site that calls
-# ``enqueue_outbox`` do this transitively through the module graph.
+# enqueue call can run. Producers import handler names from
+# ``outbox_handler_names`` instead, so the API entry point (``app.asgi``) and
+# the outbox worker import this module explicitly.
 register_default_outbox_handlers()
 
 
-__all__ = [
-    "HANDLER_COMPLETE_EXECUTION_PART",
-    "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
-    "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
-    "HANDLER_QUESTION_ANSWER_FOLLOW_UP",
-    "HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP",
-    "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",
-    "HANDLER_TRIGGER_CHILD_MESSAGE_WAKE",
-    "HANDLER_RECORD_LLM_USAGE",
-    "HANDLER_RECORD_LLM_REQUEST_SNAPSHOT",
-    "HANDLER_RECORD_AGENT_REASONING_SEGMENT",
-    "HANDLER_RECORD_AGENT_TEXT_SEGMENT",
-    "register_default_outbox_handlers",
-]
+__all__ = ["register_default_outbox_handlers"]

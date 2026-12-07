@@ -4836,7 +4836,7 @@ async def test_lifecycle_releases_request_lock_when_conversation_lock_release_is
 async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(monkeypatch):
     from app import agent_start_service as exec_mod
     from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 
     marker_projection_started = asyncio.Event()
     source_closed = asyncio.Event()

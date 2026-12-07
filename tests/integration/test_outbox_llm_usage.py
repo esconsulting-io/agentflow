@@ -29,10 +29,8 @@ from framework.billing.execution_charges import BillableLineItem, ExecutionCharg
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant, get_database
 from framework.services.conversation_info_service import get_conversation_info
-from framework.services.outbox_handlers import (
-    HANDLER_RECORD_LLM_USAGE,
-    _record_llm_usage,
-)
+from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
+from framework.services.outbox_handlers import _record_llm_usage
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -658,7 +656,7 @@ async def test_financial_only_workers_project_paid_receipts_without_running_fore
     from unittest.mock import AsyncMock
 
     from framework.services import outbox_service
-    from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+    from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
     from framework.workers import funder_recovery_worker as worker
     from tests.integration.test_llm_request_snapshots import _payload as snapshot_payload
 

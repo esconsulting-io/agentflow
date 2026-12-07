@@ -32,7 +32,7 @@ from framework.billing.provider_dispatch_attempt import (
 )
 from framework.database.connection import get_database
 from framework.llm import litellm_service
-from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
+from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
