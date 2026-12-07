@@ -11,8 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator, Mapping
 import contextlib
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from decimal import Decimal
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -63,6 +62,7 @@ from framework.batch.background_follow_up import (
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
+    PendingJobItem,
     ProviderPollOwnership,
     RetryProcessingOutcome,
     cancel_provider_batch_poll,
@@ -93,6 +93,17 @@ from framework.batch.job_store import (
 )
 from framework.batch.models import CompletionRequest
 from framework.batch.payloads import AsyncJobTarget, GoalProgressPayload, GoalVersionPayload
+from framework.batch.provider_batch_pricing import (
+    _deserialize_provider_charge_plan,
+    _provider_batch_rate_card_breakdown,
+    _provider_batch_service_tier,
+    _provider_batch_usage_items,
+    _provider_batch_usage_totals,
+    _provider_receipt_breakdown,
+    _provider_reported_batch_cost_usd,
+    _provider_zero_charge_breakdown,
+    _serialize_provider_charge_plan,
+)
 from framework.batch.provider_batches import (
     ProviderBatchCancelled,
     ProviderBatchCompleted,
@@ -104,7 +115,6 @@ from framework.batch.provider_batches import (
     ProviderBatchSubmission,
     build_provider_batch_work_items,
     cancel_provider_batch,
-    canonical_provider_batch_model_id,
     captured_provider_batch_credentials,
     poll_provider_batch,
     request_model,
@@ -120,16 +130,8 @@ from framework.batch.subtree_cancellation import (
 )
 from framework.billing import usage_recording
 from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
-from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
-from framework.billing.provider_receipts import (
-    InvalidProviderCostReceiptError,
-    ProviderCostReceipt,
-    xai_batch_cost_receipt,
-)
-from framework.billing.provider_usage_pricing import captured_rate_card_dimensions
 from framework.billing.usage_recording import record_provider_attempt_failure, require_provider_execution_accounting
 from framework.budget.context import BudgetContext, budget_context_scope
 from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call, register_call
@@ -161,6 +163,7 @@ from framework.execution.delegation_events import (
     delegation_resume_scope,
 )
 from framework.execution.model_policy_snapshot import (
+    RuntimeModelPolicyOverlay,
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
@@ -168,6 +171,7 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.knowledge import refresh
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
@@ -180,10 +184,8 @@ from framework.knowledge.source_files import (
     begin_source_processing,
     fail_source_processing,
 )
-from framework.llm._prompt_cache import _cache_write_quantities_for_pricing
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
-from framework.llm.usage_helpers import extract_cache_tokens, extract_reasoning_tokens, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
@@ -287,117 +289,6 @@ KB_INGEST_FETCH_LIMIT = 100
 BATCH_CHUNK_TIMEOUT_SECONDS = 1800.0
 WEBHOOK_TIMEOUT_SECONDS = 10.0
 _WEBHOOK_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-_PROVIDER_BATCH_SERVICE_TIER_PROVIDERS = frozenset({"anthropic", "google", "openai", "xai"})
-_PROVIDER_CHARGE_PLAN_METADATA_KEY = "agentflow_execution_charge_plan"
-
-
-def _serialize_provider_charge_plan(charge_plan: ProviderChargePlan) -> dict[str, Any]:
-    rate_card = charge_plan.rate_card
-    return {
-        "schema": "agentflow.provider_charge_plan.v1",
-        "installation_id": charge_plan.installation_id,
-        "billing_scope_id": charge_plan.billing_scope_id,
-        "credential_version_id": charge_plan.credential_version_id,
-        "provider": charge_plan.provider,
-        "operation": charge_plan.operation,
-        "effective_at": charge_plan.effective_at.astimezone(timezone.utc).isoformat(timespec="microseconds"),
-        "request_dimensions": dict(charge_plan.request_dimensions),
-        "rate_card": (
-            {
-                "rate_card_id": rate_card.rate_card_id,
-                "digest": rate_card.digest,
-                **rate_card.canonical_payload(),
-            }
-            if rate_card is not None
-            else None
-        ),
-    }
-
-
-def _deserialize_provider_charge_plan(provider_metadata: dict[str, Any]) -> ProviderChargePlan:
-    payload = provider_metadata.get(_PROVIDER_CHARGE_PLAN_METADATA_KEY)
-    if payload is None and isinstance(provider_metadata.get("submission"), dict):
-        payload = provider_metadata["submission"].get(_PROVIDER_CHARGE_PLAN_METADATA_KEY)
-    if not isinstance(payload, dict) or payload.get("schema") != "agentflow.provider_charge_plan.v1":
-        raise ProviderBatchError("Provider batch is missing its request-time execution charge plan")
-
-    def required_string(name: str) -> str:
-        value = payload.get(name)
-        if type(value) is not str or not value or value != value.strip():
-            raise ProviderBatchError(f"Provider batch execution charge plan has invalid {name}")
-        return value
-
-    try:
-        effective_at = datetime.fromisoformat(required_string("effective_at"))
-    except ValueError as exc:
-        raise ProviderBatchError("Provider batch execution charge plan has invalid effective_at") from exc
-    if effective_at.tzinfo is None or effective_at.utcoffset() is None:
-        raise ProviderBatchError("Provider batch execution charge plan effective_at must be timezone-aware")
-    request_dimensions = payload.get("request_dimensions")
-    if not isinstance(request_dimensions, dict) or any(
-        type(key) is not str or type(value) is not str or not key or not value
-        for key, value in request_dimensions.items()
-    ):
-        raise ProviderBatchError("Provider batch execution charge plan has invalid request_dimensions")
-
-    rate_card_payload = payload.get("rate_card")
-    rate_card: ProviderRateCard | None = None
-    if rate_card_payload is not None:
-        if (
-            not isinstance(rate_card_payload, dict)
-            or rate_card_payload.get("schema") != "agentflow.provider_rate_card.v1"
-        ):
-            raise ProviderBatchError("Provider batch execution charge plan has an invalid rate card")
-        raw_entries = rate_card_payload.get("entries")
-        if not isinstance(raw_entries, list):
-            raise ProviderBatchError("Provider batch execution charge plan rate card has invalid entries")
-        try:
-            entries = tuple(
-                ProviderRateEntry(
-                    model=entry["model"],
-                    operation=entry["operation"],
-                    meter=entry["meter"],
-                    unit=entry["unit"],
-                    unit_size=Decimal(entry["unit_size"]),
-                    unit_price=Decimal(entry["unit_price"]),
-                    dimensions=entry["dimensions"],
-                )
-                for entry in raw_entries
-                if isinstance(entry, dict)
-            )
-            if len(entries) != len(raw_entries):
-                raise ValueError("invalid rate entry")
-            rate_card = ProviderRateCard(
-                rate_card_id=rate_card_payload["rate_card_id"],
-                billing_scope_id=rate_card_payload.get("billing_scope_id"),
-                provider=rate_card_payload["provider"],
-                source=rate_card_payload["source"],
-                source_version=rate_card_payload["source_version"],
-                currency=rate_card_payload["currency"],
-                effective_from=datetime.fromisoformat(rate_card_payload["effective_from"]),
-                entries=entries,
-            )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ProviderBatchError("Provider batch execution charge plan has a malformed rate card") from exc
-        if rate_card.digest != rate_card_payload.get("digest"):
-            raise ProviderBatchError("Provider batch execution charge plan rate card digest does not match")
-
-    charge_plan = ProviderChargePlan(
-        installation_id=required_string("installation_id") if payload.get("installation_id") is not None else None,
-        billing_scope_id=required_string("billing_scope_id"),
-        credential_version_id=required_string("credential_version_id"),
-        provider=required_string("provider"),
-        operation=required_string("operation"),
-        effective_at=effective_at,
-        request_dimensions=request_dimensions,
-        rate_card=rate_card,
-    )
-    if rate_card is not None and (
-        rate_card.provider != charge_plan.provider
-        or rate_card.billing_scope_id not in {None, charge_plan.billing_scope_id}
-    ):
-        raise ProviderBatchError("Provider batch execution charge plan rate card identity does not match")
-    return charge_plan
 
 
 async def _provider_batch_dispatch_attempt(
@@ -420,221 +311,6 @@ async def _provider_batch_dispatch_attempt(
         )
     except ValueError as exc:
         raise ProviderBatchError(f"Provider batch {job_id} admitted dispatch attempt is unreadable: {exc}") from exc
-
-
-def _provider_batch_usage_items(
-    provider_metadata: dict[str, Any],
-    item_results: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], str]:
-    usage_items = []
-    for result in item_results:
-        if not isinstance(result, dict):
-            continue
-        usage = result.get("usage")
-        if isinstance(usage, dict):
-            usage_items.append(
-                {
-                    "usage": usage,
-                    "provider_model": result.get("provider_model"),
-                }
-            )
-    if usage_items:
-        return usage_items, "item_results"
-    if isinstance(provider_metadata.get("usage"), dict):
-        usage_item = {"usage": provider_metadata["usage"], "provider_model": provider_metadata.get("provider_model")}
-        return [usage_item], "provider_metadata"
-    return [], "missing"
-
-
-def _batch_usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
-    cache_usage = extract_cache_tokens(usage)
-    cache_read = cache_usage.cache_read_tokens
-    cache_create = cache_usage.cache_creation_tokens
-    return {
-        "input_tokens": usage_int(usage, "prompt_tokens", "input_tokens"),
-        "output_tokens": usage_int(usage, "completion_tokens", "output_tokens"),
-        "cached_tokens": cache_read,
-        "cache_write_tokens": cache_create,
-        "cache_write_5m_tokens": cache_usage.cache_write_5m_tokens,
-        "cache_write_1h_tokens": cache_usage.cache_write_1h_tokens,
-        "cache_write_ttl_breakdown_present": int(cache_usage.ttl_breakdown_present),
-        "reasoning_tokens": extract_reasoning_tokens(usage),
-    }
-
-
-def _provider_batch_usage_totals(usage_items: list[dict[str, Any]]) -> dict[str, int] | None:
-    totals = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cached_tokens": 0,
-        "cache_write_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-    for item in usage_items:
-        usage = item["usage"]
-        usage_tokens = _batch_usage_tokens(usage)
-        for key in totals:
-            totals[key] += usage_tokens[key]
-    return totals if usage_items else None
-
-
-def _provider_batch_service_tier(provider: str) -> str | None:
-    return "batch" if provider in _PROVIDER_BATCH_SERVICE_TIER_PROVIDERS else None
-
-
-def _provider_batch_item_model(
-    item: dict[str, Any],
-    *,
-    fallback_model: str,
-    provider: str,
-    allowed_models: set[str],
-) -> tuple[str, str | None]:
-    provider_model = item.get("provider_model")
-    if provider_model is None:
-        return fallback_model, None
-    return (
-        canonical_provider_batch_model_id(
-            provider_model,
-            provider=provider,
-            allowed_models=allowed_models,
-        ),
-        provider_model if isinstance(provider_model, str) else None,
-    )
-
-
-def _provider_reported_batch_cost_usd(
-    provider: str,
-    provider_metadata: dict[str, Any],
-    item_results: list[dict[str, Any]],
-) -> ProviderCostReceipt | None:
-    if provider != "xai":
-        return None
-    try:
-        return xai_batch_cost_receipt(provider_metadata, item_results)
-    except InvalidProviderCostReceiptError as exc:
-        raise ProviderBatchError(str(exc)) from exc
-
-
-def _provider_batch_rate_card_breakdown(
-    *,
-    charge_plan: ProviderChargePlan,
-    requested_model: str,
-    resolved_model: str | None = None,
-    usage_items: list[dict[str, Any]],
-) -> dict[str, Any]:
-    rate_card = charge_plan.rate_card
-    if rate_card is None:
-        raise ProviderBatchError("Provider batch rate-card pricing requires a captured rate card")
-    charges: list[ExecutionCharge] = []
-    provider_models: set[str] = set()
-    provider_reported_models: set[str] = set()
-    available_models = rate_card.models_for_operation(charge_plan.operation)
-    resolved_model = resolved_model or requested_model
-    for item in usage_items:
-        model, provider_reported_model = _provider_batch_item_model(
-            item,
-            fallback_model=resolved_model,
-            provider=charge_plan.provider,
-            allowed_models=available_models,
-        )
-        provider_models.add(model)
-        if provider_reported_model is not None:
-            provider_reported_models.add(provider_reported_model)
-        if model not in available_models:
-            raise ProviderBatchError(
-                f"Provider batch returned model {model!r}, which is absent from captured rate card "
-                f"{rate_card.rate_card_id!r}"
-            )
-        usage_tokens = _batch_usage_tokens(item["usage"])
-        non_cached_input = max(
-            0,
-            usage_tokens["input_tokens"] - usage_tokens["cached_tokens"] - usage_tokens["cache_write_tokens"],
-        )
-        try:
-            cache_write_quantities = _cache_write_quantities_for_pricing(
-                model,
-                cache_write_tokens=usage_tokens["cache_write_tokens"],
-                cache_write_5m_tokens=usage_tokens["cache_write_5m_tokens"],
-                cache_write_1h_tokens=usage_tokens["cache_write_1h_tokens"],
-                ttl_breakdown_present=bool(usage_tokens["cache_write_ttl_breakdown_present"]),
-                requested_ttl=charge_plan.requested_cache_write_ttl,
-            )
-        except ValueError as exc:
-            raise ProviderBatchError(str(exc)) from exc
-        base_quantities = {
-            "input_tokens": Decimal(non_cached_input),
-            "output_tokens": Decimal(usage_tokens["output_tokens"]),
-            "cached_input_tokens": Decimal(usage_tokens["cached_tokens"]),
-        }
-        if any(base_quantities.values()) or not usage_tokens["cache_write_tokens"]:
-            charges.append(
-                price_provider_rate_card(
-                    rate_card=rate_card,
-                    model=model,
-                    operation=charge_plan.operation,
-                    request_dimensions=captured_rate_card_dimensions(
-                        charge_plan=charge_plan,
-                        model=model,
-                        service_tier=_provider_batch_service_tier(charge_plan.provider),
-                        billable_input_tokens=usage_tokens["input_tokens"],
-                        cache_write_tokens=0,
-                        cache_write_ttl=None,
-                    ),
-                    meter_quantities=base_quantities,
-                )
-            )
-        for cache_ttl, quantity in cache_write_quantities.items():
-            if not quantity:
-                continue
-            charges.append(
-                price_provider_rate_card(
-                    rate_card=rate_card,
-                    model=model,
-                    operation=charge_plan.operation,
-                    request_dimensions=captured_rate_card_dimensions(
-                        charge_plan=charge_plan,
-                        model=model,
-                        service_tier=_provider_batch_service_tier(charge_plan.provider),
-                        billable_input_tokens=usage_tokens["input_tokens"],
-                        cache_write_tokens=quantity,
-                        cache_write_ttl=cache_ttl,
-                    ),
-                    meter_quantities={"cache_write_input_tokens": Decimal(quantity)},
-                )
-            )
-
-    execution_charge = ExecutionCharge(
-        source="rate_card",
-        source_reference=rate_card.rate_card_id,
-        lines=tuple(line for charge in charges for line in charge.lines),
-        total=sum((charge.total for charge in charges), Decimal(0)),
-    )
-
-    meter_totals: dict[str, Decimal] = {}
-    for line in execution_charge.lines:
-        meter_totals[line.meter] = meter_totals.get(line.meter, Decimal(0)) + line.amount
-
-    return {
-        "input_cost_usd": meter_totals.get("input_tokens", Decimal(0)),
-        "output_cost_usd": meter_totals.get("output_tokens", Decimal(0)),
-        "cached_cost_usd": meter_totals.get("cached_input_tokens", Decimal(0)),
-        "cache_write_cost_usd": meter_totals.get("cache_write_input_tokens", Decimal(0)),
-        "total_cost_usd": execution_charge.total,
-        "pricing_version": rate_card.source_version,
-        "pricing_basis": {
-            "pricing_source": "provider_rate_card",
-            "cost_source": "published_rate",
-            "rate_card_id": rate_card.rate_card_id,
-            "rate_card_source": rate_card.source,
-            "rate_card_digest": rate_card.digest,
-            "service_tier": _provider_batch_service_tier(charge_plan.provider),
-            "batch_cost_computation": "per_item" if len(usage_items) > 1 else "single_item",
-            "batch_priced_item_count": len(usage_items),
-            "batch_provider_models": sorted(provider_models),
-            "batch_provider_reported_models": sorted(provider_reported_models),
-        },
-        "execution_charge": execution_charge,
-    }
 
 
 async def _record_provider_batch_usage_event(
@@ -683,80 +359,11 @@ async def _record_provider_batch_usage_event(
     budget_context, runtime_scope_snapshot, missing_scope_snapshot = await _provider_batch_usage_context(
         job_id=job_id, tenant_id=tenant_id
     )
+    breakdown: dict[str, Any]
     if provider_cost is not None:
-        execution_charge = ExecutionCharge(
-            source="provider_receipt",
-            source_reference=provider_cost.reference or provider_cost.source,
-            lines=(
-                BillableLineItem(
-                    meter="provider_batch_total",
-                    quantity=Decimal(1),
-                    unit="batch",
-                    unit_size=Decimal(1),
-                    unit_price=provider_cost.total_cost_usd,
-                    amount=provider_cost.total_cost_usd,
-                    dimensions={"model": model, "provider": provider, "service_tier": "batch"},
-                ),
-            ),
-            total=provider_cost.total_cost_usd,
-        )
-        breakdown: dict[str, Any] = {
-            "input_cost_usd": Decimal(0),
-            "output_cost_usd": Decimal(0),
-            "cached_cost_usd": Decimal(0),
-            "cache_write_cost_usd": Decimal(0),
-            "total_cost_usd": provider_cost.total_cost_usd,
-            "pricing_version": f"provider-receipt:{provider_cost.source}",
-            "pricing_basis": {
-                "request_cost_status": "complete",
-                "cost_source": "provider_reported_total",
-                "provider_reported_cost_source": provider_cost.source,
-                "provider_reported_receipt_reference": provider_cost.reference,
-                "service_tier": _provider_batch_service_tier(provider),
-                "service_tier_pricing": "provider_reported",
-            },
-            "execution_charge": execution_charge,
-        }
+        breakdown = _provider_receipt_breakdown(provider_cost, model=model, provider=provider)
     elif provider_backed_zero_charge:
-        provider_batch_id = provider_metadata.get("provider_batch_id")
-        if (
-            type(provider_batch_id) is not str
-            or not provider_batch_id
-            or provider_batch_id != provider_batch_id.strip()
-        ):
-            raise ProviderBatchError(f"Provider batch {job_id} has no exact provider batch id for zero-charge proof")
-        execution_charge = ExecutionCharge(
-            source="provider_receipt",
-            source_reference=provider_batch_id,
-            lines=(
-                BillableLineItem(
-                    meter="provider_batch_total",
-                    quantity=Decimal(1),
-                    unit="batch",
-                    unit_size=Decimal(1),
-                    unit_price=Decimal(0),
-                    amount=Decimal(0),
-                    dimensions={"model": model, "provider": provider, "service_tier": "batch"},
-                ),
-            ),
-            total=Decimal(0),
-        )
-        breakdown = {
-            "input_cost_usd": Decimal(0),
-            "output_cost_usd": Decimal(0),
-            "cached_cost_usd": Decimal(0),
-            "cache_write_cost_usd": Decimal(0),
-            "total_cost_usd": Decimal(0),
-            "pricing_version": "provider-proof:terminal-results",
-            "pricing_basis": {
-                "request_cost_status": "complete",
-                "cost_source": "provider_zero_charge_proof",
-                "provider_cost_basis": "complete_terminal_item_results",
-                "provider_cost_scope": "batch",
-                "service_tier": _provider_batch_service_tier(provider),
-            },
-            "execution_charge": execution_charge,
-        }
+        breakdown = _provider_zero_charge_breakdown(job_id, provider_metadata, model=model, provider=provider)
     elif charge_plan.rate_card is not None:
         breakdown = _provider_batch_rate_card_breakdown(
             charge_plan=charge_plan,
@@ -1205,6 +812,113 @@ def _format_checkpoint_results(
     return formatted
 
 
+async def _execute_batch_chunk(
+    config: Any,
+    *,
+    job_id: str,
+    pending_items: list[PendingJobItem],
+    tenant_id: str,
+    user_id: str,
+    budget_context: BudgetContext,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    max_concurrent: int,
+    cancellation_token: asyncio.Event,
+) -> list[dict[str, Any]]:
+    """Run one chunk of a batch completion job as the submitter, bounded by the chunk timeout."""
+    batch_principal = build_internal_proxy_principal(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        runtime_budget_context=budget_context,
+        runtime_scope_snapshot=runtime_scope_snapshot,
+    )
+    principal_token = current_auth_principal.set(batch_principal)
+    try:
+        with (
+            budget_context_scope(budget_context),
+            runtime_model_policy_overlay_scope(
+                model_policy_overlay,
+                principal=batch_principal,
+            ),
+        ):
+            return await asyncio.wait_for(
+                execute_operation(
+                    config,
+                    tenant_id=tenant_id,
+                    max_concurrent=max_concurrent,
+                    cancellation_token=cancellation_token,
+                    usage_event_keys=[f"batch_usage_{job_id}_{pending_item.index}" for pending_item in pending_items],
+                ),
+                timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
+            )
+    finally:
+        current_auth_principal.reset(principal_token)
+
+
+async def _complete_batch_job(
+    ownership: BatchJobOwnership,
+    *,
+    job_id: str,
+    request: CompletionRequest,
+    tenant_id: str | None,
+    total_items: int,
+    successful_items: int,
+) -> None:
+    """Mark a fully executed batch job completed and deliver its completed webhook."""
+    completed = await mark_completed(ownership)
+    if not completed:
+        await _log_batch_completion_not_advanced(job_id=job_id, tenant_id=tenant_id)
+        return
+    await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
+
+    logger.info(
+        f"Batch job {job_id} completed successfully",
+        data={
+            "job_id": job_id,
+            "tenant_id": tenant_id,
+            "total_items": total_items,
+            "successful_items": successful_items,
+        },
+    )
+
+
+async def _log_batch_completion_not_advanced(*, job_id: str, tenant_id: str | None) -> None:
+    current = await get_status(job_id)
+    current_status = current.get("status") if current else None
+    if current_status == "cancelled":
+        logger.info(
+            "Batch job completed work but remains cancelled by user request",
+            data={"job_id": job_id, "tenant_id": tenant_id},
+        )
+    else:
+        # `mark_completed` only returns False when the row has
+        # already moved off `processing` (cancellation, manual
+        # status change, or row deletion). Firing the
+        # "completed" webhook in that state would lie to the
+        # caller — log the anomaly and skip the webhook.
+        logger.warning(
+            "Skipping completed webhook because mark_completed did not advance the job",
+            data={
+                "job_id": job_id,
+                "tenant_id": tenant_id,
+                "current_status": current_status,
+            },
+        )
+
+
+async def _deliver_batch_webhook_quietly(
+    job_id: str,
+    request: CompletionRequest | None,
+    request_payload: dict[str, Any],
+    status: str,
+    tenant_id: str | None,
+) -> None:
+    """Best-effort terminal webhook; delivery failures never mask the job outcome."""
+    with contextlib.suppress(Exception):
+        webhook_request = _completion_request_with_fallback_item(request, request_payload)
+        await _deliver_batch_webhook(job_id=job_id, request=webhook_request, status=status, tenant_id=tenant_id)
+
+
 async def process_batch_job(
     job_id: str,
     request_payload: dict[str, Any],
@@ -1244,11 +958,7 @@ async def process_batch_job(
         raise
     webhook_request: CompletionRequest | None = None
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership,
-        role="batch",
-        stop_event=heartbeat_stop,
-    )
+    heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role="batch", stop_event=heartbeat_stop)
 
     try:
         request_for_config = _completion_request_with_fallback_item(None, request_payload)
@@ -1280,35 +990,18 @@ async def process_batch_job(
                 (pending_item.index, config_item)
                 for pending_item, config_item in zip(pending_items, config.items, strict=True)
             ]
-            batch_principal = build_internal_proxy_principal(
+            results = await _execute_batch_chunk(
+                config,
+                job_id=job_id,
+                pending_items=pending_items,
                 tenant_id=resolved_tenant_id,
                 user_id=resolved_user_id,
-                runtime_budget_context=budget_context,
+                budget_context=budget_context,
                 runtime_scope_snapshot=runtime_scope_snapshot,
+                model_policy_overlay=model_policy_overlay,
+                max_concurrent=max_concurrent,
+                cancellation_token=cancellation_token,
             )
-            principal_token = current_auth_principal.set(batch_principal)
-            try:
-                with (
-                    budget_context_scope(budget_context),
-                    runtime_model_policy_overlay_scope(
-                        model_policy_overlay,
-                        principal=batch_principal,
-                    ),
-                ):
-                    results = await asyncio.wait_for(
-                        execute_operation(
-                            config,
-                            tenant_id=resolved_tenant_id,
-                            max_concurrent=max_concurrent,
-                            cancellation_token=cancellation_token,
-                            usage_event_keys=[
-                                f"batch_usage_{job_id}_{pending_item.index}" for pending_item in pending_items
-                            ],
-                        ),
-                        timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
-                    )
-            finally:
-                current_auth_principal.reset(principal_token)
             chunk_formatted = _format_checkpoint_results(job_id=job_id, item_chunk=item_chunk, results=results)
             total_items += len(chunk_formatted)
             successful_items += sum(1 for record in chunk_formatted if record["success"])
@@ -1323,46 +1016,17 @@ async def process_batch_job(
 
             ownership = refreshed
 
-        completed = await mark_completed(ownership)
-        if not completed:
-            current = await get_status(job_id)
-            current_status = current.get("status") if current else None
-            if current_status == "cancelled":
-                logger.info(
-                    "Batch job completed work but remains cancelled by user request",
-                    data={"job_id": job_id, "tenant_id": tenant_id},
-                )
-            else:
-                # `mark_completed` only returns False when the row has
-                # already moved off `processing` (cancellation, manual
-                # status change, or row deletion). Firing the
-                # "completed" webhook in that state would lie to the
-                # caller — log the anomaly and skip the webhook.
-                logger.warning(
-                    "Skipping completed webhook because mark_completed did not advance the job",
-                    data={
-                        "job_id": job_id,
-                        "tenant_id": tenant_id,
-                        "current_status": current_status,
-                    },
-                )
-            return
-        await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
-
-        logger.info(
-            f"Batch job {job_id} completed successfully",
-            data={
-                "job_id": job_id,
-                "tenant_id": tenant_id,
-                "total_items": total_items,
-                "successful_items": successful_items,
-            },
+        await _complete_batch_job(
+            ownership,
+            job_id=job_id,
+            request=request,
+            tenant_id=tenant_id,
+            total_items=total_items,
+            successful_items=successful_items,
         )
     except OperationCancelled:
         await mark_cancelled(job_id, "Operation cancelled by user request")
-        with contextlib.suppress(Exception):
-            request = _completion_request_with_fallback_item(webhook_request, request_payload)
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
+        await _deliver_batch_webhook_quietly(job_id, webhook_request, request_payload, "cancelled", tenant_id)
         logger.info(
             f"Batch job {job_id} cancelled",
             data={"job_id": job_id, "tenant_id": tenant_id},
@@ -1382,9 +1046,7 @@ async def process_batch_job(
             data={"job_id": job_id, "tenant_id": tenant_id},
         )
         if await mark_failed(ownership, timeout_message):
-            with contextlib.suppress(Exception):
-                request = _completion_request_with_fallback_item(webhook_request, request_payload)
-                await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+            await _deliver_batch_webhook_quietly(job_id, webhook_request, request_payload, "failed", tenant_id)
     except Exception as exc:
         logger.error(
             f"Batch job {job_id} failed: {exc}",
@@ -1396,9 +1058,7 @@ async def process_batch_job(
             },
         )
         if await mark_failed(ownership, str(exc)):
-            with contextlib.suppress(Exception):
-                request = _completion_request_with_fallback_item(webhook_request, request_payload)
-                await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+            await _deliver_batch_webhook_quietly(job_id, webhook_request, request_payload, "failed", tenant_id)
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1527,6 +1187,115 @@ async def _record_unsent_provider_batch_attempt(
     )
 
 
+async def _record_unsent_provider_batch_attempt_if_admitted(
+    attempt: ProviderDispatchAttempt | None,
+    *,
+    tenant_id: str,
+    charge_plan: ProviderChargePlan | None,
+    request: CompletionRequest | None,
+    provider_started: bool,
+    error_type: str,
+) -> None:
+    if attempt is not None and charge_plan is not None and request is not None:
+        await _record_unsent_provider_batch_attempt(
+            attempt,
+            tenant_id=tenant_id,
+            charge_plan=charge_plan,
+            model=request_model(request),
+            provider_started=provider_started,
+            error_type=error_type,
+        )
+
+
+async def _resolve_provider_batch_request_as(
+    request: CompletionRequest,
+    *,
+    tenant_id: str,
+    budget_context: BudgetContext,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    batch_principal: AuthenticatedPrincipal,
+) -> CompletionRequest:
+    """Resolve the provider batch request under the submitter's principal, funding and model policy."""
+    principal_token = current_auth_principal.set(batch_principal)
+    try:
+        with (
+            budget_context_scope(budget_context),
+            runtime_model_policy_overlay_scope(
+                model_policy_overlay,
+                principal=batch_principal,
+            ),
+        ):
+            return await resolved_provider_batch_request(request, tenant_id)
+    finally:
+        current_auth_principal.reset(principal_token)
+
+
+async def _release_unclaimed_provider_batch_attempt(
+    attempt: ProviderDispatchAttempt, *, job_id: str, tenant_id: str, charge_plan: ProviderChargePlan, model: str
+) -> None:
+    """Release the admitted hold of a submission whose processing claim was lost before the provider call."""
+    await _record_unsent_provider_batch_attempt(
+        attempt,
+        tenant_id=tenant_id,
+        charge_plan=charge_plan,
+        model=model,
+        provider_started=False,
+        error_type=BatchJobClaimLost.__name__,
+    )
+    logger.info(
+        "Stopping provider batch submission because its processing claim was lost",
+        event="provider_batch.submission_claim_lost",
+        data={"job_id": job_id, "tenant_id": tenant_id},
+    )
+
+
+async def _cancel_unrecorded_provider_batch(
+    *,
+    job_id: str,
+    tenant_id: str,
+    submission: ProviderBatchSubmission,
+    credential_params: Mapping[str, Any],
+) -> None:
+    """Best-effort cancel of a provider batch the job row could not record as submitted."""
+    current = await get_status(job_id)
+    current_status = current.get("status") if current else None
+    with contextlib.suppress(Exception):
+        await cancel_provider_batch(
+            provider_metadata=submission.provider_metadata,
+            credential_params=credential_params,
+        )
+    logger.warning(
+        "Provider batch was accepted but job did not move to submitted",
+        event="provider_batch.submission_checkpoint_failed",
+        data={"job_id": job_id, "tenant_id": tenant_id, "current_status": current_status},
+    )
+
+
+async def _leave_unknown_provider_submission(
+    exc: Exception,
+    *,
+    job_id: str,
+    tenant_id: str,
+    submission: ProviderBatchSubmission | None,
+    credential_params: Mapping[str, Any] | None,
+) -> None:
+    """Best-effort cancel a submission whose outcome is unknown; the claim stays for lease recovery."""
+    if submission is not None and credential_params is not None:
+        with contextlib.suppress(Exception):
+            await cancel_provider_batch(
+                provider_metadata=submission.provider_metadata,
+                credential_params=credential_params,
+            )
+    logger.error(
+        "Provider submission outcome is unknown; leaving the claim for lease recovery",
+        event="provider_batch.submission_outcome_unknown",
+        data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+        exc_info=exc,
+    )
+    # The admitted hold stays: funder recovery parks the dispatched
+    # attempt as unknown until a recovered batch settles it.
+
+
 async def process_provider_batch_submission(
     job_id: str,
     request_payload: dict[str, Any],
@@ -1568,18 +1337,13 @@ async def process_provider_batch_submission(
             runtime_budget_context=budget_context,
             runtime_scope_snapshot=runtime_scope_snapshot,
         )
-        principal_token = current_auth_principal.set(batch_principal)
-        try:
-            with (
-                budget_context_scope(budget_context),
-                runtime_model_policy_overlay_scope(
-                    model_policy_overlay,
-                    principal=batch_principal,
-                ),
-            ):
-                request = await resolved_provider_batch_request(request, tenant_id)
-        finally:
-            current_auth_principal.reset(principal_token)
+        request = await _resolve_provider_batch_request_as(
+            request,
+            tenant_id=tenant_id,
+            budget_context=budget_context,
+            model_policy_overlay=model_policy_overlay,
+            batch_principal=batch_principal,
+        )
         model = request_model(request)
         provider = validate_provider_batch_model(model)
         credentials = await resolve_tenant_litellm_credentials(tenant_id, model)
@@ -1610,18 +1374,8 @@ async def process_provider_batch_submission(
             dispatch_attempt={"attempt_id": attempt.attempt_id, "usage_event_key": attempt.usage_event_key},
         )
         if not checkpointed:
-            await _record_unsent_provider_batch_attempt(
-                attempt,
-                tenant_id=tenant_id,
-                charge_plan=charge_plan,
-                model=model,
-                provider_started=False,
-                error_type=BatchJobClaimLost.__name__,
-            )
-            logger.info(
-                "Stopping provider batch submission because its processing claim was lost",
-                event="provider_batch.submission_claim_lost",
-                data={"job_id": job_id, "tenant_id": tenant_id},
+            await _release_unclaimed_provider_batch_attempt(
+                attempt, job_id=job_id, tenant_id=tenant_id, charge_plan=charge_plan, model=model
             )
             return
         submission_started = True
@@ -1633,17 +1387,8 @@ async def process_provider_batch_submission(
             )
         submitted = await mark_provider_batch_submitted(ownership, submission.provider_metadata)
         if not submitted:
-            current = await get_status(job_id)
-            current_status = current.get("status") if current else None
-            with contextlib.suppress(Exception):
-                await cancel_provider_batch(
-                    provider_metadata=submission.provider_metadata,
-                    credential_params=credential_params,
-                )
-            logger.warning(
-                "Provider batch was accepted but job did not move to submitted",
-                event="provider_batch.submission_checkpoint_failed",
-                data={"job_id": job_id, "tenant_id": tenant_id, "current_status": current_status},
+            await _cancel_unrecorded_provider_batch(
+                job_id=job_id, tenant_id=tenant_id, submission=submission, credential_params=credential_params
             )
             return
         logger.info(
@@ -1662,15 +1407,14 @@ async def process_provider_batch_submission(
             event="provider_batch.submission_rejected",
             data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
-        if attempt is not None and charge_plan is not None and request is not None:
-            await _record_unsent_provider_batch_attempt(
-                attempt,
-                tenant_id=tenant_id,
-                charge_plan=charge_plan,
-                model=request_model(request),
-                provider_started=isinstance(exc, ProviderBatchNotAcceptedError),
-                error_type=type(exc).__name__,
-            )
+        await _record_unsent_provider_batch_attempt_if_admitted(
+            attempt,
+            tenant_id=tenant_id,
+            charge_plan=charge_plan,
+            request=request,
+            provider_started=isinstance(exc, ProviderBatchNotAcceptedError),
+            error_type=type(exc).__name__,
+        )
         if await mark_failed(ownership, str(exc)):
             webhook_request = _completion_request_with_fallback_item(request, request_payload)
             await _deliver_batch_webhook(
@@ -1681,20 +1425,9 @@ async def process_provider_batch_submission(
             )
     except Exception as exc:
         if submission_started:
-            if submission is not None and credential_params is not None:
-                with contextlib.suppress(Exception):
-                    await cancel_provider_batch(
-                        provider_metadata=submission.provider_metadata,
-                        credential_params=credential_params,
-                    )
-            logger.error(
-                "Provider submission outcome is unknown; leaving the claim for lease recovery",
-                event="provider_batch.submission_outcome_unknown",
-                data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
-                exc_info=True,
+            await _leave_unknown_provider_submission(
+                exc, job_id=job_id, tenant_id=tenant_id, submission=submission, credential_params=credential_params
             )
-            # The admitted hold stays: funder recovery parks the dispatched
-            # attempt as unknown until a recovered batch settles it.
             return
         logger.error(
             f"Provider batch submission failed for job {job_id}: {exc}",
@@ -1702,21 +1435,16 @@ async def process_provider_batch_submission(
             data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
             exc_info=True,
         )
-        if attempt is not None and charge_plan is not None and request is not None:
-            await _record_unsent_provider_batch_attempt(
-                attempt,
-                tenant_id=tenant_id,
-                charge_plan=charge_plan,
-                model=request_model(request),
-                provider_started=False,
-                error_type=type(exc).__name__,
-            )
+        await _record_unsent_provider_batch_attempt_if_admitted(
+            attempt,
+            tenant_id=tenant_id,
+            charge_plan=charge_plan,
+            request=request,
+            provider_started=False,
+            error_type=type(exc).__name__,
+        )
         if await mark_failed(ownership, str(exc)):
-            with contextlib.suppress(Exception):
-                webhook_request = _completion_request_with_fallback_item(request, request_payload)
-                await _deliver_batch_webhook(
-                    job_id=job_id, request=webhook_request, status="failed", tenant_id=tenant_id
-                )
+            await _deliver_batch_webhook_quietly(job_id, request, request_payload, "failed", tenant_id)
 
 
 async def poll_submitted_provider_batch_job(

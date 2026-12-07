@@ -15,7 +15,7 @@ import uuid
 import httpx
 import pytest
 
-from framework.batch import job_store, processor, provider_batches
+from framework.batch import job_store, processor, provider_batch_pricing, provider_batches
 from framework.batch.job_store import PendingJobItem
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
@@ -60,7 +60,7 @@ _TEST_CHARGE_PLAN = ProviderChargePlan(
     effective_at=datetime(2026, 8, 22, tzinfo=timezone.utc),
     request_dimensions={"service_tier": "batch"},
 )
-_REAL_DESERIALIZE_PROVIDER_CHARGE_PLAN = processor._deserialize_provider_charge_plan
+_REAL_DESERIALIZE_PROVIDER_CHARGE_PLAN = provider_batch_pricing._deserialize_provider_charge_plan
 _TEST_BUDGET_CONTEXT = tenant_budget_context("tenant-a").model_dump(mode="json", by_alias=True)
 
 
@@ -2513,7 +2513,7 @@ async def test_xai_cost_tick_parser_rejects_non_numeric_shapes() -> None:
 
 
 async def test_provider_batch_extracts_openrouter_cache_write_tokens() -> None:
-    assert processor._batch_usage_tokens(
+    assert provider_batch_pricing._batch_usage_tokens(
         {
             "prompt_tokens": 18,
             "completion_tokens": 3,
@@ -2575,7 +2575,7 @@ async def test_anthropic_provider_batch_prices_mixed_cache_write_ttls_separately
         rate_card=rate_card,
     )
 
-    breakdown = processor._provider_batch_rate_card_breakdown(
+    breakdown = provider_batch_pricing._provider_batch_rate_card_breakdown(
         charge_plan=charge_plan,
         requested_model=model,
         usage_items=[
@@ -2618,7 +2618,7 @@ async def test_provider_batch_rate_card_canonicalizes_catalog_only_bare_served_m
 ) -> None:
     charge_plan = _test_batch_charge_plan(provider, model)
 
-    breakdown = processor._provider_batch_rate_card_breakdown(
+    breakdown = provider_batch_pricing._provider_batch_rate_card_breakdown(
         charge_plan=charge_plan,
         requested_model=model,
         usage_items=[
@@ -2642,7 +2642,7 @@ async def test_provider_batch_rate_card_rejects_unknown_served_variant() -> None
         ProviderBatchError,
         match="returned unknown served model 'gpt-5.4-mini-unlisted' for provider 'openai'",
     ):
-        processor._provider_batch_rate_card_breakdown(
+        provider_batch_pricing._provider_batch_rate_card_breakdown(
             charge_plan=charge_plan,
             requested_model=model,
             usage_items=[
@@ -2667,7 +2667,7 @@ async def test_provider_batch_usage_normalizers_reject_non_integer_counts() -> N
     assert gemini == {"input_tokens": 0, "output_tokens": 9, "total_tokens": 9}
 
     with pytest.raises(ValueError, match="cache_read_input_tokens"):
-        processor._batch_usage_tokens(
+        provider_batch_pricing._batch_usage_tokens(
             {
                 "prompt_tokens": 10,
                 "completion_tokens": 2,
@@ -2675,7 +2675,7 @@ async def test_provider_batch_usage_normalizers_reject_non_integer_counts() -> N
             }
         )
     with pytest.raises(ValueError, match="reasoning_tokens"):
-        processor._batch_usage_tokens(
+        provider_batch_pricing._batch_usage_tokens(
             {
                 "prompt_tokens": 10,
                 "completion_tokens": 2,
@@ -2686,7 +2686,7 @@ async def test_provider_batch_usage_normalizers_reject_non_integer_counts() -> N
 
 async def test_provider_batch_usage_rejects_malformed_detail_objects() -> None:
     with pytest.raises(ValueError, match="prompt_tokens_details"):
-        processor._batch_usage_tokens(
+        provider_batch_pricing._batch_usage_tokens(
             {
                 "prompt_tokens": 10,
                 "completion_tokens": 2,
@@ -2694,7 +2694,7 @@ async def test_provider_batch_usage_rejects_malformed_detail_objects() -> None:
             }
         )
     with pytest.raises(ValueError, match="completion_tokens_details"):
-        processor._batch_usage_tokens(
+        provider_batch_pricing._batch_usage_tokens(
             {
                 "prompt_tokens": 10,
                 "completion_tokens": 2,

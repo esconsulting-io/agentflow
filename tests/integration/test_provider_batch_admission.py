@@ -9,7 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from config import settings as config
-from framework.batch import processor
+from framework.batch import processor, provider_batch_pricing
 from framework.batch.job_store import BatchJobOwnership
 from framework.batch.models import CompletionRequest
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
@@ -127,7 +127,7 @@ async def test_provider_batch_holds_the_sum_of_its_items_and_settles_against_the
             "provider_batch_id": "batch-external-1",
             "item_count": 2,
             "submission": {
-                "agentflow_execution_charge_plan": processor._serialize_provider_charge_plan(charge_plan),
+                "agentflow_execution_charge_plan": provider_batch_pricing._serialize_provider_charge_plan(charge_plan),
                 "agentflow_dispatch_attempt": {
                     "attempt_id": attempt.attempt_id,
                     "usage_event_key": attempt.usage_event_key,

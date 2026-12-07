@@ -30,8 +30,8 @@ from framework.batch.models import CompletionRequest
 from framework.batch.processor import (
     _admit_provider_batch_attempt,
     _record_provider_batch_usage_event,
-    _serialize_provider_charge_plan,
 )
+from framework.batch.provider_batch_pricing import _serialize_provider_charge_plan
 from framework.billing import usage_recording
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
