@@ -6,6 +6,7 @@ import sys
 
 from fastapi import FastAPI
 
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config import environment as envvars
 from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, REDIS_URL, settings
 from framework.knowledge import kb_registry
@@ -135,7 +136,7 @@ async def lifespan(app: FastAPI):
     # and this replica can serve requests or OpenAPI.
     from framework.extensions.api_routes import mount_extension_api_routers
 
-    mount_extension_api_routers(app)
+    mount_extension_api_routers(app, principal_dependencies=(get_current_principal, get_current_user))
 
     # Prewarm provider connections so the first real user request doesn't
     # pay the TCP+TLS handshake. Fire-and-forget with an internal timeout

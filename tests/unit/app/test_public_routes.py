@@ -35,13 +35,19 @@ def test_public_docs_can_be_enabled_explicitly_in_production(monkeypatch):
 
 
 def test_customer_and_operator_routes_require_a_verified_principal():
-    """New API operations must declare authentication or explicitly own an alternate trust boundary."""
+    """Every API operation, at any path, must declare authentication or explicitly own an alternate trust boundary.
+
+    Extension routes are held to the same rule when they mount (framework/extensions/api_routes.py, rulebook SEC-2).
+    """
     from fastapi.routing import APIRoute
 
     from app.asgi import app
     from app.middleware.auth0_middleware import get_current_principal, get_current_user
 
     alternate = {
+        ("GET", "/"),  # Liveness banner; no tenant data.
+        ("GET", "/health"),  # Liveness probe for load balancers and orchestrators.
+        ("GET", "/ready"),  # Readiness probe; reports dependency status only.
         ("GET", "/api/v1/settings/defaults"),  # Static framework defaults.
         ("GET", "/api/v1/mcp/oauth/callback"),  # OAuth state check.
         ("GET", "/api/v1/mcp/oauth/client-metadata"),  # Public CIMD document, fetched by authorization servers.
@@ -63,8 +69,40 @@ def test_customer_and_operator_routes_require_a_verified_principal():
     missing = {
         (method, route.path)
         for route in app.routes
-        if isinstance(route, APIRoute) and route.path.startswith(("/api/v1/", "/internal/"))
+        if isinstance(route, APIRoute)
         if not verifies_principal(route.dependant)
         for method in route.methods
     }
     assert missing == alternate
+
+
+def test_agent_mcp_server_routes_own_their_oauth_trust_boundary():
+    """The opt-in agent MCP server (AGENT_MCP_SERVER_ENABLED) mounts at the origin root and is AgentFlow's own OAuth
+    authorization server, so no route takes an Auth0 principal. Each one is listed with the check it performs instead.
+    """
+    from fastapi.routing import APIRoute
+
+    from app.mcp_server.oauth.routes import router as oauth_router
+    from app.mcp_server.routes import router as mcp_router
+
+    own_trust_boundary = {
+        ("GET", "/.well-known/oauth-protected-resource/mcp/x/{public_id}"),  # RFC 9728 public metadata.
+        ("GET", "/.well-known/oauth-authorization-server"),  # RFC 8414 public metadata.
+        ("GET", "/mcp/x/{public_id}"),  # Verifies an audience-bound AgentFlow access token in the handler.
+        ("POST", "/mcp/x/{public_id}"),
+        ("DELETE", "/mcp/x/{public_id}"),
+        ("GET", "/oauth/authorize"),  # Starts the Auth0 login; signed transaction state.
+        ("GET", "/oauth/callback/auth0"),  # Verifies the signed transaction state and the Auth0 code.
+        ("POST", "/oauth/consent"),  # Verifies the signed consent transaction.
+        ("POST", "/oauth/token"),  # Verifies the authorization code / refresh token and PKCE.
+        ("POST", "/oauth/revoke"),  # RFC 7009: only revokes the presented token.
+        ("POST", "/oauth/register"),  # RFC 7591 dynamic client registration.
+    }
+
+    served = {
+        (method, route.path)
+        for route in (*mcp_router.routes, *oauth_router.routes)
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    }
+    assert served == own_trust_boundary

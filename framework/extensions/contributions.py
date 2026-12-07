@@ -84,6 +84,42 @@ class ExtensionApiRouterContribution:
     router_id: str
     router: APIRouter
     mount: ExtensionApiRouterMount
+    # Routes deliberately served without an AgentFlow principal: ((METHOD, router path), reason). The mounter
+    # rejects every other route that does not depend on the host's principal check (rulebook SEC-2).
+    public_routes: tuple[tuple[tuple[str, str], str], ...] = ()
+
+    def public_route_reasons(self) -> dict[tuple[str, str], str]:
+        return dict(self.public_routes)
+
+
+_HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+
+
+def _public_route_entries(
+    router_id: str, public_routes: Mapping[tuple[str, str], str] | None
+) -> tuple[tuple[tuple[str, str], str], ...]:
+    if public_routes is None:
+        return ()
+    if not isinstance(public_routes, Mapping):
+        raise ExtensionContributionError(f"extension API router {router_id!r} public_routes must be a mapping")
+    entries = []
+    for key, reason in public_routes.items():
+        if (
+            not isinstance(key, tuple)
+            or len(key) != 2
+            or key[0] not in _HTTP_METHODS
+            or not isinstance(key[1], str)
+            or not key[1].startswith("/")
+        ):
+            raise ExtensionContributionError(
+                f"extension API router {router_id!r} public route {key!r} must be (UPPERCASE_METHOD, '/router/path')"
+            )
+        if not _is_exact_string(reason):
+            raise ExtensionContributionError(
+                f"extension API router {router_id!r} public route {key[0]} {key[1]} needs a reason"
+            )
+        entries.append((key, reason))
+    return tuple(sorted(entries))
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,6 +581,7 @@ class ExtensionContributionRegistry:
         router: APIRouter,
         *,
         mount: ExtensionApiRouterMount,
+        public_routes: Mapping[tuple[str, str], str] | None = None,
     ) -> None:
         if not isinstance(router_id, str) or not _DOTTED_ID_RE.fullmatch(router_id):
             raise ExtensionContributionError("router_id must be a lowercase identifier using dots or dashes")
@@ -552,7 +589,12 @@ class ExtensionContributionRegistry:
             raise ExtensionContributionError("router must be a fastapi.APIRouter")
         if not isinstance(mount, ExtensionApiRouterMount):
             raise ExtensionContributionError("mount must be ExtensionApiRouterMount.API_V1 or FIXED_PATH")
-        contribution = ExtensionApiRouterContribution(router_id=router_id, router=router, mount=mount)
+        contribution = ExtensionApiRouterContribution(
+            router_id=router_id,
+            router=router,
+            mount=mount,
+            public_routes=_public_route_entries(router_id, public_routes),
+        )
         with self._lock:
             existing = self._state.api_routers.get(router_id)
             if existing == contribution:
@@ -942,9 +984,15 @@ def register_api_router(
     router: APIRouter,
     *,
     mount: ExtensionApiRouterMount,
+    public_routes: Mapping[tuple[str, str], str] | None = None,
 ) -> None:
-    """Register an extension router under the explicit API v1 or fixed-path namespace."""
-    extension_contribution_registry.register_api_router(router_id, router, mount=mount)
+    """Register an extension router under the explicit API v1 or fixed-path namespace.
+
+    Every route must depend on the host's principal check (``Depends(get_current_principal)`` or
+    ``get_current_user`` from ``app.extension_api``). A route that is deliberately public, or verifies its own
+    credential, is listed in ``public_routes`` as ``{("GET", "/router/path"): "why no principal is needed"}``.
+    """
+    extension_contribution_registry.register_api_router(router_id, router, mount=mount, public_routes=public_routes)
 
 
 def register_agent_artifact_defaults(agent_name: str, artifact_names: Iterable[str]) -> None:

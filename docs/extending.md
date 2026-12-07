@@ -712,8 +712,9 @@ is the runnable minimum.
 ```python
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.extension_api import AuthenticatedPrincipal, get_current_principal
 from framework.extensions.api.agents import AgentFactory
 from framework.extensions import (
     AgentFlowExtension,
@@ -741,11 +742,14 @@ from framework.extensions import (
 )
 from framework.plugins import register_runtime_auth_provider
 
-api_router = APIRouter(prefix="/customer", tags=["customer"])
+# Every extension route depends on the host's principal check. Routers missing it are rejected at startup.
+api_router = APIRouter(prefix="/customer", tags=["customer"], dependencies=[Depends(get_current_principal)])
 
 
 @api_router.get("/accounts/{account_id}")
-async def get_customer_account(account_id: str) -> dict[str, str]: ...
+async def get_customer_account(
+    account_id: str, principal: AuthenticatedPrincipal = Depends(get_current_principal)
+) -> dict[str, str]: ...
 
 
 async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult: ...
@@ -874,7 +878,7 @@ Supported extension capabilities are:
 | Shared client singleton ownership | `register_client(...)` in `framework.extensions` |
 | Default agent-tool and agent-relationship assignments and readiness | contribution helpers in `framework.extensions` |
 | Client catalog exposure | `register_catalog_exposure_policy(...)` with exact tool and artifact names |
-| Trusted HTTP endpoints | `register_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
+| Trusted HTTP endpoints | `register_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount; every route depends on `get_current_principal`/`get_current_user` or is listed in `public_routes` with a reason |
 | Scheduled jobs | `register_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Bounded process cleanup | `register_shutdown_hook(...)` with a stable id and async callback |
 | Installation platform-model policy | `register_platform_model_policy(...)` with code-owned specs and exact platform replacements |
@@ -888,6 +892,26 @@ Installations that placed Python modules in the former top-level `toolkits/` pro
 import those modules in their extension's `register()` before updating Core. Their existing
 `@tool` definitions register through the same tool registry. Tenant JavaScript toolkit imports
 continue to use the catalog API.
+
+### HTTP routes and authentication
+
+Core has no app-wide auth middleware; each route declares its own. When extension routers mount, Core rejects
+any route that does not depend on `get_current_principal` or `get_current_user` from `app.extension_api`, directly or
+through another dependency. A route that is deliberately public, or verifies its own credential (a JWKS document, a
+token exchange that checks a partner's bearer, a healthcheck), is listed with the reason it needs no AgentFlow
+principal. Paths are the router's own paths, before the `/api/v1` mount prefix:
+
+```python
+register_api_router(
+    "customer.keys",
+    keys_router,
+    mount=ExtensionApiRouterMount.FIXED_PATH,
+    public_routes={("GET", "/.well-known/jwks.json"): "Public signing keys for delegated tokens."},
+)
+```
+
+Startup also fails on a listed route the router no longer serves, or one that already verifies a principal. Each
+public route is logged at startup (`extension_api_router.public_route`). `/internal/*` is reserved for Core.
 
 ### Shared chat preferences
 

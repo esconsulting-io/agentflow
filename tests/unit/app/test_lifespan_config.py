@@ -126,7 +126,7 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     initialize_worker_tenants = AsyncMock()
     worker_loops = [AsyncMock() for _ in range(7)]
     monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
-    monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
+    monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app, **_kwargs: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
     # Infrastructure connections are tested by test_funder_runtime_lifecycle;
     # this fixture tests process-role scheduling and catalog initialization.
@@ -156,7 +156,7 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr("config.settings.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
     monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", lambda: None)
-    monkeypatch.setattr("framework.extensions.api_routes.mount_extension_api_routers", lambda _app: None)
+    monkeypatch.setattr("framework.extensions.api_routes.mount_extension_api_routers", lambda _app, **_kwargs: None)
     monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
     monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_work)
     monkeypatch.setattr("framework.streaming.capacity.mark_sse_shutting_down", lambda: None)
