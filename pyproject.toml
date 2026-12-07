@@ -244,6 +244,10 @@ test = [
     "pytest>=7.0.0",
     "pytest-asyncio>=1.2.0",
     "pytest-cov>=4.0.0",
+    # Changed-line coverage report on pull requests (C30). 12.x is under two weeks old.
+    "diff-cover>=11.0.4,<12",
+    # Unit and component tiers may connect only to loopback (TEST-4).
+    "pytest-socket>=0.8.1",
     "pytest-timeout>=2.3.0",
     "pytest-xdist>=3.0.0",
 ]

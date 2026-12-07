@@ -353,6 +353,9 @@ jobs:
       - name: Run isolated unit shard
         env:
           CI_TEST_SHARD: unit
+          # C30 gate: unit and component runs must ignore a configured database. Port 1 refuses, so any
+          # attempt to provision or connect fails the shard instead of passing against a developer's server.
+          DATABASE_URL: postgresql+asyncpg://unreachable@127.0.0.1:1/unreachable
           CI_UNIT_SHARD_INDEX: ${{ strategy.job-index }}
           CI_UNIT_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/unit-${{ matrix.shard_number }}
@@ -530,6 +533,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          # Diff coverage compares the pull request merge commit with its first parent (the base).
+          fetch-depth: 2
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -601,6 +606,18 @@ jobs:
             echo "::warning::lcov.info exceeds Bugspray's 16 MiB limit."
             exit 1
           fi
+
+      # C30: changed-line coverage, reported in the job summary. Warning-only until the campaign sets a floor.
+      - name: Report diff coverage
+        if: always() && steps.coverage.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff_cover_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "diff-cover"))')
+          python -m pip install --quiet --disable-pip-version-check "diff-cover==${diff_cover_version}"
+          diff-cover lcov.info --compare-branch=HEAD^1 --markdown-report diff-cover.md
+          cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage for Bugspray merge risk
         if: always() && steps.coverage.outcome == 'success'

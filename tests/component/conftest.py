@@ -6,8 +6,11 @@ Component tests focus on testing individual components in isolation
 with minimal external dependencies.
 """
 
+from pathlib import Path
+
 import pytest
 
+from tests.fixtures.hermetic import restrict_to_loopback
 from tests.fixtures.session_database import SESSION_TENANT
 
 
@@ -35,3 +38,8 @@ def _set_test_tenant():
                 kb_registry.clear()
         finally:
             set_current_tenant(previous)
+
+
+def pytest_collection_modifyitems(config, items):  # noqa: ARG001 - pytest hook signature
+    """This tier is hermetic: no connection leaves loopback (TEST-4)."""
+    restrict_to_loopback(items, Path(__file__).parent)

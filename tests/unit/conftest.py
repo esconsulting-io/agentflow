@@ -5,9 +5,12 @@ Configuration for unit tests.
 Unit tests focus on testing individual functions and classes in complete isolation.
 """
 
+from pathlib import Path
 import sys
 
 import pytest
+
+from tests.fixtures.hermetic import restrict_to_loopback
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -41,3 +44,8 @@ def _reset_agent_registry():
     registry = sys.modules.get("framework.agents.shared_registry")
     if registry is not None:
         registry.set_agent_registry(None)
+
+
+def pytest_collection_modifyitems(config, items):  # noqa: ARG001 - pytest hook signature
+    """This tier is hermetic: no connection leaves loopback (TEST-4)."""
+    restrict_to_loopback(items, Path(__file__).parent)

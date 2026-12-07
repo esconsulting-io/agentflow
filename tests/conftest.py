@@ -44,6 +44,9 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 # Prevent botocore from probing EC2 instance metadata during tests.
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 
+# LiteLLM fetches its model cost map from GitHub at import unless told to use the bundled copy.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 # Pristine snapshot of the code-owned artifact defaults, captured in
 # ``pytest_configure`` and restored after every test by the autouse
 # ``_restore_artifact_defaults`` fixture. ``None`` until configure runs.
@@ -115,64 +118,73 @@ async def _close_initialized_test_database() -> None:
         await database.close_database()
 
 
-if os.getenv("DATABASE_URL"):
+@asynccontextmanager
+async def _clean_loop_environment(monkeypatch):
+    """Isolate process-external clients and dispose loop-bound resources."""
+    from config import settings as config_settings
 
-    @asynccontextmanager
-    async def _clean_loop_environment(monkeypatch):
-        """Isolate process-external clients and dispose loop-bound resources."""
-        from config import settings as config_settings
-
-        # Ordinary tests exercise the deterministic local cache/lock fallback.
-        # Tests of Redis itself opt in by restoring the configured URL. This
-        # prevents sync TestClient portal loops from leaking real connections
-        # and prevents stable test IDs from sharing locks/counters across runs.
-        monkeypatch.delenv("REDIS_URL", raising=False)
-        monkeypatch.setattr(config_settings, "REDIS_URL", None)
-        litellm_service = sys.modules.get("framework.llm.litellm_service")
-        if litellm_service is not None:
-            monkeypatch.setattr(litellm_service, "REDIS_URL", None)
-        await _close_loop_bound_test_clients()
-        _prepare_clean_test_environment()
-        async with AsyncExitStack() as cleanup:
-            cleanup.push_async_callback(_close_initialized_test_database)
-            cleanup.callback(_finish_clean_test_environment)
-            cleanup.push_async_callback(_close_loop_bound_test_clients)
-            yield
-
-    @pytest_asyncio.fixture(loop_scope="function")
-    async def _function_environment(monkeypatch):
-        async with _clean_loop_environment(monkeypatch):
-            yield
-
-    @pytest_asyncio.fixture(loop_scope="module")
-    async def _module_environment(monkeypatch):
-        async with _clean_loop_environment(monkeypatch):
-            yield
-
-    @pytest.fixture(autouse=True)
-    def clean_test_environment(request):
-        marker = request.node.get_closest_marker("asyncio")
-        use_module_loop = marker is not None and marker.kwargs.get("loop_scope") == "module"
-        request.getfixturevalue("_module_environment" if use_module_loop else "_function_environment")
-
-else:
-
-    @pytest.fixture(scope="function", autouse=True)
-    def clean_test_environment(monkeypatch):
-        """Reset process-local state and keep ordinary tests off real Redis."""
-        from config import settings as config_settings
-
-        monkeypatch.delenv("REDIS_URL", raising=False)
-        monkeypatch.setattr(config_settings, "REDIS_URL", None)
-        litellm_service = sys.modules.get("framework.llm.litellm_service")
-        if litellm_service is not None:
-            monkeypatch.setattr(litellm_service, "REDIS_URL", None)
-        _prepare_clean_test_environment()
+    # Ordinary tests exercise the deterministic local cache/lock fallback.
+    # Tests of Redis itself opt in by restoring the configured URL. This
+    # prevents sync TestClient portal loops from leaking real connections
+    # and prevents stable test IDs from sharing locks/counters across runs.
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    litellm_service = sys.modules.get("framework.llm.litellm_service")
+    if litellm_service is not None:
+        monkeypatch.setattr(litellm_service, "REDIS_URL", None)
+    await _close_loop_bound_test_clients()
+    _prepare_clean_test_environment()
+    async with AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(_close_initialized_test_database)
+        cleanup.callback(_finish_clean_test_environment)
+        cleanup.push_async_callback(_close_loop_bound_test_clients)
         yield
-        _finish_clean_test_environment()
-        database = sys.modules.get("framework.database.connection")
-        if database is not None:
-            database._reset_tenant_registry_for_testing()
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def _function_environment(monkeypatch):
+    async with _clean_loop_environment(monkeypatch):
+        yield
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def _module_environment(monkeypatch):
+    async with _clean_loop_environment(monkeypatch):
+        yield
+
+
+@pytest.fixture
+def _service_free_environment(monkeypatch):
+    """Reset process-local state and keep ordinary tests off real Redis."""
+    from config import settings as config_settings
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    litellm_service = sys.modules.get("framework.llm.litellm_service")
+    if litellm_service is not None:
+        monkeypatch.setattr(litellm_service, "REDIS_URL", None)
+    _prepare_clean_test_environment()
+    yield
+    _finish_clean_test_environment()
+    database = sys.modules.get("framework.database.connection")
+    if database is not None:
+        database._reset_tenant_registry_for_testing()
+
+
+@pytest.fixture(autouse=True)
+def clean_test_environment(request):
+    """Pick the test's environment once the session has decided whether it owns a database.
+
+    ``pytest_configure`` clears ``DATABASE_URL`` for a session that targets only the
+    service-free tiers, so the choice is made per test, never at conftest import.
+    """
+    if not os.getenv("DATABASE_URL"):
+        request.getfixturevalue("_service_free_environment")
+        return
+    marker = request.node.get_closest_marker("asyncio")
+    use_module_loop = marker is not None and marker.kwargs.get("loop_scope") == "module"
+    request.getfixturevalue("_module_environment" if use_module_loop else "_function_environment")
+    request.getfixturevalue("cleanup_created_knowledge_bases")
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:
@@ -199,7 +211,7 @@ async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool 
         set_current_tenant(previous_tenant)
 
 
-@pytest.fixture(scope="function", autouse=bool(os.getenv("DATABASE_URL")))
+@pytest.fixture(scope="function")
 async def cleanup_created_knowledge_bases(monkeypatch):
     """Delete tenant KB rows created by a test, even when the test forgets teardown.
 
@@ -384,6 +396,31 @@ def _no_new_nested_leases():
         )
 
 
+# Test roots that run with no PostgreSQL or Redis, locally and in CI's unit shards
+# (``scripts/ci_test_sharding.py`` PARALLEL_TEST_ROOTS).
+_SERVICE_FREE_TEST_ROOTS = frozenset({("tests", "unit"), ("tests", "component")})
+
+
+def _targets_only_service_free_tiers(config: pytest.Config) -> bool:
+    """True for the CI unit shard, or when every requested path lies under a service-free root."""
+    if os.environ.get("CI_TEST_SHARD") == "unit":
+        # scripts/run_ci_tests.sh passes ``tests/`` and the sharding plugin keeps only these roots.
+        return True
+    if not config.args:
+        return False
+    for arg in config.args:
+        path = Path(arg.split("::", 1)[0])
+        if not path.is_absolute():
+            path = Path(config.invocation_params.dir) / path
+        try:
+            relative = path.resolve().relative_to(config.rootpath)
+        except ValueError:
+            return False
+        if tuple(relative.parts[:2]) not in _SERVICE_FREE_TEST_ROOTS:
+            return False
+    return True
+
+
 # Pytest configuration
 def pytest_configure(config):
     """Configure pytest settings."""
@@ -395,6 +432,11 @@ def pytest_configure(config):
     import copy
 
     from tests.fixtures.session_database import install_connection_guard, provision_session_database
+
+    if _targets_only_service_free_tiers(config):
+        # Unit and component tests never use PostgreSQL (CI runs them with no services at all).
+        # A developer shell's DATABASE_URL must not make such a run provision a database.
+        os.environ.pop("DATABASE_URL", None)
 
     # Before collection: test modules read DATABASE_URL/TENANT at import time. The
     # database itself is built during collection and joined in pytest_collection_finish.
