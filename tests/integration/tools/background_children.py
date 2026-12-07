@@ -179,6 +179,8 @@ class ScriptedAnthropic:
     calls: list[ProviderCall] = field(default_factory=list)
     script_errors: list[str] = field(default_factory=list)
     before_reply: Callable[[ProviderCall], Any] | None = None
+    # Awaited after the first content delta is on the wire, so a test can act while a response is mid-stream.
+    mid_stream: Callable[[ProviderCall], Any] | None = None
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         body = await request.json()
@@ -258,6 +260,10 @@ class ScriptedAnthropic:
                         "delta": {"type": "input_json_delta", "partial_json": json.dumps(block.input)},
                     },
                 )
+            if index == 0 and self.mid_stream is not None:
+                hook = self.mid_stream(call)
+                if asyncio.iscoroutine(hook):
+                    await hook
             await send("content_block_stop", {"type": "content_block_stop", "index": index})
         stop_reason = "tool_use" if any(isinstance(block, ToolUse) for block in blocks) else "end_turn"
         await send(

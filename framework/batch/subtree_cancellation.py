@@ -316,7 +316,38 @@ async def enqueue_subtree_cancellation_job_in_session(
             runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
         ),
     )
+    if root_scope is None and scope_source is None:
+        await fence_subtree_deliveries_in_session(
+            session,
+            conversation_id=conversation_id,
+            parent_call_id=parent_call_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
     return job_id, {"operation": SUBTREE_CANCELLATION_OPERATION, **config}
+
+
+async def fence_subtree_deliveries_in_session(
+    session: Any, *, conversation_id: str, parent_call_id: str, tenant_id: str, user_id: str
+) -> None:
+    """Cancel the root-wake deliveries a stopped subtree queued, in the transaction that records the Stop.
+
+    The Stop job fences the rest of the subtree later, and a delivery not yet fenced by then can wake its recipient
+    in between. Fencing deliveries with the Stop intent closes that window: an unclaimed delivery never starts, and
+    a claimed one loses its claim before its prompt is prepared (``lock_processing_claim_in_session``).
+    ``statement_timestamp()`` keeps ``completed_at`` at or after the Stop job's ``created_at``, so the job's attempts
+    still signal a delivery that is already running and wait for it to settle (``_STOPPED_SINCE``).
+    """
+    await session.execute(
+        sa.text(_DELIVERY_FENCE_SQL),
+        {
+            "conversation_id": conversation_id,
+            "scope_root_call_ids": [parent_call_id],
+            "tenant_id": tenant_id,
+            "user_id": user_id,
+            "reason": "Sender stopped before this update was delivered",
+        },
+    )
 
 
 def _owned_response_fence(row: Any, *, conversation_id: str, user_id: str, tenant_id: str) -> dict[str, Any]:
@@ -699,6 +730,23 @@ _FENCE_SQL = (
     + _STOPPED_SINCE
 )
 
+_DELIVERY_FENCE_SQL = (
+    _SUBTREE_SQL  # noqa: S608  # QRY-5: `_SUBTREE_SQL` is the module-level recursive subtree CTE
+    + """, cancelled AS (
+        UPDATE batch_jobs SET status = 'cancelled', error = :reason,
+            completed_at = statement_timestamp(), processed_items = total_items,
+            claim_token = NULL, claim_started_at = NULL, lease_expires_at = NULL,
+            heartbeat_at = NULL, abandonment_reason = 'cancelled'
+        WHERE id IN (SELECT id FROM deliveries) AND status IN ('queued', 'processing')
+        RETURNING id
+    ), cancelled_items AS (
+        UPDATE batch_job_items SET status = 'cancelled', error = :reason, processed_at = statement_timestamp()
+        WHERE job_id IN (SELECT id FROM cancelled) AND status IN ('pending', 'processing')
+    )
+    SELECT id FROM cancelled
+"""
+)
+
 _SURVIVORS_SQL = (
     _SUBTREE_SQL  # noqa: S608  # QRY-5: `_SUBTREE_SQL` is the module-level recursive subtree CTE
     + """
@@ -719,18 +767,7 @@ async def has_unfinished_background_descendants(
     """Find unfinished descendant work; the completed recipient's own result is already settled."""
     return bool(
         await session.scalar(
-            sa.text(
-                _SUBTREE_SQL  # noqa: S608  # QRY-5: `_SUBTREE_SQL` is the module-level recursive subtree CTE
-                + """
-                SELECT EXISTS (SELECT 1 FROM descendants WHERE status IN ('queued', 'processing'))
-                    OR EXISTS (SELECT 1 FROM deliveries WHERE status IN ('queued', 'processing'))
-                    OR EXISTS (
-                        SELECT 1 FROM conversation_parts WHERE conversation_id=:conversation_id
-                          AND call_id IN (SELECT call_id FROM execution_descendants)
-                          AND part_type IN ('sub_agent_request', 'tool_request') AND status IN ('queued', 'running')
-                    )
-                """
-            ),
+            sa.text(_SURVIVORS_SQL),
             {
                 "conversation_id": conversation_id,
                 "scope_root_call_ids": [parent_call_id],
@@ -1458,6 +1495,7 @@ __all__ = [
     "cancel_background_descendants",
     "schedule_subtree_cancellation",
     "enqueue_subtree_cancellation_job_in_session",
+    "fence_subtree_deliveries_in_session",
     "enqueue_retained_root_stops_in_session",
     "subtree_cancellation_work",
     "require_background_source_not_stopped",
