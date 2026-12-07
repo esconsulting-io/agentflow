@@ -17,7 +17,6 @@ import time
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 import uuid
 
-from config import environment as envvars
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.agents.display_name import resolve_tool_display_name
 from framework.artifacts.child_drafts import current_artifact_authoring_scope
@@ -30,13 +29,16 @@ from framework.exceptions import FrameworkError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
-from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.models.executable_run_steps import (
+    RunOptions,
+    RunState,
+    RunTrace,
+    pop_run_options,
+    record_execution_metrics,
+)
 from framework.models.saved_agent_definition import SavedAgentDefinition
-from framework.observability import llmobs, tracing
-from framework.observability.llmobs import build_llmobs_context_tags, mark_llmobs_span_error
-from framework.observability.metrics import MetricsClient
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text, redact_value
 from framework.services import outbox_service
@@ -47,10 +49,8 @@ from framework.services.agent_chat_error_classifier import (
 )
 from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 from framework.services.execution_contract import (
-    TERMINAL_DETAIL_KEYS,
     build_terminal_agent_text_part_id,
     execution_status_for_terminal_outcome,
-    terminal_outcome_from_metadata,
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
@@ -60,8 +60,8 @@ from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
 
 if TYPE_CHECKING:
+    from framework.agents.trace_phases import TracePhase
     from framework.citations.egress import CitationInvocation
-    from framework.observability.llmobs import LLMObsSpanHandle
 
 logger = get_logger()
 
@@ -862,132 +862,29 @@ class Executable(ABC):
         """
         if call_id is None:
             call_id = str(uuid.uuid4())
-
-        if verbose is None:
-            verbose = self.verbose
-        persist_trace_phases = kwargs.pop("persist_trace_phases", False)
-        if type(persist_trace_phases) is not bool:
-            raise ValueError("persist_trace_phases must be a boolean")
-        request_started_at = kwargs.pop("request_started_at", None)
-        if request_started_at is not None and type(request_started_at) is not float:
-            raise ValueError("request_started_at must be a float perf_counter stamp or None")
-        execution_started_at = kwargs.pop("execution_started_at", None)
-        if execution_started_at is not None and not isinstance(execution_started_at, datetime):
-            raise ValueError("execution_started_at must be a datetime or None")
-        if execution_started_at is not None and execution_started_at.tzinfo is None:
-            raise ValueError("execution_started_at must be timezone-aware")
-
+        options = pop_run_options(kwargs)
         # If external cancellation token provided, use it; otherwise register our own
-        if cancellation_token is not None:
-            owns_registration = False
-        else:
+        owns_registration = cancellation_token is None
+        if cancellation_token is None:
             cancellation_token = await register_call(call_id)
-            owns_registration = True
-
-        context = ExecutionContext(
+        context = self._build_run_context(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             stream=stream,
-            verbose=verbose,
-            metadata=metadata
-            or EventMetadata(
-                icon=self.icon,
-                # ``label`` is the decorator-time default; the response/SSE
-                # boundary may further refine via the tenant override map.
-                display_name=self._resolve_display_name(self.label),
-                description=self.description,
-            ),
+            verbose=self.verbose if verbose is None else verbose,
+            metadata=metadata,
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=conversation_history if conversation_history is not None else [],
+            conversation_history=conversation_history,
             cancellation_token=cancellation_token,
-            tenant_id=kwargs.get("tenant_id") or get_tenant_id(),
-            user_id=kwargs.get("user_id") or get_user_id(),
-            persist_trace_phases=persist_trace_phases,
-            request_started_at=request_started_at,
+            options=options,
             initial_seq=initial_seq,
             seq_block_end=seq_block_end,
-            depth=kwargs.get("depth", 0),
+            kwargs=kwargs,
         )
-        if persist_trace_phases:
-            context.add_custom_metric(DEBUG_CAPTURE_METRIC_KEY, True)
-
-        # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
-        # Tools already provide an explicit content_type via Tool.run().
-        if (
-            context.metadata
-            and not context.metadata.content_type
-            and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
-        ):
-            context.metadata = context.metadata.with_content_type("markdown")
-        context.metadata = self._metadata_with_contract_fields(context.metadata)
-        from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
-            queue_trace_phase_persistence,
-        )
-
-        execution_setup_phase = None
-        execution_start_event = None
-        try:
-            await ensure_owned_seq_capacity(context)
-        except BaseException:
-            if owns_registration:
-                await deregister_call(call_id)
-            raise
-        if verbose or parent_call_id is None:
-            # Create the lifecycle event before the first yield. A caller can
-            # take an observable amount of time to request the next event from
-            # this generator, and nested setup owns that interval too.
-            execution_start_event = Event.start(
-                call_id=call_id,
-                name=self.name,
-                role=self.role,
-                input=input,
-                parent_call_id=parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
-            )
-
-        if parent_call_id is not None and (
-            self.role == ExecutionType.SUB_AGENT or (self.role == ExecutionType.TOOL and context.persist_trace_phases)
-        ):
-            from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
-                TracePhase,
-            )
-
-            execution_setup_phase = TracePhase.start(context, "prepare_execution", "Prepare execution")
-            if execution_started_at is not None:
-                execution_setup_phase = replace(
-                    execution_setup_phase,
-                    started_at=execution_started_at,
-                )
-            elif execution_start_event is not None:
-                execution_setup_phase = replace(
-                    execution_setup_phase,
-                    started_at=execution_start_event.timestamp,
-                )
-
-        def close_execution_setup_phase(
-            *,
-            success: bool = True,
-            error_type: str | None = None,
-            error_message: str | None = None,
-        ) -> Event | None:
-            nonlocal execution_setup_phase
-            if execution_setup_phase is None:
-                return None
-            phase = execution_setup_phase
-            execution_setup_phase = None
-            end_event = phase.end_event(
-                context,
-                success=success,
-                error_type=error_type,
-                error_message=error_message,
-            )
-            queue_trace_phase_persistence(context, end_event)
-            return end_event
-
+        state = RunState(owns_registration=owns_registration)
+        execution_start_event = await self._open_run_lifecycle(input, context, state, options)
         try:
             # Emit START for the root execution regardless of verbose so clients can
             # reliably bind stream lifecycle to a call_id. Nested START events remain
@@ -995,143 +892,21 @@ class Executable(ABC):
             if execution_start_event is not None:
                 yield execution_start_event
         except BaseException as exc:
-            close_execution_setup_phase(
-                success=False,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
+            self._fail_execution_setup_phase(state, context, exc)
             if owns_registration:
                 await deregister_call(call_id)
             raise
-
-        start_time = time.perf_counter()
-        success = True
-        execution_status = "completed"
-        final_result = None
-        # Initialized alongside ``final_result`` so cleanup and post-cleanup
-        # success emission can read it on every path.
-        final_reasoning_result: Any | None = None
-        terminal_metrics: ExecutionMetrics | None = None
-        terminal_error_type: str | None = None
-        terminal_error_message: str | None = None
-        terminal_outcome: str | None = None
-        terminal_details: dict[str, Any] = {}
-        terminal_execution_status: str | None = None
-        error_counted = False
-        finalization_started_at: datetime | None = None
-        finalization_completed_at: datetime | None = None
-        finalization_start_seq: int | None = None
-
-        # Function-local imports keep the executable module lightweight during startup.
-
-        trace_span: Any | None = None
-
-        def close_trace_span(succeeded: bool, error_type: str | None = None, error_message: str | None = None) -> None:
-            nonlocal trace_span
-            if trace_span is None:
-                return
-            span, trace_span = trace_span, None
-            try:
-                if error_type:
-                    mark_llmobs_span_error(span=span, error_type=error_type, error_message=error_message)
-                    span.set_tag("error.msg", redact_text(error_message or ""))
-                span.set_tag("success", succeeded)
-                span.set_metric("duration_ms", (time.perf_counter() - start_time) * 1000)
-            except Exception as exc:  # noqa: BLE001 — tag failures must not prevent span closure
-                logger.warning("Execution trace annotation failed", data={"error_type": type(exc).__name__})
-            try:
-                trace_context.__exit__(None, None, None)
-            except Exception as exc:  # noqa: BLE001 — backend teardown must not block terminal events
-                logger.warning("Execution trace closure failed", data={"error_type": type(exc).__name__})
-
-        llmobs_handle: LLMObsSpanHandle | None = None
+        run_trace = RunTrace(start_time=time.perf_counter())
         try:
             request_context = kwargs.get("request_context")
-            if request_context is not None and not isinstance(request_context, RuntimeContext):
-                raise ValueError("request_context must be a RuntimeContext")
-            span_tags = build_llmobs_context_tags(
-                context,
-                executable_name=self.name,
-                executable_role=self.role.value,
-                request_context=request_context,
+            run_trace.start(
+                context, input=input, executable_name=self.name, role=self.role, request_context=request_context
             )
-
-            trace_context = tracing.start_span(
-                f"{self.role.value}.execute",
-                resource=self.name,
-                tags={
-                    "call_id": call_id,
-                    "parent_call_id": parent_call_id or "",
-                    "agent.name": self.name,
-                    "agent.role": self.role.value,
-                    **span_tags,
-                },
-            )
-            trace_span = trace_context.__enter__()
-
-            if context.parent_call_id is None:
-                llmobs_kind = "workflow" if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) else "tool"
-                llmobs_handle = llmobs.start_llmobs_span(
-                    llmobs_kind,
-                    name=self.name,
-                    ml_app=envvars.DD_LLMOBS_ML_APP.get() or envvars.DD_SERVICE.get() or self.name,
-                    session_id=context.conversation_id or context.root_call_id or context.call_id,
-                    input_data=input,
-                    tags=span_tags,
-                )
+            if state.setup_phase is not None:
+                yield state.setup_phase.start_event()
         except BaseException as exc:
-            close_execution_setup_phase(
-                success=False,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
-                mark_llmobs_span_error(
-                    span=llmobs_handle.span if llmobs_handle is not None else None,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                )
-            if llmobs_handle is not None:
-                llmobs_handle.close()
-            close_trace_span(
-                False,
-                None
-                if isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit))
-                else type(exc).__name__,
-                str(exc),
-            )
-            if owns_registration:
-                await deregister_call(call_id)
+            await self._abort_run_setup(state, context, run_trace, exc)
             raise
-
-        try:
-            if execution_setup_phase is not None:
-                yield execution_setup_phase.start_event()
-        except BaseException as exc:
-            close_execution_setup_phase(
-                success=False,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
-                mark_llmobs_span_error(
-                    span=llmobs_handle.span if llmobs_handle is not None else None,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                )
-            if llmobs_handle is not None:
-                llmobs_handle.close()
-            close_trace_span(
-                False,
-                None
-                if isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit))
-                else type(exc).__name__,
-                str(exc),
-            )
-            if owns_registration:
-                await deregister_call(call_id)
-            raise
-
         try:
             full_result: list[Any] = []
             full_result_segments: list[list[str]] = []
@@ -1153,7 +928,7 @@ class Executable(ABC):
                         event = await anext(_do_stream)
                     except StopAsyncIteration:
                         break
-                    setup_end_event = close_execution_setup_phase()
+                    setup_end_event = self._close_execution_setup_phase(state, context)
                     if setup_end_event is not None:
                         yield setup_end_event
                     is_nested_call = event.call_id != call_id
@@ -1179,15 +954,7 @@ class Executable(ABC):
                     content_type = getattr(event.metadata, "content_type", None)
                     event_additional_data = getattr(event.metadata, "additional_data", None) or {}
                     if is_this_call:
-                        event_outcome, event_execution_status = terminal_outcome_from_metadata(event_additional_data)
-                        if event_outcome is not None:
-                            terminal_outcome = event_outcome
-                            terminal_execution_status = event_execution_status
-                            terminal_details = {
-                                key: event_additional_data[key]
-                                for key in TERMINAL_DETAIL_KEYS
-                                if key in event_additional_data
-                            }
+                        state.capture_terminal_outcome(event_additional_data)
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
                     is_trace_phase_event = event_additional_data.get("trace_phase") is True
@@ -1197,7 +964,7 @@ class Executable(ABC):
                         and event.type == EventType.END
                         and event.call_id.startswith(f"{call_id}:phase:")
                     ):
-                        queue_trace_phase_persistence(context, event)
+                        self._queue_trace_phase(context, event)
 
                     # Determine if this event should be yielded to the client
                     should_yield = False
@@ -1215,11 +982,11 @@ class Executable(ABC):
                         should_yield = True
                     elif is_nested_call:
                         # Nested events (tools, sub-agents) only emit when verbose=True
-                        should_yield = verbose
+                        should_yield = context.verbose
                     elif event.type == EventType.DELTA:
                         # This execution's DELTA events: yield immediately if streaming,
                         # otherwise they're aggregated and included in END event
-                        should_yield = stream
+                        should_yield = context.stream
                     else:
                         # This execution's START/END/ERROR events always emit
                         should_yield = True
@@ -1227,20 +994,8 @@ class Executable(ABC):
                     if should_yield:
                         yield event
                     if is_this_call and event.type == EventType.ERROR:
-                        success = False
-                        execution_status = "failed"
-                        final_result = None
                         self.error_count += 1
-                        error_counted = True
-                        content = event.content
-                        if isinstance(content, dict):
-                            terminal_error_type = str(content.get("error_type") or "ExecutionError")
-                            terminal_error_message = str(
-                                content.get("error_message") or content.get("message") or content
-                            )
-                        else:
-                            terminal_error_type = "ExecutionError"
-                            terminal_error_message = str(content) if content is not None else "Execution failed"
+                        state.record_error_event(event.content)
                         return
 
                     # Always aggregate this execution's result deltas for the final
@@ -1292,121 +1047,55 @@ class Executable(ABC):
                         del full_result[current_result_segment_start:]
                         current_result_segment = None
 
-                setup_end_event = close_execution_setup_phase()
+                setup_end_event = self._close_execution_setup_phase(state, context)
                 if setup_end_event is not None:
                     yield setup_end_event
 
             if full_result_segments and not saw_non_string_result_delta:
                 segment_results = [self._aggregate_deltas(segment) for segment in full_result_segments]
-                final_result = segment_results[0] if len(segment_results) == 1 else "\n\n".join(segment_results)
+                state.final_result = segment_results[0] if len(segment_results) == 1 else "\n\n".join(segment_results)
             elif full_result:
-                final_result = self._aggregate_deltas(full_result)
-            final_reasoning_result = self._aggregate_deltas(full_reasoning_result) if full_reasoning_result else None
-            if terminal_execution_status is not None:
-                execution_status = terminal_execution_status
-                if terminal_execution_status != "completed":
-                    if terminal_execution_status == "failed" and success and not error_counted:
-                        self.error_count += 1
-                        error_counted = True
-                    success = False
-
-            if success and execution_status == "completed" and context.final_result_override is not None:
-                final_result = context.final_result_override
-
-            if success:
-                self.success_count += 1
-
+                state.final_result = self._aggregate_deltas(full_result)
+            state.final_reasoning_result = (
+                self._aggregate_deltas(full_reasoning_result) if full_reasoning_result else None
+            )
+            self._settle_run_result(context, state)
         except OperationCancelled as cancelled:
-            success = False
-            execution_status = "cancelled"
-            final_result = None
             cancel_outcome = cancelled.terminal_outcome
-            terminal_error_type = "OperationCancelled"
-            terminal_error_message = "Operation cancelled by user request"
-
-            setup_end_event = close_execution_setup_phase(
-                success=False,
-                error_type=terminal_error_type,
-                error_message=terminal_error_message,
+            setup_end_event = self._stop_run(
+                state, context, "cancelled", "OperationCancelled", "Operation cancelled by user request"
             )
             if setup_end_event is not None:
                 yield setup_end_event
-
-            close_trace_span(False)
-
-            await self._persist_terminal_marker(
-                context,
-                content="",
-                status="cancelled",
-                metadata={"cancelled": True, "terminal_outcome": cancel_outcome},
-            )
-
-            yield Event.end(
-                call_id=call_id,
-                result={
-                    "cancelled": True,
-                    "status": "cancelled",
-                    "terminal_outcome": cancel_outcome,
-                },
-                parent_call_id=parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=(context.metadata or EventMetadata(content_type="json"))
-                .with_content_type("json")
-                .with_terminal_outcome(cancel_outcome, execution_status="cancelled"),
-                seq=context.next_seq(),
-            )
+            yield await self._cancelled_end_event(context, run_trace, cancel_outcome)
             return
-
         except (DelegationParked, ApprovalDispatchParked, BackgroundTurnDeferred):
-            success = False
-            execution_status = "waiting"
+            state.success = False
+            state.execution_status = "waiting"
             # Usage is already recorded per actual provider call. This attempt
             # has no terminal execution metric or END event until it resumes.
             raise
-
         except asyncio.CancelledError:
             # Preserve cooperative cancellation semantics end-to-end.
-            from framework.services.foreground_continuations import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.foreground_continuations
-                preserve_interrupted_foreground_join,
-            )
-
-            if await preserve_interrupted_foreground_join(context):
-                success = False
-                execution_status = "waiting"
+            if await self._preserve_interrupted_join(context, state):
                 raise
-            success = False
-            execution_status = "cancelled"
-            final_result = None
-            terminal_error_type = "CancelledError"
-            terminal_error_message = "Execution task was cancelled"
-            setup_end_event = close_execution_setup_phase(
-                success=False,
-                error_type=terminal_error_type,
-                error_message=terminal_error_message,
+            setup_end_event = self._stop_run(
+                state, context, "cancelled", "CancelledError", "Execution task was cancelled"
             )
             if setup_end_event is not None:
                 yield setup_end_event
             raise
-
         except GeneratorExit:
-            success = False
-            execution_status = "cancelled"
-            final_result = None
-            terminal_error_type = "GeneratorExit"
-            terminal_error_message = "Execution stream was closed before completion"
-            close_execution_setup_phase(
-                success=False,
-                error_type=terminal_error_type,
-                error_message=terminal_error_message,
+            self._stop_run(
+                state, context, "cancelled", "GeneratorExit", "Execution stream was closed before completion"
             )
             raise
-
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
-            success = False
-            execution_status = "failed"
-            final_result = None
+            state.success = False
+            state.execution_status = "failed"
+            state.final_result = None
             self.error_count += 1
-            error_counted = True
+            state.error_counted = True
             explicit_error_type = getattr(e, "error_type", None)
             explicit_error_message = getattr(e, "error_message", None)
             terminal_error_type = str(explicit_error_type) if explicit_error_type else type(e).__name__
@@ -1420,7 +1109,11 @@ class Executable(ABC):
             else:
                 terminal_error_message = str(e)
 
-            setup_end_event = close_execution_setup_phase(
+            state.terminal_error_type = terminal_error_type
+            state.terminal_error_message = terminal_error_message
+            setup_end_event = self._close_execution_setup_phase(
+                state,
+                context,
                 success=False,
                 error_type=terminal_error_type,
                 error_message=terminal_error_message,
@@ -1428,7 +1121,7 @@ class Executable(ABC):
             if setup_end_event is not None:
                 yield setup_end_event
 
-            close_trace_span(False, terminal_error_type, terminal_error_message)
+            run_trace.close_trace_span(False, terminal_error_type, terminal_error_message)
 
             error_info = None
             if isinstance(e, FrameworkError):
@@ -1509,290 +1202,484 @@ class Executable(ABC):
                 seq=context.next_seq(),
             )
             return
-
         finally:
-            finalization_started_at = datetime.now(timezone.utc)
-            if conversation_history is not None and context.conversation_history is not conversation_history:
-                conversation_history[:] = context.conversation_history
-            finalization_start_seq = context.seq_counter
+            await self._finalize_run(context, state, run_trace, conversation_history)
 
-            trace_phase_tasks = context.trace_phase_persistence_tasks
-            context.trace_phase_persistence_tasks = []
-            if trace_phase_tasks:
-                # Keep writes off the hot path, but finish them before the terminal
-                # event so timeline rehydration sees the complete waterfall.
-                await asyncio.gather(*trace_phase_tasks, return_exceptions=True)
+        if state.success or state.terminal_outcome is not None:
+            async with contextlib.aclosing(self._finalize_phase_events(context, state)) as phase_events:
+                async for phase_event in phase_events:
+                    yield phase_event
+            yield await self._terminal_end_event(context, state)
 
-            # Only deregister if we registered (not using parent's token)
-            if owns_registration:
-                await deregister_call(call_id)
+    def _build_run_context(
+        self,
+        *,
+        call_id: str,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        stream: bool,
+        verbose: bool,
+        metadata: EventMetadata | None,
+        conversation_id: str | None,
+        message_id: str | None,
+        conversation_history: list[dict[str, Any]] | None,
+        cancellation_token: asyncio.Event,
+        options: RunOptions,
+        initial_seq: int | None,
+        seq_block_end: int | None,
+        kwargs: dict[str, Any],
+    ) -> ExecutionContext:
+        """Build the execution context one ``run`` call owns."""
+        context = ExecutionContext(
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            stream=stream,
+            verbose=verbose,
+            metadata=metadata
+            or EventMetadata(
+                icon=self.icon,
+                # ``label`` is the decorator-time default; the response/SSE
+                # boundary may further refine via the tenant override map.
+                display_name=self._resolve_display_name(self.label),
+                description=self.description,
+            ),
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=conversation_history if conversation_history is not None else [],
+            cancellation_token=cancellation_token,
+            tenant_id=kwargs.get("tenant_id") or get_tenant_id(),
+            user_id=kwargs.get("user_id") or get_user_id(),
+            persist_trace_phases=options.persist_trace_phases,
+            request_started_at=options.request_started_at,
+            initial_seq=initial_seq,
+            seq_block_end=seq_block_end,
+            depth=kwargs.get("depth", 0),
+        )
+        if options.persist_trace_phases:
+            context.add_custom_metric(DEBUG_CAPTURE_METRIC_KEY, True)
 
-            duration = time.perf_counter() - start_time
-            self.request_count += 1
-            self.total_duration += duration
+        # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
+        # Tools already provide an explicit content_type via Tool.run().
+        if (
+            context.metadata
+            and not context.metadata.content_type
+            and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+        ):
+            context.metadata = context.metadata.with_content_type("markdown")
+        context.metadata = self._metadata_with_contract_fields(context.metadata)
+        return context
 
-            if llmobs_handle is not None:
-                llmobs_status = (
-                    "waiting"
-                    if execution_status == "waiting"
-                    else "success"
-                    if success
-                    else "cancelled"
-                    if execution_status == "cancelled"
-                    else "error"
-                )
-                safe_terminal_error_type = (
-                    redact_text(terminal_error_type, max_chars=256)
-                    if execution_status == "failed" and terminal_error_type
-                    else None
-                )
-                safe_terminal_error_message = (
-                    redact_text(terminal_error_message)
-                    if execution_status == "failed" and terminal_error_message
-                    else None
-                )
-                llmobs_output = (
-                    final_result
-                    if success
-                    else {
-                        "status": llmobs_status,
-                        "error_type": safe_terminal_error_type,
-                        "error_message": safe_terminal_error_message,
-                        "result": final_result,
-                    }
-                )
-                if execution_status == "failed":
-                    mark_llmobs_span_error(
-                        span=llmobs_handle.span,
-                        error_type=terminal_error_type,
-                        error_message=terminal_error_message,
-                    )
-                with contextlib.suppress(Exception):
-                    llmobs.annotate_llmobs_span(
-                        span=llmobs_handle.span,
-                        output_data=llmobs_output,
-                        metrics={"duration_ms": duration * 1000},
-                        tags={**span_tags, "status": llmobs_status},
-                    )
-                with contextlib.suppress(Exception):
-                    llmobs_handle.close()
-
-            close_trace_span(
-                success, terminal_error_type if execution_status == "failed" else None, terminal_error_message
-            )
-
-            try:
-                _obs_metrics = MetricsClient.get()
-                _obs_tags = [
-                    f"name:{self.name}",
-                    f"role:{self.role.value}",
-                    f"success:{str(success).lower()}",
-                    f"status:{execution_status}",
-                ]
-                _obs_metrics.histogram("execution.duration_seconds", duration, tags=_obs_tags)
-                _obs_metrics.increment("execution.count", tags=_obs_tags)
-                if execution_status == "failed":
-                    _obs_metrics.increment("execution.errors", tags=_obs_tags)
-            except (ValueError, TypeError, RuntimeError):
-                pass
-
-            # One metrics row per call. The execution body published a finalizer
-            # holding everything only it knows (per-turn latency stages, token
-            # aggregates, run duration); the terminal outcome is only known here.
-            # Invoking it here — rather than letting the body write its own row
-            # and adding a second insert for the error — is what keeps failed
-            # runs from persisting two rows for the same call_id.
-            #
-            # Fired in the background: the DB round-trip must not gate the
-            # terminal stream events below. The shutdown lifespan drains these
-            # tasks so a rolling deploy doesn't lose the row.
-            finalize_metrics = context.finalize_execution_metrics
-            if finalize_metrics is not None:
-                context.finalize_execution_metrics = None
-                if self.enable_metrics and execution_status != "waiting":
-                    fire_and_forget(
-                        finalize_metrics(
-                            success=success,
-                            error_type=(
-                                redact_text(terminal_error_type or "ExecutionError", max_chars=256)
-                                if execution_status == "failed"
-                                else None
-                            ),
-                            error_message=(
-                                redact_text(terminal_error_message)
-                                if execution_status == "failed" and terminal_error_message
-                                else None
-                            ),
-                        ),
-                        description="agent final execution metrics",
-                    )
-            elif (
-                self.enable_metrics
-                and not success
-                and self.role == ExecutionType.AGENT
-                and parent_call_id is None
-                and context.conversation_id
-            ):
-                # Agent._do publishes its richer finalizer only after run
-                # preparation succeeds. Failures before that point (for
-                # example an unavailable LLM service, invalid selected tools,
-                # or a prompt guardrail rejection) still need one terminal
-                # execution_metrics row. Keep this fallback here, where the
-                # terminal outcome is known, and only use it when the body did
-                # not publish a finalizer so normal runs cannot double-write.
-                from framework.services.execution_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.execution_service
-                    ExecutionService,
-                )
-
-                llm_metrics = context.get_llm_metrics()
-                custom_metrics = dict(context.get_custom_metrics() or {})
-                models_used = llm_metrics.get("models_used") or []
-                primary_model = custom_metrics.get("primary_model") or (models_used[0] if models_used else "unknown")
-                custom_metrics.setdefault("primary_model", primary_model)
-                custom_metrics.setdefault("primary_total_tokens", llm_metrics.get("total_tokens", 0))
-                custom_metrics.setdefault(
-                    "primary_context_window_size",
-                    llm_metrics.get("context_window_size") or 0,
-                )
-                custom_metrics.setdefault(
-                    "primary_context_usage_percentage",
-                    llm_metrics.get("context_usage_percentage") or 0.0,
-                )
-                fire_and_forget(
-                    ExecutionService.log_execution_metrics(
-                        call_id=call_id,
-                        conversation_id=context.conversation_id,
-                        execution_type=ExecutionType.AGENT,
-                        metrics=ExecutionMetrics(
-                            duration=duration,
-                            success=False,
-                            error_type=(
-                                redact_text(terminal_error_type or "ExecutionError", max_chars=256)
-                                if execution_status == "failed"
-                                else None
-                            ),
-                            error_message=(
-                                redact_text(terminal_error_message)
-                                if execution_status == "failed" and terminal_error_message
-                                else None
-                            ),
-                            total_tokens=llm_metrics.get("total_tokens", 0),
-                            input_tokens=llm_metrics.get("input_tokens", 0),
-                            output_tokens=llm_metrics.get("output_tokens", 0),
-                            total_cost=llm_metrics.get("total_cost", 0.0),
-                            llm_calls=llm_metrics.get("llm_calls", 0),
-                            models_used=models_used,
-                            context_window_size=llm_metrics.get("context_window_size"),
-                            context_usage_percentage=llm_metrics.get("context_usage_percentage"),
-                            custom_metrics=custom_metrics,
-                        ),
-                    ),
-                    description="early agent execution metrics",
-                )
-
-            if success:
-                if self.enable_metrics:
-                    llm_metrics = context.get_llm_metrics()
-                    terminal_metrics = ExecutionMetrics(
-                        duration=duration,
-                        success=True,
-                        error_type=None,
-                        error_message=None,
-                        total_tokens=llm_metrics["total_tokens"],
-                        input_tokens=llm_metrics["input_tokens"],
-                        output_tokens=llm_metrics["output_tokens"],
-                        total_cost=llm_metrics["total_cost"],
-                        llm_calls=llm_metrics["llm_calls"],
-                        models_used=llm_metrics["models_used"],
-                        context_window_size=llm_metrics["context_window_size"],
-                        context_usage_percentage=llm_metrics["context_usage_percentage"],
-                        custom_metrics=context.get_custom_metrics(),
-                    )
-                else:
-                    terminal_metrics = None
-
-            finalization_completed_at = datetime.now(timezone.utc)
-
-        if success or terminal_outcome is not None:
-            if (
-                success
-                and finalization_started_at is not None
-                and finalization_completed_at is not None
-                and (self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) or context.persist_trace_phases)
-            ):
-                from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
-                    TracePhase,
-                    completed_phase_events,
-                    persist_trace_phase_completion,
-                )
-
-                # No ``parent_call_id`` override: this phase measures the ``finally``
-                # block above, which runs after ``aclosing(self._do(...))`` has closed
-                # the body generator. Every phase opened inside ``_do`` is therefore
-                # already ended, and the executable call itself is what contains this
-                # work — so ``context.call_id`` is the true parent, not a fallback.
-                for trace_event in completed_phase_events(
-                    context,
-                    name="finalize_execution",
-                    label="Finalize execution",
-                    started_at=finalization_started_at,
-                    ended_at=finalization_completed_at,
-                    start_seq=finalization_start_seq,
-                    result={"success": success},
-                ):
-                    trace_phase_task = queue_trace_phase_persistence(context, trace_event)
-                    if trace_phase_task is not None:
-                        trace_persistence_phase = TracePhase.start(
-                            context,
-                            "persist_trace_phase",
-                            "Persist trace phase",
-                            input_data={"phase_name": "finalize_execution"},
-                        )
-                        yield trace_persistence_phase.start_event()
-                        persistence_result = await asyncio.gather(trace_phase_task, return_exceptions=True)
-                        persistence_error = persistence_result[0] if persistence_result else None
-                        trace_persistence_end = trace_persistence_phase.end_event(
-                            context,
-                            result={"phase_name": "finalize_execution"},
-                            success=not isinstance(persistence_error, BaseException),
-                            error_type=type(persistence_error).__name__
-                            if isinstance(persistence_error, BaseException)
-                            else None,
-                            error_message=str(persistence_error)
-                            if isinstance(persistence_error, BaseException)
-                            else None,
-                        )
-                        await asyncio.gather(
-                            persist_trace_phase_completion(context, trace_persistence_end),
-                            return_exceptions=True,
-                        )
-                        yield trace_persistence_end
-                    yield trace_event
-
-            end_metadata = context.metadata
-            if terminal_outcome is not None:
-                terminal_end_status = terminal_execution_status or execution_status_for_terminal_outcome(
-                    terminal_outcome
-                )
-                end_metadata = (end_metadata or EventMetadata(content_type="json")).with_terminal_outcome(
-                    terminal_outcome,
-                    execution_status=terminal_end_status,
-                )
-            if terminal_details:
-                end_metadata.additional_data.update(terminal_details)
+    async def _open_run_lifecycle(
+        self, input: str, context: ExecutionContext, state: RunState, options: RunOptions
+    ) -> Event | None:
+        """Secure seq capacity, then build the START event and open the setup phase before the first yield."""
+        execution_start_event = None
+        try:
             await ensure_owned_seq_capacity(context)
-            end_event = Event.end(
-                call_id=call_id,
-                result=final_result,
-                metrics=terminal_metrics,
-                parent_call_id=parent_call_id,
+        except BaseException:
+            if state.owns_registration:
+                await deregister_call(context.call_id)
+            raise
+        if context.verbose or context.parent_call_id is None:
+            # Create the lifecycle event before the first yield. A caller can
+            # take an observable amount of time to request the next event from
+            # this generator, and nested setup owns that interval too.
+            execution_start_event = Event.start(
+                call_id=context.call_id,
+                name=self.name,
+                role=self.role,
+                input=input,
+                parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
-                metadata=end_metadata,
+                metadata=context.metadata,
                 seq=context.next_seq(),
             )
-            if final_reasoning_result is not None and isinstance(end_event.content, dict):
-                end_event.content["reasoning_summary"] = final_reasoning_result
-            yield end_event
+        state.setup_phase = self._open_execution_setup_phase(
+            context, options.execution_started_at, execution_start_event
+        )
+        return execution_start_event
+
+    @staticmethod
+    def _queue_trace_phase(context: ExecutionContext, event: Event) -> asyncio.Task[Any] | None:
+        from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
+            queue_trace_phase_persistence,
+        )
+
+        return queue_trace_phase_persistence(context, event)
+
+    def _open_execution_setup_phase(
+        self,
+        context: ExecutionContext,
+        execution_started_at: datetime | None,
+        execution_start_event: Event | None,
+    ) -> "TracePhase | None":
+        """Open the ``prepare_execution`` phase for a nested sub-agent, or a traced nested tool."""
+        if context.parent_call_id is None or not (
+            self.role == ExecutionType.SUB_AGENT or (self.role == ExecutionType.TOOL and context.persist_trace_phases)
+        ):
+            return None
+        from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
+            TracePhase,
+        )
+
+        execution_setup_phase = TracePhase.start(context, "prepare_execution", "Prepare execution")
+        if execution_started_at is not None:
+            execution_setup_phase = replace(
+                execution_setup_phase,
+                started_at=execution_started_at,
+            )
+        elif execution_start_event is not None:
+            execution_setup_phase = replace(
+                execution_setup_phase,
+                started_at=execution_start_event.timestamp,
+            )
+        return execution_setup_phase
+
+    def _close_execution_setup_phase(
+        self,
+        state: RunState,
+        context: ExecutionContext,
+        *,
+        success: bool = True,
+        error_type: str | None = None,
+        error_message: str | None = None,
+    ) -> Event | None:
+        """End the open ``prepare_execution`` phase once; later calls return ``None``."""
+        if state.setup_phase is None:
+            return None
+        phase = state.setup_phase
+        state.setup_phase = None
+        end_event = phase.end_event(
+            context,
+            success=success,
+            error_type=error_type,
+            error_message=error_message,
+        )
+        self._queue_trace_phase(context, end_event)
+        return end_event
+
+    def _fail_execution_setup_phase(self, state: RunState, context: ExecutionContext, exc: BaseException) -> None:
+        self._close_execution_setup_phase(
+            state,
+            context,
+            success=False,
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+        )
+
+    async def _abort_run_setup(
+        self, state: RunState, context: ExecutionContext, run_trace: RunTrace, exc: BaseException
+    ) -> None:
+        """Release what setup acquired when it fails before the body runs."""
+        self._fail_execution_setup_phase(state, context, exc)
+        run_trace.abort_setup(exc)
+        if state.owns_registration:
+            await deregister_call(context.call_id)
+
+    def _settle_run_result(self, context: ExecutionContext, state: RunState) -> None:
+        """Settle the outcome once the body finished."""
+        if state.terminal_execution_status is not None:
+            state.execution_status = state.terminal_execution_status
+            if state.terminal_execution_status != "completed":
+                if state.terminal_execution_status == "failed" and state.success and not state.error_counted:
+                    self.error_count += 1
+                    state.error_counted = True
+                state.success = False
+
+        if state.success and state.execution_status == "completed" and context.final_result_override is not None:
+            state.final_result = context.final_result_override
+
+        if state.success:
+            self.success_count += 1
+
+    def _stop_run(
+        self,
+        state: RunState,
+        context: ExecutionContext,
+        execution_status: str,
+        error_type: str,
+        error_message: str,
+    ) -> Event | None:
+        """Record a run that stopped without a result; return the failed setup phase's END."""
+        state.mark_stopped(execution_status, error_type, error_message)
+        return self._close_execution_setup_phase(
+            state,
+            context,
+            success=False,
+            error_type=error_type,
+            error_message=error_message,
+        )
+
+    async def _cancelled_end_event(self, context: ExecutionContext, run_trace: RunTrace, cancel_outcome: str) -> Event:
+        """Close the trace, persist the cancellation marker, and build the cancelled END."""
+        run_trace.close_trace_span(False)
+
+        await self._persist_terminal_marker(
+            context,
+            content="",
+            status="cancelled",
+            metadata={"cancelled": True, "terminal_outcome": cancel_outcome},
+        )
+
+        return Event.end(
+            call_id=context.call_id,
+            result={
+                "cancelled": True,
+                "status": "cancelled",
+                "terminal_outcome": cancel_outcome,
+            },
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=(context.metadata or EventMetadata(content_type="json"))
+            .with_content_type("json")
+            .with_terminal_outcome(cancel_outcome, execution_status="cancelled"),
+            seq=context.next_seq(),
+        )
+
+    @staticmethod
+    async def _preserve_interrupted_join(context: ExecutionContext, state: RunState) -> bool:
+        """Park a cancelled foreground join that can resume instead of cancelling it."""
+        from framework.services.foreground_continuations import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.foreground_continuations
+            preserve_interrupted_foreground_join,
+        )
+
+        if await preserve_interrupted_foreground_join(context):
+            state.success = False
+            state.execution_status = "waiting"
+            return True
+        return False
+
+    async def _finalize_run(
+        self,
+        context: ExecutionContext,
+        state: RunState,
+        run_trace: RunTrace,
+        conversation_history: list[dict[str, Any]] | None,
+    ) -> None:
+        """Release the run and record its outcome; ``run``'s ``finally`` on every exit path."""
+        state.finalization_started_at = datetime.now(timezone.utc)
+        if conversation_history is not None and context.conversation_history is not conversation_history:
+            conversation_history[:] = context.conversation_history
+        state.finalization_start_seq = context.seq_counter
+
+        trace_phase_tasks = context.trace_phase_persistence_tasks
+        context.trace_phase_persistence_tasks = []
+        if trace_phase_tasks:
+            # Keep writes off the hot path, but finish them before the terminal
+            # event so timeline rehydration sees the complete waterfall.
+            await asyncio.gather(*trace_phase_tasks, return_exceptions=True)
+
+        # Only deregister if we registered (not using parent's token)
+        if state.owns_registration:
+            await deregister_call(context.call_id)
+
+        duration = time.perf_counter() - run_trace.start_time
+        self.request_count += 1
+        self.total_duration += duration
+
+        run_trace.finish_llmobs(state, duration)
+        run_trace.close_trace_span(
+            state.success,
+            state.terminal_error_type if state.execution_status == "failed" else None,
+            state.terminal_error_message,
+        )
+        record_execution_metrics(self.name, self.role, state, duration)
+        self._dispatch_execution_metrics(context, state, duration)
+
+        if state.success:
+            state.terminal_metrics = self._success_terminal_metrics(context, duration) if self.enable_metrics else None
+
+        state.finalization_completed_at = datetime.now(timezone.utc)
+
+    def _dispatch_execution_metrics(self, context: ExecutionContext, state: RunState, duration: float) -> None:
+        """Write the call's one execution metrics row in the background."""
+        # One metrics row per call. The execution body published a finalizer
+        # holding everything only it knows (per-turn latency stages, token
+        # aggregates, run duration); the terminal outcome is only known here.
+        # Invoking it here — rather than letting the body write its own row
+        # and adding a second insert for the error — is what keeps failed
+        # runs from persisting two rows for the same call_id.
+        #
+        # Fired in the background: the DB round-trip must not gate the
+        # terminal stream events below. The shutdown lifespan drains these
+        # tasks so a rolling deploy doesn't lose the row.
+        finalize_metrics = context.finalize_execution_metrics
+        if finalize_metrics is not None:
+            context.finalize_execution_metrics = None
+            if self.enable_metrics and state.execution_status != "waiting":
+                error_type, error_message = state.redacted_metric_error()
+                fire_and_forget(
+                    finalize_metrics(success=state.success, error_type=error_type, error_message=error_message),
+                    description="agent final execution metrics",
+                )
+        elif (
+            self.enable_metrics
+            and not state.success
+            and self.role == ExecutionType.AGENT
+            and context.parent_call_id is None
+            and context.conversation_id
+        ):
+            # Agent._do publishes its richer finalizer only after run
+            # preparation succeeds. Failures before that point (for
+            # example an unavailable LLM service, invalid selected tools,
+            # or a prompt guardrail rejection) still need one terminal
+            # execution_metrics row. Keep this fallback here, where the
+            # terminal outcome is known, and only use it when the body did
+            # not publish a finalizer so normal runs cannot double-write.
+            self._log_early_agent_metrics(context, context.conversation_id, state, duration)
+
+    @staticmethod
+    def _log_early_agent_metrics(
+        context: ExecutionContext, conversation_id: str, state: RunState, duration: float
+    ) -> None:
+        from framework.services.execution_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.execution_service
+            ExecutionService,
+        )
+
+        llm_metrics = context.get_llm_metrics()
+        custom_metrics = dict(context.get_custom_metrics() or {})
+        models_used = llm_metrics.get("models_used") or []
+        primary_model = custom_metrics.get("primary_model") or (models_used[0] if models_used else "unknown")
+        custom_metrics.setdefault("primary_model", primary_model)
+        custom_metrics.setdefault("primary_total_tokens", llm_metrics.get("total_tokens", 0))
+        custom_metrics.setdefault(
+            "primary_context_window_size",
+            llm_metrics.get("context_window_size") or 0,
+        )
+        custom_metrics.setdefault(
+            "primary_context_usage_percentage",
+            llm_metrics.get("context_usage_percentage") or 0.0,
+        )
+        error_type, error_message = state.redacted_metric_error()
+        fire_and_forget(
+            ExecutionService.log_execution_metrics(
+                call_id=context.call_id,
+                conversation_id=conversation_id,
+                execution_type=ExecutionType.AGENT,
+                metrics=ExecutionMetrics(
+                    duration=duration,
+                    success=False,
+                    error_type=error_type,
+                    error_message=error_message,
+                    total_tokens=llm_metrics.get("total_tokens", 0),
+                    input_tokens=llm_metrics.get("input_tokens", 0),
+                    output_tokens=llm_metrics.get("output_tokens", 0),
+                    total_cost=llm_metrics.get("total_cost", 0.0),
+                    llm_calls=llm_metrics.get("llm_calls", 0),
+                    models_used=models_used,
+                    context_window_size=llm_metrics.get("context_window_size"),
+                    context_usage_percentage=llm_metrics.get("context_usage_percentage"),
+                    custom_metrics=custom_metrics,
+                ),
+            ),
+            description="early agent execution metrics",
+        )
+
+    @staticmethod
+    def _success_terminal_metrics(context: ExecutionContext, duration: float) -> ExecutionMetrics:
+        llm_metrics = context.get_llm_metrics()
+        return ExecutionMetrics(
+            duration=duration,
+            success=True,
+            error_type=None,
+            error_message=None,
+            total_tokens=llm_metrics["total_tokens"],
+            input_tokens=llm_metrics["input_tokens"],
+            output_tokens=llm_metrics["output_tokens"],
+            total_cost=llm_metrics["total_cost"],
+            llm_calls=llm_metrics["llm_calls"],
+            models_used=llm_metrics["models_used"],
+            context_window_size=llm_metrics["context_window_size"],
+            context_usage_percentage=llm_metrics["context_usage_percentage"],
+            custom_metrics=context.get_custom_metrics(),
+        )
+
+    async def _finalize_phase_events(self, context: ExecutionContext, state: RunState) -> AsyncGenerator[Event, None]:
+        """Yield the ``finalize_execution`` trace phase for a successful agent or traced run."""
+        finalization_started_at = state.finalization_started_at
+        finalization_completed_at = state.finalization_completed_at
+        if not (
+            state.success
+            and finalization_started_at is not None
+            and finalization_completed_at is not None
+            and (self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) or context.persist_trace_phases)
+        ):
+            return
+        from framework.agents.trace_phases import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.trace_phases
+            TracePhase,
+            completed_phase_events,
+            persist_trace_phase_completion,
+        )
+
+        # No ``parent_call_id`` override: this phase measures ``run``'s ``finally``
+        # block, which runs after ``aclosing(self._do(...))`` has closed
+        # the body generator. Every phase opened inside ``_do`` is therefore
+        # already ended, and the executable call itself is what contains this
+        # work — so ``context.call_id`` is the true parent, not a fallback.
+        for trace_event in completed_phase_events(
+            context,
+            name="finalize_execution",
+            label="Finalize execution",
+            started_at=finalization_started_at,
+            ended_at=finalization_completed_at,
+            start_seq=state.finalization_start_seq,
+            result={"success": state.success},
+        ):
+            trace_phase_task = self._queue_trace_phase(context, trace_event)
+            if trace_phase_task is not None:
+                trace_persistence_phase = TracePhase.start(
+                    context,
+                    "persist_trace_phase",
+                    "Persist trace phase",
+                    input_data={"phase_name": "finalize_execution"},
+                )
+                yield trace_persistence_phase.start_event()
+                persistence_result = await asyncio.gather(trace_phase_task, return_exceptions=True)
+                persistence_error = persistence_result[0] if persistence_result else None
+                trace_persistence_end = trace_persistence_phase.end_event(
+                    context,
+                    result={"phase_name": "finalize_execution"},
+                    success=not isinstance(persistence_error, BaseException),
+                    error_type=type(persistence_error).__name__
+                    if isinstance(persistence_error, BaseException)
+                    else None,
+                    error_message=str(persistence_error) if isinstance(persistence_error, BaseException) else None,
+                )
+                await asyncio.gather(
+                    persist_trace_phase_completion(context, trace_persistence_end),
+                    return_exceptions=True,
+                )
+                yield trace_persistence_end
+            yield trace_event
+
+    async def _terminal_end_event(self, context: ExecutionContext, state: RunState) -> Event:
+        """Build the END event that closes a completed run or one with a declared terminal outcome."""
+        end_metadata = context.metadata
+        if state.terminal_outcome is not None:
+            terminal_end_status = state.terminal_execution_status or execution_status_for_terminal_outcome(
+                state.terminal_outcome
+            )
+            end_metadata = (end_metadata or EventMetadata(content_type="json")).with_terminal_outcome(
+                state.terminal_outcome,
+                execution_status=terminal_end_status,
+            )
+        if state.terminal_details:
+            # ``run`` always sets ``context.metadata`` (with the contract fields) before the body starts.
+            cast(EventMetadata, end_metadata).additional_data.update(state.terminal_details)
+        await ensure_owned_seq_capacity(context)
+        end_event = Event.end(
+            call_id=context.call_id,
+            result=state.final_result,
+            metrics=state.terminal_metrics,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=end_metadata,
+            seq=context.next_seq(),
+        )
+        if state.final_reasoning_result is not None and isinstance(end_event.content, dict):
+            end_event.content["reasoning_summary"] = state.final_reasoning_result
+        return end_event
 
     async def _persist_terminal_marker(
         self,
