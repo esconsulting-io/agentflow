@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from config import environment as envvars
 from framework.cancellation import OperationCancelled
+from framework.exceptions import FrameworkError
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -28,6 +29,8 @@ from framework.security.redaction import redact_text
 from framework.services.execution_contract import TERMINAL_DETAIL_KEYS, terminal_outcome_from_metadata
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from framework.agents.trace_phases import TracePhase
     from framework.models.executable import ExecutionContext, ExecutionMetrics
     from framework.observability.llmobs import LLMObsSpanHandle
@@ -77,9 +80,17 @@ class RunState:
     terminal_details: dict[str, Any] = field(default_factory=dict)
     terminal_execution_status: str | None = None
     error_counted: bool = False
+    # Set when the body's own ERROR event ended the run; run returns without a terminal END.
+    error_event_seen: bool = False
     finalization_started_at: datetime | None = None
     finalization_completed_at: datetime | None = None
     finalization_start_seq: int | None = None
+    full_result: list[Any] = field(default_factory=list)
+    full_result_segments: list[list[str]] = field(default_factory=list)
+    current_result_segment: list[str] | None = None
+    current_result_segment_start: int = 0
+    saw_non_string_result_delta: bool = False
+    full_reasoning_result: list[Any] = field(default_factory=list)
 
     def capture_terminal_outcome(self, event_additional_data: dict[str, Any]) -> None:
         """Adopt the terminal outcome contract one of this call's own events declares."""
@@ -97,6 +108,7 @@ class RunState:
         self.execution_status = "failed"
         self.final_result = None
         self.error_counted = True
+        self.error_event_seen = True
         if isinstance(content, dict):
             self.terminal_error_type = str(content.get("error_type") or "ExecutionError")
             self.terminal_error_message = str(content.get("error_message") or content.get("message") or content)
@@ -111,6 +123,42 @@ class RunState:
         self.final_result = None
         self.terminal_error_type = error_type
         self.terminal_error_message = error_message
+
+    def clear_result(self) -> None:
+        """Drop the result text gathered so far (a guardrail blocked it)."""
+        self.full_result.clear()
+        self.full_result_segments.clear()
+        self.current_result_segment = None
+        self.saw_non_string_result_delta = False
+
+    def add_result_delta(self, content: Any) -> None:
+        """Append one result delta, extending the open text segment."""
+        self.full_result.append(content)
+        if isinstance(content, str):
+            if self.current_result_segment is None:
+                self.current_result_segment = []
+                self.current_result_segment_start = len(self.full_result) - 1
+                self.full_result_segments.append(self.current_result_segment)
+            self.current_result_segment.append(content)
+        else:
+            self.saw_non_string_result_delta = True
+
+    def discard_open_segment(self) -> None:
+        """Retire the open text segment and the result deltas it holds."""
+        if self.current_result_segment is None:
+            return
+        self.full_result_segments.pop()
+        del self.full_result[self.current_result_segment_start :]
+        self.current_result_segment = None
+
+    def aggregate_results(self, aggregate: Callable[[list[Any]], Any]) -> None:
+        """Assemble the final result and reasoning from the gathered deltas."""
+        if self.full_result_segments and not self.saw_non_string_result_delta:
+            segment_results = [aggregate(segment) for segment in self.full_result_segments]
+            self.final_result = segment_results[0] if len(segment_results) == 1 else "\n\n".join(segment_results)
+        elif self.full_result:
+            self.final_result = aggregate(self.full_result)
+        self.final_reasoning_result = aggregate(self.full_reasoning_result) if self.full_reasoning_result else None
 
     def redacted_metric_error(self) -> tuple[str | None, str | None]:
         """Return the error type and message a failed run records in its metrics row."""
@@ -277,3 +325,30 @@ def record_execution_metrics(name: str, role: ExecutionType, state: RunState, du
             _obs_metrics.increment("execution.errors", tags=_obs_tags)
     except (ValueError, TypeError, RuntimeError):
         pass
+
+
+def exception_error_fields(e: Exception) -> tuple[str, str]:
+    """Return the terminal error type and message a body exception reports."""
+    explicit_error_type = getattr(e, "error_type", None)
+    explicit_error_message = getattr(e, "error_message", None)
+    terminal_error_type = str(explicit_error_type) if explicit_error_type else type(e).__name__
+    if explicit_error_message:
+        terminal_error_message = str(explicit_error_message)
+    elif isinstance(e, FrameworkError):
+        # ``str(e)`` for a ToolError prepends "Type(Tool: x): "; the tool
+        # identity and type are already structured fields, so surface the
+        # raw cause as the message rather than a wrapper prefix.
+        terminal_error_message = e.message
+    else:
+        terminal_error_message = str(e)
+    return terminal_error_type, terminal_error_message
+
+
+@dataclass(frozen=True, slots=True)
+class FailureReport:
+    """The redacted, classified view of a body exception that its ERROR event and marker carry."""
+
+    safe_error_type: str
+    safe_error_message: str
+    structured_error_info: dict[str, Any]
+    error_classification: dict[str, Any]

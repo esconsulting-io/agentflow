@@ -32,9 +32,11 @@ from framework.execution.delegation_events import DelegationParked
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable_run_steps import (
+    FailureReport,
     RunOptions,
     RunState,
     RunTrace,
+    exception_error_fields,
     pop_run_options,
     record_execution_metrics,
 )
@@ -908,157 +910,13 @@ class Executable(ABC):
             await self._abort_run_setup(state, context, run_trace, exc)
             raise
         try:
-            full_result: list[Any] = []
-            full_result_segments: list[list[str]] = []
-            current_result_segment: list[str] | None = None
-            current_result_segment_start = 0
-            saw_non_string_result_delta = False
-            full_reasoning_result = []
-
-            # ``aclosing`` closes ``_do`` deterministically on every exit path
-            # (including the ``OperationCancelled`` raise below): its ``finally``
-            # blocks — tool-result persistence, history writes — run immediately
-            # instead of waiting for GC to throw ``GeneratorExit`` into the
-            # suspended yield, which would kill post-yield persistence
-            # nondeterministically.
-            async with contextlib.aclosing(self._do(input, context, **kwargs)) as _do_stream:
-                while True:
-                    await ensure_owned_seq_capacity(context)
-                    try:
-                        event = await anext(_do_stream)
-                    except StopAsyncIteration:
-                        break
-                    setup_end_event = self._close_execution_setup_phase(state, context)
-                    if setup_end_event is not None:
-                        yield setup_end_event
-                    is_nested_call = event.call_id != call_id
-                    is_this_call = not is_nested_call
-
-                    if context.cancellation_token and context.cancellation_token.is_set():
-                        # The tool executor drains the cancelled batch and emits
-                        # a terminal ERROR/END per in-flight tool so history/DB
-                        # stay consistent. Forward those nested terminal events
-                        # before raising — otherwise the client is stranded on a
-                        # running spinner until a refresh rehydrates. Everything
-                        # else (deltas, progress, this-call events) is dropped so
-                        # cancellation responsiveness is preserved.
-                        if is_nested_call and event.type in (EventType.ERROR, EventType.END):
-                            yield event
-                            continue
-                        raise OperationCancelled(context.call_id)
-
-                    if is_this_call:
-                        event = self._event_with_contract_metadata(event)
-
-                    is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
-                    content_type = getattr(event.metadata, "content_type", None)
-                    event_additional_data = getattr(event.metadata, "additional_data", None) or {}
-                    if is_this_call:
-                        state.capture_terminal_outcome(event_additional_data)
-                    is_live_stream_delta = is_live_stream_content_type(content_type)
-                    is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
-                    is_trace_phase_event = event_additional_data.get("trace_phase") is True
-
-                    if (
-                        is_trace_phase_event
-                        and event.type == EventType.END
-                        and event.call_id.startswith(f"{call_id}:phase:")
-                    ):
-                        self._queue_trace_phase(context, event)
-
-                    # Determine if this event should be yielded to the client
-                    should_yield = False
-
-                    if is_user_interaction_event:
-                        # Approval/question events always emit
-                        should_yield = True
-                    elif is_nested_call and is_trace_phase_event:
-                        # Hidden diagnostic spans power trace waterfalls without
-                        # exposing nested lifecycle noise in the visible timeline.
-                        should_yield = True
-                    elif is_nested_call and is_live_output_event:
-                        # Nested live progress/result output is public even when
-                        # ordinary nested lifecycle chatter stays verbose-only.
-                        should_yield = True
-                    elif is_nested_call:
-                        # Nested events (tools, sub-agents) only emit when verbose=True
-                        should_yield = context.verbose
-                    elif event.type == EventType.DELTA:
-                        # This execution's DELTA events: yield immediately if streaming,
-                        # otherwise they're aggregated and included in END event
-                        should_yield = context.stream
-                    else:
-                        # This execution's START/END/ERROR events always emit
-                        should_yield = True
-
-                    if should_yield:
-                        yield event
-                    if is_this_call and event.type == EventType.ERROR:
-                        self.error_count += 1
-                        state.record_error_event(event.content)
-                        return
-
-                    # Always aggregate this execution's result deltas for the final
-                    # result. Reasoning is a separate output channel: keep it available
-                    # for root/direct callers, but never concatenate it into the answer
-                    # string or expose it through a sub-agent's tool response.
-                    is_tool_called_sub_agent = (
-                        self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
-                    )
-                    is_reasoning_delta = is_reasoning_content_type(content_type)
-                    if is_this_call and event.type == EventType.DELTA and event.content is not None:
-                        if event_additional_data.get("guardrail_block") is True:
-                            full_result.clear()
-                            full_result_segments.clear()
-                            current_result_segment = None
-                            saw_non_string_result_delta = False
-                        if is_reasoning_delta:
-                            if not is_tool_called_sub_agent:
-                                full_reasoning_result.append(event.content)
-                        elif not is_live_stream_delta:
-                            full_result.append(event.content)
-                            if isinstance(event.content, str):
-                                if current_result_segment is None:
-                                    current_result_segment = []
-                                    current_result_segment_start = len(full_result) - 1
-                                    full_result_segments.append(current_result_segment)
-                                current_result_segment.append(event.content)
-                            else:
-                                saw_non_string_result_delta = True
-                    # Close the open text segment at the emitter's real per-turn
-                    # boundary. The agent turn loop stamps ``RESULT_SEGMENT_BOUNDARY_KEY``
-                    # on its ``text_output`` phase-end event once per text-producing
-                    # turn, so the next turn's answer starts a fresh segment joined by
-                    # a blank line rather than fusing into the prior one. That phase-end
-                    # event carries a nested ``call_id`` (hence not gated on
-                    # ``is_this_call``) and nests under whichever phase produced the
-                    # text, so ``parent_call_id`` does not identify the owner. The
-                    # marker's value is the owning executable's ``call_id``: gate on it
-                    # so a DESCENDANT sub-agent's own boundary — which streams up
-                    # through this loop — cannot split this executable's segment at the
-                    # wrong point.
-                    elif event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) == call_id:
-                        current_result_segment = None
-                    elif (
-                        event_additional_data.get(RESULT_SEGMENT_DISCARD_KEY) == call_id
-                        and current_result_segment is not None
-                    ):
-                        full_result_segments.pop()
-                        del full_result[current_result_segment_start:]
-                        current_result_segment = None
-
-                setup_end_event = self._close_execution_setup_phase(state, context)
-                if setup_end_event is not None:
-                    yield setup_end_event
-
-            if full_result_segments and not saw_non_string_result_delta:
-                segment_results = [self._aggregate_deltas(segment) for segment in full_result_segments]
-                state.final_result = segment_results[0] if len(segment_results) == 1 else "\n\n".join(segment_results)
-            elif full_result:
-                state.final_result = self._aggregate_deltas(full_result)
-            state.final_reasoning_result = (
-                self._aggregate_deltas(full_reasoning_result) if full_reasoning_result else None
-            )
+            # ``aclosing`` closes the body stream, and through it ``_do``, on every exit path, so ``_do``'s
+            # ``finally`` blocks (tool-result persistence, history writes) run now rather than at GC.
+            async with contextlib.aclosing(self._stream_body_events(input, context, state, kwargs)) as body_events:
+                async for body_event in body_events:
+                    yield body_event
+            if state.error_event_seen:
+                return
             self._settle_run_result(context, state)
         except OperationCancelled as cancelled:
             cancel_outcome = cancelled.terminal_outcome
@@ -1091,116 +949,10 @@ class Executable(ABC):
             )
             raise
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
-            state.success = False
-            state.execution_status = "failed"
-            state.final_result = None
-            self.error_count += 1
-            state.error_counted = True
-            explicit_error_type = getattr(e, "error_type", None)
-            explicit_error_message = getattr(e, "error_message", None)
-            terminal_error_type = str(explicit_error_type) if explicit_error_type else type(e).__name__
-            if explicit_error_message:
-                terminal_error_message = str(explicit_error_message)
-            elif isinstance(e, FrameworkError):
-                # ``str(e)`` for a ToolError prepends "Type(Tool: x): "; the tool
-                # identity and type are already structured fields, so surface the
-                # raw cause as the message rather than a wrapper prefix.
-                terminal_error_message = e.message
-            else:
-                terminal_error_message = str(e)
-
-            state.terminal_error_type = terminal_error_type
-            state.terminal_error_message = terminal_error_message
-            setup_end_event = self._close_execution_setup_phase(
-                state,
-                context,
-                success=False,
-                error_type=terminal_error_type,
-                error_message=terminal_error_message,
-            )
+            setup_end_event = self._fail_run(state, context, e)
             if setup_end_event is not None:
                 yield setup_end_event
-
-            run_trace.close_trace_span(False, terminal_error_type, terminal_error_message)
-
-            error_info = None
-            if isinstance(e, FrameworkError):
-                try:
-                    error_info = redact_value(e.to_error_info().model_dump())  # type: ignore[attr-defined]
-                except (ValueError, TypeError, RuntimeError):
-                    error_info = None
-            safe_error_type = redact_text(terminal_error_type, max_chars=256)
-            safe_error_message = redact_text(terminal_error_message)
-            base_error_info = (
-                error_info
-                if isinstance(error_info, dict)
-                else {"error_type": safe_error_type, "error_message": safe_error_message}
-            )
-            if (
-                self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL)
-                and base_error_info.get("tool_name") == self.name
-            ):
-                base_error_info = {**base_error_info, "tool_display_name": self._resolve_display_name(self.label)}
-            explicit_retryable = getattr(e, "is_retryable", None)
-            if explicit_retryable is None and isinstance(base_error_info.get("retryable"), bool):
-                explicit_retryable = base_error_info["retryable"]
-            error_classification = classify_agent_chat_error(
-                error_type=safe_error_type,
-                error_message=safe_error_message,
-                exc=e,
-                request_id=context.root_call_id or call_id,
-                retryable=explicit_retryable,
-            )
-            # The classifier owns the user-facing wording for the error
-            # categories it can phrase actionably (e.g. context-window
-            # overflow). Prefer it over the raw provider string so a
-            # post-recovery ContextWindowExceededError reaches the user with
-            # actionable guidance alongside the recorded failure category.
-            classifier_user_message = error_classification.pop("user_message", None)
-            if isinstance(classifier_user_message, str) and classifier_user_message:
-                safe_error_message = classifier_user_message
-            # ``error_info`` is the single structured home for the error's tool
-            # identity, inputs, and details. The message/type and the
-            # classification (error_source/error_category/retryable/request_id)
-            # each live once at the event's top level, so they are not repeated
-            # inside ``error_info``.
-            structured_error_info = {
-                key: base_error_info[key] for key in STRUCTURED_ERROR_INFO_KEYS if base_error_info.get(key)
-            }
-
-            await self._persist_terminal_marker(
-                context,
-                content="**Error**: Agent run failed.",
-                status="failed",
-                metadata=error_part_extra_metadata(
-                    error_type=safe_error_type,
-                    error_message=safe_error_message,
-                    classification=error_classification,
-                    structured_extras=structured_error_info,
-                ),
-            )
-
-            # Preserve stable keys (error_message/error_type) while adding minimal context
-            # for debugging and downstream handling.
-            yield Event(
-                type=EventType.ERROR,
-                call_id=call_id,
-                parent_call_id=parent_call_id,
-                root_call_id=context.root_call_id,
-                content={
-                    "error_message": safe_error_message,
-                    "error_type": safe_error_type,
-                    "error_info": structured_error_info,
-                    **error_classification,
-                    "executable": {
-                        "name": self.name,
-                        "role": self.role.value,
-                        "class": f"{self.__class__.__module__}.{self.__class__.__name__}",
-                    },
-                },
-                metadata=(context.metadata or EventMetadata(content_type="json")).with_content_type("json"),
-                seq=context.next_seq(),
-            )
+            yield await self._failure_error_event(context, run_trace, state, e)
             return
         finally:
             await self._finalize_run(context, state, run_trace, conversation_history)
@@ -1377,8 +1129,144 @@ class Executable(ABC):
         if state.owns_registration:
             await deregister_call(context.call_id)
 
+    async def _stream_body_events(
+        self, input: str, context: ExecutionContext, state: RunState, kwargs: dict[str, Any]
+    ) -> AsyncGenerator[Event, None]:
+        """Run ``_do`` and yield the events this execution forwards to its caller."""
+        call_id = context.call_id
+        async with contextlib.aclosing(self._do(input, context, **kwargs)) as _do_stream:
+            while True:
+                await ensure_owned_seq_capacity(context)
+                try:
+                    event = await anext(_do_stream)
+                except StopAsyncIteration:
+                    break
+                setup_end_event = self._close_execution_setup_phase(state, context)
+                if setup_end_event is not None:
+                    yield setup_end_event
+                is_nested_call = event.call_id != call_id
+
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    # The tool executor drains the cancelled batch and emits
+                    # a terminal ERROR/END per in-flight tool so history/DB
+                    # stay consistent. Forward those nested terminal events
+                    # before raising — otherwise the client is stranded on a
+                    # running spinner until a refresh rehydrates. Everything
+                    # else (deltas, progress, this-call events) is dropped so
+                    # cancellation responsiveness is preserved.
+                    if is_nested_call and event.type in (EventType.ERROR, EventType.END):
+                        yield event
+                        continue
+                    raise OperationCancelled(context.call_id)
+
+                if not is_nested_call:
+                    event = self._event_with_contract_metadata(event)
+
+                content_type = getattr(event.metadata, "content_type", None)
+                event_additional_data = getattr(event.metadata, "additional_data", None) or {}
+                if self._observe_run_event(event, context, state, content_type, event_additional_data):
+                    yield event
+                if not is_nested_call and event.type == EventType.ERROR:
+                    self.error_count += 1
+                    state.record_error_event(event.content)
+                    return
+                self._accumulate_run_event(event, context, state, content_type, event_additional_data)
+
+            setup_end_event = self._close_execution_setup_phase(state, context)
+            if setup_end_event is not None:
+                yield setup_end_event
+
+    def _observe_run_event(
+        self,
+        event: Event,
+        context: ExecutionContext,
+        state: RunState,
+        content_type: Any,
+        event_additional_data: dict[str, Any],
+    ) -> bool:
+        """Record what a body event declares, and return whether to yield it to the client."""
+        is_nested_call = event.call_id != context.call_id
+        if not is_nested_call:
+            state.capture_terminal_outcome(event_additional_data)
+        is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_content_type(
+            content_type
+        )
+        is_trace_phase_event = event_additional_data.get("trace_phase") is True
+
+        if (
+            is_trace_phase_event
+            and event.type == EventType.END
+            and event.call_id.startswith(f"{context.call_id}:phase:")
+        ):
+            self._queue_trace_phase(context, event)
+
+        if event.type in USER_INTERACTION_EVENT_TYPES:
+            # Approval/question events always emit
+            return True
+        if is_nested_call and is_trace_phase_event:
+            # Hidden diagnostic spans power trace waterfalls without
+            # exposing nested lifecycle noise in the visible timeline.
+            return True
+        if is_nested_call and is_live_output_event:
+            # Nested live progress/result output is public even when
+            # ordinary nested lifecycle chatter stays verbose-only.
+            return True
+        if is_nested_call:
+            # Nested events (tools, sub-agents) only emit when verbose=True
+            return context.verbose
+        if event.type == EventType.DELTA:
+            # This execution's DELTA events: yield immediately if streaming,
+            # otherwise they're aggregated and included in END event
+            return context.stream
+        # This execution's START/END/ERROR events always emit
+        return True
+
+    def _accumulate_run_event(
+        self,
+        event: Event,
+        context: ExecutionContext,
+        state: RunState,
+        content_type: Any,
+        event_additional_data: dict[str, Any],
+    ) -> None:
+        """Gather this execution's result and reasoning deltas, and honor segment markers."""
+        call_id = context.call_id
+        # Always aggregate this execution's result deltas for the final
+        # result. Reasoning is a separate output channel: keep it available
+        # for root/direct callers, but never concatenate it into the answer
+        # string or expose it through a sub-agent's tool response.
+        is_tool_called_sub_agent = self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
+        if event.call_id == call_id and event.type == EventType.DELTA and event.content is not None:
+            if event_additional_data.get("guardrail_block") is True:
+                state.clear_result()
+            if is_reasoning_content_type(content_type):
+                if not is_tool_called_sub_agent:
+                    state.full_reasoning_result.append(event.content)
+            elif not is_live_stream_content_type(content_type):
+                state.add_result_delta(event.content)
+        # Close the open text segment at the emitter's real per-turn
+        # boundary. The agent turn loop stamps ``RESULT_SEGMENT_BOUNDARY_KEY``
+        # on its ``text_output`` phase-end event once per text-producing
+        # turn, so the next turn's answer starts a fresh segment joined by
+        # a blank line rather than fusing into the prior one. That phase-end
+        # event carries a nested ``call_id`` (hence not gated on
+        # ``is_this_call``) and nests under whichever phase produced the
+        # text, so ``parent_call_id`` does not identify the owner. The
+        # marker's value is the owning executable's ``call_id``: gate on it
+        # so a DESCENDANT sub-agent's own boundary — which streams up
+        # through this loop — cannot split this executable's segment at the
+        # wrong point.
+        elif event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) == call_id:
+            state.current_result_segment = None
+        elif (
+            event_additional_data.get(RESULT_SEGMENT_DISCARD_KEY) == call_id
+            and state.current_result_segment is not None
+        ):
+            state.discard_open_segment()
+
     def _settle_run_result(self, context: ExecutionContext, state: RunState) -> None:
-        """Settle the outcome once the body finished."""
+        """Assemble the final result and settle the outcome once the body finished."""
+        state.aggregate_results(self._aggregate_deltas)
         if state.terminal_execution_status is not None:
             state.execution_status = state.terminal_execution_status
             if state.terminal_execution_status != "completed":
@@ -1449,6 +1337,109 @@ class Executable(ABC):
             state.execution_status = "waiting"
             return True
         return False
+
+    def _fail_run(self, state: RunState, context: ExecutionContext, e: Exception) -> Event | None:
+        """Record a body exception as the run's failure; return the failed setup phase's END."""
+        state.success = False
+        state.execution_status = "failed"
+        state.final_result = None
+        self.error_count += 1
+        state.error_counted = True
+        terminal_error_type, terminal_error_message = exception_error_fields(e)
+        return self._stop_run(state, context, "failed", terminal_error_type, terminal_error_message)
+
+    async def _failure_error_event(
+        self, context: ExecutionContext, run_trace: RunTrace, state: RunState, e: Exception
+    ) -> Event:
+        """Close the trace, persist the failure marker, and build the ERROR event for a body exception."""
+        terminal_error_type = cast(str, state.terminal_error_type)
+        terminal_error_message = cast(str, state.terminal_error_message)
+        run_trace.close_trace_span(False, terminal_error_type, terminal_error_message)
+
+        report = self._failure_report(
+            e, terminal_error_type, terminal_error_message, request_id=context.root_call_id or context.call_id
+        )
+
+        await self._persist_terminal_marker(
+            context,
+            content="**Error**: Agent run failed.",
+            status="failed",
+            metadata=error_part_extra_metadata(
+                error_type=report.safe_error_type,
+                error_message=report.safe_error_message,
+                classification=report.error_classification,
+                structured_extras=report.structured_error_info,
+            ),
+        )
+
+        # Preserve stable keys (error_message/error_type) while adding minimal context
+        # for debugging and downstream handling.
+        return Event(
+            type=EventType.ERROR,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            content={
+                "error_message": report.safe_error_message,
+                "error_type": report.safe_error_type,
+                "error_info": report.structured_error_info,
+                **report.error_classification,
+                "executable": {
+                    "name": self.name,
+                    "role": self.role.value,
+                    "class": f"{self.__class__.__module__}.{self.__class__.__name__}",
+                },
+            },
+            metadata=(context.metadata or EventMetadata(content_type="json")).with_content_type("json"),
+            seq=context.next_seq(),
+        )
+
+    def _failure_report(
+        self, e: Exception, terminal_error_type: str, terminal_error_message: str, *, request_id: str
+    ) -> FailureReport:
+        """Redact and classify a body exception for its ERROR event and failure marker."""
+        error_info = None
+        if isinstance(e, FrameworkError):
+            try:
+                error_info = redact_value(e.to_error_info().model_dump())  # type: ignore[attr-defined]
+            except (ValueError, TypeError, RuntimeError):
+                error_info = None
+        safe_error_type = redact_text(terminal_error_type, max_chars=256)
+        safe_error_message = redact_text(terminal_error_message)
+        base_error_info = (
+            error_info
+            if isinstance(error_info, dict)
+            else {"error_type": safe_error_type, "error_message": safe_error_message}
+        )
+        if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL) and base_error_info.get("tool_name") == self.name:
+            base_error_info = {**base_error_info, "tool_display_name": self._resolve_display_name(self.label)}
+        explicit_retryable = getattr(e, "is_retryable", None)
+        if explicit_retryable is None and isinstance(base_error_info.get("retryable"), bool):
+            explicit_retryable = base_error_info["retryable"]
+        error_classification = classify_agent_chat_error(
+            error_type=safe_error_type,
+            error_message=safe_error_message,
+            exc=e,
+            request_id=request_id,
+            retryable=explicit_retryable,
+        )
+        # The classifier owns the user-facing wording for the error
+        # categories it can phrase actionably (e.g. context-window
+        # overflow). Prefer it over the raw provider string so a
+        # post-recovery ContextWindowExceededError reaches the user with
+        # actionable guidance alongside the recorded failure category.
+        classifier_user_message = error_classification.pop("user_message", None)
+        if isinstance(classifier_user_message, str) and classifier_user_message:
+            safe_error_message = classifier_user_message
+        # ``error_info`` is the single structured home for the error's tool
+        # identity, inputs, and details. The message/type and the
+        # classification (error_source/error_category/retryable/request_id)
+        # each live once at the event's top level, so they are not repeated
+        # inside ``error_info``.
+        structured_error_info = {
+            key: base_error_info[key] for key in STRUCTURED_ERROR_INFO_KEYS if base_error_info.get(key)
+        }
+        return FailureReport(safe_error_type, safe_error_message, structured_error_info, error_classification)
 
     async def _finalize_run(
         self,
