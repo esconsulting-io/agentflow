@@ -455,7 +455,7 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
     from framework.database.migration_models import AgentTools, ToolModel
     from framework.models.approval_models import ApprovalConfig, ApprovalPermissionError, ApprovalStatus
     from framework.registry import tool_registry
-    from framework.services.approval_manager import get_approval_manager
+    from framework.services.approval_manager import ApprovalManager, get_approval_manager
     from framework.tools.tool import Tool
     from framework.workers.batch_capacity import get_batch_job_background_capacity
 
@@ -533,6 +533,29 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
         return response
 
     monkeypatch.setattr(agent_lab, "request_owned_lab_response", capture_response)
+    # The run reaches its approval only after cold tenant bootstrap, budget first use and the provider stream, which
+    # can take longer than any fixed deadline on a busy runner. Wait for the registration itself instead of polling.
+    approval_registered = asyncio.Event()
+    real_register = ApprovalManager.register_pending_request
+
+    async def register_and_signal(self, request, **kwargs):
+        future = await real_register(self, request, **kwargs)
+        approval_registered.set()
+        return future
+
+    monkeypatch.setattr(ApprovalManager, "register_pending_request", register_and_signal)
+
+    async def first_of(event: asyncio.Event, task: asyncio.Task) -> bool:
+        """Wait until ``event`` is set or the request task ends, without a wall-clock deadline (CI's per-test
+        timeout still bounds a hang). True when the event fired."""
+        waiter = asyncio.ensure_future(event.wait())
+        try:
+            await asyncio.wait({waiter, task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+        return event.is_set()
+
     body_calls = []
 
     async def post(path, payload, bearer, *, lose_response=False, authorize=False):
@@ -572,21 +595,18 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
             "headers": [(b"content-type", b"application/json"), (b"authorization", f"Bearer {bearer}".encode())],
         }
         async with tenant_context(tenant):
+            approval_registered.clear()
             task = asyncio.create_task(application(scope, receive, send))
             try:
                 if authorize:
-                    await asyncio.wait_for(body_sent.wait(), 5)
+                    if not await first_of(body_sent, task):
+                        await task
+                        pytest.fail("The request ended without sending its acceptance")
+                    if not await first_of(approval_registered, task):
+                        await task
+                        pytest.fail("The Lab run completed without requesting its required approval")
                     manager = get_approval_manager()
-                    async with asyncio.timeout(5):
-                        while not (
-                            pending := await manager.get_pending_approvals(
-                                conversation_id=saved.candidates[0].conversation_id
-                            )
-                        ):
-                            if task.done():
-                                await task
-                                pytest.fail("The Lab run completed without requesting its required approval")
-                            await asyncio.sleep(0.01)
+                    pending = await manager.get_pending_approvals(conversation_id=saved.candidates[0].conversation_id)
                     assert len(pending) == 1
                     assert pending[0].user_id == principal.user_id
                     before_decision = list(observed_credentials)
