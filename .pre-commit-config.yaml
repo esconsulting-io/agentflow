@@ -92,6 +92,13 @@ repos:
         pass_filenames: false
         files: ^((agents|app|artifacts|config|content_packs|examples|framework|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|scripts/check_icon_contract\.py)$
 
+      - id: check-error-envelope
+        name: Keep one error envelope on the wire (ERR-1)
+        entry: python scripts/check_error_envelope.py
+        language: python
+        pass_filenames: false
+        files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools)/.*\.py|scripts/check_error_envelope\.py|verification/error_envelope_baseline\.json)$
+
       - id: check-runtime-ddl
         name: Keep runtime schema changes in migrations
         entry: python scripts/check_runtime_ddl.py
