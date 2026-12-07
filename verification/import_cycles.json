@@ -6,8 +6,6 @@
     "app.endpoints.execution",
     "app.endpoints.internal_evals",
     "app.endpoints.turn_operations",
-    "framework.artifacts",
-    "framework.artifacts.specs",
     "framework.billing",
     "framework.billing.pricing",
     "framework.budget",

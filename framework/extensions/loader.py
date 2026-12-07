@@ -23,7 +23,6 @@ from framework.extensions.registry import (
     LoadedExtension,
     extension_registry,
 )
-from framework.first_party import configured_first_party_modules
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
 
@@ -211,7 +210,10 @@ def load_configured_extensions(
 
     if module_names is None or provider_selection is None:
         if module_names is None:
-            module_names = (*configured_first_party_modules(), *config_settings.AGENTFLOW_EXTENSION_MODULES)
+            module_names = (
+                *config_settings.AGENTFLOW_FIRST_PARTY_MODULES,
+                *config_settings.AGENTFLOW_EXTENSION_MODULES,
+            )
         if provider_selection is None:
             provider_selection = PluginProviderSelection(
                 admin_auth_provider=config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER,

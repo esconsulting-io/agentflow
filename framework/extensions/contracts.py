@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from framework.content_paths import SUPPORTED_CONTENT_SUBDIRS
+from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS
 
 EXTENSION_API_VERSION = 1
 EXTENSION_EXPORT_NAME = "extension"

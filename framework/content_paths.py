@@ -35,7 +35,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
-from typing import Literal, get_args
 
 from config.settings import (
     AGENTFLOW_BASE_CONTENT_PATHS,
@@ -43,10 +42,8 @@ from config.settings import (
     AGENTFLOW_DEFAULT_CONTENT_ENABLED,
 )
 from framework import first_party
-from framework.content_sources import ContentLayer, ContentSource
+from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS, ContentKind, ContentLayer, ContentSource
 
-ContentKind = Literal["prompts", "artifacts", "skills", "knowledge_bases", "mentions", "entity_resolvers"]
-SUPPORTED_CONTENT_SUBDIRS: tuple[ContentKind, ...] = get_args(ContentKind)
 _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
 
 _BUNDLED_CONTENT_KINDS = frozenset({"prompts", "mentions", "entity_resolvers"})
