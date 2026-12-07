@@ -365,35 +365,6 @@ class ScopedConfigOverrideService:
             row = result.scalar_one_or_none()
             return _override_from_model(row) if row is not None else None
 
-    async def list_overrides(
-        self,
-        *,
-        provider: str | None = None,
-        scope_type: str | None = None,
-        scope_id: str | None = None,
-    ) -> list[ScopedConfigOverride]:
-        conditions = []
-        if provider is not None:
-            conditions.append(ScopedConfigOverrideModel.provider == validate_key(provider, "provider"))
-        if scope_type is not None:
-            conditions.append(ScopedConfigOverrideModel.scope_type == validate_key(scope_type, "scope_type"))
-        if scope_id is not None:
-            conditions.append(ScopedConfigOverrideModel.scope_id == validate_required_string(scope_id, "scope_id"))
-
-        stmt = sa.select(ScopedConfigOverrideModel)
-        if conditions:
-            stmt = stmt.where(*conditions)
-        stmt = stmt.order_by(
-            ScopedConfigOverrideModel.provider,
-            ScopedConfigOverrideModel.scope_type,
-            ScopedConfigOverrideModel.scope_id,
-        )
-
-        db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(stmt)
-            return [_override_from_model(row) for row in result.scalars().all()]
-
     async def list_overrides_for_path(
         self,
         *,

@@ -430,12 +430,6 @@ async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
     return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
-async def get_agent_display_name_override(agent_name: str) -> str | None:
-    """Return the per-tenant override for ``agent_name``, or ``None`` when unset."""
-    overrides = await get_agent_display_name_overrides()
-    return overrides.get(agent_name)
-
-
 async def set_agent_display_name_override(
     agent_name: str,
     value: str | None,

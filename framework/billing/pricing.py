@@ -104,11 +104,6 @@ def get_pricing_version() -> str:
     return PRICING_VERSION
 
 
-def has_model_pricing(model_name: str) -> bool:
-    spec = get_model_spec(model_name)
-    return spec is not None and spec.cost_per_1k_tokens is not None
-
-
 class CostBreakdown(TypedDict):
     """Typed return for :func:`compute_cost` so callers don't have to cast.
 

@@ -135,19 +135,6 @@ class IconVariant(str, Enum):
     SOLID = "solid"
 
 
-class IconColor(str, Enum):
-    """Icon color hints from backend."""
-
-    BLUE = "blue"
-    GREEN = "green"
-    RED = "red"
-    YELLOW = "yellow"
-    GRAY = "gray"
-    PURPLE = "purple"
-    INDIGO = "indigo"
-    ORANGE = "orange"
-
-
 class AnimationType(str, Enum):
     """Animation types for icons and UI elements."""
 

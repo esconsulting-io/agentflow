@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-import hashlib
 import json
 from typing import Any
 
@@ -37,38 +36,6 @@ class ProviderBillingEvidence:
 
 class InvalidProviderCostReceiptError(ValueError):
     """Raised when a provider exposes a receipt field with an invalid value."""
-
-
-def attach_provider_cost_receipt(target: Any, receipt: ProviderCostReceipt) -> None:
-    """Attach one exact receipt without overwriting conflicting evidence."""
-    if (
-        type(receipt.total_cost_usd) is not Decimal
-        or not receipt.total_cost_usd.is_finite()
-        or receipt.total_cost_usd < 0
-    ):
-        raise InvalidProviderCostReceiptError("Provider cost receipt amount is invalid")
-    hidden_params = getattr(target, "_hidden_params", None)
-    if hidden_params is None:
-        hidden_params = {}
-        target._hidden_params = hidden_params
-    if not isinstance(hidden_params, dict):
-        raise InvalidProviderCostReceiptError("Provider response hidden metadata is malformed")
-
-    existing = hidden_params.get(PROVIDER_COST_RECEIPT_HIDDEN_KEY)
-    if existing is None and PROVIDER_COST_RECEIPT_HIDDEN_KEY not in hidden_params:
-        hidden_params[PROVIDER_COST_RECEIPT_HIDDEN_KEY] = receipt
-        return
-    if not isinstance(existing, ProviderCostReceipt):
-        raise InvalidProviderCostReceiptError("Provider response contains a malformed exact cost receipt")
-    if existing != receipt:
-        raise InvalidProviderCostReceiptError("Provider response contains conflicting exact cost receipts")
-
-
-def credential_reference(api_key: str) -> str:
-    """Return a non-secret version reference for one provider credential."""
-    if type(api_key) is not str or not api_key or api_key != api_key.strip():
-        raise ValueError("Provider API key must be a non-empty, unpadded string")
-    return f"sha256:{hashlib.sha256(api_key.encode()).hexdigest()}"
 
 
 def provider_for_model(model_name: str) -> str | None:

@@ -6,10 +6,8 @@ from urllib.robotparser import RobotFileParser
 
 import aiohttp
 from aiohttp import TCPConnector
-from bs4 import BeautifulSoup
 
 from framework.document_parsing.native_parser import run_native_parser_bytes
-from framework.document_parsing.text_readers import extract_website_links
 from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
 from framework.knowledge.chunking import ChunkingConfig
 from framework.logging.enhanced_logger import get_logger
@@ -233,10 +231,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         # Check include patterns (if specified)
         return not self.include_patterns or any(pattern.lower() in url.lower() for pattern in self.include_patterns)
-
-    def _extract_links(self, soup: BeautifulSoup, base_url: str) -> list[str]:
-        """Extract normalized same-page links from already-fetched HTML."""
-        return extract_website_links(soup, base_url)
 
     async def _fetch_page_content(
         self,

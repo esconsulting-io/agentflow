@@ -212,18 +212,6 @@ JSON_MAX_STRING_CHARS = 8_000
 REASONING_SUMMARY_VALUES = frozenset({"auto", "concise", "detailed"})
 
 
-def extract_graphql_result(data: Any, key: str) -> Any:
-    """Return ``data[key]`` when ``data`` is a dict, else ``None``.
-
-    Shared by the email and AI-drafting endpoints, which both treat a missing
-    operation result as a "no rows" outcome (returning ``None`` / empty list)
-    rather than an error.
-    """
-    if not isinstance(data, dict):
-        return None
-    return data.get(key)
-
-
 def _validate_optional_id_list(
     v: list[str] | None,
     field_name: str,

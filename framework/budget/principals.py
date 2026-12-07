@@ -31,9 +31,5 @@ def is_chat_bot_principal(
         return False
 
 
-def is_slack_bot_principal(principal_id: str | None) -> bool:
-    return is_chat_bot_principal(principal_id, provider=SLACK_BOT_PROVIDER)
-
-
 def has_individual_budget(principal_type: str, principal_id: str | None) -> bool:
     return principal_type == "human" or (principal_type == "service" and is_chat_bot_principal(principal_id))

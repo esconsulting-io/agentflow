@@ -234,25 +234,6 @@ def _validate_argument_value(args_schema: type[BaseModel], owner: str, name: str
         raise ValueError("; ".join(error["msg"] for error in exc.errors())) from exc
 
 
-class SubAgentArguments:
-    """The tool-call arguments of a sub-agent class under one name, as workspace argument locks read them.
-
-    Satisfies :class:`~framework.tools.argument_locks.ArgumentOwner` without building the sub-agent.
-    """
-
-    def __init__(self, implementation: type["SubAgent"], name: str) -> None:
-        self.implementation = implementation
-        self.name = name
-        self.args_schema: type[BaseModel] = _args_schema(implementation, name)
-        self.control_field_names = _control_field_names(implementation)
-
-    def parameters_schema_without(self, argument_names: frozenset[str]) -> dict[str, Any]:
-        return _catalog_parameters_schema_without(self.implementation, argument_names)
-
-    def validate_argument_value(self, name: str, value: Any) -> Any:
-        return _validate_argument_value(self.args_schema, self.name, name, value)
-
-
 def sub_agent_tool_definition(
     implementation: type["SubAgent"], *, name: str, description: str | None
 ) -> dict[str, Any]:

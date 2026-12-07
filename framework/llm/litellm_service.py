@@ -98,7 +98,6 @@ from framework.billing.provider_dispatch_attempt import (
 )
 from framework.billing.provider_receipts import (
     ProviderCostReceipt,
-    credential_reference,
     openrouter_generation_id,
     openrouter_request_id,
     provider_for_model,
@@ -1123,13 +1122,6 @@ class _StreamAccountingResult:
     total_cost: Decimal | None
     input_cost: Decimal | None
     output_cost: Decimal | None
-
-
-def provider_credential_reference(params: Mapping[str, Any]) -> str | None:
-    api_key = params.get("api_key")
-    if not isinstance(api_key, str) or not api_key:
-        return None
-    return credential_reference(api_key)
 
 
 class _ThinkingTagSplitter:

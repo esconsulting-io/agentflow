@@ -98,29 +98,6 @@ class TenantMappingService:
             await session.commit()
             return _mapping_from_model(row)
 
-    async def get_mapping(
-        self,
-        *,
-        provider: str,
-        external_scope_type: str,
-        external_scope_id: str,
-    ) -> TenantMapping | None:
-        provider = validate_key(provider, "provider")
-        external_scope_type = validate_key(external_scope_type, "external_scope_type")
-        external_scope_id = validate_required_string(external_scope_id, "external_scope_id")
-
-        db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(TenantMappingModel).where(
-                    TenantMappingModel.provider == provider,
-                    TenantMappingModel.external_scope_type == external_scope_type,
-                    TenantMappingModel.external_scope_id == external_scope_id,
-                )
-            )
-            row = result.scalar_one_or_none()
-            return _mapping_from_model(row) if row is not None else None
-
     async def list_mappings(
         self,
         *,

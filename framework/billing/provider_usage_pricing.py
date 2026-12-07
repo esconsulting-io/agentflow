@@ -169,29 +169,6 @@ def provider_cost_receipt_or_none(
         raise ProviderCostReceiptMissingError(requested_model_name) from exc
 
 
-def provider_cost_receipt_or_default(
-    *,
-    requested_model_name: str,
-    result: Any | None = None,
-    usage: Any | None = None,
-) -> ProviderCostReceipt | None:
-    """Probe for a receipt without failing the turn on a malformed one.
-
-    Callers that only need to know whether the provider priced the request
-    use this. Whether a missing or malformed receipt is fatal is decided where
-    the charge is actually priced, so it can degrade to a flagged ceiling
-    instead of discarding spend the provider has already taken.
-    """
-    try:
-        return provider_cost_receipt_or_none(
-            requested_model_name=requested_model_name,
-            result=result,
-            usage=usage,
-        )
-    except ProviderCostReceiptMissingError:
-        return None
-
-
 def captured_rate_card_dimensions(
     *,
     charge_plan: ProviderChargePlan,

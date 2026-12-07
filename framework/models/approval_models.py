@@ -316,12 +316,6 @@ class ApprovalStats(BaseModel):
     first_request: datetime | None = None
     last_request: datetime | None = None
 
-    def calculate_success_rate(self) -> float:
-        """Calculate success rate (approved / total)."""
-        if self.total_requests == 0:
-            return 0.0
-        return self.approved_count / self.total_requests
-
 
 # Custom Exceptions for better error handling
 class ApprovalError(Exception):

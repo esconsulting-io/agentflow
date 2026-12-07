@@ -138,17 +138,6 @@ def preserves_reasoning_content(message: dict[str, Any], model: str) -> bool:
     )
 
 
-def reasoning_replay_matches_model(message: dict[str, Any], model: str) -> bool:
-    """A persisted/live replay sequence belongs only to its exact reviewed model route."""
-    provider = extract_provider(model, default=None)
-    provenance = message.get("reasoning_provenance")
-    return (
-        (provider in {"anthropic", "openrouter"} or (provider == "bedrock" and "anthropic.claude" in model))
-        and isinstance(provenance, dict)
-        and provenance.get("model") == model
-    )
-
-
 def message_for_local_token_count(message: dict[str, Any], model: str) -> dict[str, Any]:
     """Render replay data as countable text, not ignored SDK sidecars. This remains a local estimate."""
     provider = extract_provider(model, default=None)

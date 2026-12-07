@@ -35,7 +35,7 @@ from framework.knowledge.sources import docx as docx_source, pptx as pptx_source
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.vision.analyzer import VisionAnalysisError, VisionAnalyzer
-from framework.vision.image_utils import ImageMetadata, inspect_image_file, inspect_image_file_async
+from framework.vision.image_utils import ImageMetadata, inspect_image_file_async
 from framework.vision.types import MAX_IMAGE_SIZE
 
 logger = get_logger()
@@ -289,16 +289,6 @@ class ImageParser:
     async def parse_full(self, file_path: str) -> dict[str, Any]:
         """Images have no fuller text form than ``parse``, which keeps the vision size limit."""
         return await self.parse(file_path)
-
-    def parse_metadata_only(self, file_path: str, file_name: str) -> dict[str, Any]:
-        """Extract only metadata for an image file."""
-        try:
-            return self._metadata_result(
-                file_name,
-                inspect_image_file(file_path, max_file_size=MAX_ATTACHMENT_FILE_SIZE_BYTES),
-            )
-        except (OSError, ValueError) as e:
-            raise AttachmentParseError(f"Could not decode image file {file_name}") from e
 
     async def parse_metadata_only_async(self, file_path: str, file_name: str) -> dict[str, Any]:
         """Inspect upload metadata in the bounded native worker without a provider call."""

@@ -94,10 +94,6 @@ class SlackRenderedResponse:
     fallback_text: str
     blocks: list[dict[str, Any]] | None = None
 
-    @property
-    def has_blocks(self) -> bool:
-        return bool(self.blocks)
-
 
 def markdown_text_block(text: str) -> dict[str, str]:
     """Wrap already-rendered Markdown in a Slack block and apply mention policy."""
