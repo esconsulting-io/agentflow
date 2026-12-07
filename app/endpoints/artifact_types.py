@@ -98,7 +98,7 @@ from framework.services.custom_artifact_service import (
     build_custom_artifact_mdx_teaching_prompt,
     finalize_custom_artifact_draft,
 )
-from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
+from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed

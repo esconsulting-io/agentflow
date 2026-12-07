@@ -23,6 +23,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, NoReturn
+import uuid
 
 from pydantic import Field
 import sqlalchemy as sa
@@ -547,7 +548,7 @@ async def deliver_to_sub_agent(
     parent_agent = await db.get_agent(require_runtime_scope(runtime, "message_agent").agent_id)
     source_agent_name = parent_agent.name if parent_agent is not None else None
 
-    return await ConversationService.add_parent_agent_message(
+    return await persist_parent_agent_message(
         session=session,
         runtime=runtime,
         task_id=job.task_id,
@@ -557,6 +558,7 @@ async def deliver_to_sub_agent(
         root_call_id=job.root_call_id,
         source_agent_name=source_agent_name,
         started_at=started_at,
+        part_id=f"msg_{uuid.uuid4().hex[:12]}",
     )
 
 

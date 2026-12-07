@@ -91,7 +91,7 @@ from framework.services.catalog_draft_service import (
     mark_catalog_draft_created,
     require_catalog_draft,
 )
-from framework.services.execution_guard import acquire_locks, tool_lock_key
+from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.tool_service import (

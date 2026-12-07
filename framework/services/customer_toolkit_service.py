@@ -15,7 +15,7 @@ from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.services.admin_audit_log_service import record_audit_event_in_session
-from framework.services.execution_guard import acquire_locks, tool_lock_key
+from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
 from framework.services.tool_service import ToolData, ToolService, validate_stored_argument_settings
 from framework.tools.catalog import TOOLKIT_TOOL_SOURCE

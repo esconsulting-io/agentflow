@@ -416,6 +416,7 @@ async def test_initial_import_convergence_and_tool_execution_share_lock_order(ow
     from framework.mcp import service as service_module
     from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
     import framework.services.execution_guard as guard_module
+    import framework.services.execution_locks as locks_module
 
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="initial-lock-owner", tenant_name=owned_tenant).user_id
@@ -444,9 +445,9 @@ async def test_initial_import_convergence_and_tool_execution_share_lock_order(ow
     expected = dict(snapshot.tool_fingerprints)
     agent_locked = asyncio.Event()
     catalog_attempted = asyncio.Event()
-    acquire = guard_module.acquire_locks
-    agent_key = guard_module.agent_lock_key(agent)
-    tool_key = guard_module.tool_lock_key(tool.name)
+    acquire = locks_module.acquire_locks
+    agent_key = locks_module.agent_lock_key(agent)
+    tool_key = locks_module.tool_lock_key(tool.name)
 
     async def guard_locks(session, keys):
         await acquire(session, [agent_key])

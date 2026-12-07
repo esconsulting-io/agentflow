@@ -16,7 +16,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
+from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 
 logger = get_logger()
 

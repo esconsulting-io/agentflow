@@ -8,7 +8,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.configuration_errors import AgentConfigurationConflict
-from framework.services.execution_guard import acquire_locks, agent_lock_key
+from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,

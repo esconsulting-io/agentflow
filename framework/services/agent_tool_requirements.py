@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.artifacts.defaults import get_artifact_defaults
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.resource_dependencies import (
     ResourceGraph,
     ResourceKind,

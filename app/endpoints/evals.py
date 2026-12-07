@@ -180,6 +180,7 @@ from framework.services.evaluation_run_service import (
     rejudge_candidate_attempts,
     run_judge,
 )
+from framework.services.skill_preview_acceptance import preview_plan
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     get_tenant_llm_service,
@@ -1368,7 +1369,6 @@ async def cancel_evaluation_request(
 
 
 async def _require_private_preview_access(run_id: str, principal: AuthenticatedPrincipal) -> bool:
-    from framework.services.access_control_service import ConversationAccessDenied
     from framework.services.catalog_draft_service import CatalogDraftError
     from framework.services.skill_draft_preview_service import require_private_preview_access
 
@@ -1828,7 +1828,7 @@ async def _execute_evaluation_run(
 
     judge_request_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=run_id)
     lab_dispatch, saved_configuration = await EvaluationRunService.get_dispatch_configuration(run_id=run_id)
-    from framework.services.skill_draft_preview_service import preview_plan, require_private_preview_access
+    from framework.services.skill_draft_preview_service import require_private_preview_access
 
     skill_preview = preview_plan(saved_configuration)
 

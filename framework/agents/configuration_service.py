@@ -61,11 +61,7 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.execution_guard import (
-    acquire_locks,
-    agent_lock_key,
-    relationship_lock_key,
-)
+from framework.services.execution_locks import acquire_locks, agent_lock_key, relationship_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,

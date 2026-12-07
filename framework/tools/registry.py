@@ -31,7 +31,7 @@ from framework.database.connection import require_resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.retired import RETIRED_EVICTABLE_TOOLS

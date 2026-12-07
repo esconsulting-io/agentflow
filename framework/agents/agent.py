@@ -193,6 +193,7 @@ from framework.observability.llmobs import (
 from framework.prompts.system_context import system_event_block
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
+from framework.services.agent_tool_assignment_service import run_tool_fingerprint
 from framework.services.artifact_service import (
     ArtifactPresentationContractError,
     ArtifactService,
@@ -1196,10 +1197,9 @@ class Agent(PromptMixin, Executable):
         if not self._db_agent_id or self._run_tool_candidates is not None:
             return self
         from copy import copy
-        from types import SimpleNamespace
 
         from framework.registry import tool_registry
-        from framework.services.run_tool_catalog import load_run_tool_catalog, run_tool_fingerprint
+        from framework.services.run_tool_catalog import load_run_tool_catalog
 
         agent = copy(self)
         agent.tool_manager = self.tool_manager.fork()

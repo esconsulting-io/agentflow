@@ -30,7 +30,6 @@ if TYPE_CHECKING:
     from framework.batch.job_store import JobMetadata
     from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
     from framework.services.response_write_fences import SelectedResponseWriter
-    from framework.tools.runtime_context import ToolRuntimeContext
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
@@ -1801,36 +1800,6 @@ class ConversationService:
         if attachment_ids:
             return await db.create_conversation_part_with_attachments(part, attachment_ids)
         return await db.create_conversation_part(part)
-
-    @staticmethod
-    async def add_parent_agent_message(
-        *,
-        session: AsyncSession,
-        runtime: "ToolRuntimeContext",
-        task_id: str,
-        conversation_id: str,
-        content: str,
-        parent_call_id: str,
-        root_call_id: str | None,
-        source_agent_name: str | None = None,
-        started_at: datetime,
-        part_id: str | None = None,
-    ) -> ConversationPartData:
-        """Admit parent input to the exact retained child under the actual current writer."""
-        from framework.services.sub_agent_messaging_service import persist_parent_agent_message
-
-        return await persist_parent_agent_message(
-            session=session,
-            runtime=runtime,
-            task_id=task_id,
-            conversation_id=conversation_id,
-            content=content,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            source_agent_name=source_agent_name,
-            started_at=started_at,
-            part_id=part_id if part_id is not None else f"msg_{uuid.uuid4().hex[:12]}",
-        )
 
     @staticmethod
     async def add_system_event_part(

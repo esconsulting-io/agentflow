@@ -28,7 +28,7 @@ from framework.oauth.protocol import (
 )
 from framework.security.redaction import redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.services.execution_guard import acquire_locks
+from framework.services.execution_locks import acquire_locks
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()

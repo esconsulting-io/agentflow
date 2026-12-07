@@ -3,13 +3,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.services.execution_guard import (
-    acquire_locks,
-    execution_guard,
-    execution_start_guard,
-    relationship_lock_keys,
-    tool_lock_keys,
-)
+from framework.services.execution_guard import execution_guard, execution_start_guard
+from framework.services.execution_locks import acquire_locks, relationship_lock_keys, tool_lock_keys
 
 
 class _Session:

@@ -14,7 +14,7 @@ from framework.mcp import service as mcp_service_module
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.models import index_imported_mcp_tools
 from framework.mcp.service import McpService, McpServiceError
-from framework.services.execution_guard import acquire_locks, tool_lock_key
+from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
 

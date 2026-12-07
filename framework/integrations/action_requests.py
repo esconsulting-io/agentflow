@@ -21,7 +21,7 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.attention import record_unattended_integration_attention
 from framework.integrations.states import IntegrationEntryState, resolve_integration_states
 from framework.services.admin_audit_log_service import record_audit_event_in_session
-from framework.services.execution_guard import acquire_locks
+from framework.services.execution_locks import acquire_locks
 from framework.tools.runtime_context import ToolRuntimeContext
 
 _TOPIC = re.compile(r"^[a-z]+( [a-z]+)?$")

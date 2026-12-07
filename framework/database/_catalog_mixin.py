@@ -36,7 +36,7 @@ from framework.services.agent_tool_requirements import (
 from framework.services.catalog_agent_associations import AgentRef
 from framework.services.catalog_ownership import guard_owned_catalog_write
 from framework.services.catalog_scope_policy import catalog_owner_path
-from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
+from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.skills.history import archive_skill_definition
 from framework.skills.validation import validate_skill_frontmatter

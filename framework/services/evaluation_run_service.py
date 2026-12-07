@@ -78,7 +78,7 @@ from framework.services.evaluation_dataset_sources import (
     DatasetSourceChanged,
     read_dataset_question_source,
 )
-from framework.services.skill_draft_preview_service import SkillPreviewReplay, accept_preview, preview_plan
+from framework.services.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
 from framework.utils.datetime_utils import utc_now_naive
 
 

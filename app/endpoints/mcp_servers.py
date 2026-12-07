@@ -78,7 +78,7 @@ from framework.mcp.token_refresh import (
     oauth_refresh_lock_key,
 )
 from framework.security.redaction import redact_text
-from framework.services.execution_guard import acquire_locks
+from framework.services.execution_locks import acquire_locks
 
 router = APIRouter(tags=["mcp-servers"])
 logger = get_logger()

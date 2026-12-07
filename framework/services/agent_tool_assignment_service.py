@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING, Any
 from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
 
 if TYPE_CHECKING:
-    from framework.services.tool_service import ToolData
     from framework.tools.runtime_context import ToolRuntimeContext
 
 from sqlalchemy import text
 
 from framework.extensions.contributions import extension_contribution_registry
-from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
+from framework.services.tool_service import ToolData, ToolService
+from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
 from framework.utils.db_session import session_scope
 
 
@@ -108,14 +108,12 @@ async def get_active_agent_tool_assignments(
 @dataclass(frozen=True)
 class ActiveAgentToolCatalog:
     assignments: dict[str, ActiveAgentToolAssignments]
-    tools: dict[str, "ToolData"]
+    tools: dict[str, ToolData]
     assignment_policies: dict[str, dict[str, Any]]
 
 
 def agent_tool_catalog_from_rows(rows: list[Any]) -> ActiveAgentToolCatalog:
     """Project buffered authority, definitions and policies after releasing the lease."""
-    from framework.services.tool_service import ToolData
-
     assignments = _active_agent_tool_assignments_from_rows(rows)
     tools: dict[str, ToolData] = {}
     policies: dict[str, dict[str, Any]] = {agent_id: {} for agent_id in assignments}
@@ -262,6 +260,46 @@ def _active_agent_tool_assignments_from_rows(rows: list[Any]) -> dict[str, Activ
     }
 
 
+def run_tool_fingerprint(tool: ToolData) -> str:
+    """Pin code identity and tenant execution policy, excluding display metadata."""
+    payload = {
+        "id": tool.id,
+        "name": tool.name,
+        "source": tool.source,
+        "description": tool.description,
+        "function_code": tool.function_code,
+        "configuration": {key: value for key, value in tool.configuration.items() if key != "display_name"},
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+async def require_active_run_tools(
+    db: Any,
+    agent_id: str,
+    expected: Mapping[str, str],
+    *,
+    session: Any | None = None,
+) -> None:
+    """Recheck a trusted run grant under the same locks as assigned tools."""
+    if not expected:
+        return
+    async with session_scope(db, session) as scoped:
+        active_agent = await scoped.scalar(
+            text("SELECT id FROM agents WHERE id = :id AND is_active = true"), {"id": agent_id}
+        )
+        tools = await ToolService.list_tools_by_names(sorted(expected), session=scoped)
+    live = {
+        tool.name: run_tool_fingerprint(tool)
+        for tool in tools
+        if tool.name in RUN_RESOURCE_TOOL_LABELS and tool.source == "system"
+    }
+    unavailable = {name for name, fingerprint in expected.items() if live.get(name) != fingerprint}
+    if not active_agent:
+        unavailable.update(expected)
+    if unavailable:
+        raise AgentToolAuthorityError(unavailable)
+
+
 async def require_active_agent_tools(
     db: Any,
     agent_id: str,
@@ -275,8 +313,6 @@ async def require_active_agent_tools(
     """Recheck assigned authority and narrowly scoped Standard run grants."""
     requested = set(tool_names)
     if runtime_fingerprints is not None and (runtime_names := requested.intersection(runtime_fingerprints)):
-        from framework.services.run_tool_catalog import require_active_run_tools
-
         await require_active_run_tools(
             db, agent_id, {name: runtime_fingerprints[name] for name in runtime_names}, session=session
         )

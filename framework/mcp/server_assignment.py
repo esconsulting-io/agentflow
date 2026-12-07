@@ -11,7 +11,7 @@ from framework.database.connection import get_database
 from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService, McpServiceError, _row_to_server
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.utils.db_session import session_scope
 
 # An explicit assignment or an existing direct MCP tool assignment grants server reachability.

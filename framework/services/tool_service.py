@@ -18,7 +18,7 @@ from framework.integrations.tool_dependencies import parse_tool_integration_depe
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
-from framework.services.execution_guard import acquire_locks, tool_lock_key
+from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.tools.argument_locks import (
     BOUND_ARGUMENTS_KEY,
     LOCKED_ARGUMENTS_KEY,

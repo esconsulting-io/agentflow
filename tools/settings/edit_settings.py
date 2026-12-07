@@ -48,7 +48,7 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
-from framework.services.execution_guard import acquire_locks, agent_lock_key
+from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     runtime_visible_knowledge_base_ids,

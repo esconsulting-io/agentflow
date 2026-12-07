@@ -30,7 +30,7 @@ from framework.services.evaluation_config_integrity import (
     capture_configuration,
     require_configuration_fingerprint,
 )
-from framework.services.execution_guard import acquire_locks, agent_lock_key
+from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 

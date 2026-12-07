@@ -17,7 +17,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
 from framework.models.enums import ExecutionType
 from framework.registry import TenantToolState, tool_registry
-from framework.services.execution_guard import acquire_locks, agent_lock_key
+from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.tools.tool import Tool
 from tests.fixtures.skills import build_skill_default
 
