@@ -274,6 +274,84 @@ def maintenance_usage_context(*, agent_id: str | None = None) -> LLMUsageContext
     )
 
 
+# No transcript scan/backfill at migration time. A conversation enrolls
+# on its next activity, at the epoch boundary: the cursor starts one
+# below the first part that started at or after ``eligible_since``, so
+# back-transcript is never reviewed and nothing created after the epoch
+# is silently declared processed. ``MIN(seq) FILTER (...)`` — not
+# ``MAX(seq) WHERE started_at < eligible_since`` — because part
+# sequences are block-reserved and ``started_at`` is caller-supplied, so
+# sequence order and start order can diverge; taking the prefix below
+# the first post-epoch row is the only form that keeps the invariant.
+# ``NOT EXISTS`` is scoped by ``operation``, so the bounded per-conversation
+# part scan runs on the one claim that enrolls each operation — twice per
+# conversation, once for memory and once for wiki. Every later claim is a
+# primary-key probe.
+_ENROLL_MAINTENANCE_SQL = """
+    INSERT INTO conversation_maintenance_progress
+        (conversation_id, operation, completed_seq,
+         runtime_scope_snapshot, runtime_scope_snapshot_recorded)
+    SELECT c.id, :operation, (
+        SELECT COALESCE(
+            MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,
+            MAX(part.seq),
+            -1
+        )
+        FROM conversation_parts part WHERE part.conversation_id = c.id
+    ), CAST(:runtime_scope_snapshot AS jsonb), true
+    FROM conversations c CROSS JOIN conversation_maintenance_epoch e
+    WHERE c.id = :conversation AND c.owner_user_id = :user AND c.is_active
+      AND (:scoped_maintenance_enabled OR c.scope_partition_key IS NULL)
+      AND (NOT :allow_fresh_owner_activity OR
+           c.scope_partition_key IS NOT DISTINCT FROM :current_scope_partition_key)
+      AND (
+          NOT EXISTS (
+              SELECT 1 FROM conversation_maintenance_progress enrolled
+              WHERE enrolled.conversation_id = c.id AND enrolled.operation = :operation
+          )
+          OR (
+              :allow_fresh_owner_activity
+              AND EXISTS (
+                  SELECT 1 FROM conversation_maintenance_progress refresh
+                  WHERE refresh.conversation_id = c.id AND refresh.operation = :operation
+                    AND refresh.claim_token IS NULL
+                    AND (
+                        refresh.runtime_scope_snapshot_recorded IS FALSE
+                        OR refresh.runtime_scope_snapshot IS DISTINCT FROM
+                           CAST(:runtime_scope_snapshot AS jsonb)
+                    )
+              )
+          )
+      )
+    ON CONFLICT (conversation_id, operation) DO UPDATE
+    SET completed_seq = CASE
+            WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+            THEN EXCLUDED.completed_seq
+            ELSE conversation_maintenance_progress.completed_seq
+        END,
+        claimed_through_seq = CASE
+            WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+            THEN NULL
+            ELSE conversation_maintenance_progress.claimed_through_seq
+        END,
+        claim_scope_partition_key = CASE
+            WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+            THEN NULL
+            ELSE conversation_maintenance_progress.claim_scope_partition_key
+        END,
+        runtime_scope_snapshot = EXCLUDED.runtime_scope_snapshot,
+        runtime_scope_snapshot_recorded = true,
+        updated_at = now()
+    WHERE :allow_fresh_owner_activity
+      AND conversation_maintenance_progress.claim_token IS NULL
+      AND (
+          conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+          OR conversation_maintenance_progress.runtime_scope_snapshot IS DISTINCT FROM
+             EXCLUDED.runtime_scope_snapshot
+      )
+"""
+
+
 async def claim_maintenance(
     conversation_id: str,
     user_id: str,
@@ -308,83 +386,8 @@ async def claim_maintenance(
     claim: MaintenanceClaim | None = None
     try:
         async with get_async_session() as session:
-            # No transcript scan/backfill at migration time. A conversation enrolls
-            # on its next activity, at the epoch boundary: the cursor starts one
-            # below the first part that started at or after ``eligible_since``, so
-            # back-transcript is never reviewed and nothing created after the epoch
-            # is silently declared processed. ``MIN(seq) FILTER (...)`` — not
-            # ``MAX(seq) WHERE started_at < eligible_since`` — because part
-            # sequences are block-reserved and ``started_at`` is caller-supplied, so
-            # sequence order and start order can diverge; taking the prefix below
-            # the first post-epoch row is the only form that keeps the invariant.
-            # ``NOT EXISTS`` is scoped by ``operation``, so the bounded per-conversation
-            # part scan runs on the one claim that enrolls each operation — twice per
-            # conversation, once for memory and once for wiki. Every later claim is a
-            # primary-key probe.
             await session.execute(
-                text("""
-                INSERT INTO conversation_maintenance_progress
-                    (conversation_id, operation, completed_seq,
-                     runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-                SELECT c.id, :operation, (
-                    SELECT COALESCE(
-                        MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,
-                        MAX(part.seq),
-                        -1
-                    )
-                    FROM conversation_parts part WHERE part.conversation_id = c.id
-                ), CAST(:runtime_scope_snapshot AS jsonb), true
-                FROM conversations c CROSS JOIN conversation_maintenance_epoch e
-                WHERE c.id = :conversation AND c.owner_user_id = :user AND c.is_active
-                  AND (:scoped_maintenance_enabled OR c.scope_partition_key IS NULL)
-                  AND (NOT :allow_fresh_owner_activity OR
-                       c.scope_partition_key IS NOT DISTINCT FROM :current_scope_partition_key)
-                  AND (
-                      NOT EXISTS (
-                          SELECT 1 FROM conversation_maintenance_progress enrolled
-                          WHERE enrolled.conversation_id = c.id AND enrolled.operation = :operation
-                      )
-                      OR (
-                          :allow_fresh_owner_activity
-                          AND EXISTS (
-                              SELECT 1 FROM conversation_maintenance_progress refresh
-                              WHERE refresh.conversation_id = c.id AND refresh.operation = :operation
-                                AND refresh.claim_token IS NULL
-                                AND (
-                                    refresh.runtime_scope_snapshot_recorded IS FALSE
-                                    OR refresh.runtime_scope_snapshot IS DISTINCT FROM
-                                       CAST(:runtime_scope_snapshot AS jsonb)
-                                )
-                          )
-                      )
-                  )
-                ON CONFLICT (conversation_id, operation) DO UPDATE
-                SET completed_seq = CASE
-                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
-                        THEN EXCLUDED.completed_seq
-                        ELSE conversation_maintenance_progress.completed_seq
-                    END,
-                    claimed_through_seq = CASE
-                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
-                        THEN NULL
-                        ELSE conversation_maintenance_progress.claimed_through_seq
-                    END,
-                    claim_scope_partition_key = CASE
-                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
-                        THEN NULL
-                        ELSE conversation_maintenance_progress.claim_scope_partition_key
-                    END,
-                    runtime_scope_snapshot = EXCLUDED.runtime_scope_snapshot,
-                    runtime_scope_snapshot_recorded = true,
-                    updated_at = now()
-                WHERE :allow_fresh_owner_activity
-                  AND conversation_maintenance_progress.claim_token IS NULL
-                  AND (
-                      conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
-                      OR conversation_maintenance_progress.runtime_scope_snapshot IS DISTINCT FROM
-                         EXCLUDED.runtime_scope_snapshot
-                  )
-            """),
+                text(_ENROLL_MAINTENANCE_SQL),
                 params,
             )
             result = await session.execute(

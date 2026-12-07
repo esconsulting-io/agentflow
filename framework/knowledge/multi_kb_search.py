@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 from dataclasses import dataclass
 import time
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from framework.context.tool_context import get_auth_principal
 from framework.execution.scoped_runtime import (
@@ -182,6 +182,124 @@ async def _rerank(
     return [doc for doc in slots if doc is not None]
 
 
+async def _embed_search_queries(
+    searchable: list[KnowledgeBase],
+    queries: list[str],
+    *,
+    params: SearchParams,
+    search_type: str,
+    isolate: bool,
+    errors: list[dict[str, Any]],
+) -> tuple[list[KnowledgeBase], dict[str, tuple[list[float], ...]]]:
+    """Embed the queries once per embedding model; KBs whose model fails drop out when ``isolate``."""
+    embeddings_by_kb: dict[str, tuple[list[float], ...]] = {}
+    if search_type == "semantic" or (search_type == "hybrid" and params.alpha != 0.0):
+        embedders = {kb.embedding_model: kb.embedder for kb in searchable}
+        embedded = dict(
+            zip(
+                embedders,
+                await asyncio.gather(
+                    *(_embed_queries(embedder, queries, search_type=search_type) for embedder in embedders.values()),
+                    return_exceptions=isolate,
+                ),
+                strict=True,
+            )
+        )
+        searchable = _without_failures(searchable, [embedded[kb.embedding_model] for kb in searchable], errors)
+        embeddings_by_kb = {
+            str(kb.id): cast(tuple[list[float], ...], embedded[kb.embedding_model]) for kb in searchable
+        }
+    return searchable, embeddings_by_kb
+
+
+def _chunk_search_targets(
+    searchable: list[KnowledgeBase],
+    embeddings_by_kb: dict[str, tuple[list[float], ...]],
+    *,
+    principal: Any,
+    params: SearchParams,
+) -> list[ChunkSearchTarget]:
+    """One ``search_chunks`` target per KB: its embeddings, vector-field weights, denials and text-search config."""
+    return [
+        ChunkSearchTarget(
+            kb_id=kb.vector_db.kb_id,
+            embedding_space=kb.embedding_model,
+            query_embeddings=embeddings_by_kb.get(str(kb.id), ()),
+            vector_fields=tuple(kb.vector_db.additional_vector_fields),
+            title_alpha=params.title_alpha if params.title_alpha is not None else kb.default_title_alpha,
+            field_alphas=dict(params.field_alphas if params.field_alphas is not None else kb.default_field_alphas),
+            denied_resource_ids=_denied_resource_ids(principal, kb, params),
+            text_search_config=kb.text_search_config,
+        )
+        for kb in searchable
+    ]
+
+
+def _fused_candidates(
+    ranked_lists: list[tuple[Literal["semantic", "keyword"], list[tuple[Document, float]]]],
+    *,
+    params: SearchParams,
+    search_type: str,
+    kb_by_storage_id: dict[str, KnowledgeBase],
+    principal: Any,
+) -> list[Document]:
+    """Apply freshness decay, fuse the ranked lists by RRF, label each document's KB and keep the readable ones."""
+    if params.freshness_boost:
+        half_life = cast(float, params.freshness_half_life_days)
+        ranked_lists = [
+            (branch, sorted(apply_freshness_boost(results, half_life), key=lambda item: (-item[1], item[0].id)))
+            for branch, results in ranked_lists
+        ]
+    weights = {"semantic": params.alpha, "keyword": 1.0 - params.alpha} if search_type == "hybrid" else None
+    fused = reciprocal_rank_fusion(
+        [(branch, weights[branch] if weights else 1.0, results) for branch, results in ranked_lists],
+        k=params.rrf_k,
+    )
+    raw_scores = {doc.id: score for doc, score in ranked_lists[0][1]} if len(ranked_lists) == 1 else None
+    candidates: list[Document] = []
+    for doc, rrf_score in fused:
+        kb = kb_by_storage_id[doc.metadata["kb_id"]]
+        doc.metadata["kb_id"] = str(kb.id)
+        doc.metadata["kb_name"] = kb.name
+        doc.metadata["score"] = raw_scores[doc.id] if raw_scores is not None else rrf_score
+        if principal is None or _is_readable(principal, doc):
+            candidates.append(doc)
+    return candidates
+
+
+def _record_search_metrics(
+    span: Any, searchable: list[KnowledgeBase], documents: list[Document], duration: float
+) -> None:
+    """Tag the search span and emit duration and result-count histograms; metrics never fail a search."""
+    with contextlib.suppress(Exception):
+        span.set_tag("kb.results_count", len(documents))
+        span.set_metric("kb.search_duration_seconds", duration)
+    with contextlib.suppress(Exception):
+        metrics = MetricsClient.get()
+        metric_tags = [f"kb:{kb.name}" for kb in searchable]
+        metrics.histogram("kb.search_duration_seconds", duration, tags=metric_tags)
+        metrics.histogram("kb.results_count", float(len(documents)), tags=metric_tags)
+
+
+def _annotate_search_span(llmobs_handle: Any, documents: list[Document], *, duration: float, search_type: str) -> None:
+    """Annotate the LLM-observability retrieval span with the top results."""
+    with contextlib.suppress(ValueError, TypeError, RuntimeError):
+        annotate_llmobs_span(
+            span=llmobs_handle.span,
+            output_data=[
+                {
+                    "id": doc.id,
+                    "name": doc.metadata.get("title"),
+                    "score": doc.metadata.get("score"),
+                    "text": (doc.content[:500] + "...") if len(doc.content) > 500 else doc.content,
+                }
+                for doc in documents[:10]
+            ],
+            metrics={"duration_seconds": duration, "results_count": float(len(documents))},
+            tags={"search_type": search_type, "results_count": str(len(documents))},
+        )
+
+
 async def search_knowledge_bases(
     knowledge_bases: list[KnowledgeBase],
     params: SearchParams,
@@ -242,26 +360,9 @@ async def search_knowledge_bases(
             prepared = await search_queries(params)
             queries = prepared.queries
 
-            embeddings_by_kb: dict[str, tuple[list[float], ...]] = {}
-            if search_type == "semantic" or (search_type == "hybrid" and params.alpha != 0.0):
-                embedders = {kb.embedding_model: kb.embedder for kb in searchable}
-                embedded = dict(
-                    zip(
-                        embedders,
-                        await asyncio.gather(
-                            *(
-                                _embed_queries(embedder, queries, search_type=search_type)
-                                for embedder in embedders.values()
-                            ),
-                            return_exceptions=isolate,
-                        ),
-                        strict=True,
-                    )
-                )
-                searchable = _without_failures(searchable, [embedded[kb.embedding_model] for kb in searchable], errors)
-                embeddings_by_kb = {
-                    str(kb.id): cast(tuple[list[float], ...], embedded[kb.embedding_model]) for kb in searchable
-                }
+            searchable, embeddings_by_kb = await _embed_search_queries(
+                searchable, queries, params=params, search_type=search_type, isolate=isolate, errors=errors
+            )
             kb_by_id = {str(kb.id): kb for kb in searchable}
             kb_by_storage_id = {kb.vector_db.kb_id: kb for kb in searchable}
 
@@ -269,21 +370,7 @@ async def search_knowledge_bases(
             reranking = params.rerank is not False and any(kb.reranker is not None for kb in searchable)
             depth = (candidate_limit or limit * 2) * (RERANKER_EXPANSION_FACTOR if reranking else 1)
             ranked_lists = await search_chunks(
-                [
-                    ChunkSearchTarget(
-                        kb_id=kb.vector_db.kb_id,
-                        embedding_space=kb.embedding_model,
-                        query_embeddings=embeddings_by_kb.get(str(kb.id), ()),
-                        vector_fields=tuple(kb.vector_db.additional_vector_fields),
-                        title_alpha=params.title_alpha if params.title_alpha is not None else kb.default_title_alpha,
-                        field_alphas=dict(
-                            params.field_alphas if params.field_alphas is not None else kb.default_field_alphas
-                        ),
-                        denied_resource_ids=_denied_resource_ids(principal, kb, params),
-                        text_search_config=kb.text_search_config,
-                    )
-                    for kb in searchable
-                ],
+                _chunk_search_targets(searchable, embeddings_by_kb, principal=principal, params=params),
                 queries=queries,
                 search_type=search_type,
                 alpha=params.alpha,
@@ -291,26 +378,13 @@ async def search_knowledge_bases(
                 threshold=params.similarity_threshold if search_type != "keyword" else 0.0,
                 metadata_filters=params.metadata_filters,
             )
-            if params.freshness_boost:
-                half_life = cast(float, params.freshness_half_life_days)
-                ranked_lists = [
-                    (branch, sorted(apply_freshness_boost(results, half_life), key=lambda item: (-item[1], item[0].id)))
-                    for branch, results in ranked_lists
-                ]
-            weights = {"semantic": params.alpha, "keyword": 1.0 - params.alpha} if search_type == "hybrid" else None
-            fused = reciprocal_rank_fusion(
-                [(branch, weights[branch] if weights else 1.0, results) for branch, results in ranked_lists],
-                k=params.rrf_k,
+            candidates = _fused_candidates(
+                ranked_lists,
+                params=params,
+                search_type=search_type,
+                kb_by_storage_id=kb_by_storage_id,
+                principal=principal,
             )
-            raw_scores = {doc.id: score for doc, score in ranked_lists[0][1]} if len(ranked_lists) == 1 else None
-            candidates: list[Document] = []
-            for doc, rrf_score in fused:
-                kb = kb_by_storage_id[doc.metadata["kb_id"]]
-                doc.metadata["kb_id"] = str(kb.id)
-                doc.metadata["kb_name"] = kb.name
-                doc.metadata["score"] = raw_scores[doc.id] if raw_scores is not None else rrf_score
-                if principal is None or _is_readable(principal, doc):
-                    candidates.append(doc)
 
             truncated = len(candidates) > limit
             use_mmr = params.enable_mmr and search_type == "semantic"
@@ -339,30 +413,9 @@ async def search_knowledge_bases(
                 )
 
             duration = time.perf_counter() - started
-            with contextlib.suppress(Exception):
-                span.set_tag("kb.results_count", len(documents))
-                span.set_metric("kb.search_duration_seconds", duration)
-            with contextlib.suppress(Exception):
-                metrics = MetricsClient.get()
-                metric_tags = [f"kb:{kb.name}" for kb in searchable]
-                metrics.histogram("kb.search_duration_seconds", duration, tags=metric_tags)
-                metrics.histogram("kb.results_count", float(len(documents)), tags=metric_tags)
+            _record_search_metrics(span, searchable, documents, duration)
         if llmobs_handle is not None:
-            with contextlib.suppress(ValueError, TypeError, RuntimeError):
-                annotate_llmobs_span(
-                    span=llmobs_handle.span,
-                    output_data=[
-                        {
-                            "id": doc.id,
-                            "name": doc.metadata.get("title"),
-                            "score": doc.metadata.get("score"),
-                            "text": (doc.content[:500] + "...") if len(doc.content) > 500 else doc.content,
-                        }
-                        for doc in documents[:10]
-                    ],
-                    metrics={"duration_seconds": duration, "results_count": float(len(documents))},
-                    tags={"search_type": search_type, "results_count": str(len(documents))},
-                )
+            _annotate_search_span(llmobs_handle, documents, duration=duration, search_type=search_type)
         return KnowledgeSearch(
             documents=documents, searched=searchable, errors=errors, truncated=truncated, list_depth=depth
         )

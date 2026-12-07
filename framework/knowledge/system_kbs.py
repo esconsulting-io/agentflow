@@ -250,6 +250,118 @@ def _system_kb_config(spec: SystemKBSpec, *, embedding_model: str, extra_metadat
     return config
 
 
+async def _acquire_catalog_lock(session: Any) -> bool:
+    """Take the tenant's catalog advisory lock within the bounded wait; False when another converger holds it."""
+    lock_timeout_ms = max(1, int(_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS * 1000))
+    try:
+        await session.execute(
+            text("SELECT set_config('lock_timeout', :lock_timeout, true)"),
+            {"lock_timeout": f"{lock_timeout_ms}ms"},
+        )
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+            {"lock_key": _SYSTEM_KB_CATALOG_LOCK_KEY},
+        )
+        await session.execute(text("SELECT set_config('lock_timeout', '0', true)"))
+    except DBAPIError as error:
+        await session.rollback()
+        if getattr(error.orig, "sqlstate", None) != "55P03":
+            raise
+        logger.warning(
+            "System KB catalog sync skipped because another converger held the tenant lock for "
+            f"{_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS:.1f}s"
+        )
+        return False
+    return True
+
+
+async def _assign_system_kb_agents(session: Any, spec: SystemKBSpec, agent_id_cache: dict[str, str | None]) -> int:
+    """Create missing default assignments of a system KB to its active system agents; existing rows are kept."""
+    assignments_created = 0
+    for agent_name in spec.agents:
+        if agent_name not in agent_id_cache:
+            agent_id_cache[agent_name] = await session.scalar(
+                text(
+                    "SELECT id FROM agents WHERE name = :name AND is_system_agent = true AND is_active = true LIMIT 1"
+                ),
+                {"name": agent_name},
+            )
+
+        agent_id = agent_id_cache[agent_name]
+        if not agent_id:
+            logger.warning(f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'")
+            continue
+
+        result = await session.execute(
+            text("""
+                INSERT INTO agent_knowledge_bases
+                    (agent_id, knowledge_base_id, is_active, created_at, updated_at)
+                VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
+                ON CONFLICT (agent_id, knowledge_base_id)
+                    DO NOTHING
+            """),
+            {"agent_id": agent_id, "kb_id": spec.id},
+        )
+        assignments_created += result.rowcount or 0
+    return assignments_created
+
+
+async def _deactivate_stale_system_kbs(session: Any, active_spec_ids: list[str]) -> tuple[int, int]:
+    """Deactivate system-agent assignments and system KBs no longer in the spec list; returns both row counts."""
+    if active_spec_ids:
+        result = await session.execute(
+            text("""
+                UPDATE agent_knowledge_bases akb
+                SET is_active = false, updated_at = NOW()
+                FROM knowledge_bases kb, agents a
+                WHERE akb.knowledge_base_id = kb.id
+                  AND akb.agent_id = a.id
+                  AND akb.is_active = true
+                  AND a.is_system_agent = true
+                  AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+                  AND NOT (akb.knowledge_base_id = ANY(CAST(:active_spec_ids AS uuid[])))
+            """),
+            {"active_spec_ids": active_spec_ids},
+        )
+    else:
+        result = await session.execute(
+            text("""
+                UPDATE agent_knowledge_bases akb
+                SET is_active = false, updated_at = NOW()
+                FROM knowledge_bases kb, agents a
+                WHERE akb.knowledge_base_id = kb.id
+                  AND akb.agent_id = a.id
+                  AND akb.is_active = true
+                  AND a.is_system_agent = true
+                  AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+            """)
+        )
+    assignments_pruned = result.rowcount or 0
+
+    if active_spec_ids:
+        result = await session.execute(
+            text("""
+                UPDATE knowledge_bases
+                SET is_active = false, source_index_empty = false, updated_at = NOW()
+                WHERE (is_active = true OR source_index_empty = true)
+                  AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+                  AND NOT (id = ANY(CAST(:active_spec_ids AS uuid[])))
+            """),
+            {"active_spec_ids": active_spec_ids},
+        )
+    else:
+        result = await session.execute(
+            text("""
+                UPDATE knowledge_bases
+                SET is_active = false, source_index_empty = false, updated_at = NOW()
+                WHERE (is_active = true OR source_index_empty = true)
+                  AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
+            """)
+        )
+    kbs_deactivated = result.rowcount or 0
+    return assignments_pruned, kbs_deactivated
+
+
 async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: str) -> dict[str, int]:
     """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
 
@@ -270,32 +382,12 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
     incomplete rather than caching bootstrap success.
     """
     kbs_upserted = 0
-    kbs_deactivated = 0
     assignments_created = 0
-    assignments_pruned = 0
     agent_id_cache: dict[str, str | None] = {}
     name_collisions: list[str] = []
 
     async with db.async_session_factory() as session:
-        lock_timeout_ms = max(1, int(_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS * 1000))
-        try:
-            await session.execute(
-                text("SELECT set_config('lock_timeout', :lock_timeout, true)"),
-                {"lock_timeout": f"{lock_timeout_ms}ms"},
-            )
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-                {"lock_key": _SYSTEM_KB_CATALOG_LOCK_KEY},
-            )
-            await session.execute(text("SELECT set_config('lock_timeout', '0', true)"))
-        except DBAPIError as error:
-            await session.rollback()
-            if getattr(error.orig, "sqlstate", None) != "55P03":
-                raise
-            logger.warning(
-                "System KB catalog sync skipped because another converger held the tenant lock for "
-                f"{_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS:.1f}s"
-            )
+        if not await _acquire_catalog_lock(session):
             return {
                 "kbs_upserted": 0,
                 "kbs_deactivated": 0,
@@ -367,86 +459,9 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
             if result.rowcount:
                 kbs_upserted += 1
 
-            for agent_name in spec.agents:
-                if agent_name not in agent_id_cache:
-                    agent_id_cache[agent_name] = await session.scalar(
-                        text(
-                            "SELECT id FROM agents "
-                            "WHERE name = :name AND is_system_agent = true AND is_active = true "
-                            "LIMIT 1"
-                        ),
-                        {"name": agent_name},
-                    )
+            assignments_created += await _assign_system_kb_agents(session, spec, agent_id_cache)
 
-                agent_id = agent_id_cache[agent_name]
-                if not agent_id:
-                    logger.warning(f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'")
-                    continue
-
-                result = await session.execute(
-                    text("""
-                        INSERT INTO agent_knowledge_bases
-                            (agent_id, knowledge_base_id, is_active, created_at, updated_at)
-                        VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
-                        ON CONFLICT (agent_id, knowledge_base_id)
-                            DO NOTHING
-                    """),
-                    {"agent_id": agent_id, "kb_id": spec.id},
-                )
-                assignments_created += result.rowcount or 0
-
-        active_spec_ids = [spec.id for spec in specs]
-        if active_spec_ids:
-            result = await session.execute(
-                text("""
-                    UPDATE agent_knowledge_bases akb
-                    SET is_active = false, updated_at = NOW()
-                    FROM knowledge_bases kb, agents a
-                    WHERE akb.knowledge_base_id = kb.id
-                      AND akb.agent_id = a.id
-                      AND akb.is_active = true
-                      AND a.is_system_agent = true
-                      AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
-                      AND NOT (akb.knowledge_base_id = ANY(CAST(:active_spec_ids AS uuid[])))
-                """),
-                {"active_spec_ids": active_spec_ids},
-            )
-        else:
-            result = await session.execute(
-                text("""
-                    UPDATE agent_knowledge_bases akb
-                    SET is_active = false, updated_at = NOW()
-                    FROM knowledge_bases kb, agents a
-                    WHERE akb.knowledge_base_id = kb.id
-                      AND akb.agent_id = a.id
-                      AND akb.is_active = true
-                      AND a.is_system_agent = true
-                      AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
-                """)
-            )
-        assignments_pruned += result.rowcount or 0
-
-        if active_spec_ids:
-            result = await session.execute(
-                text("""
-                    UPDATE knowledge_bases
-                    SET is_active = false, source_index_empty = false, updated_at = NOW()
-                    WHERE (is_active = true OR source_index_empty = true)
-                      AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
-                      AND NOT (id = ANY(CAST(:active_spec_ids AS uuid[])))
-                """),
-                {"active_spec_ids": active_spec_ids},
-            )
-        else:
-            result = await session.execute(
-                text("""
-                    UPDATE knowledge_bases
-                    SET is_active = false, source_index_empty = false, updated_at = NOW()
-                    WHERE (is_active = true OR source_index_empty = true)
-                      AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
-                """)
-            )
-        kbs_deactivated += result.rowcount or 0
+        assignments_pruned, kbs_deactivated = await _deactivate_stale_system_kbs(session, [spec.id for spec in specs])
 
         await sync_agent_tool_requirements(db, session=session)
         await session.commit()

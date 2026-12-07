@@ -43,6 +43,175 @@ from framework.utils.async_tasks import await_cancellation_safe
 logger = get_logger()
 
 
+def _rerank_ceiling(
+    requested_model: str,
+    charge_plan: ProviderChargePlan | None,
+    *,
+    input_tokens: int,
+    model: str,
+    tenant_id: str | None,
+):
+    """Bound a performed rerank whose served model has no exact price, instead of raising after the spend."""
+    return apply_estimated_ceiling(
+        estimated_ceiling_breakdown(
+            requested_model_name=requested_model,
+            charge_plan=charge_plan,
+            input_tokens=input_tokens,
+        ),
+        exc=ModelPricingMissingError(model),
+        model=model,
+        tenant_id=tenant_id,
+        operation="rerank",
+    )
+
+
+def _durable_pricing_basis(
+    *,
+    ceiling,
+    charge_plan: ProviderChargePlan | None,
+    pricing,
+    billable_units: int,
+    meter: str,
+    document_count: int,
+    search_units: int,
+) -> dict:
+    """The pricing basis stored with a rerank usage event: estimated ceiling, captured rate card, catalog or missing."""
+    return (
+        {
+            **ceiling["pricing_basis"],
+            "billable_units": billable_units,
+            "billable_meter": meter,
+            "document_count": document_count,
+            "search_units": search_units,
+            "operation": "rerank",
+        }
+        if ceiling is not None
+        else {
+            "pricing_source": "provider_rate_card",
+            "pricing_version": charge_plan.rate_card.source_version,
+            "rate_card_id": charge_plan.rate_card.rate_card_id,
+            "rate_card_source": charge_plan.rate_card.source,
+            "rate_card_digest": charge_plan.rate_card.digest,
+            "billable_units": billable_units,
+            "billable_meter": meter,
+            "document_count": document_count,
+            "search_units": search_units,
+            "operation": "rerank",
+        }
+        if charge_plan is not None and charge_plan.rate_card is not None
+        else (
+            {
+                **pricing,
+                "rate": str(pricing["rate"]),
+                "billable_units": billable_units,
+                "document_count": document_count,
+                "search_units": search_units,
+                "operation": "rerank",
+            }
+            if pricing is not None
+            else {
+                "pricing_source": "missing",
+                "document_count": document_count,
+                "search_units": search_units,
+                "operation": "rerank",
+            }
+        )
+    )
+
+
+def _rerank_charge(
+    *,
+    success: bool,
+    pricing,
+    pricing_basis: str,
+    charge_plan: ProviderChargePlan | None,
+    accounting_model: str,
+    requested_model: str,
+    tenant_id: str | None,
+    usage,
+    input_tokens: int,
+    search_units: int,
+    ceiling,
+):
+    """Price one rerank: cost, charge, rate card, meter and billable units, and the ceiling when no meter prices it."""
+    billable_units = input_tokens
+    if pricing and pricing["basis"] == "token":
+        cost = Decimal(input_tokens) * pricing["rate"] if input_tokens > 0 else Decimal(0)
+    elif pricing and pricing["basis"] == "query":
+        # Cohere-style rerank pricing is per query/search unit, not per input token.
+        billable_search_units = search_units
+        billable_units = billable_search_units
+        cost = Decimal(billable_search_units) * pricing["rate"]
+    else:
+        cost = Decimal(0)
+
+    execution_charge: ExecutionCharge | None = None
+    rate_card_id: str | None = None
+    meter = "input_tokens" if pricing_basis == "token" else "search_queries"
+    if success and charge_plan is not None and charge_plan.rate_card is not None:
+        available_meters = {
+            entry.meter
+            for entry in charge_plan.rate_card.entries_for_model_operation(accounting_model, charge_plan.operation)
+        }
+        card_meter: str | None = None
+        if "input_tokens" in available_meters and any(
+            usage_field(usage, field) is not None for field in ("prompt_tokens", "input_tokens", "total_tokens")
+        ):
+            card_meter = "input_tokens"
+            billable_units = input_tokens
+        elif "search_queries" in available_meters:
+            card_meter = "search_queries"
+            billable_units = search_units
+        if card_meter is None:
+            # The captured card prices the requested model but carries no
+            # meter for the one the provider served. The provider was still
+            # paid, so bound the charge instead of raising after the spend.
+            ceiling = _rerank_ceiling(
+                requested_model, charge_plan, input_tokens=input_tokens, model=accounting_model, tenant_id=tenant_id
+            )
+        else:
+            meter = card_meter
+            execution_charge = price_provider_rate_card(
+                rate_card=charge_plan.rate_card,
+                model=accounting_model,
+                operation=charge_plan.operation,
+                request_dimensions=captured_rate_card_dimensions(
+                    charge_plan=charge_plan,
+                    model=accounting_model,
+                    service_tier=None,
+                    billable_input_tokens=input_tokens,
+                    cache_write_tokens=0,
+                    cache_write_ttl=None,
+                ),
+                meter_quantities={meter: Decimal(billable_units)},
+            )
+            cost = execution_charge.total
+            rate_card_id = charge_plan.rate_card.rate_card_id
+    elif success and pricing is not None:
+        execution_charge = ExecutionCharge(
+            source="rate_card",
+            source_reference=pricing["pricing_version"],
+            lines=(
+                BillableLineItem(
+                    meter=meter,
+                    quantity=Decimal(billable_units),
+                    unit="token" if pricing_basis == "token" else "query",
+                    unit_size=Decimal(1),
+                    unit_price=pricing["rate"],
+                    amount=cost,
+                    dimensions={"model": accounting_model, "operation": "rerank"},
+                ),
+            ),
+            total=cost,
+        )
+
+    if ceiling is not None:
+        cost = ceiling["total_cost_usd"]
+        execution_charge = ceiling["execution_charge"]
+        rate_card_id = execution_charge.source_reference if execution_charge is not None else None
+    return cost, execution_charge, rate_card_id, meter, billable_units, ceiling
+
+
 class LiteLLMReranker:
     """
     Reranker using LiteLLM's multi-provider rerank API.
@@ -127,16 +296,8 @@ class LiteLLMReranker:
             # unavailable for the model the provider served. Bound the charge
             # rather than raising after the spend and losing it. With no basis
             # at all this still re-raises.
-            ceiling = apply_estimated_ceiling(
-                estimated_ceiling_breakdown(
-                    requested_model_name=requested_model,
-                    charge_plan=charge_plan,
-                    input_tokens=input_tokens,
-                ),
-                exc=ModelPricingMissingError(accounting_model),
-                model=accounting_model,
-                tenant_id=tenant_id,
-                operation="rerank",
+            ceiling = _rerank_ceiling(
+                requested_model, charge_plan, input_tokens=input_tokens, model=accounting_model, tenant_id=tenant_id
             )
         pricing_basis = pricing["basis"] if pricing else "missing"
         query_priced = pricing_basis == "query" or (
@@ -157,89 +318,19 @@ class LiteLLMReranker:
             )
         ):
             raise LLMUsageAccountingError("Successful rerank response omitted billable token usage")
-        billable_units = input_tokens
-        if pricing and pricing["basis"] == "token":
-            cost = Decimal(input_tokens) * pricing["rate"] if input_tokens > 0 else Decimal(0)
-        elif pricing and pricing["basis"] == "query":
-            # Cohere-style rerank pricing is per query/search unit, not per input token.
-            billable_search_units = search_units
-            billable_units = billable_search_units
-            cost = Decimal(billable_search_units) * pricing["rate"]
-        else:
-            cost = Decimal(0)
-
-        execution_charge: ExecutionCharge | None = None
-        rate_card_id: str | None = None
-        meter = "input_tokens" if pricing_basis == "token" else "search_queries"
-        if success and charge_plan is not None and charge_plan.rate_card is not None:
-            available_meters = {
-                entry.meter
-                for entry in charge_plan.rate_card.entries_for_model_operation(accounting_model, charge_plan.operation)
-            }
-            card_meter: str | None = None
-            if "input_tokens" in available_meters and any(
-                usage_field(usage, field) is not None for field in ("prompt_tokens", "input_tokens", "total_tokens")
-            ):
-                card_meter = "input_tokens"
-                billable_units = input_tokens
-            elif "search_queries" in available_meters:
-                card_meter = "search_queries"
-                billable_units = search_units
-            if card_meter is None:
-                # The captured card prices the requested model but carries no
-                # meter for the one the provider served. The provider was still
-                # paid, so bound the charge instead of raising after the spend.
-                ceiling = apply_estimated_ceiling(
-                    estimated_ceiling_breakdown(
-                        requested_model_name=requested_model,
-                        charge_plan=charge_plan,
-                        input_tokens=input_tokens,
-                    ),
-                    exc=ModelPricingMissingError(accounting_model),
-                    model=accounting_model,
-                    tenant_id=tenant_id,
-                    operation="rerank",
-                )
-            else:
-                meter = card_meter
-                execution_charge = price_provider_rate_card(
-                    rate_card=charge_plan.rate_card,
-                    model=accounting_model,
-                    operation=charge_plan.operation,
-                    request_dimensions=captured_rate_card_dimensions(
-                        charge_plan=charge_plan,
-                        model=accounting_model,
-                        service_tier=None,
-                        billable_input_tokens=input_tokens,
-                        cache_write_tokens=0,
-                        cache_write_ttl=None,
-                    ),
-                    meter_quantities={meter: Decimal(billable_units)},
-                )
-                cost = execution_charge.total
-                rate_card_id = charge_plan.rate_card.rate_card_id
-        elif success and pricing is not None:
-            execution_charge = ExecutionCharge(
-                source="rate_card",
-                source_reference=pricing["pricing_version"],
-                lines=(
-                    BillableLineItem(
-                        meter=meter,
-                        quantity=Decimal(billable_units),
-                        unit="token" if pricing_basis == "token" else "query",
-                        unit_size=Decimal(1),
-                        unit_price=pricing["rate"],
-                        amount=cost,
-                        dimensions={"model": accounting_model, "operation": "rerank"},
-                    ),
-                ),
-                total=cost,
-            )
-
-        if ceiling is not None:
-            cost = ceiling["total_cost_usd"]
-            execution_charge = ceiling["execution_charge"]
-            rate_card_id = execution_charge.source_reference if execution_charge is not None else None
+        cost, execution_charge, rate_card_id, meter, billable_units, ceiling = _rerank_charge(
+            success=success,
+            pricing=pricing,
+            pricing_basis=pricing_basis,
+            charge_plan=charge_plan,
+            accounting_model=accounting_model,
+            requested_model=requested_model,
+            tenant_id=tenant_id,
+            usage=usage,
+            input_tokens=input_tokens,
+            search_units=search_units,
+            ceiling=ceiling,
+        )
 
         metadata = {
             "operation": "rerank",
@@ -247,46 +338,14 @@ class LiteLLMReranker:
             "pricing_basis": pricing_basis,
             "search_units": search_units,
         }
-        durable_pricing_basis = (
-            {
-                **ceiling["pricing_basis"],
-                "billable_units": billable_units,
-                "billable_meter": meter,
-                "document_count": document_count,
-                "search_units": search_units,
-                "operation": "rerank",
-            }
-            if ceiling is not None
-            else {
-                "pricing_source": "provider_rate_card",
-                "pricing_version": charge_plan.rate_card.source_version,
-                "rate_card_id": charge_plan.rate_card.rate_card_id,
-                "rate_card_source": charge_plan.rate_card.source,
-                "rate_card_digest": charge_plan.rate_card.digest,
-                "billable_units": billable_units,
-                "billable_meter": meter,
-                "document_count": document_count,
-                "search_units": search_units,
-                "operation": "rerank",
-            }
-            if charge_plan is not None and charge_plan.rate_card is not None
-            else (
-                {
-                    **pricing,
-                    "rate": str(pricing["rate"]),
-                    "billable_units": billable_units,
-                    "document_count": document_count,
-                    "search_units": search_units,
-                    "operation": "rerank",
-                }
-                if pricing is not None
-                else {
-                    "pricing_source": "missing",
-                    "document_count": document_count,
-                    "search_units": search_units,
-                    "operation": "rerank",
-                }
-            )
+        durable_pricing_basis = _durable_pricing_basis(
+            ceiling=ceiling,
+            charge_plan=charge_plan,
+            pricing=pricing,
+            billable_units=billable_units,
+            meter=meter,
+            document_count=document_count,
+            search_units=search_units,
         )
         if provider_outcome_uncertain:
             await record_provider_attempt_failure(
@@ -489,6 +548,14 @@ class LiteLLMReranker:
             )
         )
 
+        reranked_docs = self._apply_rerank_results(response, documents)
+
+        logger.info(f"Reranked {len(documents)} → {len(reranked_docs)} documents using {self.model}")
+
+        return reranked_docs
+
+    def _apply_rerank_results(self, response: Any, documents: list[Document]) -> list[Document]:
+        """Validate every returned index and score, then order the documents and stamp their rerank metadata."""
         # Map reranked results back to original documents
         ranked_results: list[tuple[int, float | int]] = []
         seen_indices: set[int] = set()
@@ -528,9 +595,6 @@ class LiteLLMReranker:
                 original_doc.metadata["rerank_index"] = index
 
             reranked_docs.append(original_doc)
-
-        logger.info(f"Reranked {len(documents)} → {len(reranked_docs)} documents using {self.model}")
-
         return reranked_docs
 
 
