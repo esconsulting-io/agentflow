@@ -62,7 +62,8 @@ def agent_mcp_issuer() -> str:
 
 
 def agent_mcp_token_secret() -> bytes:
-    secret = (settings.AGENT_MCP_TOKEN_SECRET or "").encode()
+    configured = settings.AGENT_MCP_TOKEN_SECRET
+    secret = (configured.get_secret_value() if configured else "").encode()
     if len(secret) < MIN_SECRET_BYTES:
         raise RuntimeError(f"AGENT_MCP_TOKEN_SECRET must be at least {MIN_SECRET_BYTES} bytes")
     return secret

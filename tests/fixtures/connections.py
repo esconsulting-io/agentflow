@@ -12,6 +12,7 @@ from urllib.parse import parse_qs
 import uuid
 
 import httpx
+from pydantic import SecretStr
 import pytest
 
 from config.settings import settings
@@ -159,7 +160,9 @@ def connection_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("ENCRYPTION_KEY", "1" * 64)
     monkeypatch.setenv("ACME_DOCS_TEST_CLIENT_ID", CLIENT_ID)
     monkeypatch.setenv("ACME_DOCS_TEST_CLIENT_SECRET", CLIENT_SECRET)
-    monkeypatch.setattr(settings, "CONNECTIONS_OAUTH_STATE_SIGNING_SECRET", "connections-state-signing-secret")
+    monkeypatch.setattr(
+        settings, "CONNECTIONS_OAUTH_STATE_SIGNING_SECRET", SecretStr("connections-state-signing-secret")
+    )
     monkeypatch.setattr(settings, "CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL", CALLBACK_URL)
     monkeypatch.setattr(settings, "CONNECTIONS_OAUTH_COMPLETION_ORIGINS", "https://app.connections.example.com")
     get_key_provider.cache_clear()

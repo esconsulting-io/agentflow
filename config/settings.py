@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -722,11 +722,11 @@ class Settings(BaseSettings):
     AGENT_MCP_SERVER_ENABLED: bool = False
     AGENT_MCP_PUBLIC_BASE_URL: str | None = None
     # HMAC key (>= 32 bytes) for MCP access tokens and signed OAuth transaction state. Rotate to revoke everything.
-    AGENT_MCP_TOKEN_SECRET: str | None = None
+    AGENT_MCP_TOKEN_SECRET: SecretStr | None = None
     # Upstream login: a first-party Auth0 web client whose tokens carry the AgentFlow tenant claim.
     AGENT_MCP_AUTH0_ISSUER: str | None = None
     AGENT_MCP_AUTH0_CLIENT_ID: str | None = None
-    AGENT_MCP_AUTH0_CLIENT_SECRET: str | None = None
+    AGENT_MCP_AUTH0_CLIENT_SECRET: SecretStr | None = None
     AGENT_MCP_AUTH0_AUDIENCE: str | None = None
     # Exact non-loopback redirect URIs public MCP clients may use. Loopback (http://localhost|127.0.0.1, any port)
     # is always allowed for native clients such as Claude Code.
@@ -736,7 +736,7 @@ class Settings(BaseSettings):
     AGENT_MCP_ALLOWED_ORIGINS: str = ""
     AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS: int = 900
     AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS: int = 30 * 24 * 3600
-    AGENTFLOW_RUNTIME_SESSION_SECRET: str | None = None
+    AGENTFLOW_RUNTIME_SESSION_SECRET: SecretStr | None = None
     AGENTFLOW_RUNTIME_SESSION_ISSUER: str | None = None
     AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None
     AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
@@ -778,7 +778,7 @@ class Settings(BaseSettings):
     # Slack Agent OAuth / Events API. Tenant Slack app credentials are stored
     # encrypted per binding in slack_bots; SLACK_SIGNING_SECRET is only for the
     # legacy shared callback route.
-    SLACK_SIGNING_SECRET: str | None = None
+    SLACK_SIGNING_SECRET: SecretStr | None = None
     SLACK_REDIRECT_URI: str | None = None
     SLACK_USER_LINK_REDIRECT_URIS: str | None = None
     SLACK_EVENT_TENANTS: str | None = None
@@ -816,7 +816,7 @@ class Settings(BaseSettings):
     # requires all three; the start endpoint returns 503 connection_oauth_not_configured.
     CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL: str = ""
     CONNECTIONS_OAUTH_COMPLETION_ORIGINS: str = ""
-    CONNECTIONS_OAUTH_STATE_SIGNING_SECRET: str = ""
+    CONNECTIONS_OAUTH_STATE_SIGNING_SECRET: SecretStr = SecretStr("")
 
     # Hosts that HTML canvases may load https:// images from (comma-separated
     # lowercase hostnames, e.g. "assets.example.com"). The canvas

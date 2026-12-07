@@ -9,6 +9,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+from pydantic import SecretStr
 import pytest
 from sqlalchemy import text
 
@@ -246,10 +247,10 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
     auth0_issuer = "https://login.agentflow.test/"
     for name, value in {
         "AGENT_MCP_PUBLIC_BASE_URL": base_url,
-        "AGENT_MCP_TOKEN_SECRET": "s" * 48,
+        "AGENT_MCP_TOKEN_SECRET": SecretStr("s" * 48),
         "AGENT_MCP_AUTH0_ISSUER": auth0_issuer,
         "AGENT_MCP_AUTH0_CLIENT_ID": "auth0-client",
-        "AGENT_MCP_AUTH0_CLIENT_SECRET": "auth0-secret",
+        "AGENT_MCP_AUTH0_CLIENT_SECRET": SecretStr("auth0-secret"),
         "AGENT_MCP_AUTH0_AUDIENCE": "https://api.example.test",
     }.items():
         monkeypatch.setattr(settings, name, value)
@@ -383,7 +384,7 @@ async def test_exposure_expansion_never_widens_existing_consent(
 
     base_url = "https://api.agentflow.test"
     monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", base_url)
-    monkeypatch.setattr(settings, "AGENT_MCP_TOKEN_SECRET", "s" * 48)
+    monkeypatch.setattr(settings, "AGENT_MCP_TOKEN_SECRET", SecretStr("s" * 48))
     async with get_async_session() as session, session.begin():
         await session.execute(
             text("UPDATE agent_mcp_grants SET scope = :scope WHERE id = :id"),

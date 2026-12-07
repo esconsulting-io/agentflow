@@ -7,6 +7,7 @@ import time
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 import pytest
 
 from app.endpoints import slack_events
@@ -39,7 +40,7 @@ def _signed_headers(secret: str, body: bytes) -> dict[str, str]:
 
 def test_slack_events_endpoint_answers_url_verification(monkeypatch: pytest.MonkeyPatch) -> None:
     secret = "test-secret"
-    monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", secret)
+    monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", SecretStr(secret))
     body = json.dumps({"type": "url_verification", "challenge": "challenge-1"}, separators=(",", ":")).encode()
 
     response = _client().post("/api/v1/slack/events", content=body, headers=_signed_headers(secret, body))
@@ -56,7 +57,7 @@ def test_slack_events_endpoint_dispatches_signed_event_callback(monkeypatch: pyt
         async def enqueue_event_callback(self, payload: dict) -> None:
             dispatched.append(payload)
 
-    monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", secret)
+    monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", SecretStr(secret))
     monkeypatch.setattr(slack_events, "get_slack_http_dispatcher", lambda _bot_id=None: FakeDispatcher())
     payload = {
         "type": "event_callback",
@@ -122,7 +123,7 @@ def test_tenant_slack_events_endpoint_uses_tenant_signing_secret(monkeypatch: py
 
 
 def test_slack_events_endpoint_rejects_bad_signature(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", "test-secret")
+    monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", SecretStr("test-secret"))
     body = b'{"type":"event_callback"}'
 
     response = _client().post(

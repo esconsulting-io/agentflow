@@ -63,3 +63,22 @@ def test_every_new_secret_setting_is_secretstr() -> None:
     )
     stale = sorted(baseline - _plain_secrets())
     assert not stale, f"Remove fixed or deleted fields from plain_str_secrets in the baseline: {stale}"
+
+
+def test_secret_settings_never_render_their_value(monkeypatch) -> None:
+    secret_fields = sorted(
+        name for name in Settings.model_fields if _SECRET_NAME.search(name) and name not in _NOT_SECRETS
+    )
+    assert secret_fields
+    value = "do-not-leak-0123456789abcdef0123456789"
+    for name in secret_fields:
+        monkeypatch.setenv(name, value)
+    loaded = Settings(_env_file=None)
+
+    for name in secret_fields:
+        field_value = getattr(loaded, name)
+        assert isinstance(field_value, SecretStr), name
+        assert field_value.get_secret_value() == value, name
+    assert value not in repr(loaded)
+    assert value not in str(loaded)
+    assert value not in loaded.model_dump_json()

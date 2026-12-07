@@ -114,7 +114,7 @@ def _redacted(message: str) -> ConnectionFlowError:
 
 
 def _signing_key(tenant: str) -> bytes:
-    secret = settings.CONNECTIONS_OAUTH_STATE_SIGNING_SECRET
+    secret = settings.CONNECTIONS_OAUTH_STATE_SIGNING_SECRET.get_secret_value()
     if not secret:
         raise ConnectionOAuthNotConfiguredError("CONNECTIONS_OAUTH_STATE_SIGNING_SECRET is not configured")
     return derive_signing_key(secret.encode("utf-8"), purpose=_STATE_PURPOSE + b":tenant:", tenant=tenant)

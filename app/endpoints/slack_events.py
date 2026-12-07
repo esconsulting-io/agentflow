@@ -79,7 +79,7 @@ class SlackEventAcknowledgement(BaseModel):
 
 @router.post("/events", response_model=SlackChallengeResponse | SlackEventAcknowledgement)
 async def receive_slack_event(request: Request) -> dict[str, Any]:
-    body = await _verified_slack_body(request, signing_secret=settings.SLACK_SIGNING_SECRET)
+    body = await _verified_slack_body(request, signing_secret=_signing_secret())
     payload = parse_slack_json_body(body)
 
     callback_type = payload.get("type")
@@ -97,7 +97,7 @@ async def receive_slack_event(request: Request) -> dict[str, Any]:
 
 @router.post("/interactivity")
 async def receive_slack_interactivity(request: Request) -> dict[str, bool]:
-    body = await _verified_slack_body(request, signing_secret=settings.SLACK_SIGNING_SECRET)
+    body = await _verified_slack_body(request, signing_secret=_signing_secret())
     payload = parse_slack_interactivity_body(body)
     await get_slack_http_dispatcher().enqueue_interactivity(payload)
     return {"ok": True}
@@ -143,6 +143,11 @@ async def receive_tenant_slack_interactivity(
     payload = parse_slack_interactivity_body(body)
     await get_slack_http_dispatcher(bot_id).enqueue_interactivity(payload, tenant)
     return {"ok": True}
+
+
+def _signing_secret() -> str | None:
+    configured = settings.SLACK_SIGNING_SECRET
+    return configured.get_secret_value() if configured else None
 
 
 def _validated_tenant_path(tenant_id: str) -> str:

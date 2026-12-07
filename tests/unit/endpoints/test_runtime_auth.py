@@ -6,6 +6,7 @@ import uuid
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 import jwt
+from pydantic import SecretStr
 import pytest
 
 from app.endpoints import execution as execution_routes, runtime_auth
@@ -396,7 +397,7 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(
         config_settings.settings,
         "AGENTFLOW_RUNTIME_SESSION_SECRET",
-        "test-runtime-session-secret-32-bytes",
+        SecretStr("test-runtime-session-secret-32-bytes"),
     )
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_ISSUER", "agentflow-runtime-test")
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_AUDIENCE", "agentflow-api-test")

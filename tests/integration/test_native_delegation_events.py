@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 import httpx
+from pydantic import SecretStr
 import pytest
 
 from app.endpoints import (
@@ -325,7 +326,7 @@ async def native_scenario(
                     monkeypatch.setattr(
                         runtime_session_tokens.settings,
                         "AGENTFLOW_RUNTIME_SESSION_SECRET",
-                        f"native-session-{uuid4().hex}",
+                        SecretStr(f"native-session-{uuid4().hex}"),
                     )
                     monkeypatch.setattr(settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", directory.ref.provider)
                     directory.auth_principal = to_plugin_auth_principal(principal)

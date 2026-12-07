@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import httpx
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
@@ -106,7 +107,7 @@ class _State:
 def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
     state = _State()
     monkeypatch.setattr(routes.settings, "AGENT_MCP_PUBLIC_BASE_URL", BASE_URL)
-    monkeypatch.setattr(routes.settings, "AGENT_MCP_TOKEN_SECRET", "s" * 48)
+    monkeypatch.setattr(routes.settings, "AGENT_MCP_TOKEN_SECRET", SecretStr("s" * 48))
     monkeypatch.setattr(routes.settings, "AGENT_MCP_AUTH0_ISSUER", AUTH0_ISSUER)
     monkeypatch.setattr(routes.settings, "AGENT_MCP_ALLOWED_ORIGINS", "https://claude.ai")
     # Real principal construction; only tenant DB binding and its DB-backed enrichments are stubbed.
@@ -409,7 +410,7 @@ async def test_shared_protocol_server_does_not_cache_another_exposures_identity(
 
 async def test_rest_api_rejects_agent_mcp_tokens(monkeypatch):
     monkeypatch.setattr(routes.settings, "AGENT_MCP_PUBLIC_BASE_URL", BASE_URL)
-    monkeypatch.setattr(routes.settings, "AGENT_MCP_TOKEN_SECRET", "s" * 48)
+    monkeypatch.setattr(routes.settings, "AGENT_MCP_TOKEN_SECRET", SecretStr("s" * 48))
     monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ISSUER", None)
     monkeypatch.setattr(
         auth0_middleware.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", f"{AUTH0_ISSUER}|https://api.agentflow.test"

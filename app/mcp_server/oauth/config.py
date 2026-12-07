@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from pydantic import SecretStr
+
 from config import settings as settings_module
 from config.settings import settings
 from framework.agent_mcp.tokens import agent_mcp_issuer, agent_mcp_token_secret
@@ -35,6 +37,8 @@ class OAuthServerConfig:
 
 def _required(name: str) -> str:
     value = getattr(settings, name)
+    if isinstance(value, SecretStr):
+        value = value.get_secret_value()
     if not isinstance(value, str) or not value.strip() or value != value.strip():
         raise RuntimeError(f"AGENT_MCP_SERVER_ENABLED requires {name} (a non-empty value without surrounding spaces)")
     return value

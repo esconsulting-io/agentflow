@@ -40,7 +40,8 @@ def runtime_session_audiences() -> tuple[str, ...]:
 
 
 def runtime_session_secret() -> str:
-    secret = (settings.AGENTFLOW_RUNTIME_SESSION_SECRET or "").strip()
+    configured = settings.AGENTFLOW_RUNTIME_SESSION_SECRET
+    secret = (configured.get_secret_value() if configured else "").strip()
     if secret:
         return secret
     if local_development_features_enabled():

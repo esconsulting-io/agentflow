@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import os
 import uuid
 
+from pydantic import SecretStr
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -396,7 +397,9 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     monkeypatch.setattr(runtime_session_service, "get_database", database)
     monkeypatch.setattr(runtime_session_service.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", provider)
-    monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", "test-runtime-session-secret-32-bytes")
+    monkeypatch.setattr(
+        auth.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", SecretStr("test-runtime-session-secret-32-bytes")
+    )
     monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
     registry_snapshot = plugin_registry.snapshot()
     plugin_registry.register_provider("scope_resolver", provider, _PersistedScopeResolver())

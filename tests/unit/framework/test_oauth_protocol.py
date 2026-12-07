@@ -6,6 +6,7 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from pydantic import SecretStr
 import pytest
 
 from config.settings import settings
@@ -27,7 +28,7 @@ from framework.oauth.protocol import OAuthClient, PKCEParameters, build_authoriz
 )
 def test_existing_state_signatures_survive_protocol_extraction(monkeypatch, family, state):
     monkeypatch.setenv("ENCRYPTION_KEY", "e" * 64)
-    monkeypatch.setattr(settings, "CONNECTIONS_OAUTH_STATE_SIGNING_SECRET", "connection-fixed-secret")
+    monkeypatch.setattr(settings, "CONNECTIONS_OAUTH_STATE_SIGNING_SECRET", SecretStr("connection-fixed-secret"))
     if family == "fallback":
         monkeypatch.delenv("MCP_OAUTH_STATE_SIGNING_SECRET", raising=False)
     else:
