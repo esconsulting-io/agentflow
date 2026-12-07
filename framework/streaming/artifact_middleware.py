@@ -1032,51 +1032,9 @@ class ArtifactMiddleware:
         await self._expand_cache_refs()
         await self._resolve_artifact_refs()
 
-        # Drain all complete self-closing tags iteratively
-        accumulated: list[str] = []
-        while True:
-            self_close_match = self._find_first_match_outside_markdown_code(SELF_CLOSING_PATTERN)
-            if not self_close_match:
-                break
-            content_pattern = self._tag_open_pattern()
-            content_opener = self._find_first_match_outside_markdown_code(content_pattern) if content_pattern else None
-            if content_opener is not None and content_opener.start() < self_close_match.start():
-                break
-
-            before = self.buffer[: self_close_match.start()]
-            tag = self_close_match.group(0)
-            self.buffer = self.buffer[self_close_match.end() :]
-            self._clear_pending_partial_tag_scan()
-            # Fence parity advances only from visible prose, never from tag
-            # text: a backtick inside a tag/attribute is XML payload, not a
-            # markdown fence, and counting it would desync every later tag.
-            self._advance_markdown_code_context(before)
-            accumulated.append(before + tag)
-
+        accumulated = self._drain_self_closing_tags()
         if not self.expand_cache_refs:
-            while True:
-                cache_ref_match = self._find_first_cache_ref_tag()
-                if not cache_ref_match:
-                    break
-
-                tag_open_pattern = self._tag_open_pattern()
-                earlier_opener = (
-                    self._find_first_match_outside_markdown_code(tag_open_pattern)
-                    if tag_open_pattern is not None
-                    else None
-                )
-                if cache_ref_match.group(1) in INLINE_VISUAL_ARTIFACT_TYPES or (
-                    earlier_opener is not None and earlier_opener.start() < cache_ref_match.start()
-                ):
-                    break
-
-                before = self.buffer[: cache_ref_match.start()]
-                tag = cache_ref_match.group(0)
-                self.buffer = self.buffer[cache_ref_match.end() :]
-                self._clear_pending_partial_tag_scan()
-                self._advance_markdown_code_context(before)
-                accumulated.append(before + tag)
-
+            self._drain_cache_ref_tags(accumulated)
         prefix = "".join(accumulated)
 
         # Check if we have an opening tag for content-bearing tags
@@ -1091,79 +1049,138 @@ class ArtifactMiddleware:
             if match is None or match.group(1) not in {"split", "carousel", "gallery"}:
                 break
             # Layout owns no saved content: drain its shell and tokenize its children normally.
-            before = self.buffer[: match.start()]
-            prefix += before + match.group(0)
-            self.buffer = self.buffer[match.end() :]
-            self._clear_pending_partial_tag_scan()
-            self._advance_markdown_code_context(before)
+            prefix += self._drain_through(match)
 
         if match:
-            # Found an opening tag — start buffering
-            tag_type = match.group(1)
-            tag_start = match.group(0)
-            self.tag_type = tag_type
-            self.tag_start = tag_start
-            self.in_tag = True
+            return prefix + await self._start_buffered_tag(match)
 
-            # Emit everything before the tag
-            output = self.buffer[: match.start()]
-            self.buffer = self.buffer[match.start() :]
-            self._clear_pending_partial_tag_scan()
-            self._advance_markdown_code_context(output)
+        held_output = self._emit_before_partial_tail()
+        if held_output is not None:
+            return prefix + held_output
 
-            if (
-                tag_type in self._known_artifact_types()
-                and not self._artifact_type_is_allowed(tag_type)
-                and any(
-                    attr.group(1) == "id" and ARTIFACT_ID_PATTERN.fullmatch(attr.group(3))
-                    for attr in HTML_ATTRIBUTE_PATTERN.finditer(tag_start)
-                )
+        # No tag-related content, emit everything
+        output = self.buffer
+        self.buffer = ""
+        self._clear_pending_partial_tag_scan()
+        self._advance_markdown_code_context(output)
+        return prefix + output
+
+    def _drain_through(self, match: re.Match) -> str:
+        """Remove the buffer up to the end of ``match`` and return the text plus the tag."""
+        before = self.buffer[: match.start()]
+        tag = match.group(0)
+        self.buffer = self.buffer[match.end() :]
+        self._clear_pending_partial_tag_scan()
+        # Fence parity advances only from visible prose, never from tag
+        # text: a backtick inside a tag/attribute is XML payload, not a
+        # markdown fence, and counting it would desync every later tag.
+        self._advance_markdown_code_context(before)
+        return before + tag
+
+    def _drain_self_closing_tags(self) -> list[str]:
+        """Drain all complete self-closing tags that precede any content-bearing opener."""
+        accumulated: list[str] = []
+        while True:
+            self_close_match = self._find_first_match_outside_markdown_code(SELF_CLOSING_PATTERN)
+            if not self_close_match:
+                break
+            content_pattern = self._tag_open_pattern()
+            content_opener = self._find_first_match_outside_markdown_code(content_pattern) if content_pattern else None
+            if content_opener is not None and content_opener.start() < self_close_match.start():
+                break
+            accumulated.append(self._drain_through(self_close_match))
+        return accumulated
+
+    def _drain_cache_ref_tags(self, accumulated: list[str]) -> None:
+        """Drain unexpanded cache-ref tags that precede any content-bearing opener."""
+        while True:
+            cache_ref_match = self._find_first_cache_ref_tag()
+            if not cache_ref_match:
+                break
+
+            tag_open_pattern = self._tag_open_pattern()
+            earlier_opener = (
+                self._find_first_match_outside_markdown_code(tag_open_pattern) if tag_open_pattern is not None else None
+            )
+            if cache_ref_match.group(1) in INLINE_VISUAL_ARTIFACT_TYPES or (
+                earlier_opener is not None and earlier_opener.start() < cache_ref_match.start()
             ):
-                self.generation_feedback = (
-                    f"The requested {tag_type} artifact revision was not saved: this artifact type is not assigned "
-                    "to this agent. No artifact was read or changed. Do not emit another revision tag or claim "
-                    "that the update succeeded. Return an unsaved proposal in plain text to the parent; an agent "
-                    "assigned this artifact type must emit and save the complete revision itself. An existing "
-                    "artifact reference only presents saved content and does not apply your proposed changes."
-                )
-                logger.warning(
-                    "Rejected artifact revision outside the authoring catalog",
-                    event="artifact.generation.unavailable_revision",
-                    data={"artifact_type": tag_type, "conversation_id": self.conversation_id},
-                )
-                self.buffer = ""
-                self._reset_current_tag_state()
-                return prefix + output
+                break
+            accumulated.append(self._drain_through(cache_ref_match))
 
-            # Artifacts change in place only through update_artifact; a tag always creates a new one.
-            if tag_type in self._known_artifact_types() and INLINE_REVISION_ATTR_PATTERN.search(
-                _QUOTED_ATTR_VALUE_PATTERN.sub("", tag_start)
-            ):
-                return (
-                    prefix
-                    + output
-                    + await self._reject_generated_artifact(
-                        AuthoredArtifactValidationError(
-                            INLINE_REVISION_UNSUPPORTED
-                            if is_llm_authored_artifact_type(tag_type)
-                            and not getattr(get_artifact_default(tag_type), "cache_ref_sources", None)
-                            else INLINE_RESULT_REVISION_UNSUPPORTED
-                        ),
-                        tag_start,
-                    )
-                )
-            # Streaming artifact tags become visible immediately with an in-progress marker.
-            if tag_type in self._known_artifact_types():
-                output += await self._emit_streaming_artifact_marker_if_needed()
-            elif self._find_closing_tag(f"</{tag_type}>") == -1:
-                output += tag_start
-                self._emitted_ui_opening_tag_len = len(tag_start)
+    async def _start_buffered_tag(self, match: re.Match) -> str:
+        """Start buffering a content-bearing tag and return the text emitted before and from it."""
+        tag_type = match.group(1)
+        tag_start = match.group(0)
+        self.tag_type = tag_type
+        self.tag_start = tag_start
+        self.in_tag = True
 
-            # Continue processing to check if closing tag is already in buffer
-            # This handles the case where entire tag is in one chunk
-            tag_output = await self._process_tag_buffer()
-            return prefix + output + tag_output
+        # Emit everything before the tag
+        output = self.buffer[: match.start()]
+        self.buffer = self.buffer[match.start() :]
+        self._clear_pending_partial_tag_scan()
+        self._advance_markdown_code_context(output)
 
+        if (
+            tag_type in self._known_artifact_types()
+            and not self._artifact_type_is_allowed(tag_type)
+            and any(
+                attr.group(1) == "id" and ARTIFACT_ID_PATTERN.fullmatch(attr.group(3))
+                for attr in HTML_ATTRIBUTE_PATTERN.finditer(tag_start)
+            )
+        ):
+            self.generation_feedback = (
+                f"The requested {tag_type} artifact revision was not saved: this artifact type is not assigned "
+                "to this agent. No artifact was read or changed. Do not emit another revision tag or claim "
+                "that the update succeeded. Return an unsaved proposal in plain text to the parent; an agent "
+                "assigned this artifact type must emit and save the complete revision itself. An existing "
+                "artifact reference only presents saved content and does not apply your proposed changes."
+            )
+            logger.warning(
+                "Rejected artifact revision outside the authoring catalog",
+                event="artifact.generation.unavailable_revision",
+                data={"artifact_type": tag_type, "conversation_id": self.conversation_id},
+            )
+            self.buffer = ""
+            self._reset_current_tag_state()
+            return output
+
+        # Artifacts change in place only through update_artifact; a tag always creates a new one.
+        if tag_type in self._known_artifact_types() and INLINE_REVISION_ATTR_PATTERN.search(
+            _QUOTED_ATTR_VALUE_PATTERN.sub("", tag_start)
+        ):
+            return output + await self._reject_generated_artifact(
+                AuthoredArtifactValidationError(
+                    INLINE_REVISION_UNSUPPORTED
+                    if is_llm_authored_artifact_type(tag_type)
+                    and not getattr(get_artifact_default(tag_type), "cache_ref_sources", None)
+                    else INLINE_RESULT_REVISION_UNSUPPORTED
+                ),
+                tag_start,
+            )
+        # Streaming artifact tags become visible immediately with an in-progress marker.
+        if tag_type in self._known_artifact_types():
+            output += await self._emit_streaming_artifact_marker_if_needed()
+        elif self._find_closing_tag(f"</{tag_type}>") == -1:
+            output += tag_start
+            self._emitted_ui_opening_tag_len = len(tag_start)
+
+        # Continue processing to check if closing tag is already in buffer
+        # This handles the case where entire tag is in one chunk
+        tag_output = await self._process_tag_buffer()
+        return output + tag_output
+
+    def _hold_from(self, start: int, pending_name: str | None) -> str:
+        """Keep the buffer from ``start`` as a pending partial tag and return the text before it."""
+        output = self.buffer[:start]
+        self.buffer = self.buffer[start:]
+        self._remember_pending_partial_tag_scan(pending_name)
+        self._advance_markdown_code_context(output)
+        return output
+
+    def _emit_before_partial_tail(self) -> str | None:
+        """Emit text before a partial tag or markdown control at the buffer end, or None if there is none."""
         # Check for partial tag at end (could be start of a buffered tag).
         # Handles cases where attributes are still streaming and '>' has
         # not arrived yet, holding fragments like '<cite type="web" id="...'
@@ -1171,11 +1188,7 @@ class ArtifactMiddleware:
         partial_marker = self._find_partial_artifact_marker()
         if partial_marker:
             marker_start, pending_name = partial_marker
-            output = self.buffer[:marker_start]
-            self.buffer = self.buffer[marker_start:]
-            self._remember_pending_partial_tag_scan(pending_name)
-            self._advance_markdown_code_context(output)
-            return prefix + output
+            return self._hold_from(marker_start, pending_name)
 
         partial_open_with_attrs_match = PARTIAL_OPEN_WITH_ATTRS_PATTERN.search(self.buffer)
         if partial_open_with_attrs_match:
@@ -1187,11 +1200,7 @@ class ArtifactMiddleware:
                 partial_tag_type == ARTIFACT_MARKER_TAG_NAME
                 or not self._is_position_inside_markdown_code(partial_open_with_attrs_match.start())
             ):
-                output = self.buffer[: partial_open_with_attrs_match.start()]
-                self.buffer = self.buffer[partial_open_with_attrs_match.start() :]
-                self._remember_pending_partial_tag_scan(partial_tag_type)
-                self._advance_markdown_code_context(output)
-                return prefix + output
+                return self._hold_from(partial_open_with_attrs_match.start(), partial_tag_type)
 
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
@@ -1202,25 +1211,15 @@ class ArtifactMiddleware:
                 or not self._is_position_inside_markdown_code(partial_match.start())
             ):
                 # Keep possible buffered-tag prefix in buffer, emit the rest.
-                output = self.buffer[: partial_match.start()]
-                self.buffer = self.buffer[partial_match.start() :]
-                self._remember_pending_partial_tag_scan(partial_name)
-                self._advance_markdown_code_context(output)
-                return prefix + output
+                return self._hold_from(partial_match.start(), partial_name)
 
         trailing_control_start = self._trailing_markdown_control_start()
         if trailing_control_start is not None:
             output = self.buffer[:trailing_control_start]
             self.buffer = self.buffer[trailing_control_start:]
             self._advance_markdown_code_context(output)
-            return prefix + output
-
-        # No tag-related content, emit everything
-        output = self.buffer
-        self.buffer = ""
-        self._clear_pending_partial_tag_scan()
-        self._advance_markdown_code_context(output)
-        return prefix + output
+            return output
+        return None
 
     def _find_first_cache_ref_tag(self) -> re.Match | None:
         for match in SELF_CLOSING_TAG_PATTERN.finditer(self.buffer):

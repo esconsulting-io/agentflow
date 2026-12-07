@@ -91,6 +91,227 @@ class _LeaseOwnedStreamingResponse(StreamingResponse):
                 self._sse_lease.release()
 
 
+class _SseEventStream:
+    """State and steps for one SSE stream produced by ``create_sse_response``."""
+
+    def __init__(
+        self,
+        event_generator: AsyncIterator[Any],
+        *,
+        retry_timeout: int,
+        connection_timeout: int,
+        cancel_on_disconnect: bool,
+        heartbeat_interval: float,
+        sse_lease: SseSlotLease | None,
+        include_trace_phases: bool,
+        journaled: bool,
+    ) -> None:
+        self.event_generator = event_generator
+        self.retry_timeout = retry_timeout
+        self.connection_timeout = connection_timeout
+        self.cancel_on_disconnect = cancel_on_disconnect
+        self.heartbeat_interval = heartbeat_interval
+        self.sse_lease = sse_lease
+        self.include_trace_phases = include_trace_phases
+        self.journaled = journaled
+        self.sse_metrics: Any | None = None
+        self.sse_start = 0.0
+        self.connection_start = 0.0
+        self.seq = 0  # fallback sequencing for non-Event payloads only
+        self.last_emitted_seq: int | None = None
+        self.last_root_call_id: str | None = None  # track for error event attribution
+        self.pump_task: asyncio.Task[None] | None = None
+        self.end_of_stream = object()
+
+    def _record_sse_metric(self, method_name: str, *args: Any, **kwargs: Any) -> None:
+        if self.sse_metrics is None:
+            return
+        with contextlib.suppress(Exception):
+            getattr(self.sse_metrics, method_name)(*args, **kwargs)
+
+    async def _handle_stream_disconnect(self) -> None:
+        """Best-effort cleanup when the client disconnects.
+
+        Admin wildcard (no owner kwargs) is correct here: this handler is
+        cancelling the very call_id it opened the stream with, so there's
+        no cross-tenant risk. Re-reading ContextVars at disconnect time
+        would be fragile — FastAPI may have torn them down by the time
+        the async generator observes the cancel.
+        """
+        if self.cancel_on_disconnect and self.last_root_call_id:
+            try:
+                await cancellation.cancel_call(self.last_root_call_id)
+                logger.info(f"Cancelled agent execution {self.last_root_call_id} on client disconnect")
+            except (ValueError, TypeError, RuntimeError) as exc:
+                logger.warning(
+                    f"SSE disconnect could not cancel root call: {exc}",
+                    event="sse.disconnect_cancel_failed",
+                    data={"root_call_id": self.last_root_call_id},
+                )
+
+    def _record_emitted_seq(self, value: Any) -> None:
+        if isinstance(value, int) and not isinstance(value, bool):
+            self.last_emitted_seq = value if self.last_emitted_seq is None else max(self.last_emitted_seq, value)
+
+    def _terminal_frame(self, exc: Exception) -> str:
+        payload = create_error_event(exc, call_id=self.last_root_call_id)
+        if self.last_root_call_id:
+            payload["root_call_id"] = self.last_root_call_id
+        payload["seq"] = (self.last_emitted_seq + 1) if self.last_emitted_seq is not None else self.seq
+        return _encode_sse_frame(payload, include_id=not self.journaled)
+
+    def _open_metrics(self) -> None:
+        try:
+            self.sse_metrics = _SSEMetrics.get()
+            self._record_sse_metric("increment", "sse.connections_opened")
+        except Exception as metrics_exc:  # noqa: BLE001 — metrics must never affect stream cleanup
+            logger.debug(f"SSE metrics unavailable: {metrics_exc}")
+
+    async def _pump_events(self, queue: asyncio.Queue[Any]) -> None:
+        try:
+            async for event in self.event_generator:
+                await queue.put(event)
+        except asyncio.CancelledError as exc:
+            # Cleanup cancels the pump while the queue may be full.
+            # Never wait to enqueue a cancellation or EOF in that case.
+            if self.pump_task is not None and self.pump_task.cancelling():
+                raise
+            # A source can itself report cancellation; the consumer
+            # must observe it rather than wait until connection timeout.
+            await queue.put(exc)
+        except BaseException as exc:  # noqa: BLE001 — surface producer failures through the stream
+            await queue.put(exc)
+        else:
+            await queue.put(self.end_of_stream)
+
+    async def _event_frame(self, event: Event, draft_withholder: LiveDraftWithholder) -> str | None:
+        """Encode an Event, or return None when it is a withheld trace phase."""
+        # Track the root call_id so error events can be attributed
+        if event.root_call_id:
+            self.last_root_call_id = event.root_call_id
+        elif not event.parent_call_id and not self.last_root_call_id:
+            self.last_root_call_id = event.call_id
+
+        if event.seq is None:
+            raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
+
+        if not self.include_trace_phases and is_trace_phase_event(event):
+            self._record_emitted_seq(event.seq)
+            return None
+
+        event_data = await draft_withholder.project(event_to_public_dict(event))
+        self._record_emitted_seq(event.seq)
+
+        # Send as SSE data event
+        return _encode_sse_frame(event_data)
+
+    def _payload_frame(self, event: Any) -> str:
+        # A plain payload is the complete wire frame, so it must not be
+        # depth-truncated; nested event content sits below several
+        # envelope levels (e.g. conversation stream snapshots/updates).
+        safe_event = safe_json_serialize(event, max_depth=None)
+        if isinstance(safe_event, dict):
+            safe_event = dict(safe_event)
+            if self.journaled and isinstance(root := safe_event.get("root_call_id"), str):
+                self.last_root_call_id = root
+            safe_event.setdefault("seq", self.seq)
+            self._record_emitted_seq(safe_event.get("seq"))
+        self.seq += 1
+        return _encode_sse_frame(safe_event)
+
+    async def _close(self) -> None:
+        if self.sse_lease is not None:
+            self.sse_lease.release()
+        if self.pump_task is not None and not self.pump_task.done():
+            self.pump_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self.pump_task
+        close = getattr(self.event_generator, "aclose", None)
+        if close is not None:
+            with contextlib.suppress(Exception):
+                await close()
+        _sse_duration = time.perf_counter() - self.sse_start
+        self._record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
+        self._record_sse_metric("increment", "sse.connections_closed")
+
+    async def stream(self) -> AsyncIterator[str]:
+        """Convert events to proper SSE format."""
+        self.sse_start = time.perf_counter()
+        self.connection_start = time.monotonic()
+
+        try:
+            self._open_metrics()
+
+            # Send SSE retry directive before any data events so the client
+            # knows how long to wait before reconnecting on disconnect.
+            yield f"retry: {self.retry_timeout}\n\n"
+
+            # Keep socket backpressure attached to the producer. One queued
+            # event is enough to race heartbeat delivery without accumulating
+            # an entire run when the client stops reading.
+            queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
+
+            self.pump_task = asyncio.create_task(self._pump_events(queue))
+            draft_withholder = LiveDraftWithholder()
+            while True:
+                elapsed = time.monotonic() - self.connection_start
+                remaining = self.connection_timeout - elapsed
+                if remaining <= 0:
+                    logger.warning(
+                        f"SSE connection timed out after {self.connection_timeout}s "
+                        f"(root_call_id={self.last_root_call_id})",
+                    )
+                    yield self._terminal_frame(
+                        TimeoutError(f"SSE connection timed out after {self.connection_timeout}s")
+                    )
+                    await self._handle_stream_disconnect()
+                    return
+
+                wait_timeout = min(max(self.heartbeat_interval, 0.001), remaining)
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+
+                if item is self.end_of_stream:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+
+                # Handle Event objects
+                if isinstance(item, Event):
+                    frame = await self._event_frame(item, draft_withholder)
+                    if frame is None:
+                        continue
+                    yield frame
+                else:
+                    yield self._payload_frame(item)
+
+        except asyncio.CancelledError:
+            # Client disconnected — either cancel the backing call or only
+            # detach from it, depending on how the stream was constructed.
+            logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={self.last_root_call_id})")
+            self._record_sse_metric("increment", "sse.disconnects", tags=["reason:cancelled"])
+            await self._handle_stream_disconnect()
+            raise
+        except GeneratorExit:
+            logger.debug(f"SSE generator exit (client disconnect, root_call_id={self.last_root_call_id})")
+            self._record_sse_metric("increment", "sse.disconnects", tags=["reason:generator_exit"])
+            await self._handle_stream_disconnect()
+            raise
+        except Exception as e:
+            logger.error(f"Error in SSE event stream: {e}", exc_info=True)
+            self._record_sse_metric("increment", "sse.disconnects", tags=["reason:error"])
+
+            # Send standardized error event using the tracked root call_id so the
+            # frontend can match it to the active operation and clear loading state.
+            # create_error_event classifies failures and controls unknown error wording.
+            yield self._terminal_frame(e)
+        finally:
+            await self._close()
+
+
 def create_sse_response(
     event_generator: AsyncIterator[Any],
     retry_timeout: int = 5000,
@@ -129,191 +350,22 @@ def create_sse_response(
         StreamingResponse configured for SSE
     """
 
-    async def sse_event_stream():
-        """Convert events to proper SSE format."""
-        _sse_metrics: Any | None = None
-        _sse_start = time.perf_counter()
-
-        connection_start = time.monotonic()
-        seq = 0  # fallback sequencing for non-Event payloads only
-        last_emitted_seq: int | None = None
-        last_root_call_id: str | None = None  # track for error event attribution
-        pump_task: asyncio.Task[None] | None = None
-
-        def _record_sse_metric(method_name: str, *args: Any, **kwargs: Any) -> None:
-            if _sse_metrics is None:
-                return
-            with contextlib.suppress(Exception):
-                getattr(_sse_metrics, method_name)(*args, **kwargs)
-
-        async def _handle_stream_disconnect() -> None:
-            """Best-effort cleanup when the client disconnects.
-
-            Admin wildcard (no owner kwargs) is correct here: this handler is
-            cancelling the very call_id it opened the stream with, so there's
-            no cross-tenant risk. Re-reading ContextVars at disconnect time
-            would be fragile — FastAPI may have torn them down by the time
-            the async generator observes the cancel.
-            """
-            if cancel_on_disconnect and last_root_call_id:
-                try:
-                    await cancellation.cancel_call(last_root_call_id)
-                    logger.info(f"Cancelled agent execution {last_root_call_id} on client disconnect")
-                except (ValueError, TypeError, RuntimeError) as exc:
-                    logger.warning(
-                        f"SSE disconnect could not cancel root call: {exc}",
-                        event="sse.disconnect_cancel_failed",
-                        data={"root_call_id": last_root_call_id},
-                    )
-
-        def _record_emitted_seq(value: Any) -> None:
-            nonlocal last_emitted_seq
-            if isinstance(value, int) and not isinstance(value, bool):
-                last_emitted_seq = value if last_emitted_seq is None else max(last_emitted_seq, value)
-
-        def _terminal_frame(exc: Exception) -> str:
-            payload = create_error_event(exc, call_id=last_root_call_id)
-            if last_root_call_id:
-                payload["root_call_id"] = last_root_call_id
-            payload["seq"] = (last_emitted_seq + 1) if last_emitted_seq is not None else seq
-            return _encode_sse_frame(payload, include_id=not journaled)
-
-        try:
-            try:
-                _sse_metrics = _SSEMetrics.get()
-                _record_sse_metric("increment", "sse.connections_opened")
-            except Exception as metrics_exc:  # noqa: BLE001 — metrics must never affect stream cleanup
-                logger.debug(f"SSE metrics unavailable: {metrics_exc}")
-
-            # Send SSE retry directive before any data events so the client
-            # knows how long to wait before reconnecting on disconnect.
-            yield f"retry: {retry_timeout}\n\n"
-
-            # Keep socket backpressure attached to the producer. One queued
-            # event is enough to race heartbeat delivery without accumulating
-            # an entire run when the client stops reading.
-            queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
-            end_of_stream = object()
-
-            async def _pump_events() -> None:
-                try:
-                    async for event in event_generator:
-                        await queue.put(event)
-                except asyncio.CancelledError as exc:
-                    # Cleanup cancels the pump while the queue may be full.
-                    # Never wait to enqueue a cancellation or EOF in that case.
-                    if pump_task is not None and pump_task.cancelling():
-                        raise
-                    # A source can itself report cancellation; the consumer
-                    # must observe it rather than wait until connection timeout.
-                    await queue.put(exc)
-                except BaseException as exc:  # noqa: BLE001 — surface producer failures through the stream
-                    await queue.put(exc)
-                else:
-                    await queue.put(end_of_stream)
-
-            pump_task = asyncio.create_task(_pump_events())
-            draft_withholder = LiveDraftWithholder()
-            while True:
-                elapsed = time.monotonic() - connection_start
-                remaining = connection_timeout - elapsed
-                if remaining <= 0:
-                    logger.warning(
-                        f"SSE connection timed out after {connection_timeout}s (root_call_id={last_root_call_id})",
-                    )
-                    yield _terminal_frame(TimeoutError(f"SSE connection timed out after {connection_timeout}s"))
-                    await _handle_stream_disconnect()
-                    return
-
-                wait_timeout = min(max(heartbeat_interval, 0.001), remaining)
-                try:
-                    item = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
-                except asyncio.TimeoutError:
-                    yield ": heartbeat\n\n"
-                    continue
-
-                if item is end_of_stream:
-                    break
-                if isinstance(item, BaseException):
-                    raise item
-                event = item
-
-                # Handle Event objects
-                if isinstance(event, Event):
-                    # Track the root call_id so error events can be attributed
-                    if event.root_call_id:
-                        last_root_call_id = event.root_call_id
-                    elif not event.parent_call_id and not last_root_call_id:
-                        last_root_call_id = event.call_id
-
-                    if event.seq is None:
-                        raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
-
-                    if not include_trace_phases and is_trace_phase_event(event):
-                        _record_emitted_seq(event.seq)
-                        continue
-
-                    event_data = await draft_withholder.project(event_to_public_dict(event))
-                    _record_emitted_seq(event.seq)
-
-                    # Send as SSE data event
-                    yield _encode_sse_frame(event_data)
-
-                else:
-                    # A plain payload is the complete wire frame, so it must not be
-                    # depth-truncated; nested event content sits below several
-                    # envelope levels (e.g. conversation stream snapshots/updates).
-                    safe_event = safe_json_serialize(event, max_depth=None)
-                    if isinstance(safe_event, dict):
-                        safe_event = dict(safe_event)
-                        if journaled and isinstance(root := safe_event.get("root_call_id"), str):
-                            last_root_call_id = root
-                        safe_event.setdefault("seq", seq)
-                        _record_emitted_seq(safe_event.get("seq"))
-                    seq += 1
-                    yield _encode_sse_frame(safe_event)
-
-        except asyncio.CancelledError:
-            # Client disconnected — either cancel the backing call or only
-            # detach from it, depending on how the stream was constructed.
-            logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
-            _record_sse_metric("increment", "sse.disconnects", tags=["reason:cancelled"])
-            await _handle_stream_disconnect()
-            raise
-        except GeneratorExit:
-            logger.debug(f"SSE generator exit (client disconnect, root_call_id={last_root_call_id})")
-            _record_sse_metric("increment", "sse.disconnects", tags=["reason:generator_exit"])
-            await _handle_stream_disconnect()
-            raise
-        except Exception as e:
-            logger.error(f"Error in SSE event stream: {e}", exc_info=True)
-            _record_sse_metric("increment", "sse.disconnects", tags=["reason:error"])
-
-            # Send standardized error event using the tracked root call_id so the
-            # frontend can match it to the active operation and clear loading state.
-            # create_error_event classifies failures and controls unknown error wording.
-            yield _terminal_frame(e)
-        finally:
-            if sse_lease is not None:
-                sse_lease.release()
-            if pump_task is not None and not pump_task.done():
-                pump_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await pump_task
-            close = getattr(event_generator, "aclose", None)
-            if close is not None:
-                with contextlib.suppress(Exception):
-                    await close()
-            _sse_duration = time.perf_counter() - _sse_start
-            _record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
-            _record_sse_metric("increment", "sse.connections_closed")
-
+    sse_stream = _SseEventStream(
+        event_generator,
+        retry_timeout=retry_timeout,
+        connection_timeout=connection_timeout,
+        cancel_on_disconnect=cancel_on_disconnect,
+        heartbeat_interval=heartbeat_interval,
+        sse_lease=sse_lease,
+        include_trace_phases=include_trace_phases,
+        journaled=journaled,
+    )
     # Return StreamingResponse with proper SSE configuration. Construction can
     # fail before ASGI receives the response, so keep lease cleanup in this
     # frame as well as in the stream and response call lifecycles.
     try:
         return _LeaseOwnedStreamingResponse(
-            sse_event_stream(),
+            sse_stream.stream(),
             sse_lease=sse_lease,
             media_type="text/event-stream",
             headers={
