@@ -26,6 +26,7 @@ from framework.security.redaction import redact_text
 from framework.security.url_safety import assert_url_fetch_allowed
 from framework.services.brand_value_utils import has_brand_value
 from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.services.website_to_brand import suggest_brand_profile_from_url
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
@@ -385,7 +386,6 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
         render_and_persist_brand_skill,
         update_brand_profile,
     )
-    from framework.services.website_to_brand import suggest_brand_profile_from_url
 
     if tenant:
         # The ContextVar from the originating request doesn't propagate

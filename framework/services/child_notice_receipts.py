@@ -289,7 +289,7 @@ async def pending_root_child_notices(
     input_history: Iterable[dict[str, Any]],
 ) -> list[ConversationPartData]:
     """Current owned receipt input for a running root; two bounded reads, never per-child I/O."""
-    from framework.database.connection import (
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle, database.connection reaches this module
         get_async_session,  # noqa: PLC0415  # LAYER-1: cycle with connection
         resolved_tenant_name,  # noqa: PLC0415  # LAYER-1: cycle with connection
     )

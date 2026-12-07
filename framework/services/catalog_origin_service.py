@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import ArtifactInstance, ConversationPart, LLMUsageEvent
+from framework.services.artifact_service import artifact_creator_part_id
 
 
 async def record_catalog_origin(
@@ -22,8 +23,6 @@ async def record_catalog_origin(
     source_part_id = source_call_id = model = None
     model_evidence = "unrecorded"
     if draft is not None and draft.created_by_part_id is not None:
-        from framework.services.artifact_service import artifact_creator_part_id
-
         source_reference = cast(str, draft.created_by_part_id)
         matches = [ConversationPart.id == source_reference]
         creator_prefix = artifact_creator_part_id("")

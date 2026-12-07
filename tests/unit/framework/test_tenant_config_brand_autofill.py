@@ -21,7 +21,7 @@ async def _run_autofill_with(
 ) -> AsyncMock:
     with (
         patch(
-            "framework.services.website_to_brand.suggest_brand_profile_from_url",
+            "framework.services.tenant_config_service.suggest_brand_profile_from_url",
             new=AsyncMock(return_value=suggestion),
         ),
         patch(
