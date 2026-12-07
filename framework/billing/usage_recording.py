@@ -221,14 +221,13 @@ async def record_llm_usage_event(
     served_model_name: str | None = None,
 ) -> bool:
     billable = execution_charge is not None
-    if (
-        not success
-        and error_type
-        in {"BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached", "BudgetEnforcementUnavailable"}
-        and provider_dispatch_attempt is None
-        and not billable
-        and total_cost_usd == 0
-        and not any((input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens))
+    if _is_pre_dispatch_admission_rejection(
+        success=success,
+        error_type=error_type,
+        provider_dispatch_attempt=provider_dispatch_attempt,
+        billable=billable,
+        total_cost_usd=total_cost_usd,
+        token_counts=(input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens),
     ):
         # Admission failed before dispatch (retaining rejection if prepared). No provider
         # ran, so there is no usage to finalize. Enqueuing a synthetic usage row
@@ -276,35 +275,15 @@ async def record_llm_usage_event(
         billing_provider=billing_provider,
         captured_snapshot=captured_snapshot,
     )
-    canonical_requested_model = (
-        get_canonical_model_id(requested_model_name) or requested_model_name if requested_model_name else None
-    )
-    canonical_resolved_model = (
-        get_canonical_model_id(resolved_model_name) or resolved_model_name if resolved_model_name else None
-    )
-    canonical_served_model = (
-        get_canonical_model_id(served_model_name) or served_model_name if served_model_name else None
-    )
+    canonical_requested_model = _canonical_optional_model_name(requested_model_name)
+    canonical_resolved_model = _canonical_optional_model_name(resolved_model_name)
+    canonical_served_model = _canonical_optional_model_name(served_model_name)
     recorded_provider = billing_provider or get_model_provider(canonical_model, default="openai")
     if type(recorded_provider) is not str or not recorded_provider:
         raise LLMUsageAccountingError(f"Cannot identify billing provider for model {canonical_model!r}")
-    if metadata is not None and type(metadata) is not dict:
-        raise ValueError(f"record_llm_usage payload 'metadata' must be a dict, got {type(metadata).__name__}")
-    event_metadata = dict(metadata) if metadata is not None else {}
-    if isinstance(context, ExecutionContext):
-        # A failed request leaves the rewrite for the request that follows it.
-        history_rewrite = context.take_history_rewrite() if success else context.history_rewrite
-        event_metadata["history_rewrite"] = (
-            {"kind": history_rewrite.kind, "removed_tokens": history_rewrite.removed_tokens}
-            if history_rewrite is not None
-            else {"kind": "none", "removed_tokens": 0}
-        )
+    event_metadata = _usage_event_metadata(metadata=metadata, context=context, success=success)
     captured_agent = getattr(provider_dispatch_attempt, "agent_attribution", None)
-    usage_identity = (
-        provider_dispatch_attempt.funding.usage_identity_for_tenant(tenant_id)
-        if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None
-        else {"user_id": get_usage_principal_id(), "principal_type": get_usage_principal_type()}
-    )
+    usage_identity = _usage_identity(provider_dispatch_attempt, tenant_id)
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=resolve_usage_event_key(usage_event_key),
         created_at=event_created_at
@@ -355,6 +334,53 @@ async def record_llm_usage_event(
         provider_dispatch_attempt=provider_dispatch_attempt,
     )
     return usage_recorded
+
+
+def _is_pre_dispatch_admission_rejection(
+    *,
+    success: bool,
+    error_type: str | None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None,
+    billable: bool,
+    total_cost_usd: float | Decimal,
+    token_counts: tuple[int, ...],
+) -> bool:
+    return (
+        not success
+        and error_type
+        in {"BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached", "BudgetEnforcementUnavailable"}
+        and provider_dispatch_attempt is None
+        and not billable
+        and total_cost_usd == 0
+        and not any(token_counts)
+    )
+
+
+def _usage_identity(provider_dispatch_attempt: ProviderDispatchAttempt | None, tenant_id: str) -> dict[str, Any]:
+    return (
+        provider_dispatch_attempt.funding.usage_identity_for_tenant(tenant_id)
+        if provider_dispatch_attempt is not None and provider_dispatch_attempt.funding is not None
+        else {"user_id": get_usage_principal_id(), "principal_type": get_usage_principal_type()}
+    )
+
+
+def _canonical_optional_model_name(model_name: str | None) -> str | None:
+    return get_canonical_model_id(model_name) or model_name if model_name else None
+
+
+def _usage_event_metadata(*, metadata: dict[str, Any] | None, context: Any | None, success: bool) -> dict[str, Any]:
+    if metadata is not None and type(metadata) is not dict:
+        raise ValueError(f"record_llm_usage payload 'metadata' must be a dict, got {type(metadata).__name__}")
+    event_metadata = dict(metadata) if metadata is not None else {}
+    if isinstance(context, ExecutionContext):
+        # A failed request leaves the rewrite for the request that follows it.
+        history_rewrite = context.take_history_rewrite() if success else context.history_rewrite
+        event_metadata["history_rewrite"] = (
+            {"kind": history_rewrite.kind, "removed_tokens": history_rewrite.removed_tokens}
+            if history_rewrite is not None
+            else {"kind": "none", "removed_tokens": 0}
+        )
+    return event_metadata
 
 
 async def _enqueue_llm_usage_event_payload(

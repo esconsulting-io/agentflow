@@ -110,11 +110,7 @@ async def arm_provider_dispatch_accounting(
     except AuthorityUnavailable as exc:
         # Without enrollment an uncertain provider outcome cannot retain a hold
         # and would hard-stop recovery of every paid operation in this pool.
-        logger.warning(
-            "Provider budget admission blocked",
-            event="chat_budget_admission_blocked",
-            data={**budget_log_data, "reason": str(exc)},
-        )
+        _log_admission_blocked(budget_log_data, exc)
         raise BudgetEnforcementUnavailable(str(exc)) from exc
     if charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
@@ -128,32 +124,99 @@ async def arm_provider_dispatch_accounting(
     provider = charge_plan.provider
     billing_scope_id = charge_plan.billing_scope_id
     credential_version_id = charge_plan.credential_version_id
-    if charge_plan.requires_price_snapshot:
-        if charge_plan.rate_card is None:
-            raise LLMUsageAccountingError("Extension-priced Bedrock dispatch requires a captured rate schedule")
-        if price_snapshot is None:
-            price_snapshot = snapshot_provider_rate_card(
-                rate_card=charge_plan.rate_card,
-                model_name=canonical_model,
-                operation=charge_plan.operation,
-                request_dimensions=charge_plan.request_dimensions,
-                ceiling_usd=Decimal(0),
-                conservative=False,
-                preserve_exact_bedrock_model=charge_plan.pricing_authority == "extension_model_spec",
+    price_snapshot = _capture_attempt_price_snapshot(
+        charge_plan=charge_plan,
+        price_snapshot=price_snapshot,
+        model=model,
+        canonical_model=canonical_model,
+    )
+
+    try:
+        price_snapshot, reservation_estimate, reservation_ceiling = await _price_dispatch_reservation(
+            operation=operation,
+            price_snapshot=price_snapshot,
+            request_params=request_params,
+            canonical_model=canonical_model,
+        )
+    except AuthorityUnavailable as exc:
+        _log_admission_blocked(budget_log_data, exc)
+        raise BudgetEnforcementUnavailable(str(exc)) from exc
+    dispatch_evidence = {
+        "agent_attribution": agent_attribution,
+        "funding": funding.model_dump(mode="json", by_alias=True),
+        "provider": provider,
+        "model_name": canonical_model,
+        "requested_model_name": canonical_requested_model or canonical_model,
+        "resolved_model_name": canonical_resolved_model,
+        "operation": operation,
+        "pricing_operation": charge_plan.operation,
+        "installation_id": charge_plan.installation_id,
+        "billing_scope_id": billing_scope_id,
+        "credential_version_id": credential_version_id,
+        "principal_type": get_usage_principal_type(),
+        "rate_card_id": charge_plan.rate_card_id,
+        # Exposure evidence only: uncertainty is never measured spend.
+        "reservation_ceiling_usd": reservation_ceiling,
+        "price_snapshot": price_snapshot.to_payload(),
+        "reservation_estimate": reservation_estimate,
+        "provider_request_id": provider_request_id,
+        "conversation_id": _resolve_usage_conversation_id(context),
+        "request_digest": await asyncio.to_thread(
+            provider_request_digest, request_params or {"model": canonical_model}
+        ),
+    }
+
+    try:
+        async with connection.tenant_context(tenant_id):
+            attempt = await funder_admission.prepare_and_admit_provider_attempt(
+                get_async_session,
+                admission_authority,
+                tenant_id=tenant_id,
+                usage_event_key=usage_event_key,
+                dispatch_evidence=dispatch_evidence,
             )
-        if (
-            price_snapshot.source_reference != charge_plan.rate_card.rate_card_id
-            or price_snapshot.source_digest != charge_plan.rate_card.digest
-            or price_snapshot.source_version != charge_plan.rate_card.source_version
-            or price_snapshot.source_effective_at != charge_plan.rate_card.effective_from
-            or price_snapshot.request_dimensions != charge_plan.request_dimensions
-        ):
-            raise LLMUsageAccountingError("Attempt price snapshot does not match the captured charge plan")
-        if charge_plan.pricing_authority == "extension_model_spec" and (
-            charge_plan.extension_pricing_digest is None
-            or price_snapshot.source_reference != f"extension-model-spec:{charge_plan.extension_pricing_digest}"
-        ):
-            raise LLMUsageAccountingError("Attempt price snapshot does not match extension pricing provenance")
+    except ReservationDenied as exc:
+        _log_admission_blocked(budget_log_data, exc)
+        if isinstance(exc, RunReservationDenied):
+            raise RunBudgetReached() from exc
+        if isinstance(exc, UserReservationDenied):
+            raise UserBudgetLimitReached() from exc
+        raise BudgetLimitReached() from exc
+    except AuthorityUnavailable as exc:
+        _log_admission_blocked(budget_log_data, exc)
+        raise BudgetEnforcementUnavailable(str(exc)) from exc
+    logger.info(
+        "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
+        event="chat_budget_dispatch_permitted",
+        data={
+            **budget_log_data,
+            "attempt_id": attempt.attempt_id,
+        },
+    )
+    return attempt
+
+
+def _log_admission_blocked(budget_log_data: Mapping[str, Any], exc: Exception) -> None:
+    logger.warning(
+        "Provider budget admission blocked",
+        event="chat_budget_admission_blocked",
+        data={**budget_log_data, "reason": str(exc)},
+    )
+
+
+def _capture_attempt_price_snapshot(
+    *,
+    charge_plan: ProviderChargePlan,
+    price_snapshot: AttemptPriceSnapshot | None,
+    model: str,
+    canonical_model: str,
+) -> AttemptPriceSnapshot:
+    """Return the attempt's captured price snapshot, verified against the charge plan."""
+    provider = charge_plan.provider
+    if charge_plan.requires_price_snapshot:
+        price_snapshot = _verified_rate_card_snapshot(
+            charge_plan=charge_plan, price_snapshot=price_snapshot, canonical_model=canonical_model
+        )
     # A Responses API turn is priced as a chat completion (as for OpenAI's
     # captured plan), so key off the charge plan's operation, not the transport.
     priced_operation = charge_plan.operation
@@ -199,141 +262,139 @@ async def arm_provider_dispatch_accounting(
         or price_snapshot.operation != charge_plan.operation
     ):
         raise LLMUsageAccountingError("Attempt price snapshot identity does not match provider dispatch")
-    reservation_estimate = None
     if price_snapshot is None:
         raise LLMUsageAccountingError("Provider dispatch requires captured reservation prices")
+    return price_snapshot
 
-    try:
-        params = request_params if request_params is not None else {}
-        input_tokens = None
-        if operation == PROVIDER_BATCH_DISPATCH_OPERATION:
-            items = params.get("items")
-            if (
-                not isinstance(items, list)
-                or not items
-                or any(
-                    not isinstance(messages, list)
-                    or not messages
-                    or any(not isinstance(message, Mapping) for message in messages)
-                    for messages in items
-                )
-            ):
-                raise AuthorityUnavailable("Provider batch admission requires every item's assembled messages")
-            output_tokens = request_output_limit(params)
-            try:
-                item_input_tokens = await asyncio.to_thread(
-                    lambda: [
-                        count_local_tokens(model=canonical_model, messages=messages, default_image_estimate=True)
-                        for messages in items
-                    ]
-                )
-            except Exception as exc:
-                raise AuthorityUnavailable("Provider batch admission could not estimate item input tokens") from exc
-            reservation_estimate = {"item_input_tokens": item_input_tokens, "output_tokens": output_tokens}
-            price_snapshot = estimate_provider_batch_reservation(
-                price_snapshot, item_input_tokens=item_input_tokens, output_tokens=output_tokens
-            )
-        elif price_snapshot.operation == "chat_completion":
-            messages = params.get("messages")
-            if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
-                raise AuthorityUnavailable("Chat admission requires the assembled request messages")
-            try:
-                # Count after request assembly/compaction, off the event loop.
-                # Image estimates must never fetch user URLs during admission.
-                input_tokens = await asyncio.to_thread(
-                    count_local_tokens,
-                    model=canonical_model,
-                    messages=messages,
-                    tools=params.get("tools"),
-                    tool_choice=params.get("tool_choice"),
-                    default_image_estimate=True,
-                )
-            except Exception as exc:
-                raise AuthorityUnavailable("Chat admission could not estimate request input tokens") from exc
-            reservation_estimate = {
-                "input_tokens": input_tokens,
-                "output_tokens": request_output_limit(params),
-            }
-        elif price_snapshot.operation == "image_generation":
-            reservation_estimate = image_request_estimate(params)
-        if operation != PROVIDER_BATCH_DISPATCH_OPERATION:
-            # Always reprice the actual request; an earlier snapshot/hold is not
-            # permission to reuse a different request's estimate.
-            price_snapshot = price_request_reservation(
-                price_snapshot,
-                context_window=get_model_context_window(canonical_model),
-                request_params=params,
-                input_tokens=input_tokens,
-            )
-        reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
-    except AuthorityUnavailable as exc:
-        logger.warning(
-            "Provider budget admission blocked",
-            event="chat_budget_admission_blocked",
-            data={**budget_log_data, "reason": str(exc)},
-        )
-        raise BudgetEnforcementUnavailable(str(exc)) from exc
-    dispatch_evidence = {
-        "agent_attribution": agent_attribution,
-        "funding": funding.model_dump(mode="json", by_alias=True),
-        "provider": provider,
-        "model_name": canonical_model,
-        "requested_model_name": canonical_requested_model or canonical_model,
-        "resolved_model_name": canonical_resolved_model,
-        "operation": operation,
-        "pricing_operation": charge_plan.operation,
-        "installation_id": charge_plan.installation_id,
-        "billing_scope_id": billing_scope_id,
-        "credential_version_id": credential_version_id,
-        "principal_type": get_usage_principal_type(),
-        "rate_card_id": charge_plan.rate_card_id,
-        # Exposure evidence only: uncertainty is never measured spend.
-        "reservation_ceiling_usd": reservation_ceiling,
-        "price_snapshot": price_snapshot.to_payload(),
-        "reservation_estimate": reservation_estimate,
-        "provider_request_id": provider_request_id,
-        "conversation_id": _resolve_usage_conversation_id(context),
-        "request_digest": await asyncio.to_thread(
-            provider_request_digest, request_params or {"model": canonical_model}
-        ),
-    }
 
+def _verified_rate_card_snapshot(
+    *,
+    charge_plan: ProviderChargePlan,
+    price_snapshot: AttemptPriceSnapshot | None,
+    canonical_model: str,
+) -> AttemptPriceSnapshot:
+    """Snapshot (or verify) the charge plan's own rate schedule for a plan that requires one."""
+    if charge_plan.rate_card is None:
+        raise LLMUsageAccountingError("Extension-priced Bedrock dispatch requires a captured rate schedule")
+    if price_snapshot is None:
+        price_snapshot = snapshot_provider_rate_card(
+            rate_card=charge_plan.rate_card,
+            model_name=canonical_model,
+            operation=charge_plan.operation,
+            request_dimensions=charge_plan.request_dimensions,
+            ceiling_usd=Decimal(0),
+            conservative=False,
+            preserve_exact_bedrock_model=charge_plan.pricing_authority == "extension_model_spec",
+        )
+    if (
+        price_snapshot.source_reference != charge_plan.rate_card.rate_card_id
+        or price_snapshot.source_digest != charge_plan.rate_card.digest
+        or price_snapshot.source_version != charge_plan.rate_card.source_version
+        or price_snapshot.source_effective_at != charge_plan.rate_card.effective_from
+        or price_snapshot.request_dimensions != charge_plan.request_dimensions
+    ):
+        raise LLMUsageAccountingError("Attempt price snapshot does not match the captured charge plan")
+    if charge_plan.pricing_authority == "extension_model_spec" and (
+        charge_plan.extension_pricing_digest is None
+        or price_snapshot.source_reference != f"extension-model-spec:{charge_plan.extension_pricing_digest}"
+    ):
+        raise LLMUsageAccountingError("Attempt price snapshot does not match extension pricing provenance")
+    return price_snapshot
+
+
+async def _price_dispatch_reservation(
+    *,
+    operation: str,
+    price_snapshot: AttemptPriceSnapshot,
+    request_params: Mapping[str, Any] | None,
+    canonical_model: str,
+) -> tuple[AttemptPriceSnapshot, dict[str, Any] | None, str]:
+    """Size the reservation for the assembled request.
+
+    Returns the repriced snapshot, the reservation estimate and the canonical
+    reservation ceiling. Raises ``AuthorityUnavailable`` when the request cannot
+    be estimated.
+    """
+    params = request_params if request_params is not None else {}
+    input_tokens = None
+    reservation_estimate = None
+    if operation == PROVIDER_BATCH_DISPATCH_OPERATION:
+        price_snapshot, reservation_estimate = await _estimate_provider_batch_reservation(
+            price_snapshot=price_snapshot, params=params, canonical_model=canonical_model
+        )
+    elif price_snapshot.operation == "chat_completion":
+        input_tokens = await _count_chat_request_input_tokens(params=params, canonical_model=canonical_model)
+        reservation_estimate = {
+            "input_tokens": input_tokens,
+            "output_tokens": request_output_limit(params),
+        }
+    elif price_snapshot.operation == "image_generation":
+        reservation_estimate = image_request_estimate(params)
+    if operation != PROVIDER_BATCH_DISPATCH_OPERATION:
+        # Always reprice the actual request; an earlier snapshot/hold is not
+        # permission to reuse a different request's estimate.
+        price_snapshot = price_request_reservation(
+            price_snapshot,
+            context_window=get_model_context_window(canonical_model),
+            request_params=params,
+            input_tokens=input_tokens,
+        )
+    reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
+    return price_snapshot, reservation_estimate, reservation_ceiling
+
+
+async def _estimate_provider_batch_reservation(
+    *,
+    price_snapshot: AttemptPriceSnapshot,
+    params: Mapping[str, Any],
+    canonical_model: str,
+) -> tuple[AttemptPriceSnapshot, dict[str, Any]]:
+    items = params.get("items")
+    if (
+        not isinstance(items, list)
+        or not items
+        or any(
+            not isinstance(messages, list)
+            or not messages
+            or any(not isinstance(message, Mapping) for message in messages)
+            for messages in items
+        )
+    ):
+        raise AuthorityUnavailable("Provider batch admission requires every item's assembled messages")
+    output_tokens = request_output_limit(params)
     try:
-        async with connection.tenant_context(tenant_id):
-            attempt = await funder_admission.prepare_and_admit_provider_attempt(
-                get_async_session,
-                admission_authority,
-                tenant_id=tenant_id,
-                usage_event_key=usage_event_key,
-                dispatch_evidence=dispatch_evidence,
-            )
-    except ReservationDenied as exc:
-        logger.warning(
-            "Provider budget admission blocked",
-            event="chat_budget_admission_blocked",
-            data={**budget_log_data, "reason": str(exc)},
+        item_input_tokens = await asyncio.to_thread(
+            lambda: [
+                count_local_tokens(model=canonical_model, messages=messages, default_image_estimate=True)
+                for messages in items
+            ]
         )
-        if isinstance(exc, RunReservationDenied):
-            raise RunBudgetReached() from exc
-        if isinstance(exc, UserReservationDenied):
-            raise UserBudgetLimitReached() from exc
-        raise BudgetLimitReached() from exc
-    except AuthorityUnavailable as exc:
-        logger.warning(
-            "Provider budget admission blocked",
-            event="chat_budget_admission_blocked",
-            data={**budget_log_data, "reason": str(exc)},
-        )
-        raise BudgetEnforcementUnavailable(str(exc)) from exc
-    logger.info(
-        "Provider budget admission permitted dispatch; provider completion is not yet confirmed",
-        event="chat_budget_dispatch_permitted",
-        data={
-            **budget_log_data,
-            "attempt_id": attempt.attempt_id,
-        },
+    except Exception as exc:
+        raise AuthorityUnavailable("Provider batch admission could not estimate item input tokens") from exc
+    reservation_estimate = {"item_input_tokens": item_input_tokens, "output_tokens": output_tokens}
+    price_snapshot = estimate_provider_batch_reservation(
+        price_snapshot, item_input_tokens=item_input_tokens, output_tokens=output_tokens
     )
-    return attempt
+    return price_snapshot, reservation_estimate
+
+
+async def _count_chat_request_input_tokens(*, params: Mapping[str, Any], canonical_model: str) -> int:
+    messages = params.get("messages")
+    if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
+        raise AuthorityUnavailable("Chat admission requires the assembled request messages")
+    try:
+        # Count after request assembly/compaction, off the event loop.
+        # Image estimates must never fetch user URLs during admission.
+        return await asyncio.to_thread(
+            count_local_tokens,
+            model=canonical_model,
+            messages=messages,
+            tools=params.get("tools"),
+            tool_choice=params.get("tool_choice"),
+            default_image_estimate=True,
+        )
+    except Exception as exc:
+        raise AuthorityUnavailable("Chat admission could not estimate request input tokens") from exc
 
 
 def _budget_context_for_provider_attempt(context: Any | None) -> BudgetContext | None:
