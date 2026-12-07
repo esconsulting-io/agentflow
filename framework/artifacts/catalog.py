@@ -130,7 +130,7 @@ def _projection(*, prefix: str = "", include_body: bool = True) -> str:
     )
 
 
-_SELECT = f"SELECT {_projection()} FROM artifacts"
+_SELECT = f"SELECT {_projection()} FROM artifacts"  # noqa: S608  # QRY-5: _projection() joins the fixed _COLUMNS tuple
 
 
 async def list_artifacts(
@@ -165,7 +165,7 @@ async def list_artifacts(
             availability_filter = "" if include_unavailable else "AND a.available = true"
             name_filter = "" if names is None else "AND a.name = ANY(CAST(:names AS text[]))"
             sql = (
-                f"SELECT {_projection(prefix='a.', include_body=include_body)} "
+                f"SELECT {_projection(prefix='a.', include_body=include_body)} "  # noqa: S608  # QRY-5: _COLUMNS projection; filters are literal clauses
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "
                 "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
@@ -179,7 +179,7 @@ async def list_artifacts(
             name_filter = "" if names is None else "AND name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(
-                    f"SELECT {_projection(include_body=include_body)} FROM artifacts "
+                    f"SELECT {_projection(include_body=include_body)} FROM artifacts "  # noqa: S608  # QRY-5: _COLUMNS projection; filters are literal clauses
                     f"WHERE {active_filter} {availability_filter} {name_filter} ORDER BY name"
                 ),
                 params,

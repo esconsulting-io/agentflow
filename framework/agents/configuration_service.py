@@ -444,7 +444,7 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
         FOR SHARE OF catalog
         ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET
             {", ".join(f"{field} = EXCLUDED.{field}" for field in fields if field != "guardrail_id")}
-    """),
+    """),  # noqa: S608  # QRY-5: `fields` = AgentGuardrails.__table__ column names minus the fixed exclusion set
         {"agent_id": agent_id, "source_agent_id": source_agent_id, "assignment_source": USER_ASSIGNMENT_SOURCE},
     )
     result = await session.execute(

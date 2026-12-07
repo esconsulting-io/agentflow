@@ -96,7 +96,7 @@ _SYSTEM_TOOL_UPSERT_SQL = f"""
         OR tools.available IS DISTINCT FROM ({_SYSTEM_TOOL_AVAILABLE_SQL})
         OR tools.archived_at IS NOT NULL
       )
-"""
+"""  # noqa: S608  # QRY-5: only _SYSTEM_TOOL_MERGED_CONFIGURATION_SQL / _SYSTEM_TOOL_AVAILABLE_SQL constants
 
 
 def _tool_runtime_visibility(tool: Tool) -> str:
