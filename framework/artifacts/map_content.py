@@ -331,48 +331,53 @@ class LayeredMapContent(VisualModel):
                 raise ValueError("region id is absent from the supplied custom boundary snapshot")
             if registered_ids is not None and identity not in registered_ids:
                 raise ValueError("region ID does not match the declared boundary level/parent scope")
-            for filter_spec in layer.filters:
-                if filter_spec.kind == "numeric":
-                    _numeric_cell(row, filter_spec.key)
-                elif filter_spec.key not in row or (
-                    row[filter_spec.key] is not None and not isinstance(row[filter_spec.key], str)
-                ):
-                    raise ValueError("categorical filters require string values or explicit null")
-            if isinstance(layer, (PointMapLayer, LineMapLayer)) and (
-                not isinstance(row.get(layer.label_key), str) or not row[layer.label_key]
+            _validate_layer_row_cells(layer, row)
+
+
+def _validate_layer_row_cells(layer: Layer, row: dict[str, Any]) -> None:
+    """Check one dataset row's filter, label, geometry and value cells against its layer mapping."""
+    for filter_spec in layer.filters:
+        if filter_spec.kind == "numeric":
+            _numeric_cell(row, filter_spec.key)
+        elif filter_spec.key not in row or (
+            row[filter_spec.key] is not None and not isinstance(row[filter_spec.key], str)
+        ):
+            raise ValueError("categorical filters require string values or explicit null")
+    if isinstance(layer, (PointMapLayer, LineMapLayer)) and (
+        not isinstance(row.get(layer.label_key), str) or not row[layer.label_key]
+    ):
+        raise ValueError(f"layer {layer.id!r} requires a feature label")
+    if isinstance(layer, (PointMapLayer, DensityMapLayer)):
+        Coordinates.model_validate({"lat": row.get(layer.lat_key), "lng": row.get(layer.lng_key)})
+    if isinstance(layer, LineMapLayer):
+        path = row.get(layer.path_key)
+        if not isinstance(path, list) or len(path) < 2:
+            raise ValueError("line path must contain at least two supplied coordinates")
+        for position in path:
+            Coordinates.model_validate(position)
+    if isinstance(layer, ValuedMapLayer):
+        if layer.value_key is not None:
+            value = _numeric_cell(row, layer.value_key)
+            if (
+                value is not None
+                and value < 0
+                and (
+                    isinstance(layer, PointMapLayer)
+                    and layer.size_by_value
+                    or isinstance(layer, LineMapLayer)
+                    and layer.width_by_value
+                )
             ):
-                raise ValueError(f"layer {layer.id!r} requires a feature label")
-            if isinstance(layer, (PointMapLayer, DensityMapLayer)):
-                Coordinates.model_validate({"lat": row.get(layer.lat_key), "lng": row.get(layer.lng_key)})
-            if isinstance(layer, LineMapLayer):
-                path = row.get(layer.path_key)
-                if not isinstance(path, list) or len(path) < 2:
-                    raise ValueError("line path must contain at least two supplied coordinates")
-                for position in path:
-                    Coordinates.model_validate(position)
-            if isinstance(layer, ValuedMapLayer):
-                if layer.value_key is not None:
-                    value = _numeric_cell(row, layer.value_key)
-                    if (
-                        value is not None
-                        and value < 0
-                        and (
-                            isinstance(layer, PointMapLayer)
-                            and layer.size_by_value
-                            or isinstance(layer, LineMapLayer)
-                            and layer.width_by_value
-                        )
-                    ):
-                        raise ValueError("size and width mappings cannot be negative")
-                if layer.category_key is not None and (
-                    layer.category_key not in row
-                    or (row[layer.category_key] is not None and not isinstance(row[layer.category_key], str))
-                ):
-                    raise ValueError("category must be a string or explicit null")
-            if isinstance(layer, DensityMapLayer):
-                weight = _numeric_cell(row, layer.weight_key)
-                if weight is not None and weight < 0:
-                    raise ValueError("density weight cannot be negative")
+                raise ValueError("size and width mappings cannot be negative")
+        if layer.category_key is not None and (
+            layer.category_key not in row
+            or (row[layer.category_key] is not None and not isinstance(row[layer.category_key], str))
+        ):
+            raise ValueError("category must be a string or explicit null")
+    if isinstance(layer, DensityMapLayer):
+        weight = _numeric_cell(row, layer.weight_key)
+        if weight is not None and weight < 0:
+            raise ValueError("density weight cannot be negative")
 
 
 def _validate_geometry(value: object) -> None:

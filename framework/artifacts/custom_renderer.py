@@ -229,12 +229,99 @@ def _parse_attributes(raw: str) -> dict[str, str]:
     return attributes
 
 
+_OpenComponent = tuple[str, dict[str, str], list[str]]
+
+
+def _check_text_placement(stack: list[_OpenComponent]) -> None:
+    if stack and _rejects_children(stack[-1][0], stack[-1][1]):
+        raise ValueError(f"{stack[-1][0]} cannot contain child components or text")
+    if not stack or stack[-1][0] in _CONTAINER_COMPONENTS | {"Map"}:
+        raise ValueError("A2MDX text must be inside a content component")
+
+
+def _close_component(
+    component: str,
+    raw_attributes: str,
+    self_closing: str,
+    stack: list[_OpenComponent],
+    node_stack: list[A2MdxNode],
+    forms: dict[str, _FormNodes],
+) -> None:
+    if raw_attributes.strip() or self_closing:
+        raise ValueError("A2MDX closing tags cannot declare attributes")
+    if not stack or stack[-1][0] != component:
+        raise ValueError(f"A2MDX closing tag '</{component}>' does not match the open component")
+    name, attributes, children = stack.pop()
+    node_stack.pop()
+    if name in _CONTAINER_COMPONENTS and not children:
+        raise ValueError(f"{name} requires child components")
+    if name == "Form" and not forms[attributes["id"]].inputs:
+        raise ValueError("Form requires at least one Input")
+    if name in {"Tabs", "Steps"} and "initial" in attributes and attributes["initial"] not in children:
+        item = "Tab" if name == "Tabs" else "Step"
+        raise ValueError(f"{name}.initial must name one of its direct {item} children")
+
+
+def _record_enum_bindings(
+    component: str, attributes: dict[str, str], enum_bound_keys: dict[str, tuple[str, ...]]
+) -> None:
+    for attribute, value in attributes.items():
+        allowed = _CATALOG_ATTRIBUTE_ENUMS.get((component, attribute))
+        binding = _WHOLE_INTERPOLATION_RE.fullmatch(value)
+        if allowed is None or binding is None:
+            continue
+        key = binding.group(1)
+        shared_values = tuple(value for value in enum_bound_keys.get(key, allowed) if value in allowed)
+        if not shared_values:
+            raise ValueError(f"A2MDX data key '{key}' is bound to attributes with no common allowed values")
+        enum_bound_keys[key] = shared_values
+
+
+def _check_component_placement(component: str, stack: list[_OpenComponent]) -> None:
+    parent = stack[-1][0] if stack else None
+    if parent is not None and _rejects_children(parent, stack[-1][1]):
+        raise ValueError(f"{parent} cannot contain child components or text")
+    if component == "Map" and any(item[0] == "Map" for item in stack):
+        raise ValueError("Map cannot be nested inside another Map")
+    required_parent = {"Tab": "Tabs", "Step": "Steps"}.get(component)
+    if required_parent is not None and parent != required_parent:
+        raise ValueError(f"{component} must be a direct child of {required_parent}")
+    required_child = {"Tabs": "Tab", "Steps": "Step"}.get(parent) if parent is not None else None
+    if required_child is not None and component != required_child:
+        raise ValueError(f"{parent} may contain only direct {required_child} children")
+    if component == "Steps" and any(item[0] in {"Tabs", "Steps", "Form"} for item in stack):
+        raise ValueError("Steps cannot be nested inside Tabs, Steps, or Form")
+    if component == "Tabs" and any(item[0] == "Steps" for item in stack):
+        raise ValueError("Tabs cannot be nested inside Steps")
+
+
+def _register_form_member(
+    component: str,
+    component_id: str,
+    attributes: dict[str, str],
+    stack: list[_OpenComponent],
+    forms: dict[str, _FormNodes],
+) -> None:
+    active_form = next((item[1]["id"] for item in reversed(stack) if item[0] == "Form"), None)
+    if component == "Form":
+        if active_form is not None:
+            raise ValueError("Form cannot be nested inside another Form")
+        forms[component_id] = _FormNodes(attributes)
+    elif component == "Input":
+        if active_form is None:
+            raise ValueError("Input must be inside a Form")
+        inputs = forms[active_form].inputs
+        inputs.append(attributes)
+        if len(inputs) > 20:
+            raise ValueError("Form cannot contain more than 20 inputs")
+
+
 def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str, tuple[str, ...]], A2MdxNode]:
     """Validate the tree; return its forms and each data key bound to an enumerated catalog attribute."""
     matches = list(_TAG_RE.finditer(root))
     if not matches:
         raise ValueError("@root must contain one JSX-like component tree")
-    stack: list[tuple[str, dict[str, str], list[str]]] = []
+    stack: list[_OpenComponent] = []
     forms: dict[str, _FormNodes] = {}
     enum_bound_keys: dict[str, tuple[str, ...]] = {}
     ids: set[str] = set()
@@ -248,28 +335,14 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
         text = raw_text.strip()
         if node_stack:
             node_stack[-1].text += raw_text
-        if text and stack and _rejects_children(stack[-1][0], stack[-1][1]):
-            raise ValueError(f"{stack[-1][0]} cannot contain child components or text")
-        if text and (not stack or stack[-1][0] in _CONTAINER_COMPONENTS | {"Map"}):
-            raise ValueError("A2MDX text must be inside a content component")
+        if text:
+            _check_text_placement(stack)
         cursor = match.end()
         closing, component, raw_attributes, self_closing = match.groups()
         if component not in _KNOWN_COMPONENTS:
             raise ValueError(f"A2MDX component '{component}' is not in the basic catalog")
         if closing:
-            if raw_attributes.strip() or self_closing:
-                raise ValueError("A2MDX closing tags cannot declare attributes")
-            if not stack or stack[-1][0] != component:
-                raise ValueError(f"A2MDX closing tag '</{component}>' does not match the open component")
-            name, attributes, children = stack.pop()
-            node_stack.pop()
-            if name in _CONTAINER_COMPONENTS and not children:
-                raise ValueError(f"{name} requires child components")
-            if name == "Form" and not forms[attributes["id"]].inputs:
-                raise ValueError("Form requires at least one Input")
-            if name in {"Tabs", "Steps"} and "initial" in attributes and attributes["initial"] not in children:
-                item = "Tab" if name == "Tabs" else "Step"
-                raise ValueError(f"{name}.initial must name one of its direct {item} children")
+            _close_component(component, raw_attributes, self_closing, stack, node_stack, forms)
             continue
         attributes = _parse_attributes(raw_attributes)
         component_id = attributes.get("id")
@@ -278,43 +351,9 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
         if component_id in ids:
             raise ValueError(f"A2MDX component id '{component_id}' is duplicated")
         ids.add(component_id)
-        for attribute, value in attributes.items():
-            allowed = _CATALOG_ATTRIBUTE_ENUMS.get((component, attribute))
-            binding = _WHOLE_INTERPOLATION_RE.fullmatch(value)
-            if allowed is None or binding is None:
-                continue
-            key = binding.group(1)
-            shared_values = tuple(value for value in enum_bound_keys.get(key, allowed) if value in allowed)
-            if not shared_values:
-                raise ValueError(f"A2MDX data key '{key}' is bound to attributes with no common allowed values")
-            enum_bound_keys[key] = shared_values
-        parent = stack[-1][0] if stack else None
-        if parent is not None and _rejects_children(parent, stack[-1][1]):
-            raise ValueError(f"{parent} cannot contain child components or text")
-        if component == "Map" and any(item[0] == "Map" for item in stack):
-            raise ValueError("Map cannot be nested inside another Map")
-        required_parent = {"Tab": "Tabs", "Step": "Steps"}.get(component)
-        if required_parent is not None and parent != required_parent:
-            raise ValueError(f"{component} must be a direct child of {required_parent}")
-        required_child = {"Tabs": "Tab", "Steps": "Step"}.get(parent) if parent is not None else None
-        if required_child is not None and component != required_child:
-            raise ValueError(f"{parent} may contain only direct {required_child} children")
-        if component == "Steps" and any(item[0] in {"Tabs", "Steps", "Form"} for item in stack):
-            raise ValueError("Steps cannot be nested inside Tabs, Steps, or Form")
-        if component == "Tabs" and any(item[0] == "Steps" for item in stack):
-            raise ValueError("Tabs cannot be nested inside Steps")
-        active_form = next((item[1]["id"] for item in reversed(stack) if item[0] == "Form"), None)
-        if component == "Form":
-            if active_form is not None:
-                raise ValueError("Form cannot be nested inside another Form")
-            forms[component_id] = _FormNodes(attributes)
-        elif component == "Input":
-            if active_form is None:
-                raise ValueError("Input must be inside a Form")
-            inputs = forms[active_form].inputs
-            inputs.append(attributes)
-            if len(inputs) > 20:
-                raise ValueError("Form cannot contain more than 20 inputs")
+        _record_enum_bindings(component, attributes, enum_bound_keys)
+        _check_component_placement(component, stack)
+        _register_form_member(component, component_id, attributes, stack, forms)
         if stack:
             stack[-1][2].append(component_id)
         component_count += 1

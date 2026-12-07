@@ -12,6 +12,127 @@ Each ``artifacts/<type>/ARTIFACT.py`` defines one ``@artifact``-decorated summar
 - The keyword arguments carry the metadata (label, icon, actions, status labels, ...) that bootstrap upserts into
   the tenant ``artifacts`` table, plus code-owned contracts (content/state schemas, event and tool actions) held
   in the in-memory registries below.
+
+``@artifact`` arguments
+-----------------------
+
+The decorated function:
+  - Its body summarizes artifact content into a compact preview dict with a
+    non-empty ``title``, facts about the content, and a short verbatim
+    ``preview`` excerpt when the artifact has previewable content.
+  - Its teaching prompt — the Level-2 full tag contract loaded on demand
+    via ``load_artifact_spec`` — comes from ``spec`` when given, else from a
+    sibling ``PROMPT.md`` in the same folder as the ARTIFACT.py, else from
+    the decorated function's docstring.
+
+``spec`` is the teaching body as text built in code, for types whose
+contract is enforced by code constants: the model then reads exactly the
+limits and rule sets the validator applies. A type that passes ``spec``
+may not also have a ``PROMPT.md`` or a summarizer docstring.
+
+``description`` is the required Level-1 catalog summary: a 1–2 sentence
+statement of what the artifact is and when to emit it, and the only
+artifact text injected into every request via ``available_artifacts``.
+
+``actions`` maps action names to their spec:
+  - ``StateAction(timestamp_key=...)`` fires on ``PATCH /state``
+    falsy→truthy transitions (single slot per artifact/action).
+  - ``EventAction(summary_schema=..., triggers_follow_up=True)`` fires
+    per-event via ``POST /artifacts/{id}/action`` (one slot per
+    ``event_id``), optionally asking the backend to start a follow-up agent
+    message after the action is recorded.
+The two kinds coexist in one dict; mix freely.
+
+``requires_review`` marks per-conversation artifact instances that should
+project an active ``needs_review`` conversation marker until one of the
+action names in ``review_resolves_on`` is recorded.
+
+``content_schema`` optionally declares a Pydantic model describing the
+artifact's ``content`` dict. When set, persistence validates content
+through it (``normalize_artifact_content``) and the generated artifact
+manifests publish its JSON schema.
+
+The required ``name`` is the definition identifier. Other metadata mirrors
+``ArtifactDefault`` except ``body`` (``spec``, PROMPT.md or docstring)
+and ``summarizer_name`` (derived from ``name`` for a stable dict lookup).
+``content_schema`` and each ``EventAction.summary_schema`` are in-memory
+only (not persisted) because their contract is code-owned, not
+tenant-configurable.
+
+``state_schema`` is the same code-owned contract for an artifact instance's
+runtime state. It gives action endpoints and generic ``PATCH /state`` callers
+a typed, testable transition surface instead of ad hoc dict keys.
+
+``backend_actions`` names actions handled by specialized backend routes
+rather than the generic state/event endpoints. They appear in generated
+manifests so dev docs reflect the complete action surface.
+``backend_action_routes`` owns the corresponding client-facing HTTP route
+metadata; every backend action must declare exactly one route.
+
+``tool_actions`` declares which backend actions execute tools after an
+authenticated user reviews and confirms the artifact. The declared tools
+are independent of agent assignments. Their normal runtime policy remains
+active, except the artifact review itself is the approval ceremony for that
+exact action invocation.
+
+``stream_progress`` and ``progress_updates`` declare artifact-generation
+progress emitted as ``ArtifactProgress`` live deltas. ``stream_result``
+declares whether partial artifact content should continue to be persisted
+during XML streaming. After an agent presents an artifact marker,
+``auto_open`` tells the frontend when its registered renderer may open;
+it does not present tool output by itself.
+
+``server_managed_state_keys`` and ``server_managed_content_keys`` reserve
+artifact-specific fields from user edits. ``llm_authored=False`` keeps
+backend-produced artifacts out of model-authored catalogs.
+
+``export_formats`` and ``default_export_format`` declare the formats the
+core attachment materializer supports for this artifact.
+``cache_ref_normalizer`` optionally converts a cached tool result into the
+artifact's canonical content shape before a ``ref=\"cr_...\"`` tag is expanded.
+It must be synchronous and perform no I/O.
+
+``cache_ref_sources`` names the cached tools whose results this type
+displays: a ``ref="cr_..."`` tag of this type expands only a cache entry one
+of these tools produced, wherever that tool registers its summarizer.
+
+``content_attributes`` declares XML attributes that belong in the parsed
+artifact content. Undeclared attributes remain transport metadata.
+
+Shared content behaviour is declared as data and implemented once:
+
+- ``accepts_attachments`` makes the authored ``attachments`` field a list of
+  message attachments: entries are validated, ``{"art_id": ...}`` entries
+  are materialized into files, and conversation uploads named by an entry
+  supply its ``file_id`` / size / type.
+- ``stream_preview_requires`` is a tuple of field groups; a streamed draft
+  is previewable once every field of any one group is a non-blank string.
+  Until then it has no renderable payload, and a draft whose closing tag
+  never arrives is completed (missing optional fields take their schema
+  defaults) only when previewable.
+- ``parse_error_message`` is the author feedback when the tag body does
+  not parse.
+
+Logic unique to one type uses at most these four hooks:
+
+- ``authored_content_preparer(content, previous, author)`` (async)
+  prepares model-authored content (streamed tags, ``create_artifact``,
+  ``update_artifact``) before persistence validation. ``previous`` is the
+  saved content a revision replaces; ``author`` is the per-stream
+  ``AuthoredArtifactContent`` whose ``conversation_id`` and dataset
+  lookups (``resolve_dataset_refs``, ``resolve_dataset_ref``) are shared by
+  every artifact of one response. ``content_preparer`` remains the
+  persistence-time derivation for every write of an owned type.
+- ``editable_content_view`` (``EditableContentView(project, restore)``) is
+  the projection of saved content the agent reads and edits, for content
+  that cannot be expressed as read-only keys, and its restore onto saved
+  content.
+- ``after_create(artifact)`` (async) is server work, such as recording audio, started in the background
+  once an artifact created with its content is committed. Such an artifact is saved with
+  ``stream_status="executing"``, and the hook owns every later state, including the terminal one.
+- ``view_definition(content)`` (sync) returns the ``ArtifactViewDefinition``
+  naming the view-controllable maps and visuals of a saved artifact, or
+  ``None`` when it has none.
 """
 
 from __future__ import annotations
@@ -20,7 +141,7 @@ from collections.abc import Callable, Mapping, Sequence
 import inspect
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, NamedTuple, get_args
 
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
@@ -211,6 +332,215 @@ def normalize_artifact_content(name: str, content: dict, *, previous: dict | Non
         raise ArtifactContentValidationError(name, exc.errors()) from exc
 
 
+def _validate_artifact_identity(
+    name: str,
+    *,
+    label: str,
+    description: str,
+    auto_open: ArtifactAutoOpen,
+    display_mode: str,
+    progress_update_interval_bytes: int,
+    content_edit_action: ContentEditAction | None,
+) -> None:
+    folder = discovering_artifact_name.get()
+    if folder is not None and folder != name:
+        raise ValueError(f"Artifact folder {folder!r} must declare @artifact(name={folder!r}, ...), got {name!r}.")
+    if not name or not ARTIFACT_TYPE_PATTERN.fullmatch(name):
+        raise ValueError(
+            f"@artifact(name={name!r}) must be lowercase alphanumeric with underscores "
+            f"(pattern: {ARTIFACT_TYPE_PATTERN.pattern}); the type doubles as the LLM-emitted XML tag name."
+        )
+    if len(name) > ARTIFACT_TYPE_MAX_LENGTH:
+        raise ValueError(f"@artifact(name={name!r}) exceeds {ARTIFACT_TYPE_MAX_LENGTH} chars.")
+    if not label:
+        raise ValueError(f"@artifact(name={name!r}) requires a non-empty label.")
+    if not description or not description.strip():
+        raise ValueError(
+            f"@artifact(name={name!r}) requires a non-empty description — the 1–2 sentence "
+            "Level-1 catalog summary (what the artifact is and when to use it) surfaced in "
+            "<available_artifacts>. The full tag contract lives in the teaching body loaded on demand via "
+            "load_artifact_spec."
+        )
+    if auto_open not in _AUTO_OPEN_VALUES:
+        raise ValueError(f"@artifact(name={name!r}) auto_open must be one of {sorted(_AUTO_OPEN_VALUES)!r}.")
+    if display_mode not in _DISPLAY_MODE_VALUES:
+        raise ValueError(f"@artifact(name={name!r}) display_mode must be one of {sorted(_DISPLAY_MODE_VALUES)!r}.")
+    if progress_update_interval_bytes <= 0:
+        raise ValueError(f"@artifact(name={name!r}) progress_update_interval_bytes must be greater than zero.")
+    if content_edit_action is not None and not _ACTION_NAME_PATTERN.fullmatch(content_edit_action.action_name):
+        raise ValueError(
+            f"@artifact(name={name!r}) content_edit_action.action_name must match {_ACTION_NAME_PATTERN.pattern}."
+        )
+
+
+def _validate_artifact_hooks(
+    name: str,
+    *,
+    llm_authored: bool,
+    authored_content_preparer: AuthoredContentPreparer | None,
+    after_create: ArtifactAfterCreate | None,
+    view_definition: ArtifactViewDefiner | None,
+    accepts_attachments: bool,
+    stream_preview_requires: Sequence[Sequence[str]],
+    parse_error_message: str | None,
+    editable_content_view: EditableContentView | None,
+    cache_ref_normalizer: ArtifactCacheRefNormalizer | None,
+    cache_ref_sources: Sequence[str],
+) -> None:
+    if not isinstance(llm_authored, bool):
+        raise TypeError(f"@artifact(name={name!r}) llm_authored must be bool.")
+    if authored_content_preparer is not None and not inspect.iscoroutinefunction(authored_content_preparer):
+        raise TypeError(f"@artifact(name={name!r}) authored_content_preparer must be an async function.")
+    if after_create is not None and not inspect.iscoroutinefunction(after_create):
+        raise TypeError(f"@artifact(name={name!r}) after_create must be an async function.")
+    if view_definition is not None and (not callable(view_definition) or inspect.iscoroutinefunction(view_definition)):
+        raise TypeError(f"@artifact(name={name!r}) view_definition must be a synchronous function.")
+    if not isinstance(accepts_attachments, bool):
+        raise TypeError(f"@artifact(name={name!r}) accepts_attachments must be bool.")
+    if isinstance(stream_preview_requires, str) or any(
+        isinstance(group, str) or not group or not all(isinstance(key, str) and key for key in group)
+        for group in stream_preview_requires
+    ):
+        raise TypeError(f"@artifact(name={name!r}) stream_preview_requires must be a sequence of field-name groups.")
+    if parse_error_message is not None and (not isinstance(parse_error_message, str) or not parse_error_message):
+        raise TypeError(f"@artifact(name={name!r}) parse_error_message must be a non-empty string.")
+    if editable_content_view is not None and not isinstance(editable_content_view, EditableContentView):
+        raise TypeError(f"@artifact(name={name!r}) editable_content_view must be an EditableContentView.")
+    if cache_ref_normalizer is not None and not callable(cache_ref_normalizer):
+        raise TypeError(f"@artifact(name={name!r}) cache_ref_normalizer must be callable.")
+    if cache_ref_normalizer is not None and inspect.iscoroutinefunction(cache_ref_normalizer):
+        raise TypeError(f"@artifact(name={name!r}) cache_ref_normalizer must be synchronous.")
+    if isinstance(cache_ref_sources, str) or not all(
+        isinstance(source, str) and source for source in cache_ref_sources
+    ):
+        raise TypeError(f"@artifact(name={name!r}) cache_ref_sources must be a sequence of tool names.")
+
+
+def _register_code_owned_contracts(
+    name: str,
+    fn: Summarizer,
+    split: _SplitActions,
+    tool_actions: dict[str, ArtifactToolActionConfig],
+    content_schema: type[BaseModel] | None,
+    state_schema: type[BaseModel] | None,
+    content_edit_action: ContentEditAction | None,
+) -> None:
+    _SUMMARIZERS[name] = fn
+    _STRICT_TYPES.add(name)
+    if split.event_names:
+        _EVENT_ACTIONS[name] = frozenset(split.event_names)
+    if split.event_schemas:
+        _EVENT_SCHEMAS[name] = dict(split.event_schemas)
+    if split.event_follow_up_actions:
+        _EVENT_FOLLOW_UP_ACTIONS[name] = frozenset(split.event_follow_up_actions)
+    if content_schema is not None:
+        _CONTENT_SCHEMAS[name] = content_schema
+    if state_schema is not None:
+        _STATE_SCHEMAS[name] = state_schema
+    if content_edit_action is not None:
+        _CONTENT_EDIT_ACTIONS[name] = content_edit_action
+    for key in tuple(_TOOL_ACTIONS):
+        if key[0] == name and key[1] not in tool_actions:
+            _TOOL_ACTIONS.pop(key)
+    for action_name, tool_action_config in tool_actions.items():
+        existing_tool_action = _TOOL_ACTIONS.get((name, action_name))
+        if existing_tool_action is not None and existing_tool_action != tool_action_config:
+            raise ValueError(f"Duplicate tool action registration for {name}.{action_name} with a different contract.")
+        _TOOL_ACTIONS[(name, action_name)] = tool_action_config
+
+
+class _SplitActions(NamedTuple):
+    state_actions: dict[str, str | None]
+    event_names: set[str]
+    event_schemas: dict[str, type[BaseModel]]
+    event_follow_up_actions: set[str]
+
+
+class _ArtifactKeys(NamedTuple):
+    backend_actions: tuple[str, ...]
+    backend_action_routes: dict[str, ArtifactBackendActionRoute]
+    server_managed_state_keys: frozenset[str]
+    server_managed_content_keys: frozenset[str]
+    derived_content_keys: frozenset[str]
+    content_attributes: frozenset[str]
+
+
+def _validate_artifact_keys(
+    name: str,
+    *,
+    backend_actions: Sequence[str],
+    backend_action_routes: Mapping[str, ArtifactBackendActionRoute] | None,
+    server_managed_state_keys: Sequence[str],
+    server_managed_content_keys: Sequence[str],
+    derived_content_keys: Sequence[str],
+    content_attributes: Sequence[str],
+    content_preparer: ArtifactContentPreparer | None,
+    content_schema: type[BaseModel] | None,
+    supports_streaming: bool,
+) -> _ArtifactKeys:
+    validated_backend_actions = tuple(
+        _validate_action_name(name, action, field_name="backend_actions") for action in backend_actions
+    )
+    if len(validated_backend_actions) != len(set(validated_backend_actions)):
+        raise ValueError(f"@artifact(name={name!r}) backend_actions cannot contain duplicates.")
+    validated_backend_action_routes = _validate_backend_action_routes(
+        name,
+        validated_backend_actions,
+        backend_action_routes,
+    )
+    validated_managed_state_keys = _validate_policy_keys(
+        name,
+        server_managed_state_keys,
+        field_name="server_managed_state_keys",
+    )
+    validated_managed_content_keys = _validate_policy_keys(
+        name,
+        server_managed_content_keys,
+        field_name="server_managed_content_keys",
+    )
+    validated_derived_content_keys = _validate_policy_keys(
+        name, derived_content_keys, field_name="derived_content_keys"
+    )
+    _validate_derived_content(
+        validated_derived_content_keys,
+        managed_content_keys=validated_managed_content_keys,
+        content_preparer=content_preparer,
+        content_schema=content_schema,
+        supports_streaming=supports_streaming,
+    )
+    validated_content_attributes = _validate_policy_keys(
+        name,
+        content_attributes,
+        field_name="content_attributes",
+    )
+    return _ArtifactKeys(
+        backend_actions=validated_backend_actions,
+        backend_action_routes=validated_backend_action_routes,
+        server_managed_state_keys=validated_managed_state_keys,
+        server_managed_content_keys=validated_managed_content_keys,
+        derived_content_keys=validated_derived_content_keys,
+        content_attributes=validated_content_attributes,
+    )
+
+
+def _registered_teaching_body(name: str, fn: Summarizer, spec: str | None, *, llm_authored: bool) -> str:
+    existing = _SUMMARIZERS.get(name)
+    if existing is not None and existing is not fn:
+        raise ValueError(
+            f"Duplicate @artifact registration for type {name!r}: a different summarizer "
+            "is already registered. Rename the type or remove the conflicting registration."
+        )
+    teaching = _resolve_teaching_body(name, fn, spec)
+    body_problem = artifact_spec_body_problem(teaching) if llm_authored else None
+    if body_problem is not None:
+        raise ValueError(
+            f"@artifact(name={name!r}) teaching body {body_problem}. An authored type needs its "
+            "tag contract in spec=, a sibling PROMPT.md, or the summarizer's docstring; load_artifact_spec "
+            "serves it whole."
+        )
+    return teaching
+
+
 def artifact(
     *,
     name: str,
@@ -257,278 +587,59 @@ def artifact(
     spec: str | None = None,
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
-    """Register an artifact type: metadata + teaching prompt + summarizer.
-
-    The decorated function:
-      - Its body summarizes artifact content into a compact preview dict with a
-        non-empty ``title``, facts about the content, and a short verbatim
-        ``preview`` excerpt when the artifact has previewable content.
-      - Its teaching prompt — the Level-2 full tag contract loaded on demand
-        via ``load_artifact_spec`` — comes from ``spec`` when given, else from a
-        sibling ``PROMPT.md`` in the same folder as the ARTIFACT.py, else from
-        the decorated function's docstring.
-
-    ``spec`` is the teaching body as text built in code, for types whose
-    contract is enforced by code constants: the model then reads exactly the
-    limits and rule sets the validator applies. A type that passes ``spec``
-    may not also have a ``PROMPT.md`` or a summarizer docstring.
-
-    ``description`` is the required Level-1 catalog summary: a 1–2 sentence
-    statement of what the artifact is and when to emit it, and the only
-    artifact text injected into every request via ``available_artifacts``.
-
-    ``actions`` maps action names to their spec:
-      - ``StateAction(timestamp_key=...)`` fires on ``PATCH /state``
-        falsy→truthy transitions (single slot per artifact/action).
-      - ``EventAction(summary_schema=..., triggers_follow_up=True)`` fires
-        per-event via ``POST /artifacts/{id}/action`` (one slot per
-        ``event_id``), optionally asking the backend to start a follow-up agent
-        message after the action is recorded.
-    The two kinds coexist in one dict; mix freely.
-
-    ``requires_review`` marks per-conversation artifact instances that should
-    project an active ``needs_review`` conversation marker until one of the
-    action names in ``review_resolves_on`` is recorded.
-
-    ``content_schema`` optionally declares a Pydantic model describing the
-    artifact's ``content`` dict. When set, persistence validates content
-    through it (``normalize_artifact_content``) and the generated artifact
-    manifests publish its JSON schema.
-
-    The required ``name`` is the definition identifier. Other metadata mirrors
-    ``ArtifactDefault`` except ``body`` (``spec``, PROMPT.md or docstring)
-    and ``summarizer_name`` (derived from ``name`` for a stable dict lookup).
-    ``content_schema`` and each ``EventAction.summary_schema`` are in-memory
-    only (not persisted) because their contract is code-owned, not
-    tenant-configurable.
-
-    ``state_schema`` is the same code-owned contract for an artifact instance's
-    runtime state. It gives action endpoints and generic ``PATCH /state`` callers
-    a typed, testable transition surface instead of ad hoc dict keys.
-
-    ``backend_actions`` names actions handled by specialized backend routes
-    rather than the generic state/event endpoints. They appear in generated
-    manifests so dev docs reflect the complete action surface.
-    ``backend_action_routes`` owns the corresponding client-facing HTTP route
-    metadata; every backend action must declare exactly one route.
-
-    ``tool_actions`` declares which backend actions execute tools after an
-    authenticated user reviews and confirms the artifact. The declared tools
-    are independent of agent assignments. Their normal runtime policy remains
-    active, except the artifact review itself is the approval ceremony for that
-    exact action invocation.
-
-    ``stream_progress`` and ``progress_updates`` declare artifact-generation
-    progress emitted as ``ArtifactProgress`` live deltas. ``stream_result``
-    declares whether partial artifact content should continue to be persisted
-    during XML streaming. After an agent presents an artifact marker,
-    ``auto_open`` tells the frontend when its registered renderer may open;
-    it does not present tool output by itself.
-
-    ``server_managed_state_keys`` and ``server_managed_content_keys`` reserve
-    artifact-specific fields from user edits. ``llm_authored=False`` keeps
-    backend-produced artifacts out of model-authored catalogs.
-
-    ``export_formats`` and ``default_export_format`` declare the formats the
-    core attachment materializer supports for this artifact.
-    ``cache_ref_normalizer`` optionally converts a cached tool result into the
-    artifact's canonical content shape before a ``ref=\"cr_...\"`` tag is expanded.
-    It must be synchronous and perform no I/O.
-
-    ``cache_ref_sources`` names the cached tools whose results this type
-    displays: a ``ref="cr_..."`` tag of this type expands only a cache entry one
-    of these tools produced, wherever that tool registers its summarizer.
-
-    ``content_attributes`` declares XML attributes that belong in the parsed
-    artifact content. Undeclared attributes remain transport metadata.
-
-    Shared content behaviour is declared as data and implemented once:
-
-    - ``accepts_attachments`` makes the authored ``attachments`` field a list of
-      message attachments: entries are validated, ``{"art_id": ...}`` entries
-      are materialized into files, and conversation uploads named by an entry
-      supply its ``file_id`` / size / type.
-    - ``stream_preview_requires`` is a tuple of field groups; a streamed draft
-      is previewable once every field of any one group is a non-blank string.
-      Until then it has no renderable payload, and a draft whose closing tag
-      never arrives is completed (missing optional fields take their schema
-      defaults) only when previewable.
-    - ``parse_error_message`` is the author feedback when the tag body does
-      not parse.
-
-    Logic unique to one type uses at most these four hooks:
-
-    - ``authored_content_preparer(content, previous, author)`` (async)
-      prepares model-authored content (streamed tags, ``create_artifact``,
-      ``update_artifact``) before persistence validation. ``previous`` is the
-      saved content a revision replaces; ``author`` is the per-stream
-      ``AuthoredArtifactContent`` whose ``conversation_id`` and dataset
-      lookups (``resolve_dataset_refs``, ``resolve_dataset_ref``) are shared by
-      every artifact of one response. ``content_preparer`` remains the
-      persistence-time derivation for every write of an owned type.
-    - ``editable_content_view`` (``EditableContentView(project, restore)``) is
-      the projection of saved content the agent reads and edits, for content
-      that cannot be expressed as read-only keys, and its restore onto saved
-      content.
-    - ``after_create(artifact)`` (async) is server work, such as recording audio, started in the background
-      once an artifact created with its content is committed. Such an artifact is saved with
-      ``stream_status="executing"``, and the hook owns every later state, including the terminal one.
-    - ``view_definition(content)`` (sync) returns the ``ArtifactViewDefinition``
-      naming the view-controllable maps and visuals of a saved artifact, or
-      ``None`` when it has none.
-    """
-    folder = discovering_artifact_name.get()
-    if folder is not None and folder != name:
-        raise ValueError(f"Artifact folder {folder!r} must declare @artifact(name={folder!r}, ...), got {name!r}.")
-    if not name or not ARTIFACT_TYPE_PATTERN.fullmatch(name):
-        raise ValueError(
-            f"@artifact(name={name!r}) must be lowercase alphanumeric with underscores "
-            f"(pattern: {ARTIFACT_TYPE_PATTERN.pattern}); the type doubles as the LLM-emitted XML tag name."
-        )
-    if len(name) > ARTIFACT_TYPE_MAX_LENGTH:
-        raise ValueError(f"@artifact(name={name!r}) exceeds {ARTIFACT_TYPE_MAX_LENGTH} chars.")
-    if not label:
-        raise ValueError(f"@artifact(name={name!r}) requires a non-empty label.")
-    if not description or not description.strip():
-        raise ValueError(
-            f"@artifact(name={name!r}) requires a non-empty description — the 1–2 sentence "
-            "Level-1 catalog summary (what the artifact is and when to use it) surfaced in "
-            "<available_artifacts>. The full tag contract lives in the teaching body loaded on demand via "
-            "load_artifact_spec."
-        )
-    if auto_open not in _AUTO_OPEN_VALUES:
-        raise ValueError(f"@artifact(name={name!r}) auto_open must be one of {sorted(_AUTO_OPEN_VALUES)!r}.")
-    if display_mode not in _DISPLAY_MODE_VALUES:
-        raise ValueError(f"@artifact(name={name!r}) display_mode must be one of {sorted(_DISPLAY_MODE_VALUES)!r}.")
-    if progress_update_interval_bytes <= 0:
-        raise ValueError(f"@artifact(name={name!r}) progress_update_interval_bytes must be greater than zero.")
-    if content_edit_action is not None and not _ACTION_NAME_PATTERN.fullmatch(content_edit_action.action_name):
-        raise ValueError(
-            f"@artifact(name={name!r}) content_edit_action.action_name must match {_ACTION_NAME_PATTERN.pattern}."
-        )
-
-    state_actions, event_action_names, event_schemas, event_follow_up_actions = _split_actions(name, actions)
-    review_action_names = _validate_review_actions(
+    """Register an artifact type; the module docstring documents the decorated function and every argument."""
+    _validate_artifact_identity(
         name,
-        requires_review,
-        review_resolves_on,
-        known_action_names=set(state_actions) | event_action_names,
+        label=label,
+        description=description,
+        auto_open=auto_open,
+        display_mode=display_mode,
+        progress_update_interval_bytes=progress_update_interval_bytes,
+        content_edit_action=content_edit_action,
     )
-
+    split = _split_actions(name, actions)
+    review_action_names = _validate_review_actions(
+        name, requires_review, review_resolves_on, known_action_names=set(split.state_actions) | split.event_names
+    )
     default_agents = _validate_default_agents(name, agent)
     validated_required_tools = _validate_required_resource_names("required_tools", required_tools)
     validated_required_skills = _validate_required_resource_names("required_skills", required_skills)
     normalized_progress_updates = normalize_progress_phrases(progress_updates, owner_label=f"@artifact(name={name!r})")
-    validated_backend_actions = tuple(
-        _validate_action_name(name, action, field_name="backend_actions") for action in backend_actions
-    )
-    if len(validated_backend_actions) != len(set(validated_backend_actions)):
-        raise ValueError(f"@artifact(name={name!r}) backend_actions cannot contain duplicates.")
-    validated_backend_action_routes = _validate_backend_action_routes(
+    keys = _validate_artifact_keys(
         name,
-        validated_backend_actions,
-        backend_action_routes,
-    )
-    validated_managed_state_keys = _validate_policy_keys(
-        name,
-        server_managed_state_keys,
-        field_name="server_managed_state_keys",
-    )
-    validated_managed_content_keys = _validate_policy_keys(
-        name,
-        server_managed_content_keys,
-        field_name="server_managed_content_keys",
-    )
-    validated_derived_content_keys = _validate_policy_keys(
-        name, derived_content_keys, field_name="derived_content_keys"
-    )
-    _validate_derived_content(
-        validated_derived_content_keys,
-        managed_content_keys=validated_managed_content_keys,
+        backend_actions=backend_actions,
+        backend_action_routes=backend_action_routes,
+        server_managed_state_keys=server_managed_state_keys,
+        server_managed_content_keys=server_managed_content_keys,
+        derived_content_keys=derived_content_keys,
+        content_attributes=content_attributes,
         content_preparer=content_preparer,
         content_schema=content_schema,
         supports_streaming=supports_streaming,
     )
-    validated_content_attributes = _validate_policy_keys(
+    _validate_artifact_hooks(
         name,
-        content_attributes,
-        field_name="content_attributes",
+        llm_authored=llm_authored,
+        authored_content_preparer=authored_content_preparer,
+        after_create=after_create,
+        view_definition=view_definition,
+        accepts_attachments=accepts_attachments,
+        stream_preview_requires=stream_preview_requires,
+        parse_error_message=parse_error_message,
+        editable_content_view=editable_content_view,
+        cache_ref_normalizer=cache_ref_normalizer,
+        cache_ref_sources=cache_ref_sources,
     )
-    if not isinstance(llm_authored, bool):
-        raise TypeError(f"@artifact(name={name!r}) llm_authored must be bool.")
     validated_export_formats = _validate_export_formats(name, export_formats, default_export_format)
-    if authored_content_preparer is not None and not inspect.iscoroutinefunction(authored_content_preparer):
-        raise TypeError(f"@artifact(name={name!r}) authored_content_preparer must be an async function.")
-    if after_create is not None and not inspect.iscoroutinefunction(after_create):
-        raise TypeError(f"@artifact(name={name!r}) after_create must be an async function.")
-    if view_definition is not None and (not callable(view_definition) or inspect.iscoroutinefunction(view_definition)):
-        raise TypeError(f"@artifact(name={name!r}) view_definition must be a synchronous function.")
-    if not isinstance(accepts_attachments, bool):
-        raise TypeError(f"@artifact(name={name!r}) accepts_attachments must be bool.")
-    if isinstance(stream_preview_requires, str) or any(
-        isinstance(group, str) or not group or not all(isinstance(key, str) and key for key in group)
-        for group in stream_preview_requires
-    ):
-        raise TypeError(f"@artifact(name={name!r}) stream_preview_requires must be a sequence of field-name groups.")
-    if parse_error_message is not None and (not isinstance(parse_error_message, str) or not parse_error_message):
-        raise TypeError(f"@artifact(name={name!r}) parse_error_message must be a non-empty string.")
-    if editable_content_view is not None and not isinstance(editable_content_view, EditableContentView):
-        raise TypeError(f"@artifact(name={name!r}) editable_content_view must be an EditableContentView.")
-    if cache_ref_normalizer is not None and not callable(cache_ref_normalizer):
-        raise TypeError(f"@artifact(name={name!r}) cache_ref_normalizer must be callable.")
-    if cache_ref_normalizer is not None and inspect.iscoroutinefunction(cache_ref_normalizer):
-        raise TypeError(f"@artifact(name={name!r}) cache_ref_normalizer must be synchronous.")
-    if isinstance(cache_ref_sources, str) or not all(
-        isinstance(source, str) and source for source in cache_ref_sources
-    ):
-        raise TypeError(f"@artifact(name={name!r}) cache_ref_sources must be a sequence of tool names.")
     validated_tool_actions = _validate_tool_actions(
-        name,
-        tool_actions,
-        backend_actions=validated_backend_actions,
-        state_actions=state_actions,
-        content_schema=content_schema,
+        name, tool_actions, keys.backend_actions, split.state_actions, content_schema
     )
 
     def decorator(fn: Summarizer) -> Summarizer:
-        existing = _SUMMARIZERS.get(name)
-        if existing is not None and existing is not fn:
-            raise ValueError(
-                f"Duplicate @artifact registration for type {name!r}: a different summarizer "
-                "is already registered. Rename the type or remove the conflicting registration."
-            )
-        teaching = _resolve_teaching_body(name, fn, spec)
-        body_problem = artifact_spec_body_problem(teaching) if llm_authored else None
-        if body_problem is not None:
-            raise ValueError(
-                f"@artifact(name={name!r}) teaching body {body_problem}. An authored type needs its "
-                "tag contract in spec=, a sibling PROMPT.md, or the summarizer's docstring; load_artifact_spec "
-                "serves it whole."
-            )
-        _SUMMARIZERS[name] = fn
-        _STRICT_TYPES.add(name)
-        if event_action_names:
-            _EVENT_ACTIONS[name] = frozenset(event_action_names)
-        if event_schemas:
-            _EVENT_SCHEMAS[name] = dict(event_schemas)
-        if event_follow_up_actions:
-            _EVENT_FOLLOW_UP_ACTIONS[name] = frozenset(event_follow_up_actions)
-        if content_schema is not None:
-            _CONTENT_SCHEMAS[name] = content_schema
-        if state_schema is not None:
-            _STATE_SCHEMAS[name] = state_schema
-        if content_edit_action is not None:
-            _CONTENT_EDIT_ACTIONS[name] = content_edit_action
-        for key in tuple(_TOOL_ACTIONS):
-            if key[0] == name and key[1] not in validated_tool_actions:
-                _TOOL_ACTIONS.pop(key)
-        for action_name, tool_action_config in validated_tool_actions.items():
-            existing_tool_action = _TOOL_ACTIONS.get((name, action_name))
-            if existing_tool_action is not None and existing_tool_action != tool_action_config:
-                raise ValueError(
-                    f"Duplicate tool action registration for {name}.{action_name} with a different contract."
-                )
-            _TOOL_ACTIONS[(name, action_name)] = tool_action_config
+        teaching = _registered_teaching_body(name, fn, spec, llm_authored=llm_authored)
+        _register_code_owned_contracts(
+            name, fn, split, validated_tool_actions, content_schema, state_schema, content_edit_action
+        )
         register_default(
             ArtifactDefault(
                 name=name,
@@ -538,7 +649,7 @@ def artifact(
                 icon=icon,
                 default_status=default_status,
                 in_progress_status=in_progress_status,
-                actions=state_actions,
+                actions=split.state_actions,
                 requires_review=requires_review,
                 review_resolves_on=review_action_names,
                 supports_streaming=supports_streaming,
@@ -550,11 +661,11 @@ def artifact(
                 progress_update_interval_bytes=progress_update_interval_bytes,
                 summarizer_name=name,
                 default_agents=default_agents,
-                backend_actions=validated_backend_actions,
-                backend_action_routes=validated_backend_action_routes,
-                server_managed_state_keys=validated_managed_state_keys,
-                server_managed_content_keys=validated_managed_content_keys,
-                derived_content_keys=validated_derived_content_keys,
+                backend_actions=keys.backend_actions,
+                backend_action_routes=keys.backend_action_routes,
+                server_managed_state_keys=keys.server_managed_state_keys,
+                server_managed_content_keys=keys.server_managed_content_keys,
+                derived_content_keys=keys.derived_content_keys,
                 content_preparer=content_preparer,
                 authored_content_preparer=authored_content_preparer,
                 after_create=after_create,
@@ -570,7 +681,7 @@ def artifact(
                 required_skills=validated_required_skills,
                 cache_ref_normalizer=cache_ref_normalizer,
                 cache_ref_sources=frozenset(cache_ref_sources),
-                content_attributes=validated_content_attributes,
+                content_attributes=keys.content_attributes,
             )
         )
         return fn
@@ -578,9 +689,7 @@ def artifact(
     return decorator
 
 
-def _split_actions(
-    name: str, actions: dict[str, ActionSpec] | None
-) -> tuple[dict[str, str | None], set[str], dict[str, type[BaseModel]], set[str]]:
+def _split_actions(name: str, actions: dict[str, ActionSpec] | None) -> _SplitActions:
     """Split the unified ``actions`` dict into its two trigger modes.
 
     State actions become ``ArtifactDefault.actions`` (the DB-persisted flat dict the state-diff path reads); event
@@ -608,7 +717,7 @@ def _split_actions(
                 f"@artifact(name={name!r}) actions[{action_name!r}] must be StateAction(...) or "
                 f"EventAction(...); got {spec.__class__.__name__}."
             )
-    return state_actions, event_action_names, event_schemas, event_follow_up_actions
+    return _SplitActions(state_actions, event_action_names, event_schemas, event_follow_up_actions)
 
 
 def _validate_review_actions(
@@ -666,7 +775,6 @@ def _validate_derived_content(
 def _validate_tool_actions(
     name: str,
     tool_actions: dict[str, ToolAction] | None,
-    *,
     backend_actions: tuple[str, ...],
     state_actions: dict[str, str | None],
     content_schema: type[BaseModel] | None,
