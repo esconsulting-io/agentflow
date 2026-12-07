@@ -70,7 +70,7 @@ def test_runtime_brand_profile_is_noop_without_authenticated_scope_path():
 
 
 def test_runtime_brand_assets_overlay_only_public_asset_urls():
-    from framework.services.tenant_config_service import apply_runtime_brand_assets
+    from framework.services.tenant_config_store import apply_runtime_brand_assets
 
     principal = SimpleNamespace(
         runtime_provider="external",
@@ -105,7 +105,7 @@ def test_runtime_brand_assets_overlay_only_public_asset_urls():
 
 
 def test_runtime_brand_assets_are_noop_without_authenticated_scope_path():
-    from framework.services.tenant_config_service import apply_runtime_brand_assets
+    from framework.services.tenant_config_store import apply_runtime_brand_assets
 
     assets = {"logo_url": "https://tenant.example.com/logo.svg"}
     principal = SimpleNamespace(
@@ -147,7 +147,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
         brand_profile_service, "get_persisted_brand_profile", AsyncMock(return_value={"company_name": "Acme"})
     )
     monkeypatch.setattr(
-        "framework.services.tenant_config_service.get_persisted_brand_assets",
+        "framework.services.brand_profile_service.get_persisted_brand_assets",
         AsyncMock(return_value={"logo_url": "https://example.com/logo.png"}),
     )
     monkeypatch.setattr(

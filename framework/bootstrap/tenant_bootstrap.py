@@ -64,7 +64,7 @@ from framework.services.brand_profile_service import validate_brand_rendering
 from framework.services.brand_template_renderer import render_brand_skill
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
-from framework.services.tenant_config_service import get_persisted_brand_assets
+from framework.services.tenant_config_store import get_persisted_brand_assets
 from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
 )

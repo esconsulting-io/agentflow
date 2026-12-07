@@ -30,6 +30,11 @@ from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError, require_brand_capability
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_template_renderer import render_brand_reference, render_brand_skill
+from framework.services.tenant_config_store import (
+    apply_runtime_brand_assets,
+    get_brand_assets,
+    get_persisted_brand_assets,
+)
 from framework.skills.defaults import SkillDefault, load_skill_defaults
 from framework.utils.prompt_read_budget import prompt_database_read
 
@@ -179,8 +184,6 @@ async def get_tenant_overview() -> dict[str, str | None]:
     typography, hierarchy). The website is owned by ``tenant_config`` and
     shares the same joined snapshot and canonical runtime overlay.
     """
-    from framework.services.tenant_config_service import apply_runtime_brand_assets
-
     db = await get_database()
     async with prompt_database_read(db), db.async_session_factory() as session:
         row = (
@@ -309,10 +312,9 @@ async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> di
     pass. Asset URLs in ``tenant_config`` are not touched.
     """
     require_brand_capability()
-    # Lazy imports to keep module import time cheap and to break a potential
-    # cycle with tenant_config_service / website_to_brand.
-    from framework.services.tenant_config_service import get_persisted_brand_assets
-    from framework.services.website_to_brand import suggest_brand_profile_from_url
+    from framework.services.website_to_brand import (  # noqa: PLC0415  # LAYER-1: cycle via llm -> prompts discovery -> company_context
+        suggest_brand_profile_from_url,
+    )
 
     assets = await get_persisted_brand_assets()
     website_url = assets.get("website_url")
@@ -367,7 +369,6 @@ async def render_and_persist_brand_skill() -> None:
     from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: cycle, framework.prompts.block_registry imports this module at load time
         invalidate_tenant_prompt_block_cache,
     )
-    from framework.services.tenant_config_service import get_persisted_brand_assets
 
     try:
         validate_brand_rendering()
@@ -405,8 +406,6 @@ async def render_and_persist_brand_skill() -> None:
 
 async def render_runtime_brand_skill(brand_default: SkillDefault) -> tuple[str, dict[str, str]]:
     """Render the managed brand skill from this session's effective branding."""
-    from framework.services.tenant_config_service import get_brand_assets
-
     return render_brand_skill(
         await get_brand_profile(),
         await get_brand_assets(),
@@ -416,8 +415,6 @@ async def render_runtime_brand_skill(brand_default: SkillDefault) -> tuple[str, 
 
 async def get_artifact_brand_guidance() -> str:
     """Optional authoring guidance, using this session's existing visual reference."""
-    from framework.services.tenant_config_service import get_brand_assets
-
     brand_default = _brand_default()
     if brand_default is None or not brand_default.is_templated:
         return ""

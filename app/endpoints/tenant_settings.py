@@ -28,13 +28,13 @@ from framework.integrations.web_search import (
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
 from framework.security.url_safety import UnsafeUrlError, normalize_user_url
 from framework.services.tenant_config_service import (
-    get_brand_assets,
     get_tenant_service_tier,
     get_tenant_web_search_provider,
     set_tenant_service_tier,
     set_tenant_web_search_provider,
     update_brand_assets,
 )
+from framework.services.tenant_config_store import get_brand_assets
 
 router = APIRouter(tags=["tenant"])
 

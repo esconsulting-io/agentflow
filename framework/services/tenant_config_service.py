@@ -8,14 +8,12 @@ from typing import Any, cast
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.context.tool_context import get_auth_principal
 from framework.database.connection import (
     get_current_tenant,
     get_database,
     require_matching_tenant_identity,
     set_current_tenant,
 )
-from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import require_brand_capability
 from framework.identity.principal import AuthenticatedPrincipal
@@ -24,8 +22,16 @@ from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.security.url_safety import assert_url_fetch_allowed
+from framework.services.brand_profile_service import (
+    BRAND_PROFILE_FIELDS,
+    get_persisted_brand_profile,
+    render_and_persist_brand_skill,
+    update_brand_profile,
+    validate_brand_rendering,
+)
 from framework.services.brand_value_utils import has_brand_value
 from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.services.tenant_config_store import BRAND_ASSET_FIELDS, TENANT_CONFIG_ID, get_persisted_brand_assets
 from framework.services.website_to_brand import suggest_brand_profile_from_url
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope
@@ -34,9 +40,7 @@ from framework.utils.settings_merge import merge_settings_objects
 
 logger = get_logger()
 
-# Fixed UUID for the singleton ``tenant_config`` row — seeded in migration
-# 0030_tenant_config so every tenant DB starts with exactly one row.
-_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
+_SINGLETON_ID = TENANT_CONFIG_ID
 
 
 async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> dict[str, Any]:
@@ -177,66 +181,8 @@ async def get_tenant_web_search_provider() -> str | None:
     return value
 
 
-_BRAND_ASSET_FIELDS = ("website_url", "favicon_url", "logo_url", "icon_url")
 # Column names are interpolated into UPDATE ... SET, so each clause is looked up from this fixed map.
-_BRAND_ASSET_SET_CLAUSES = {column: f"{column} = :{column}" for column in _BRAND_ASSET_FIELDS}
-
-
-def apply_runtime_brand_assets(assets: dict[str, Any], principal: Any) -> dict[str, Any]:
-    """Overlay public brand asset URLs from the authenticated scope snapshot."""
-    if not has_runtime_scope_context(principal):
-        return assets
-    effective_config = getattr(principal, "runtime_effective_config", None)
-    if not isinstance(effective_config, dict):
-        return assets
-    branding = effective_config.get("branding") or effective_config.get("brandProfile")
-    decision_document = runtime_configuration_document(principal, resource_type="branding")
-    has_branding_decision = decision_document is not None
-    if decision_document is not None:
-        branding = decision_document
-    scoped_assets = branding.get("assets") if isinstance(branding, dict) else None
-    if not isinstance(scoped_assets, dict) and not has_branding_decision:
-        scoped_assets = effective_config.get("brandAssets")
-    if not isinstance(scoped_assets, dict):
-        return assets
-    allowed = set(_BRAND_ASSET_FIELDS)
-    overlay = {key: value for key, value in scoped_assets.items() if key in allowed}
-    return {**assets, **json.loads(json.dumps(overlay))}
-
-
-async def get_persisted_brand_assets(*, session: AsyncSession | None = None) -> dict[str, str | None]:
-    """Return the tenant-owned brand assets without a runtime scope overlay."""
-    db = await get_database()
-    async with session_scope(db, session) as read_session:
-        result = await read_session.execute(
-            sa_text(
-                "SELECT website_url, favicon_url, logo_url, icon_url FROM tenant_config WHERE id = CAST(:id AS UUID)"
-            ),
-            {"id": _SINGLETON_ID},
-        )
-        row = result.first()
-    assets: dict[str, str | None] = (
-        dict.fromkeys(_BRAND_ASSET_FIELDS)
-        if row is None
-        else {
-            "website_url": row.website_url,
-            "favicon_url": row.favicon_url,
-            "logo_url": row.logo_url,
-            "icon_url": row.icon_url,
-        }
-    )
-    return assets
-
-
-async def get_brand_assets(*, session: AsyncSession | None = None) -> dict[str, str | None]:
-    """Return brand assets effective for the current authenticated session.
-
-    Tenant defaults are overlaid by the signed runtime scope snapshot when a
-    Bridge session supplies one. Persistence and autofill paths deliberately
-    use :func:`get_persisted_brand_assets` so session policy can never leak
-    back into tenant-owned state.
-    """
-    return apply_runtime_brand_assets(await get_persisted_brand_assets(session=session), get_auth_principal())
+_BRAND_ASSET_SET_CLAUSES = {column: f"{column} = :{column}" for column in BRAND_ASSET_FIELDS}
 
 
 async def update_brand_assets(
@@ -263,10 +209,8 @@ async def update_brand_assets(
     After every write, re-renders the brand skill (the visual-identity
     reference embeds the asset URLs) and returns the new asset row.
     """
-    from framework.services.brand_profile_service import validate_brand_rendering
-
     validate_brand_rendering()
-    unknown = set(fields) - set(_BRAND_ASSET_FIELDS)
+    unknown = set(fields) - set(BRAND_ASSET_FIELDS)
     if unknown:
         raise ValueError(f"Unknown tenant_config asset fields: {sorted(unknown)}")
 
@@ -292,7 +236,7 @@ async def update_brand_assets(
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            # Columns are restricted to _BRAND_ASSET_FIELDS above; values stay bound.
+            # Columns are restricted to BRAND_ASSET_FIELDS above; values stay bound.
             sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # nosec B608  # QRY-5: set_clauses holds only _BRAND_ASSET_SET_CLAUSES constants
             {**validated, "id": _SINGLETON_ID, "updated_by": updated_by},
         )
@@ -308,8 +252,6 @@ async def update_brand_assets(
     new_assets = await get_persisted_brand_assets()
 
     if _render:
-        from framework.services.brand_profile_service import render_and_persist_brand_skill
-
         await render_and_persist_brand_skill()
 
     logger.info(
@@ -347,8 +289,6 @@ async def _maybe_kick_off_brand_autofill(
     if not first_party_enabled(BRAND_MODULE):
         return
     require_brand_capability()
-    from framework.services.brand_profile_service import BRAND_PROFILE_FIELDS, get_persisted_brand_profile
-
     profile = await get_persisted_brand_profile()
     if all(has_brand_value(profile.get(field)) for field in BRAND_PROFILE_FIELDS):
         return  # User has already populated their profile.
@@ -381,12 +321,6 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     if not first_party_enabled(BRAND_MODULE):
         return
     require_brand_capability()
-    from framework.services.brand_profile_service import (
-        get_persisted_brand_profile,
-        render_and_persist_brand_skill,
-        update_brand_profile,
-    )
-
     if tenant:
         # The ContextVar from the originating request doesn't propagate
         # into create_task. Restore it so DB / LLM calls hit the right

@@ -19,6 +19,7 @@ from framework.content_layout import validate_agent_names
 from framework.content_paths import content_sources
 from framework.content_sources import ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_config_store import get_brand_assets
 
 logger = get_logger()
 
@@ -180,10 +181,6 @@ async def _load_url_bindings() -> dict[str, str | None]:
     Today only ``tenant.website_url`` is bound. Future bindings (e.g.
     per-tenant LinkedIn, doc-site URL) plug in here.
     """
-    from framework.services.tenant_config_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.tenant_config_service.get_brand_assets at its source; a module-level binding would bypass the patch
-        get_brand_assets,
-    )
-
     assets = await get_brand_assets()
     return {"tenant.website_url": assets.get("website_url")}
 

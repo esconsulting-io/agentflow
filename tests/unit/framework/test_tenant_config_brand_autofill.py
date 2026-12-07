@@ -25,11 +25,11 @@ async def _run_autofill_with(
             new=AsyncMock(return_value=suggestion),
         ),
         patch(
-            "framework.services.brand_profile_service.get_persisted_brand_profile",
+            "framework.services.tenant_config_service.get_persisted_brand_profile",
             new=AsyncMock(return_value=current_profile),
         ),
-        patch("framework.services.brand_profile_service.update_brand_profile", new=AsyncMock()) as mock_update_profile,
-        patch("framework.services.brand_profile_service.render_and_persist_brand_skill", new=AsyncMock()),
+        patch("framework.services.tenant_config_service.update_brand_profile", new=AsyncMock()) as mock_update_profile,
+        patch("framework.services.tenant_config_service.render_and_persist_brand_skill", new=AsyncMock()),
         patch(
             "framework.services.tenant_config_service.get_persisted_brand_assets",
             new=AsyncMock(
