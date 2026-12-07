@@ -28,12 +28,3 @@ def test_eval_environment_guidance_supplies_clock_without_coaching_tool_paths(en
     data = json.loads((root / "eval_environments" / environment / "ENVIRONMENT.json").read_text())
     assert all(interaction["tool"] not in reminder for interaction in data["interactions"])
     assert eval_environment_guidance("demo") is None
-
-
-def test_reference_keeps_exporting_the_timezone_extensions_import():
-    """Extensions import CORE_EVAL_TIMEZONE from framework.evals.reference."""
-    from framework.evals import reference
-    from framework.evals.builtin_environments import CORE_EVAL_TIMEZONE
-
-    assert reference.CORE_EVAL_TIMEZONE == CORE_EVAL_TIMEZONE
-    assert "CORE_EVAL_TIMEZONE" in reference.__all__

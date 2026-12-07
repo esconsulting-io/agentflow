@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from framework.evals.builtin_environments import CORE_EVAL_TIMEZONE  # re-exported; extensions import it from here
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import EvalEnvironmentError, EvalEnvironmentReferenceGuidance
 from framework.utils.datetime_utils import utc_now_aware
@@ -59,7 +58,6 @@ def eval_environment_guidance(eval_environment: str | None) -> str | None:
 
 __all__ = [
     "CORE_EVAL_REFERENCE_DATETIME",
-    "CORE_EVAL_TIMEZONE",
     "eval_environment_guidance",
     "eval_environment_now",
     "eval_environment_reference_datetime",
