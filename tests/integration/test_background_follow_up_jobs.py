@@ -616,7 +616,7 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
 
 
 async def test_claim_loss_cancels_delivery_and_recovery_keeps_child_complete(completion, monkeypatch):
-    from framework.batch import job_store, processor
+    from framework.batch import async_job_payloads, job_store
 
     job = await make_delivery(completion)
     started, cancelled = asyncio.Event(), asyncio.Event()
@@ -636,7 +636,7 @@ async def test_claim_loss_cancels_delivery_and_recovery_keeps_child_complete(com
             cancelled.set()
 
     completion.execution.hook = block_model
-    monkeypatch.setattr(processor, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(async_job_payloads, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(job_store, "refresh_processing_lease", gated_refresh)
     task = asyncio.create_task(deliver(completion, job))
     try:

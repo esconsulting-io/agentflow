@@ -29,6 +29,7 @@ from pydantic import Field
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
 from framework.batch.job_store import (
     get_status,
     increment_child_message_wake_count_in_session,
@@ -39,7 +40,6 @@ from framework.batch.job_store import (
     sub_agent_async_job_id,
     validate_async_job_access,
 )
-from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
 from framework.batch.subtree_cancellation import (
     enqueue_subtree_cancellation_job_in_session,
     has_unfinished_background_descendants,

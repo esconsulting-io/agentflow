@@ -17,7 +17,7 @@ from typing import Any
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
-from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
+from framework.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
 from framework.services.agent_message_service import send_task_message
 from framework.services.sub_agent_messaging_service import (
     AgentMessage,

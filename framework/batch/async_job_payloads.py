@@ -10,6 +10,7 @@ from framework.tools.auth import require_connected_tool_account, validate_tool_e
 from framework.utils.validation import require_non_empty_str
 
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
+ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 
 
 def _normalize_background_timeout_seconds(value: Any) -> float:

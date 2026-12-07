@@ -39,6 +39,7 @@ from framework.artifacts.follow_up import (
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
 )
+from framework.batch import async_job_payloads, internal_wake_jobs
 from framework.batch.async_job_payloads import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     _delegated_started_at_from_payload,
@@ -265,7 +266,6 @@ if TYPE_CHECKING:
 logger = get_logger()
 _GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
 BACKGROUND_JOB_DEFER_SECONDS = 2.0
-ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
 _APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
     {
@@ -2114,9 +2114,6 @@ async def process_goal_check_now_job(
     tenant_id: str,
 ) -> None:
     """Run goal-check-now through the shared cancellable internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-        run_internal_wake_job,
-    )
 
     async def work(_ownership: BatchJobOwnership) -> str:
         try:
@@ -2144,7 +2141,7 @@ async def process_goal_check_now_job(
         except GoalBackgroundRunInFlightError as exc:
             raise BackgroundTurnDeferred(str(exc)) from exc
 
-    await run_internal_wake_job(
+    await internal_wake_jobs.run_internal_wake_job(
         job_id=job_id,
         tenant_id=tenant_id,
         user_id=user_id,
@@ -2164,9 +2161,6 @@ async def process_goal_continuation_follow_up_job(
     tenant_id: str,
 ) -> None:
     """Run goal-continuation through the shared cancellable internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-        run_internal_wake_job,
-    )
 
     async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
         try:
@@ -2198,7 +2192,7 @@ async def process_goal_continuation_follow_up_job(
         except GoalBackgroundRunInFlightError as exc:
             raise BackgroundTurnDeferred(str(exc)) from exc
 
-    await run_internal_wake_job(
+    await internal_wake_jobs.run_internal_wake_job(
         job_id=job_id,
         tenant_id=tenant_id,
         user_id=user_id,
@@ -2222,9 +2216,6 @@ async def process_goal_progress_follow_up_job(
     wake_payload: dict[str, Any] | None = None,
 ) -> None:
     """Run a goal progress reassessment through the shared internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-        run_internal_wake_job,
-    )
 
     async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
         try:
@@ -2259,7 +2250,7 @@ async def process_goal_progress_follow_up_job(
         except GoalBackgroundRunInFlightError as exc:
             raise BackgroundTurnDeferred(str(exc)) from exc
 
-    await run_internal_wake_job(
+    await internal_wake_jobs.run_internal_wake_job(
         job_id=job_id,
         tenant_id=tenant_id,
         user_id=user_id,
@@ -2280,9 +2271,6 @@ async def process_goal_start_follow_up_job(
     tenant_id: str,
 ) -> None:
     """Run goal-start through the shared cancellable internal-wake lifecycle."""
-    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-        run_internal_wake_job,
-    )
 
     async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
         try:
@@ -2305,7 +2293,7 @@ async def process_goal_start_follow_up_job(
         except GoalBackgroundRunInFlightError as exc:
             raise BackgroundTurnDeferred(str(exc)) from exc
 
-    await run_internal_wake_job(
+    await internal_wake_jobs.run_internal_wake_job(
         job_id=job_id,
         tenant_id=tenant_id,
         user_id=user_id,
@@ -2416,9 +2404,6 @@ async def process_artifact_goal_follow_up_job(
     )
     budget_context = require_runtime_budget_context(request_payload, owner="artifact or question follow-up job")
     runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="artifact or question follow-up job")
-    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-        run_internal_wake_job,
-    )
 
     resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
     resolved_user_id = require_non_empty_str(user_id, "user_id")
@@ -2505,7 +2490,7 @@ async def process_artifact_goal_follow_up_job(
         finally:
             clear_context()
 
-    await run_internal_wake_job(
+    await internal_wake_jobs.run_internal_wake_job(
         job_id=job_id,
         tenant_id=resolved_tenant_id,
         user_id=resolved_user_id,
@@ -2972,7 +2957,9 @@ async def _heartbeat_processing_lease(
             ownership,
             refresh_processing_lease,
             label="Processing",
-            interval_seconds=ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS if interval_seconds is None else interval_seconds,
+            interval_seconds=async_job_payloads.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
+            if interval_seconds is None
+            else interval_seconds,
             stop=stop_event,
         )
         if lost is None or stop_event.is_set():
@@ -3407,16 +3394,11 @@ async def _settle_background_producer(
     elif outcome.delegation_parked:
         await queue_drained_delegation_wait(ownership)
     elif outcome.delegation_resume_unavailable:
-        from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-            INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
-            INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
-        )
-
         retry = await retry_processing_job(
             ownership,
             "Native runtime scope authority is temporarily unavailable",
-            max_attempts=INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
-            retry_backoff_seconds=INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
+            max_attempts=internal_wake_jobs.INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
+            retry_backoff_seconds=internal_wake_jobs.INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
             normal_producer_outcome="deferred",
         )
         if retry is RetryProcessingOutcome.EXHAUSTED:

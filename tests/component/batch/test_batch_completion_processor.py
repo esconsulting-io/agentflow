@@ -698,7 +698,7 @@ class _SlowSuccessTool:
 
 
 async def test_process_tool_job_refreshes_processing_lease_while_running(monkeypatch):
-    monkeypatch.setattr("framework.batch.processor.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr("framework.batch.async_job_payloads.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01)
 
     with (
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),

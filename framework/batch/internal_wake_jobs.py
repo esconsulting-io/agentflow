@@ -11,7 +11,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from framework.batch import processor
+from framework.batch import async_job_payloads
+from framework.batch.async_job_payloads import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
@@ -26,7 +27,6 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
-from framework.batch.processor import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
 from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call, register_call
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.logging.enhanced_logger import get_logger
@@ -96,7 +96,7 @@ async def run_internal_wake_job(
                             work(ownership), cancellation_token=cancellation_token, call_id=call_id
                         ),
                         ownership,
-                        interval_seconds=processor.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
+                        interval_seconds=async_job_payloads.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
                     )
             result = {"status": status} if isinstance(status, str) else status
             await save_results(ownership, _result(True, result))

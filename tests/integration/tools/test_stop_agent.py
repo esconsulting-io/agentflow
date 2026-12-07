@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 
 from config import settings as config_settings
-from framework.batch import processor
+from framework.batch import async_job_payloads
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
 from framework.cancellation import _ACTIVE_CALLS_LOCK, ACTIVE_CALLS, _cancel_key, wait_for_call_inactive
 from framework.utils.redis_pool import close_shared_redis, get_shared_redis
@@ -257,7 +257,7 @@ async def test_a_stop_that_reaches_only_the_job_row_is_unconfirmed_and_halts_the
     and the stop lands only on the job row. The run's provider call is held throughout, so it cannot end on
     its own: only the lease heartbeat reading the cancelled row can end it.
     """
-    monkeypatch.setattr(processor, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 1.0)
+    monkeypatch.setattr(async_job_payloads, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 1.0)
     gate = asyncio.Event()
     harness: BackgroundChildren = await children(_held_script(gate))
     try:
