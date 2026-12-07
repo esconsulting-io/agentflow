@@ -71,7 +71,12 @@ from config.settings import (
     USAGE_METRICS_SHARED_GATE,
 )
 from framework.billing.metrics_rollups import active_users_by_day, duration_breakdown, model_days_cte
-from framework.billing.scoped_usage_metrics import EXECUTION_ACTIVITY, FEEDBACK_BREAKDOWNS, scope_usage_metrics_queries
+from framework.billing.scoped_usage_metrics import (
+    CONVERSATION_BREAKDOWNS,
+    EXECUTION_ACTIVITY,
+    FEEDBACK_BREAKDOWNS,
+    scope_usage_metrics_queries,
+)
 from framework.billing.scoped_usage_summary import reporting_scope_predicate
 from framework.billing.usage_cache_metrics import (
     RANGE_DAYS as _RANGE_DAYS,
@@ -2658,34 +2663,7 @@ async def get_usage_metrics(
         """
     )
     usage_by_day_sql = duration_breakdown("total", summary_scope)
-    conversations_by_day_sql = sa.text(
-        """
-        SELECT
-            to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
-            COUNT(*) AS conversations
-        FROM conversations
-        WHERE created_at >= :history_since
-        GROUP BY 1
-        ORDER BY 1 ASC
-        """
-    )
     active_users_by_day_sql = active_users_by_day(summary_scope)
-    tools_by_day_sql = sa.text(
-        f"""
-        SELECT
-            to_char(date_trunc('day', started_at), 'YYYY-MM-DD') AS day,
-            COUNT(*) AS tool_calls,
-            COALESCE(
-                SUM({_failed_execution_call_case()}),
-                0
-            ) AS failed_tool_calls
-        FROM conversation_parts
-        WHERE part_type = 'tool_request'
-          AND started_at >= :history_since
-        GROUP BY 1
-        ORDER BY 1 ASC
-        """  # noqa: S608  # QRY-5: only _failed_execution_call_case(), a fixed CASE expression helper, is interpolated
-    )
     sub_agents_by_day_sql = sa.text(
         f"""
         WITH {_sub_agent_calls_cte()},
@@ -2761,25 +2739,7 @@ async def get_usage_metrics(
         volume="calls",
     )
     usage_by_user_sql = duration_breakdown("user", summary_scope)
-    conversations_by_user_sql = sa.text(
-        """
-        SELECT owner_user_id AS user_id, COUNT(*) AS conversations
-        FROM conversations
-        WHERE owner_user_id IS NOT NULL
-          AND created_at >= :history_since
-        GROUP BY owner_user_id
-        """
-    )
     usage_by_agent_sql = duration_breakdown("agent", summary_scope)
-    conversations_by_agent_sql = sa.text(
-        """
-        SELECT c.agent_id, a.name AS agent_name, COUNT(*) AS conversations
-        FROM conversations c
-        LEFT JOIN agents a ON a.id = c.agent_id
-        WHERE c.created_at >= :history_since
-        GROUP BY c.agent_id, a.name
-        """
-    )
     usage_heatmap_sql = _usage_query(
         """
         , hour_users AS (
@@ -2852,17 +2812,14 @@ async def get_usage_metrics(
                     ("execution_activity", EXECUTION_ACTIVITY, params, "all"),
                     ("feedback_totals", feedback_totals_sql, params, "one"),
                     ("usage_by_day", usage_by_day_sql, params, "all"),
-                    ("conversations_by_day", conversations_by_day_sql, params, "all"),
+                    ("conversation_breakdowns", CONVERSATION_BREAKDOWNS, params, "all"),
                     ("active_users_by_day", active_users_by_day_sql, params, "all"),
-                    ("tools_by_day", tools_by_day_sql, params, "all"),
                     ("sub_agents_by_day", sub_agents_by_day_sql, params, "all"),
                     ("feedback_breakdowns", FEEDBACK_BREAKDOWNS, params, "all"),
                     ("by_tool", by_tool_sql, params, "all"),
                     ("by_sub_agent", by_sub_agent_sql, params, "all"),
                     ("usage_by_user", usage_by_user_sql, params, "all"),
-                    ("conversations_by_user", conversations_by_user_sql, params, "all"),
                     ("usage_by_agent", usage_by_agent_sql, params, "all"),
-                    ("conversations_by_agent", conversations_by_agent_sql, params, "all"),
                     ("usage_heatmap", usage_heatmap_sql, params, "all"),
                     *comparison_queries,
                 ],
@@ -2885,16 +2842,12 @@ async def get_usage_metrics(
     latency_totals_row = metric_rows["latency_totals"]
     feedback_totals_row = metric_rows["feedback_totals"]
     usage_by_day_rows = metric_rows["usage_by_day"]
-    conversations_by_day_rows = metric_rows["conversations_by_day"]
     active_users_by_day_rows = metric_rows["active_users_by_day"]
-    tools_by_day_rows = metric_rows["tools_by_day"]
     sub_agents_by_day_rows = metric_rows["sub_agents_by_day"]
     by_tool_rows = metric_rows["by_tool"]
     by_sub_agent_rows = metric_rows["by_sub_agent"]
     usage_by_user_rows = metric_rows["usage_by_user"]
-    conversations_by_user_rows = metric_rows["conversations_by_user"]
     usage_by_agent_rows = metric_rows["usage_by_agent"]
-    conversations_by_agent_rows = metric_rows["conversations_by_agent"]
     usage_heatmap_rows = metric_rows["usage_heatmap"]
 
     requests = int(usage_totals_row["requests"])
@@ -3000,7 +2953,9 @@ async def get_usage_metrics(
             total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
             avg_request_duration_ms=_optional_float(row["avg_request_duration_ms"]),
         )
-    for row in conversations_by_day_rows:
+    for row in metric_rows["conversation_breakdowns"]:
+        if row["dimension"] != "day":
+            continue
         day = row["day"]
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
         item.conversations = int(row["conversations"])
@@ -3008,7 +2963,9 @@ async def get_usage_metrics(
         day = row["day"]
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
         item.active_users = int(row["active_users"])
-    for row in tools_by_day_rows:
+    for row in metric_rows["execution_activity"]:
+        if row["dimension"] != "day":
+            continue
         day = row["day"]
         item = by_day_index.setdefault(day, UsageMetricsByDay(date=day))
         item.tool_calls = int(row["tool_calls"])
@@ -3114,7 +3071,9 @@ async def get_usage_metrics(
             total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
             avg_request_duration_ms=_optional_float(row["avg_request_duration_ms"]),
         )
-    for row in conversations_by_user_rows:
+    for row in metric_rows["conversation_breakdowns"]:
+        if row["dimension"] != "user":
+            continue
         user_id = _usage_user_id(row["user_id"])
         item = get_user_metrics(user_id)
         item.conversations = int(row["conversations"])
@@ -3195,7 +3154,9 @@ async def get_usage_metrics(
         item.output_tokens = int(row["output_tokens"])
         item.total_tokens = int(row["input_tokens"]) + int(row["output_tokens"])
         item.avg_request_duration_ms = _optional_float(row["avg_request_duration_ms"])
-    for row in conversations_by_agent_rows:
+    for row in metric_rows["conversation_breakdowns"]:
+        if row["dimension"] != "agent":
+            continue
         item = get_agent_metrics(row["agent_id"], row["agent_name"])
         item.conversations = int(row["conversations"])
     for row in metric_rows["execution_activity"]:

@@ -489,7 +489,7 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
     teams_principal = teams_bot_identity("tenant", teams_id).user_id
     human_principal = canonical_test_user_id("report-owner")
     activity_only = teams_bot_identity("tenant", uuid.uuid4()).user_id
-    db.payloads["conversations_by_user"] = [{"user_id": activity_only, "conversations": 2}]
+    db.payloads["conversation_breakdowns"] = [{"dimension": "user", "user_id": activity_only, "conversations": 2}]
     db.payloads["usage_by_user"] = [
         defaultdict(int, user_id=human_principal, principal_type="human", requests=2),
         defaultdict(int, user_id=bot_principal, principal_type="service", requests=3),
@@ -521,7 +521,7 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
     assert rows[activity_only]["principal_type"] == "service"
     assert rows[activity_only]["principal"]["kind"] == "service"
     assert db.profile_read_started.is_set()
-    assert db.sessions_opened == db.sessions_closed == 21
+    assert db.sessions_opened == db.sessions_closed == 18
 
 
 async def test_usage_principal_reads_share_the_reporting_connection_limit(monkeypatch: pytest.MonkeyPatch):

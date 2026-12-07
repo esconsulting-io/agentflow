@@ -11,10 +11,11 @@ from framework.budget.context import BudgetContext
 from framework.extensions.budget_context import BudgetReportingEntitlement
 
 # A request part contributes once to each reporting dimension. PostgreSQL can
-# populate all three groups from one scan of the authorized conversation parts.
+# populate all four groups from one scan of the authorized conversation parts.
 EXECUTION_ACTIVITY = sa.text("""
     WITH activity AS (
         SELECT c.owner_user_id, c.agent_id, cp.part_type, cp.status,
+               cp.started_at::date AS activity_day,
                EXTRACT(DOW FROM cp.started_at)::int AS day_of_week,
                EXTRACT(HOUR FROM cp.started_at)::int AS hour_utc
         FROM conversation_parts cp
@@ -23,14 +24,31 @@ EXECUTION_ACTIVITY = sa.text("""
           AND cp.started_at >= :history_since
     ), grouped AS (
         SELECT CASE WHEN GROUPING(owner_user_id) = 0 THEN 'user'
-                    WHEN GROUPING(agent_id) = 0 THEN 'agent' ELSE 'heatmap' END AS dimension,
-               owner_user_id AS user_id, agent_id, day_of_week, hour_utc,
+                    WHEN GROUPING(agent_id) = 0 THEN 'agent'
+                    WHEN GROUPING(activity_day) = 0 THEN 'day' ELSE 'heatmap' END AS dimension,
+               owner_user_id AS user_id, agent_id, to_char(activity_day, 'YYYY-MM-DD') AS day, day_of_week, hour_utc,
                COUNT(*) FILTER (WHERE part_type = 'tool_request') AS tool_calls,
                COUNT(*) FILTER (WHERE part_type = 'tool_request' AND status = 'failed') AS failed_tool_calls,
                COUNT(*) FILTER (WHERE part_type = 'sub_agent_request') AS sub_agent_calls,
                COUNT(*) FILTER (WHERE part_type = 'sub_agent_request' AND status = 'failed') AS failed_sub_agent_calls
         FROM activity
-        GROUP BY GROUPING SETS ((owner_user_id), (agent_id), (day_of_week, hour_utc))
+        GROUP BY GROUPING SETS ((owner_user_id), (agent_id), (activity_day), (day_of_week, hour_utc))
+        HAVING GROUPING(owner_user_id) = 1 OR owner_user_id IS NOT NULL
+    )
+    SELECT grouped.*, agents.name AS agent_name
+    FROM grouped LEFT JOIN agents ON agents.id = grouped.agent_id
+""")
+
+
+CONVERSATION_BREAKDOWNS = sa.text("""
+    WITH grouped AS (
+        SELECT CASE WHEN GROUPING(created_at::date) = 0 THEN 'day'
+                    WHEN GROUPING(owner_user_id) = 0 THEN 'user' ELSE 'agent' END AS dimension,
+               to_char(created_at::date, 'YYYY-MM-DD') AS day, owner_user_id AS user_id, agent_id,
+               COUNT(*) AS conversations
+        FROM conversations
+        WHERE created_at >= :history_since
+        GROUP BY GROUPING SETS ((created_at::date), (owner_user_id), (agent_id))
         HAVING GROUPING(owner_user_id) = 1 OR owner_user_id IS NOT NULL
     )
     SELECT grouped.*, agents.name AS agent_name

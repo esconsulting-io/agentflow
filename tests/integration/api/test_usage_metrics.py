@@ -649,7 +649,7 @@ async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lea
     # One query per lease. Empty reports skip profile enrichment; active-user
     # and conversation counts share one statement.
     assert checkouts and all(count == 1 for count in checkouts)
-    assert len(checkouts) <= 20 * 5
+    assert len(checkouts) <= 17 * 5
     # Overlapping reports share one gate: usage never holds more than four of
     # the tenant's twelve leases, whatever the runner speed.
     assert leases["peak"] <= usage_endpoints._USAGE_METRICS_QUERY_CONCURRENCY
@@ -681,7 +681,7 @@ async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
     # Reporting retains its aggregates while bounding each lease: two queries
     # on a plain pool session, one on a managed-registry lease (which other
     # sessions can only wait for until the admission timeout).
-    assert 0 < len(statements) <= 20
+    assert 0 < len(statements) <= 17
     if sessions_are_admission_leases(db):
         assert checkouts == [1] * len(statements)
     else:
@@ -1794,7 +1794,7 @@ async def test_usage_metrics_entity_history_respects_ranking_utc_days_and_query_
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
 
     assert resp.status_code == 200, resp.text
-    assert statements == 21  # Same 20 bulk metrics reads plus one batched principal display read.
+    assert statements == 18  # Same 17 bulk metrics reads plus one batched principal display read.
     day = now.astimezone(timezone.utc).date().isoformat()
     later_day = later.astimezone(timezone.utc).date().isoformat()
     rows = resp.json()[breakdown]
