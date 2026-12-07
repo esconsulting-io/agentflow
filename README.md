@@ -18,12 +18,13 @@ cp .env.sample .env
 
 Uncomment the **Minimal local setup** block at the top of `.env`: set
 `OPENAI_API_KEY` (or another provider key) and keep the Docker values for
-`DATABASE_URL`, the dev auth bypass, and the tenant name `agentflow`. Then start
-PostgreSQL, Redis, and the hot-reload API:
+`DATABASE_URL`, the dev auth bypass, and the tenant name `agentflow`. Then migrate
+the database and start Redis and the hot-reload API. Migrate first: the API
+refuses to start against an unmigrated tenant database.
 
 ```bash
+make db-migrate-docker     # starts PostgreSQL; Alembic migrations plus the system catalog sync
 make dev-db                # API on http://localhost:8001, PostgreSQL and Redis in Docker
-make db-migrate-docker     # Alembic migrations plus the system catalog sync
 make health                # liveness
 curl http://localhost:8001/ready   # 200 once the tenant database is migrated and bootstrapped
 ```

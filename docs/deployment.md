@@ -35,11 +35,12 @@ Hosted deployments share the Core releases published from `main` by the Release 
    needs `REDIS_URL=redis://localhost:6379/0`: budget admission is fail-closed,
    so every LLM request is refused with `503` until Redis is reachable.
 
-4. Start Postgres, Redis, and the hot-reload API:
+4. Migrate the database, then start Redis and the hot-reload API (the API refuses to
+   start against an unmigrated tenant database):
 
    ```bash
-   make dev-db
    make db-migrate-docker
+   make dev-db
    make health
    make doctor
    ```
