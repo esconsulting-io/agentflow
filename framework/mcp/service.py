@@ -19,6 +19,7 @@ from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp import initial_assignment
 from framework.mcp.catalog import mcp_tool_requires_approval
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
@@ -2403,9 +2404,9 @@ class McpService:
                 candidates.append((name, remote))
             pending_agents = []
             if remote_tool_name is None:
-                from framework.mcp import server_assignment as assignment  # noqa: PLC0415  # LAYER-1: import cycle
-
-                pending_agents = await assignment.pending_initial_server_agents(write_session, server_id=current.id)
+                pending_agents = await initial_assignment.pending_initial_server_agents(
+                    write_session, server_id=current.id
+                )
             await acquire_locks(
                 write_session,
                 [
@@ -2441,9 +2442,7 @@ class McpService:
             ]
             await ToolService.insert_mcp_tools_in_session(write_session, tools)
             if remote_tool_name is None:
-                from framework.mcp import server_assignment as assignment  # noqa: PLC0415  # LAYER-1: import cycle
-
-                await assignment.complete_initial_server_assignments(
+                await initial_assignment.complete_initial_server_assignments(
                     write_session,
                     server_id=current.id,
                     agent_ids=pending_agents,

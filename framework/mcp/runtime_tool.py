@@ -17,6 +17,8 @@ from referencing.exceptions import Unresolvable
 
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.integrations.directory import directory_entry_id_for_server
+from framework.integrations.failure_actions import clear_integration_transport_failures
 from framework.mcp.client import McpClientError, McpRequestTimeoutError, McpToolResultError, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialError,
@@ -31,6 +33,7 @@ from framework.mcp.models import (
     mcp_schema_validator,
     parse_mcp_tool_configuration,
 )
+from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope
 from framework.mcp.token_refresh import (
     McpReauthRequiredError,
@@ -204,12 +207,6 @@ def mcp_runtime_cache_key(runtime: ToolRuntimeContext, server_id: str):
 
 async def mark_mcp_request_success(*, server: McpServerRecord, runtime: ToolRuntimeContext) -> None:
     """Clear old transport failures once per successful server/turn, after semantic validation."""
-    from framework.integrations.directory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.directory
-        directory_entry_id_for_server,
-    )
-    from framework.integrations.failure_actions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.failure_actions
-        clear_integration_transport_failures,
-    )
 
     key = mcp_runtime_cache_key(runtime, server.id)
     cache = runtime.mcp_runtime_cache
@@ -256,8 +253,6 @@ async def resolve_mcp_server_credentials(
     user_id = runtime.identity.user_id
     if credential_scope == "user" and not user_id:
         raise McpCredentialError("User-scoped MCP credentials require a runtime user_id")
-
-    from framework.mcp.service import McpService  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.service
 
     cache = runtime.mcp_runtime_cache
     key = mcp_runtime_cache_key(runtime, server.id)
@@ -374,7 +369,6 @@ async def _handle_mcp_call_error(
         )
     if resolved.credential is None or resolved.credential.auth_type != "oauth" or exc.status_code != 401:
         return
-    from framework.mcp.service import McpService  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.service
 
     if resolved.credential.oauth_grant_id is None:
         raise McpCredentialError("OAuth credential is missing its grant identity")
@@ -604,7 +598,6 @@ class McpTool(Tool):
         return args
 
     async def _resolve_server(self, *, runtime: ToolRuntimeContext) -> McpServerRecord:
-        from framework.mcp.service import McpService  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.service
 
         cache = runtime.mcp_runtime_cache
 
