@@ -1764,3 +1764,28 @@ async def test_tenant_uses_custom_keys_reads_current_mode() -> None:
     assert await service._tenant_uses_custom_keys("tenant-a") is False
     assert await service._tenant_uses_custom_keys("tenant-a") is True
     assert service.get_llm_key_mode.await_count == 2
+
+
+async def test_environment_key_source_with_one_key_treats_other_providers_as_absent(monkeypatch) -> None:
+    """A quickstart with one provider key and no AWS credentials: the rest are absent, never an outage."""
+    from botocore.exceptions import NoCredentialsError
+
+    from framework.services import secrets_manager as secrets_module
+
+    for name in secrets_module._PLATFORM_PROVIDER_API_KEY_ENV_NAMES.values():
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setattr(secrets_module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "environment")
+    monkeypatch.setattr(tenant_llm_service_module, "platform_aws_credentials_available", lambda _region: False)
+    secret_lookups: list[str] = []
+
+    class NoAwsCredentialsClient:
+        def get_secret_value(self, *, SecretId):
+            secret_lookups.append(SecretId)
+            raise NoCredentialsError()
+
+    service = TenantLLMService()
+    service.secrets_manager.client = NoAwsCredentialsClient()
+
+    assert await service.platform_credentialed_providers() == frozenset({"anthropic"})
+    assert secret_lookups == []

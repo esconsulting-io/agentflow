@@ -201,7 +201,9 @@ class SecretsManagerService:
         except NoCredentialsError as error:
             # Logged by the caller: it is absence under secrets_manager_then_environment, an outage otherwise.
             raise PlatformSecretUnavailable(
-                "Platform credential authority is unavailable", no_aws_credentials=True
+                "Platform credential authority is unavailable: no AWS credentials were found for Secrets Manager. "
+                "Set PLATFORM_LLM_API_KEY_SOURCE=environment to use provider keys from the environment.",
+                no_aws_credentials=True,
             ) from error
         except (BotoCoreError, KeyError, ValueError, TypeError, RuntimeError) as error:
             logger.error(

@@ -22,6 +22,9 @@ services:
       # non-local environments fail startup until a role is explicitly selected.
       - WORKER_MODE=${WORKER_MODE:-}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # Platform provider keys come from this environment unless overridden; set secrets_manager_then_environment
+      # (or secrets_manager) where AWS Secrets Manager holds them.
+      - PLATFORM_LLM_API_KEY_SOURCE=${PLATFORM_LLM_API_KEY_SOURCE:-environment}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
       - OPENROUTER_API_BASE=${OPENROUTER_API_BASE}
@@ -103,6 +106,9 @@ services:
       - LOCAL_DEVELOPMENT=${LOCAL_DEVELOPMENT:-true}
       - WORKER_MODE=${WORKER_MODE:-both}
       - LOG_LEVEL=DEBUG
+      # Platform provider keys come from this environment unless overridden; set secrets_manager_then_environment
+      # (or secrets_manager) where AWS Secrets Manager holds them.
+      - PLATFORM_LLM_API_KEY_SOURCE=${PLATFORM_LLM_API_KEY_SOURCE:-environment}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
       - OPENROUTER_API_BASE=${OPENROUTER_API_BASE}
@@ -260,6 +266,9 @@ services:
       - AWS_REGION=${AWS_REGION:-us-east-1}
       # Tenant databases to migrate (comma or whitespace separated)
       - TENANT_NAMES=${TENANT_NAMES:-}
+      # Platform provider keys come from this environment unless overridden; set secrets_manager_then_environment
+      # (or secrets_manager) where AWS Secrets Manager holds them.
+      - PLATFORM_LLM_API_KEY_SOURCE=${PLATFORM_LLM_API_KEY_SOURCE:-environment}
     networks:
       - agentflow-network
     profiles:

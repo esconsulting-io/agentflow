@@ -775,10 +775,13 @@ async def test_no_aws_credentials_stays_unavailable_without_an_allowed_environme
     with pytest.raises(module.PlatformSecretUnavailable) as error:
         await module.resolve_platform_provider_api_key("openai", secrets_manager=service)
 
-    # Same exception type and message as any other outage, so the 503 platform_credential_unavailable body,
-    # its event and its alerting do not change.
+    # Same exception type as any other outage, so the 503 platform_credential_unavailable body (a fixed message),
+    # its event and its alerting do not change. The exception text tells the operator how to fix it.
     assert type(error.value) is module.PlatformSecretUnavailable
-    assert str(error.value) == "Platform credential authority is unavailable"
+    assert str(error.value) == (
+        "Platform credential authority is unavailable: no AWS credentials were found for Secrets Manager. "
+        "Set PLATFORM_LLM_API_KEY_SOURCE=environment to use provider keys from the environment."
+    )
     [failure] = _events(caplog, "secrets_manager.fetch_failed")
     assert failure.levelname == "ERROR"
     assert _events(caplog, "secrets_manager.skipped_no_aws_credentials") == []
