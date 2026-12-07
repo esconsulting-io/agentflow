@@ -35,12 +35,12 @@ from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch import async_job_recovery, job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
+from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import (
     BatchJobClaimLost,
     get_status,
     mark_completed,
     mark_processing,
-    parse_metadata_dict,
     save_results,
 )
 from framework.billing import usage_recording

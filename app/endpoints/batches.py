@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     BatchJobDeletionConflict,
@@ -31,7 +32,6 @@ from framework.batch.job_store import (
     get_status,
     list_jobs,
     mark_cancelled,
-    parse_metadata_dict,
     public_async_job_status,
 )
 from framework.batch.models import (

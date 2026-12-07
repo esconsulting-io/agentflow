@@ -313,7 +313,7 @@ def test_parse_metadata_dict_handles_dict_string_and_invalid_inputs():
     into `{}`."""
     import json
 
-    from framework.batch.job_store import parse_metadata_dict
+    from framework.batch.job_metadata import parse_metadata_dict
 
     payload = {"operation": "label", "config": {"webhook_url": "https://example.com/hook"}}
 

@@ -11,6 +11,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch import job_store
+from framework.batch.job_metadata import parse_metadata_dict
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database
 from framework.decisions import jobs, service
@@ -54,7 +55,7 @@ async def test_live_item_progress_distinguishes_queued_processing_and_settled_wo
         )
         assert [item.status for item in queued.progress.items] == ["pending", "pending"]
         job = await job_store.get_status(queued.id)
-        metadata = job_store.parse_metadata_dict(job["metadata"])
+        metadata = parse_metadata_dict(job["metadata"])
         worker = BatchJobWorker(processing_tenant)
         task = asyncio.create_task(
             worker._background_job_factory(job, "decision", metadata, _request_payload_from_job(job, metadata))()
@@ -209,7 +210,7 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
             assert response.status == "queued"
             assert dispatches == []
             job = await job_store.get_status(response.id)
-            metadata = job_store.parse_metadata_dict(job["metadata"])
+            metadata = parse_metadata_dict(job["metadata"])
             worker = BatchJobWorker(processing_tenant)
             await worker._background_job_factory(job, "decision", metadata, _request_payload_from_job(job, metadata))()
             response = await jobs.decision_status(response.id, principal)
@@ -328,7 +329,7 @@ async def test_restart_preserves_completed_items_and_refuses_to_redispatch_uncer
             )
         assert await job_store.recover_stale_batch_jobs(processing_tenant) == 1
         job = await job_store.get_status(queued.id)
-        metadata = job_store.parse_metadata_dict(job["metadata"])
+        metadata = parse_metadata_dict(job["metadata"])
         await jobs.process_decision_job(
             queued.id, _request_payload_from_job(job, metadata), processing_tenant, principal.user_id
         )

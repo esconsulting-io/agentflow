@@ -9,6 +9,7 @@ import sqlalchemy as sa
 
 from framework import cancellation
 from framework.batch import job_store as store
+from framework.batch.job_metadata import parse_metadata_dict
 from framework.budget import budget_context_scope
 from framework.budget.run_budget import RunBudget
 from framework.cancellation import deregister_call, register_call
@@ -45,7 +46,7 @@ async def _owned_job(job_id: str, principal: AuthenticatedPrincipal):
     job = await store.get_status(job_id)
     if job is None or job["created_by_user_id"] != principal.user_id:
         raise LookupError("Decision operation not found")
-    metadata = store.parse_metadata_dict(job["metadata"])
+    metadata = parse_metadata_dict(job["metadata"])
     if metadata is None:
         raise ValueError("Decision job metadata is malformed")
     saved_scope = require_runtime_scope_snapshot(metadata, owner="decision operation")

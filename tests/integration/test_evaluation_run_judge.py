@@ -15,7 +15,8 @@ from app.endpoints import evals as evals_endpoint
 from app.middleware.auth0_middleware import get_current_principal
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch.job_store import get_status, parse_metadata_dict
+from framework.batch.job_metadata import parse_metadata_dict
+from framework.batch.job_store import get_status
 from framework.budget.context import BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database, set_current_tenant
