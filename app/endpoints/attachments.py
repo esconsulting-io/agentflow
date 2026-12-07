@@ -23,6 +23,7 @@ from app.agent_catalog import get_active_agent_catalog_entry
 from app.conversation_access import require_attachment_upload_access, require_conversation_access
 from app.endpoints.attachment_access import (
     attachment_deletable_by,
+    get_attachment_read_principal,
     get_authorized_attachment_metadata,
     get_deletable_attachment_metadata,
     require_attachment_access_via_artifact,
@@ -758,7 +759,7 @@ async def list_universal_attachments(
 @universal_router.get("/{file_id}/metadata", response_model=AttachmentFileMetadataResponse)
 async def get_universal_attachment_file_metadata(
     file_id: Annotated[str, Path(description="The attachment file ID")],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_attachment_read_principal)],
     artifact_id: Annotated[str | None, Query(description="Owning artifact context for attachment access")] = None,
 ) -> AttachmentFileMetadataResponse:
     """Read display metadata without loading or parsing stored file content."""
@@ -848,7 +849,7 @@ async def download_universal_attachment(
         ),
     ),
     message_id: AttachmentMessageId = None,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_attachment_read_principal),
 ):
     """Download the original attachment file."""
 

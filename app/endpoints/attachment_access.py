@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Security, status
 
 from app.conversation_access import require_conversation_access
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from app.endpoints.principal_guards import (
+    MACHINE_CONVERSATIONS_SCOPE,
+    is_tenant_admin_principal,
+    require_user_principal,
+)
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.attachments import (
     collect_file_ids_from_artifact_content,
     get_attachment_metadata,
@@ -30,6 +34,14 @@ _INACCESSIBLE_STATUS_CODES = frozenset(
         status.HTTP_404_NOT_FOUND,
     }
 )
+
+
+async def get_attachment_read_principal(
+    current_principal: AuthenticatedPrincipal = Security(get_current_principal, scopes=[MACHINE_CONVERSATIONS_SCOPE]),
+) -> AuthenticatedPrincipal:
+    """Admit users and scoped signed user delegation; never a bare service identity."""
+    require_user_principal(current_principal, detail="Attachment reads require a user identity.")
+    return current_principal
 
 
 def _metadata_value(metadata: dict[str, Any], key: str) -> Any | None:

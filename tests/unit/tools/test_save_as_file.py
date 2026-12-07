@@ -357,6 +357,34 @@ async def test_magazine_html_round_trip(
     _assert_sandboxed_export(fetched, html=html, csp=_MAGAZINE_CSP, sandbox="allow-scripts")
 
 
+async def test_magazine_pdf_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+) -> None:
+    from framework.utils import pdf_pages
+
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "magazine",
+        {
+            "html": "<style>@page { size: 16in 9in; margin: 0 }</style><h1>Meeting review</h1>",
+            "title": "Meeting review",
+        },
+    )
+    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+        result = await _save(ref="art_magazine_test", format="pdf")
+
+    assert result["name"] == "Meeting-review.pdf"
+    assert result["content_type"] == "application/pdf"
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    with pdf_pages.open_pdf(fetched) as document:
+        assert len(document) == 1
+        assert document[0].get_size() == (1152.0, 648.0)
+        assert "Meeting review" in pdf_pages.page_text(document[0])
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == "magazine_pdf"
+
+
 @pytest.mark.parametrize(
     ("artifact_type", "title", "expected_source", "csp", "sandbox"),
     [
@@ -716,12 +744,15 @@ async def test_unknown_artifact_id_raises_no_upload(
     assert db.rows == {}
 
 
+@pytest.mark.parametrize(("kind", "fmt"), [("report", "docx"), ("magazine", "pdf")])
 async def test_artifact_from_another_conversation_rejected(
     monkeypatch: pytest.MonkeyPatch,
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+    kind: str,
+    fmt: str,
 ) -> None:
     _patch_tool_context(monkeypatch)
-    artifact = _make_artifact("report", {"title": "Private", "content": "secret"}, conversation_id="conv-other")
+    artifact = _make_artifact(kind, {"title": "Private", "content": "secret"}, conversation_id="conv-other")
 
     with (
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
@@ -729,7 +760,7 @@ async def test_artifact_from_another_conversation_rejected(
     ):
         await _save(
             ref="art_report_test",
-            format="docx",
+            format=fmt,
         )
 
     s3, db = memory_attachments

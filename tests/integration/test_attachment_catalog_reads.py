@@ -420,7 +420,7 @@ async def test_universal_attachment_bytes_and_content_follow_live_message_refere
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.middleware.auth0_middleware import get_current_user
+    from app.middleware.auth0_middleware import get_current_principal, get_current_user
     from framework.database.base import ATTACHMENT_REFERENCE_IDS_METADATA_KEY
     from framework.database.migration_models import ConversationPart
     from framework.services import s3_service
@@ -459,6 +459,7 @@ async def test_universal_attachment_bytes_and_content_follow_live_message_refere
     app = FastAPI()
     app.include_router(attachments.universal_router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_current_principal] = lambda: user
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         url = f"/api/v1/attachments/{row.id}"
         refused = await client.get(url + "/download")

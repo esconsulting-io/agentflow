@@ -5,10 +5,12 @@ limits are set: each worker loads only its own parser stack, and that load is
 already bounded by the CPU and memory limits.
 """
 
+import asyncio
 import base64
 from collections.abc import Callable
 from dataclasses import asdict
 import hashlib
+from importlib import import_module
 import json
 from pathlib import Path
 import resource
@@ -17,7 +19,7 @@ import sys
 from typing import Any
 import zipfile
 
-_BINARY_READERS = ("pptx_prepare", "office_convert", "slide_archive", "slide_decode", "source_zip")
+_BINARY_READERS = ("pptx_prepare", "office_convert", "slide_archive", "slide_decode", "source_zip", "html_pdf")
 _IMAGE_READERS = ("image_inspect", "image_normalize", "image_encode")
 
 Request = dict[str, Any]
@@ -132,7 +134,7 @@ def _convert_office(request: Request) -> Any:
     return True
 
 
-def _write_slide_binary(request: Request) -> Any:
+def _write_document_binary(request: Request) -> Any:
     options = dict(request["options"])
     output_path = options.pop("output_path")
     if request["reader"] == "pptx_prepare":
@@ -145,6 +147,10 @@ def _write_slide_binary(request: Request) -> Any:
         from framework.document_parsing.slide_archive import _render_archive  # noqa: PLC0415  # LAYER-1: after rlimits
 
         binary = _render_archive(Path(request["path"]), **options)
+    elif request["reader"] == "html_pdf":
+        renderer = import_module("framework.document_parsing.html_pdf")
+        with asyncio.Runner() as runner:
+            binary = renderer.render_html_pdf(Path(request["path"]).read_text(encoding="utf-8"), runner=runner)
     else:
         from framework.document_parsing.slide_archive import (  # noqa: PLC0415  # LAYER-1: after rlimits
             decode_archive_payload,
@@ -277,9 +283,10 @@ _READERS: dict[str, Callable[[Request], Any]] = {
     "knowledge_text": _read_knowledge_text,
     "knowledge_html": _read_knowledge_html,
     "office_convert": _convert_office,
-    "pptx_prepare": _write_slide_binary,
-    "slide_archive": _write_slide_binary,
-    "slide_decode": _write_slide_binary,
+    "pptx_prepare": _write_document_binary,
+    "slide_archive": _write_document_binary,
+    "slide_decode": _write_document_binary,
+    "html_pdf": _write_document_binary,
     "document_metadata": _read_document_metadata,
     "docx": _read_docx,
     "xlsx": _read_xlsx,

@@ -15,7 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.attachments import save_attachment_metadata
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.services.artifact_service import ArtifactService
@@ -47,20 +47,22 @@ async def _fresh_db_instance():
 
 
 @pytest.fixture
-def viewer_client():
+def viewer_client(monkeypatch):
     """Viewer is the conversation owner but NOT the original uploader —
     isolates the artifact-anchored auth path from the legacy uploader fallback."""
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=VIEWER_ID,
-        email="viewer@example.com",
-        tenant_name=TENANT,
-        principal_type="user",
-        token_scopes=[],
-    )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+
+    def current_viewer():
+        return authenticated_principal_fixture(
+            user_id=VIEWER_ID,
+            email="viewer@example.com",
+            tenant_name=TENANT,
+            principal_type="user",
+            token_scopes=[],
+        )
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, current_viewer)
+    monkeypatch.setitem(app.dependency_overrides, get_current_principal, current_viewer)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 async def _null_attachment_conversation(file_id: str) -> None:

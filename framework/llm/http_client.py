@@ -36,8 +36,11 @@ import importlib.util
 import time
 from typing import Any, TypedDict
 
+import aiohttp
+
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.security.url_safety import PublicNetworkResolver
 
 logger = get_logger()
 
@@ -173,6 +176,16 @@ def _build_async_client(*, http2: bool) -> Any:
         # Connections are process-owned. Authentication belongs to each request.
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         event_hooks={"request": [_record_request_dispatch], "response": [_record_response_headers]},
+    )
+
+
+async def create_public_resource_session() -> aiohttp.ClientSession:
+    """Create a caller-owned pool for one bounded public-resource job; never retain credentials or cookies."""
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(resolver=PublicNetworkResolver(), limit=1),
+        timeout=aiohttp.ClientTimeout(total=10),
+        cookie_jar=aiohttp.DummyCookieJar(),
+        trust_env=False,
     )
 
 

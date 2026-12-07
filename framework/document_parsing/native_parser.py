@@ -55,6 +55,7 @@ NativeReader = Literal[
     "pdf_page_texts",
     "pdf_render",
     "office_convert",
+    "html_pdf",
     "pptx_prepare",
     "slide_archive",
     "slide_decode",
@@ -124,6 +125,11 @@ async def _run_native_parser_admitted(
                 "OPENBLAS_NUM_THREADS": "1",
                 "OMP_NUM_THREADS": "1",
                 "MKL_NUM_THREADS": "1",
+                **(
+                    {"DYLD_FALLBACK_LIBRARY_PATH": library_path}
+                    if sys.platform == "darwin" and (library_path := envvars.DYLD_FALLBACK_LIBRARY_PATH.get())
+                    else {}
+                ),
                 # Token sizing uses the host's existing asset cache, including a configured or platform temp directory.
                 "TIKTOKEN_CACHE_DIR": envvars.TIKTOKEN_CACHE_DIR.get(
                     envvars.DATA_GYM_CACHE_DIR.get(str(Path(tempfile.gettempdir()) / "data-gym-cache")),

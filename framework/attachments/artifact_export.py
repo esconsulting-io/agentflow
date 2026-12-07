@@ -24,6 +24,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services import docx_export
 from framework.services.artifact_service import ArtifactService
+from framework.services.html_pdf_export import html_to_pdf
 from framework.services.pdf_export import markdown_to_pdf
 from framework.spreadsheets.export import escape_spreadsheet_formula, workbook_csv, workbook_xlsx
 
@@ -235,6 +236,10 @@ async def _build_from_artifact(
         title = f"{content['title']}-{sheet_name}" if sheet_name is not None else content["title"]
         name = f"{_slugify(title)}.{fmt}"
         ctype = _CSV_CONTENT_TYPE if fmt == "csv" else _XLSX_CONTENT_TYPE
+    elif artifact_type == "magazine" and fmt == "pdf":
+        title = _clean_title(content.get("title"), _fallback_title(artifact_type))
+        bytes_ = await html_to_pdf(content.get("html", ""))
+        name, ctype = f"{_slugify(title)}.pdf", _PDF_CONTENT_TYPE
     elif fmt == "html":
         if artifact_type == "html_canvas":
             try:

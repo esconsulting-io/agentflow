@@ -27,6 +27,9 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     curl \
     ffmpeg \
     libreoffice-impress \
+    libpango-1.0-0 \
+    libpangoft2-1.0-0 \
+    libharfbuzz-subset0 \
     fonts-liberation \
     fonts-crosextra-carlito \
     tesseract-ocr \

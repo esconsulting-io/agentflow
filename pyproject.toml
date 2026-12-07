@@ -97,6 +97,7 @@ dependencies = [
     "microsoft-teams-apps==2.2.1",
     "httpx2==2.16.0",
     "httpcore2==2.16.0",
+    "weasyprint>=70.0,<71",
 ]
 
 [project.urls]

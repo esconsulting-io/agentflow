@@ -271,6 +271,7 @@ Declared in `config/environment.py`; code reads them through `EnvVar.get()`.
 | `DEV_TENANT_NAME` | string, read at call time | `unset` |  | Tenant of the DEV_AUTH_BYPASS principal. |
 | `DEV_USER_EMAIL` | string, read at call time | `unset` |  | Email of the DEV_AUTH_BYPASS principal. |
 | `DEV_USER_NAME` | string, read at call time | `unset` |  | Display name of the DEV_AUTH_BYPASS principal. |
+| `DYLD_FALLBACK_LIBRARY_PATH` | string, read at call time | `unset` |  | macOS native library search path for parser workers. |
 | `EVAL_ACTOR_EMAIL` | string, read at call time | `unset` |  | Email eval runs act as. |
 | `EVAL_ACTOR_NAME` | string, read at call time | `unset` |  | Display name eval runs act as. |
 | `EVAL_ACTOR_USER_ID` | string, read at call time | `unset` |  | Subject eval runs act as. |

@@ -20,7 +20,7 @@ from app.endpoints import (
     attachments as attachments_endpoints,
     document_viewer as document_viewer_endpoints,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 import framework.services.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -76,8 +76,6 @@ def universal_attachments_harness(monkeypatch):
         "get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=session_scope)),
     )
-
-    previous_user_override = app.dependency_overrides.get(get_current_user)
 
     async def _current_user() -> AuthenticatedPrincipal:
         return authenticated_principal_fixture(
@@ -214,7 +212,8 @@ def universal_attachments_harness(monkeypatch):
         state["s3_service_tenants"].append(tenant_name)
         return _FakeS3Service()
 
-    app.dependency_overrides[get_current_user] = _current_user
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, _current_user)
+    monkeypatch.setitem(app.dependency_overrides, get_current_principal, _current_user)
     monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(attachments_endpoints, "require_attachment_upload_access", _require_attachment_upload_access)
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
@@ -236,13 +235,7 @@ def universal_attachments_harness(monkeypatch):
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
     monkeypatch.setattr("app.endpoints.attachments.get_s3_service", _get_s3_service)
 
-    try:
-        yield state
-    finally:
-        if previous_user_override is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous_user_override
+    yield state
 
 
 @pytest.mark.parametrize(
