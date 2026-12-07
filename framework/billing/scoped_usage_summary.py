@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
-from typing import Any
+from typing import Any, LiteralString
 
 import sqlalchemy as sa
 
@@ -22,7 +22,7 @@ class ReportingCoverageUnavailable(RuntimeError):
 
 def reporting_scope_predicate(
     entitlement: BudgetReportingEntitlement, context: BudgetContext
-) -> tuple[str, dict[str, object]]:
+) -> tuple[LiteralString, dict[str, object]]:
     if entitlement.mode == "all":
         return "", {}
     params: dict[str, object] = {

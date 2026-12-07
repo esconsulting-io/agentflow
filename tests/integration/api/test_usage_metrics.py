@@ -23,6 +23,7 @@ import sqlalchemy as sa
 from app.asgi import app
 import app.endpoints.usage as usage_endpoints
 from app.middleware.auth0_middleware import get_current_user
+from framework.billing.usage_summary import refresh_usage_summary_day
 from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
 from framework.budget.identity import canonical_budget_subject_key_for
 from framework.database.base import DatabaseConfig
@@ -365,7 +366,7 @@ async def _insert_part(
 async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client, monkeypatch):
     agent = "usage_metrics_agent_scope"
     await _insert_agent(agent_id=agent, agent_name="Scoped metrics")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc) - timedelta(days=1)
     subjects = {
         account: BudgetSubject(provider="fabrikam", subjectType="account", subjectId=account)
         for account in ("account-a1", "account-a2", "account-b1")
@@ -434,6 +435,14 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
         await _insert_conversation_run(
             conversation_id=conv, root_call_id=f"root-{account}", user_id=user, started_at=now, duration_ms=100
         )
+
+    # Exercise cached rows with overlapping model names across reporting scopes.
+    # The late events below must invalidate this day and switch back to the ledger.
+    db = await get_database()
+    for _ in range(10):
+        async with db.async_session_factory() as session, session.begin():
+            if await refresh_usage_summary_day(session, tenant=TENANT) is None:
+                break
 
     # A chat and tool call with no LLM event still belong to the selected account.
     await _insert_conversation(

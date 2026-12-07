@@ -70,7 +70,9 @@ from config.settings import (
     USAGE_METRICS_DEADLINE_SECONDS,
     USAGE_METRICS_SHARED_GATE,
 )
+from framework.billing.metrics_rollups import active_users_by_day, model_days_cte
 from framework.billing.scoped_usage_metrics import EXECUTION_ACTIVITY, FEEDBACK_BREAKDOWNS, scope_usage_metrics_queries
+from framework.billing.scoped_usage_summary import reporting_scope_predicate
 from framework.billing.usage_cache_metrics import (
     RANGE_DAYS as _RANGE_DAYS,
     CacheUsageFields,
@@ -1743,7 +1745,6 @@ async def get_usage_summary(
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
 
-    from framework.billing.scoped_usage_summary import reporting_scope_predicate
     from framework.budget.providers import tenant_budget_context
 
     context = current_user.runtime_budget_context or tenant_budget_context(tenant)
@@ -2583,6 +2584,7 @@ async def get_usage_metrics(
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
     params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
+    summary_scope, _ = reporting_scope_predicate(entitlement, context)
     # GROUPING distinguishes the total even when a provider has a null dimension.
     # Keep it first so LIMIT applies only to the model breakdown.
     request_metrics_sql = _usage_query(
@@ -2609,13 +2611,7 @@ async def get_usage_metrics(
         ),
         -- Aggregate before the null-safe leader join so it cannot rescan the
         -- full ledger once for each of the five selected models.
-        model_days AS MATERIALIZED (
-            SELECT src.provider, src.model_name AS model,
-                   to_char(src.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*) AS count
-            FROM llm_usage_events src
-            WHERE src.tenant_name = :tenant AND src.created_at >= :since
-            GROUP BY src.provider, src.model_name, day
-        ), model_history AS (
+        {model_days_cte(summary_scope)}, model_history AS (
             SELECT days.provider, days.model, jsonb_object_agg(days.day, days.count) AS daily_counts
             FROM model_days days
             JOIN model_leaders leader ON days.provider IS NOT DISTINCT FROM leader.provider
@@ -2686,32 +2682,7 @@ async def get_usage_metrics(
         ORDER BY 1 ASC
         """
     )
-    active_users_by_day_sql = _usage_query(
-        """
-        SELECT day, COUNT(DISTINCT user_id) AS active_users
-        FROM (
-            SELECT
-                to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-                user_id
-            FROM usage_rows
-            WHERE user_id IS NOT NULL
-              AND principal_type = 'human'
-            GROUP BY 1, 2
-
-            UNION ALL
-
-            SELECT
-                to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
-                owner_user_id AS user_id
-            FROM conversations
-            WHERE owner_user_id IS NOT NULL
-              AND created_at >= :history_since
-            GROUP BY 1, 2
-        ) active_user_rows
-        GROUP BY day
-        ORDER BY day ASC
-        """
-    )
+    active_users_by_day_sql = active_users_by_day(summary_scope)
     tools_by_day_sql = sa.text(
         f"""
         SELECT

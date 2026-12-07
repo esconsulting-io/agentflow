@@ -76,6 +76,12 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                 await connection.execute(
                     sa.text("CREATE TEMP TABLE conversations (owner_user_id text, created_at timestamp)")
                 )
+                await connection.execute(
+                    sa.text("CREATE TEMP TABLE usage_summary_state (LIKE public.usage_summary_state)")
+                )
+                await connection.execute(
+                    sa.text("CREATE TEMP TABLE usage_summary_daily AS TABLE public.usage_summary_daily WITH NO DATA")
+                )
                 for _name, statement in migration._INDEXES:
                     # PostgreSQL does not build temporary-table indexes concurrently.
                     await connection.execute(sa.text(statement.replace("CONCURRENTLY ", "")))
@@ -87,7 +93,7 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                             (id, tenant_name, created_at, user_id, principal_type, provider,
                              model_name, input_tokens, output_tokens, accounting_contract_version,
                              total_cost_usd, duration_ms, success, metadata, price_snapshot)
-                        SELECT n::text, 'reporting', timestamp '2026-12-01', 'user', 'human',
+                        SELECT n::text, 'reporting', timestamp '2000-12-01', 'user', 'human',
                                'provider', 'model' || (n % 6)::text, 2, 1, 1, 0.01, 10, true,
                                CASE WHEN n % 10 = 1 THEN NULL ELSE jsonb_build_object(
                                    'operation', CASE WHEN n % 10 = 0 THEN 'embedding' ELSE 'chat' END,
@@ -178,6 +184,33 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                         # Totals and daily model counts each scan once; embedding
                         # classification and one adjustment lookup are additional.
                         assert visited <= size * 2 + size // 10 + 1, model_plan
+
+                        # Publish this model/day in session-local summary tables.
+                        # A warm trend must avoid a second 10k-row ledger pass.
+                        await connection.execute(
+                            sa.text(
+                                "INSERT INTO usage_summary_state (tenant_name, covered_before) "
+                                "VALUES ('reporting', '2000-12-02')"
+                            )
+                        )
+                        await connection.execute(
+                            sa.text("""
+                            INSERT INTO usage_summary_daily (tenant_name, usage_day, dimension, provider, model_name,
+                                requests, projection_version)
+                            SELECT tenant_name, date '2000-12-01', 'model', provider, model_name, COUNT(*), 3
+                            FROM llm_usage_events GROUP BY tenant_name, provider, model_name
+                        """)
+                        )
+                        warm_plan = (
+                            await connection.execute(
+                                sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(queries["request_metrics"])),
+                                reporting_params,
+                            )
+                        ).scalar_one()[0]["Plan"]
+                        warm_visits = sum(
+                            scan["Actual Rows"] * scan["Actual Loops"] for scan in ledger_scans(warm_plan)
+                        )
+                        assert warm_visits <= size + size // 10 + 1, warm_plan
 
                         await connection.execute(sa.text("SET work_mem = '64kB'"))
                         for name in ("conversation_activity", "active_users_by_day", "usage_by_user", "usage_heatmap"):
