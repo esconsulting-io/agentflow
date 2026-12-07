@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from config import settings
 from framework.artifacts.json_contract import json_values_equal
@@ -37,7 +37,7 @@ from framework.models.approval_models import (
 )
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import redact_text, redact_value
-from framework.services.approval_manager import get_approval_manager
+from framework.services.approval_manager import DurableDispatchApproval, get_approval_manager
 from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
@@ -50,9 +50,6 @@ from framework.services.execution_contract import (
 )
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_naive
-
-if TYPE_CHECKING:
-    from framework.services.approval_dispatch_waits import DurableDispatchApproval
 
 logger = get_logger()
 APPROVAL_PENDING_HEARTBEAT_SECONDS = 25

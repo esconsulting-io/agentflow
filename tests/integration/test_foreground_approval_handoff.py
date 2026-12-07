@@ -24,8 +24,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event
 from framework.services.agent_chat_runtime import start_conversation_run
-from framework.services.approval_dispatch_waits import _request_payload
-from framework.services.approval_manager import get_approval_manager
+from framework.services.approval_manager import dispatch_request_payload, get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_root_turn_service import (
     RootTurnAuthorityLost,
@@ -172,7 +171,7 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
                 ApprovalDispatchWait(
                     job_id=job_id,
                     approval_id=request.id,
-                    request=_request_payload(request),
+                    request=dispatch_request_payload(request),
                     protocol="foreground_v1",
                     root_call_id=grant.root_call_id,
                 )

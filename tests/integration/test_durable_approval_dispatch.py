@@ -34,10 +34,9 @@ from framework.models.approval_models import (
     RequiredApproval,
 )
 from framework.models.executable import ExecutionContext
-from framework.services import approval_dispatch_waits
+from framework.services import approval_dispatch_waits, approval_manager
 from framework.services.agent_chat_runtime import settle_conversation_run
-from framework.services.approval_dispatch_waits import queue_resolved_dispatch_waits
-from framework.services.approval_manager import get_approval_manager
+from framework.services.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
@@ -273,7 +272,7 @@ async def test_parked_approval_survives_worker_and_redis_restart(
     lose_queue_write = decision == "approved" and not with_evidence
     with monkeypatch.context() as decision_commit:
         if lose_queue_write:
-            decision_commit.setattr(approval_dispatch_waits, "queue_resolved_dispatch_waits", AsyncMock(return_value=0))
+            decision_commit.setattr(approval_manager, "queue_resolved_dispatch_waits", AsyncMock(return_value=0))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://approval") as client:
             response = await client.post(
                 f"/approvals/{request.id}/respond",

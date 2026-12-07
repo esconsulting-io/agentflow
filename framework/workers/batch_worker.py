@@ -51,7 +51,7 @@ from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
 from framework.services import (
     agent_lab_recommendation_jobs,
-    approval_dispatch_waits,
+    approval_manager,
     outbox_handlers,  # noqa: F401 - jobs enqueue default outbox handlers; register them
 )
 from framework.services.agent_lab_dispatch_jobs import lab_lane_job_processor
@@ -382,7 +382,7 @@ class BatchJobWorker:
                 settings.AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED
                 or settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED
             ):
-                await approval_dispatch_waits.queue_resolved_dispatch_waits()
+                await approval_manager.queue_resolved_dispatch_waits()
 
             if settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED:
                 await reconcile_foreground_approval_lifecycle()

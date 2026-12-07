@@ -38,6 +38,13 @@ from framework.execution.scoped_runtime import capture_current_runtime_model_pol
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
+from framework.services.approval_manager import (
+    DurableDispatchApproval,
+    dispatch_request_payload,
+    ensure_dispatch_approval_card,
+    queue_resolved_dispatch_waits,
+)
+from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.services.conversation_root_turn_service import RootTurnLease, current_root_turn
 from framework.services.foreground_steps import ForegroundStepRecovery
 from framework.services.response_write_fences import (
@@ -51,7 +58,6 @@ from framework.streaming.conversation_stream_notifications import notify_convers
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 
 if TYPE_CHECKING:
-    from framework.services.approval_dispatch_waits import DurableDispatchApproval
     from framework.tools.tool_manager import ToolManager
 
 FOREGROUND_APPROVAL_OPERATION = "foreground_approval"
@@ -410,17 +416,11 @@ async def _retained_foreground_tool_request(
 
 async def prepare_foreground_approval(
     request: ApprovalRequest, *, context: ExecutionContext
-) -> "DurableDispatchApproval | None":
+) -> DurableDispatchApproval | None:
     """Persist a future dispatch before exposing its card; never infer an old card is resumable."""
     scope = _scope.get()
     if scope is None:
         return None
-    from framework.services.approval_dispatch_waits import (
-        DurableDispatchApproval,
-        _request_payload,
-        ensure_dispatch_approval_card,
-    )
-
     lease, principal = current_root_turn(), get_auth_principal()
     continuation = scope.agent_continuation
     expected_parent = continuation.invocation.call_id if continuation is not None else None
@@ -504,7 +504,7 @@ async def prepare_foreground_approval(
             ApprovalDispatchWait(
                 job_id=job_id,
                 approval_id=request.id,
-                request=_request_payload(request),
+                request=dispatch_request_payload(request),
                 protocol="foreground_v1",
                 parent_call_id=expected_parent,
                 root_call_id=lease.root_call_id,
@@ -552,8 +552,6 @@ async def foreground_tool_approval_events(
 
 
 async def park_foreground_approval(job_id: str) -> None:
-    from framework.services.approval_dispatch_waits import queue_resolved_dispatch_waits
-
     async with get_async_session() as session, session.begin():
         approval_id = await park_root_writer_for_approval_in_session(session, job_id)
         await session.execute(
@@ -568,8 +566,6 @@ async def park_foreground_approval(job_id: str) -> None:
 
 
 def is_foreground_approval_event(event: Any) -> bool:
-    from framework.services.agent_chat_runtime import event_call_ids, event_metadata, event_type_value
-
     call_id, parent, root = event_call_ids(event)
     return (
         event_type_value(event) == "approval_required"

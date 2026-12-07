@@ -36,6 +36,7 @@ from framework.observability.llm_stream_diagnostics import summarize_llm_stream_
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.services.child_notice_receipts import (
     consume_turn_receipts,
     note_turn_receipts_consumed,
@@ -200,47 +201,12 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
             logger.warning(f"Failed to resolve question marker {marker.id}: {exc}", exc_info=True)
 
 
-def event_type_value(event: Any) -> str | None:
-    if isinstance(event, Event):
-        return event.type.value
-    if isinstance(event, dict):
-        raw_type = event.get("type")
-        return raw_type if isinstance(raw_type, str) else None
-    return None
-
-
 def event_content(event: Any) -> Any:
     if isinstance(event, Event):
         return event.content
     if isinstance(event, dict):
         return event.get("content")
     return None
-
-
-def event_metadata(event: Any) -> dict[str, Any]:
-    if isinstance(event, Event):
-        metadata = event.metadata
-        if metadata is None:
-            return {}
-        return {
-            "icon": metadata.icon,
-            "display_name": metadata.display_name,
-            "description": metadata.description,
-            "content_type": metadata.content_type,
-            **(metadata.additional_data or {}),
-        }
-    if isinstance(event, dict):
-        metadata = event.get("metadata")
-        return metadata if isinstance(metadata, dict) else {}
-    return {}
-
-
-def event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
-    if isinstance(event, Event):
-        return event.call_id, event.parent_call_id, event.root_call_id
-    if isinstance(event, dict):
-        return event.get("call_id"), event.get("parent_call_id"), event.get("root_call_id")
-    return None, None, None
 
 
 def interaction_event_content(event: Any) -> dict[str, Any]:

@@ -4,14 +4,18 @@ Approval manager for user approval workflows in tool calling.
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import cache
-from typing import Any
+from typing import Any, Literal
+
+import sqlalchemy as sa
 
 from config import settings as config_settings
 from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
-from framework.database.connection import require_resolved_tenant_name
+from framework.database.connection import get_async_session, require_resolved_tenant_name
+from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
@@ -807,8 +811,6 @@ class ApprovalManager:
             request.id, state, **dispatch_kwargs
         )
         if request.dispatch_wait_job_id is not None:
-            from framework.services.approval_dispatch_waits import queue_resolved_dispatch_waits
-
             await queue_resolved_dispatch_waits(approval_id=request.id)
         return matched
 
@@ -903,3 +905,82 @@ def get_approval_manager() -> ApprovalManager:
     Tests can call ``get_approval_manager.cache_clear()`` for isolation.
     """
     return ApprovalManager()
+
+
+@dataclass(frozen=True)
+class DurableDispatchApproval:
+    request: ApprovalRequest
+    response: ApprovalResponse | None
+    job_id: str
+    protocol: Literal["background_v1", "foreground_v1"] = "background_v1"
+
+
+def dispatch_request_payload(request: ApprovalRequest) -> dict[str, Any]:
+    payload = request.model_dump(mode="json")
+    payload["dispatch_wait_job_id"] = request.dispatch_wait_job_id
+    if request.server_evidence is not None:
+        payload["server_evidence"] = request.server_evidence.model_dump(mode="json")
+    return payload
+
+
+async def ensure_dispatch_approval_card(
+    request: ApprovalRequest,
+) -> tuple[ApprovalRequest, ApprovalResponse | None]:
+    # The durable intent precedes the card. A crash between them reconstructs
+    # the same card and ID from this server-owned request, never a new approval.
+    persisted = await ArtifactService.get_approval_request(request.id)
+    if persisted is None:
+        if await ArtifactService.create_approval_artifact(request) is None:
+            raise RuntimeError("Durable approval card could not be persisted")
+        persisted = request
+    expected = dispatch_request_payload(request)
+    actual = dispatch_request_payload(persisted)
+    actual["status"] = ApprovalStatus.PENDING.value
+    if not json_values_equal(expected, actual):
+        raise PermissionError("Durable approval card does not match its admitted request")
+    response = await ArtifactService.get_approval_response(request.id)
+    if response is None and persisted.is_expired():
+        response = await get_approval_manager()._resolve_request(
+            persisted,
+            ApprovalResponse(
+                request_id=persisted.id,
+                status=ApprovalStatus.TIMEOUT,
+                approver="system",
+                reason=f"Request timed out after {persisted.timeout_seconds} seconds",
+            ),
+        )
+    return persisted, response
+
+
+async def queue_resolved_dispatch_waits(*, approval_id: str | None = None) -> int:
+    """Recover a decision/queue crash gap in one bounded, locked database operation."""
+    async with get_async_session() as session:
+        ready = (
+            sa.select(BatchJob.id)
+            .join(ApprovalDispatchWait, ApprovalDispatchWait.job_id == BatchJob.id)
+            .join(ArtifactInstance, ArtifactInstance.id == ApprovalDispatchWait.approval_id)
+            .where(
+                BatchJob.status == "queued",
+                ApprovalDispatchWait.parked_at.is_not(None),
+                BatchJob.job_metadata["config"]["approval_wait_id"].astext == ApprovalDispatchWait.approval_id,
+                ArtifactInstance.artifact_type == "approval_request",
+                ArtifactInstance.state["status"].astext.in_(
+                    tuple(status.value for status in ApprovalStatus if status != ApprovalStatus.PENDING)
+                ),
+                sa.or_(BatchJob.run_after.is_(None), BatchJob.run_after > sa.func.now()),
+            )
+            .order_by(ApprovalDispatchWait.parked_at, BatchJob.id)
+            .limit(100)
+            .with_for_update(of=BatchJob, skip_locked=True)
+        )
+        if approval_id is not None:
+            ready = ready.where(ApprovalDispatchWait.approval_id == approval_id)
+        ids = ready.cte("ready_approval_dispatches")
+        result = await session.execute(
+            sa.update(BatchJob)
+            .where(BatchJob.id.in_(sa.select(ids.c.id)))
+            .values(run_after=sa.func.now())
+            .returning(BatchJob.id)
+        )
+        await session.commit()
+        return len(result.scalars().all())
