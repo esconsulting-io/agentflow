@@ -43,7 +43,7 @@ from framework.models.executable_run_steps import (
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text, redact_value
-from framework.services import outbox_service
+from framework.services import execution_service, outbox_service
 from framework.services.agent_chat_error_classifier import (
     STRUCTURED_ERROR_INFO_KEYS,
     classify_agent_chat_error,
@@ -1525,10 +1525,6 @@ class Executable(ABC):
     def _log_early_agent_metrics(
         context: ExecutionContext, conversation_id: str, state: RunState, duration: float
     ) -> None:
-        from framework.services.execution_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.execution_service
-            ExecutionService,
-        )
-
         llm_metrics = context.get_llm_metrics()
         custom_metrics = dict(context.get_custom_metrics() or {})
         models_used = llm_metrics.get("models_used") or []
@@ -1545,7 +1541,7 @@ class Executable(ABC):
         )
         error_type, error_message = state.redacted_metric_error()
         fire_and_forget(
-            ExecutionService.log_execution_metrics(
+            execution_service.ExecutionService.log_execution_metrics(
                 call_id=context.call_id,
                 conversation_id=conversation_id,
                 execution_type=ExecutionType.AGENT,

@@ -3,9 +3,11 @@
 Execution service for managing tool calls, agent executions, and metrics.
 """
 
+from __future__ import annotations
+
 import asyncio
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
@@ -24,7 +26,6 @@ from framework.database.base import (
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
-from framework.models.executable import ExecutionMetrics
 from framework.observability.trace_payloads import TracePhasePayloadWrite
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
@@ -37,6 +38,9 @@ from framework.services.execution_contract import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive, utc_now_naive
+
+if TYPE_CHECKING:
+    from framework.models.executable import ExecutionMetrics
 
 logger = get_logger()
 
