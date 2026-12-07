@@ -63,13 +63,6 @@ repos:
 
   - repo: local
     hooks:
-      - id: check-protected-tests
-        name: Retain identified security tests
-        entry: python scripts/check_protected_tests.py
-        language: python
-        pass_filenames: false
-        files: ^(tests/.*\.py|scripts/check_protected_tests\.py|verification/protected_security_tests\.json)$
-
       - id: check-import-layering
         name: Keep framework and tools below the app layer
         entry: python scripts/check_import_layering.py
@@ -91,34 +84,12 @@ repos:
         pass_filenames: false
         types: [python]
 
-      - id: check-icon-contract
-        name: Keep bundled icons on the UI icon contract
-        entry: python scripts/check_icon_contract.py
-        language: python
-        additional_dependencies: [pyyaml==6.0.3]
-        pass_filenames: false
-        files: ^((agents|app|artifacts|config|content_packs|examples|framework|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|scripts/check_icon_contract\.py)$
-
-      - id: check-error-envelope
-        name: Keep one error envelope on the wire (ERR-1)
-        entry: python scripts/check_error_envelope.py
-        language: python
-        pass_filenames: false
-        files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools)/.*\.py|scripts/check_error_envelope\.py|verification/error_envelope_baseline\.json)$
-
-      - id: check-runtime-ddl
-        name: Keep runtime schema changes in migrations
-        entry: python scripts/check_runtime_ddl.py
-        language: python
-        pass_filenames: false
-        types: [python]
-
       - id: af-rules
         name: Code rules (rules/; counts in verification/rules_baseline.json only shrink)
         entry: uv run --locked python scripts/af_rules.py
         language: system
         pass_filenames: false
-        files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools|rules)/.*\.py|main\.py|scripts/af_rules\.py|verification/rules_baseline\.json)$
+        files: ^((agents|app|artifacts|config|connection_providers|content_packs|examples|framework|rules|tests|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+)\.py|verification/(rules_baseline|protected_security_tests)\.json|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|prompts/.*|migrations/.*)$
 
       - id: check-schema-conventions
         name: Schema conventions over Base.metadata (DATA-1 to DATA-6; baseline only shrinks)
@@ -147,20 +118,6 @@ repos:
         language: python
         pass_filenames: false
         files: ^(migrations/.*|scripts/check_migration_lock\.py)$
-
-      - id: check-customer-names
-        name: Keep hosted-customer names out of Core (NEUT-1)
-        entry: python scripts/check_customer_names.py
-        language: python
-        pass_filenames: false
-        always_run: true
-
-      - id: check-database-test-boundaries
-        name: Keep database test doubles in their consumers
-        entry: python scripts/check_database_test_boundaries.py
-        language: python
-        pass_filenames: false
-        files: ^(tests/.*\.py|scripts/check_database_test_boundaries\.py)$
 
       - id: check-migration-conflicts
         name: Check for database migration conflicts

@@ -6,6 +6,10 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 
 | Rule | Title | Mode | Detector |
 |---|---|---|---|
+| [AF-2/runtime-ddl](#af_2_runtime_ddl) | schema DDL at runtime | block | visitor |
+| [AF-3/icon-contract](#af_3_icon_contract) | icon outside the UI icon wire contract | block | script |
+| [AF-4/database-test-double](#af_4_database_test_double) | database test double installed at the definition | block | visitor |
+| [AF-5/protected-tests](#af_5_protected_tests) | protected security behavior lost or duplicated | block | script |
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | ratchet | visitor |
@@ -17,11 +21,14 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | ratchet | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | ratchet | visitor |
+| [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
+| [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
 | [ERR-1/HTTPException](#err_1_httpexception) | new HTTPException | ratchet | visitor |
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | ratchet | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | ratchet | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
+| [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | ratchet | visitor |
 | [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside framework/logging | ratchet | visitor |
 | [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | ratchet | visitor |
@@ -38,6 +45,106 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | ratchet | ruff |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
+
+<a id="af_2_runtime_ddl"></a>
+
+## AF-2/runtime-ddl: schema DDL at runtime
+
+- Mode: block
+- Detector: visitor in `rules/af_2_runtime_ddl.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: A database-per-tenant schema has one owner, the migration chain. DDL issued by the application drifts tenants apart and takes locks on hot tables during requests.
+- Fix: Move schema DDL to migrations/versions/ and use the migrated schema at runtime; build indexes on hot tables with Alembic autocommit and CONCURRENTLY.
+- Good example in the tree: `migrations/versions/0001_baseline_schema.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import text
+
+
+async def ensure_schema(session, metadata, engine):
+    await session.execute(text("CREATE INDEX IF NOT EXISTS ix_runs_created ON runs (created_at)"))
+    await session.execute(text("alter table runs add column note text"))
+    metadata.create_all(engine)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+"""Reads only. A docstring may say CREATE TABLE when it documents the migration that owns it."""
+
+from sqlalchemy import text
+
+CREATED_RECENTLY = "created within the last day"  # words, not DDL
+
+
+async def recent_runs(session):
+    return await session.execute(text("SELECT id FROM runs ORDER BY created_at DESC LIMIT 50"))
+```
+
+<a id="af_3_icon_contract"></a>
+
+## AF-3/icon-contract: icon outside the UI icon wire contract
+
+- Mode: block
+- Detector: script in `rules/af_3_icon_contract.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, examples/**, framework/**, toolkits/**, tools/**; excluding **/__pycache__/**
+- Waiver: none
+- Why: Clients map each icon key to a glyph; a key outside the contract renders as nothing or the wrong glyph.
+- Fix: Emit an exact `UI_ICON_KEYS` key from framework/ui_icon_contract.py; never normalize or alias it. A new key is a contract change every client must render.
+- Good example in the tree: `framework/ui_icon_contract.py`
+
+<a id="af_4_database_test_double"></a>
+
+## AF-4/database-test-double: database test double installed at the definition
+
+- Mode: block
+- Detector: visitor in `rules/af_4_database_test_double.py`
+- Scope: tests/**; excluding **/__pycache__/**
+- Waiver: none
+- Why: Replacing the canonical binding leaks the double into every module imported while it is installed, so tests pass or fail depending on import order.
+- Fix: Patch the name where the module under test looks it up (`patch('framework.services.x.get_async_session', ...)`), not `framework.database.connection`.
+- Good example in the tree: `tests/fixtures/root_memory_checkpoint.py:69`
+
+Violation (`tests/unit/test_example.py`):
+
+```python
+from unittest.mock import patch
+
+from framework.database import connection
+
+
+def test_reads(monkeypatch, session):
+    monkeypatch.setattr(connection, "get_async_session", session)
+    with patch("framework.database.connection.resolved_tenant_name", return_value="t1"):
+        pass
+```
+
+Compliant (`tests/unit/test_example.py`):
+
+```python
+from unittest.mock import patch
+
+
+def test_reads(monkeypatch, session):
+    monkeypatch.setattr("framework.agents.conversation_memory.get_async_session", session)
+    with patch("framework.services.tenant_config_service.resolved_tenant_name", return_value="t1"):
+        pass
+```
+
+<a id="af_5_protected_tests"></a>
+
+## AF-5/protected-tests: protected security behavior lost or duplicated
+
+- Mode: block
+- Detector: script in `rules/af_5_protected_tests.py`
+- Scope: tests/**; excluding **/__pycache__/**
+- Waiver: none
+- Why: Security regressions hide in test refactors: a deleted or merged test silently drops the behavior it proved. The catalog keeps each behavior owned by one test across renames and moves.
+- Fix: Keep exactly one test marked `@pytest.mark.protected_behavior("<id>")` for every ID in verification/protected_security_tests.json; when a test moves or is renamed, move the marker with it. A new ID goes into the catalog.
+- Good example in the tree: `verification/protected_security_tests.json`
 
 <a id="async_1_async"></a>
 
@@ -437,6 +544,99 @@ from framework.database.migration_models import Job
 QUERY_TABLE = Job.__table__
 ```
 
+<a id="err_1_detail_code_dict"></a>
+
+## ERR-1/detail-code-dict: hand-built error envelope in HTTPException.detail
+
+- Mode: ratchet
+- Detector: visitor in `rules/err_1_detail_code_dict.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: Clients parse one envelope; a second shape inside `detail` breaks them and splits the code space.
+- Fix: Raise `ApiError(status_code, code, message, details)` from app.api_errors instead of a coded `detail=`.
+- Good example in the tree: `app/api_errors.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from fastapi import HTTPException
+
+
+def missing(name: str):
+    raise HTTPException(status_code=404, detail={"code": "not_found", "message": name})
+
+
+def busy():
+    raise HTTPException(409, detail={"error_code": "busy"})
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from app.api_errors import ApiError
+from fastapi import HTTPException
+
+
+def missing(name: str):
+    raise ApiError(404, "not_found", f"{name} was not found", {"name": name})
+
+
+def legacy(name: str):
+    raise HTTPException(status_code=400, detail={"message": name})
+
+
+def plain(name: str):
+    raise HTTPException(status_code=404, detail="missing")
+```
+
+<a id="err_1_error_code_header_read"></a>
+
+## ERR-1/error-code-header-read: X-AgentFlow-Error-Code read as input
+
+- Mode: block
+- Detector: visitor in `rules/err_1_detail_code_dict.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py
+- Waiver: none
+- Why: Treating an output header as input lets any upstream response forge the error code.
+- Fix: Read the envelope `code` instead; the header is an output copy that only app/asgi.py builds from.
+- Good example in the tree: `app/asgi.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+AGENTFLOW_ERROR_CODE_HEADER = "X-AgentFlow-Error-Code"
+
+
+def code_of(response):
+    first = response.headers.get("x-agentflow-error-code")
+    return first or response.headers[AGENTFLOW_ERROR_CODE_HEADER]
+```
+
+Compliant (`app/asgi.py`):
+
+```python
+def envelope_code(response):
+    return response.headers.get("x-agentflow-error-code")
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+AGENTFLOW_ERROR_CODE_HEADER = "X-AgentFlow-Error-Code"
+
+
+def code_of(response):
+    return response.json()["error"]["code"]
+
+
+def stamp(response, code: str):
+    response.headers[AGENTFLOW_ERROR_CODE_HEADER] = code
+
+
+def build(code: str):
+    return {AGENTFLOW_ERROR_CODE_HEADER: code}
+```
+
 <a id="err_1_httpexception"></a>
 
 ## ERR-1/HTTPException: new HTTPException
@@ -630,6 +830,18 @@ if TYPE_CHECKING:
 def render(rows: list["Event"]) -> str:
     return json.dumps(rows)
 ```
+
+<a id="neut_1_customer_names"></a>
+
+## NEUT-1/customer-names: hosted customer named in Core
+
+- Mode: ratchet
+- Detector: script in `rules/neut_1_customer_names.py`
+- Scope: .env.sample, .github, agents, app, config, connection_providers, content_packs, examples, framework, main.py, migrations, prompts, pyproject.toml, scripts, tests, tools
+- Waiver: none
+- Why: Core is open source and serves every deployment; a customer's name in it leaks who the customers are and couples Core to one deployment.
+- Fix: Move customer-specific code, defaults and fixtures into that customer's AgentFlowExtension and use a neutral name here (see examples/hello_extension).
+- Good example in the tree: `examples/hello_extension`
 
 <a id="obs_1_log_and_reraise"></a>
 

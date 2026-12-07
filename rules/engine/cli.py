@@ -74,11 +74,18 @@ def _render(
     changed = repo.changed_lines()
     out: list[str] = []
     advised: set[str] = set()
-    for rule, key, value, limit in failures:
+    block_totals: Counter[str] = Counter()
+    for rule, _key, value, _limit in failures:
+        if rule.mode == "block":
+            block_totals[rule.id] += value
+    headed: set[str] = set()
+    for index, (rule, key, value, limit) in enumerate(failures):
         if rule.metric is not None:
             out.append(f"{key}:1 {rule.id} {value} lines, limit {limit}. {rule.title}.")
         elif rule.mode == "block":
-            out.append(f"[{rule.id}] {rule.title}: {value} violation(s); this rule allows none.")
+            if rule.id not in headed:  # one header per block rule, however many files
+                headed.add(rule.id)
+                out.append(f"[{rule.id}] {rule.title}: {block_totals[rule.id]} violation(s); this rule allows none.")
         else:
             seed = "" if rule.id in baseline else " (new rule: `make rules-update` records today's count)"
             out.append(
@@ -92,7 +99,8 @@ def _render(
                     f"::error file={finding.path},line={finding.line or 1},title={rule.id}::"
                     f"{finding.message}. {rule.fix}".replace("\n", " ")
                 )
-        if rule.id not in advised:
+        last_of_rule = index + 1 == len(failures) or failures[index + 1][0].id != rule.id
+        if last_of_rule and rule.id not in advised:
             advised.add(rule.id)
             out.append(f"  Fix: {rule.fix}" if rule.fix else "")
             if rule.example:
@@ -270,3 +278,18 @@ def main(argv: list[str] | None = None, *, repo: Repo | None = None, rules: dict
     elif not args.hook:
         print(f"Rules OK ({len(selected)} rules).")
     return 0
+
+
+def legacy_gate(rule_ids: tuple[str, ...], argv: list[str] | None = None, *, description: str = "") -> int:
+    """Entry point for an old ``scripts/check_*.py`` gate: run its rules under the engine.
+
+    Accepts the old ``--root`` and ``--paths``; nothing else.
+    """
+    parser = argparse.ArgumentParser(description=description or "Deprecated: use scripts/af_rules.py.")
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--paths", nargs="*")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    forwarded = [arg for rule_id in rule_ids for arg in ("--rule", rule_id)]
+    if args.paths:
+        forwarded += ["--paths", *args.paths]
+    return main(forwarded, repo=Repo(args.root.resolve()) if args.root else None)

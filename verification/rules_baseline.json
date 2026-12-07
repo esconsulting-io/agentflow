@@ -238,6 +238,17 @@
       "framework/streaming/capacity.py": 1
     },
     "ERR-1/HTTPException-waived": {},
+    "ERR-1/detail-code-dict": {
+      "app/agent_start_service.py": 1,
+      "app/endpoints/admin_scopes.py": 2,
+      "app/endpoints/approval.py": 2,
+      "app/endpoints/chat_configuration_events.py": 2,
+      "app/endpoints/conversations.py": 1,
+      "app/endpoints/evals.py": 2,
+      "app/endpoints/evaluation_configurations.py": 1,
+      "app/endpoints/failed_turn_retry.py": 1,
+      "app/endpoints/llm.py": 3
+    },
     "ERR-2/error-frame": {
       "app/endpoints/detached_stream.py": 1,
       "framework/services/timeline_service.py": 1
@@ -552,6 +563,15 @@
       "framework/vision/message_formatter.py": 2,
       "framework/wiki/wiki_service.py": 1,
       "framework/workers/scheduled_job_worker.py": 1
+    },
+    "NEUT-1/customer-names": {
+      ".github/workflows/auto-promote.yml": 5,
+      ".github/workflows/release-cut.yml": 17,
+      "framework/evals/demo_simulation.py": 1,
+      "scripts/release/auto_promote.py": 18,
+      "scripts/release/evidence.py": 3,
+      "tests/release/test_auto_promote.py": 2,
+      "tests/release/test_evidence.py": 1
     },
     "OBS-1/log-and-reraise": {
       "app/endpoints/chat_preparation.py": 1,

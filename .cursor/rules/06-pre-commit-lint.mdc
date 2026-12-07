@@ -34,10 +34,11 @@ rule). Never raise `verification/rules_baseline.json` by hand. `scripts/check_ra
 
 ## Customer-name gate
 
-`python scripts/check_customer_names.py` (CI lint and pre-commit, rulebook NEUT-1) fails when a hosted customer's
-name appears in Core outside the audited exceptions in `verification/customer_name_allowlist.json`. Customer-specific
-code, defaults and fixtures belong in that customer's AgentFlowExtension. The denylist
-(`verification/customer_name_denylist.txt`) stores name hashes; add a name with `--hash NAME`. `--report` lists hits.
+Rule `NEUT-1/customer-names` (`rules/neut_1_customer_names.py`, run by `make rules` in CI lint and pre-commit)
+fails when a hosted customer's name appears in Core beyond the per-file counts in `verification/rules_baseline.json`;
+each counted file's reviewed reason is in the rule file. Customer-specific code, defaults and fixtures belong in that
+customer's AgentFlowExtension. The denylist (`verification/customer_name_denylist.txt`) stores name hashes; add a name
+with `python scripts/check_customer_names.py --hash NAME`.
 
 `python scripts/check_cold_imports.py` (CI lint; pre-commit runs `--static-only`, rulebook LAYER-2) stops import
 cycles from landing. Two PRs can each pass and together close a cycle in which `from a import name` meets a partially

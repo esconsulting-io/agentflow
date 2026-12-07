@@ -116,14 +116,6 @@ jobs:
         run: uv run python scripts/check_cold_imports.py --static-only
       - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
         run: uv run python scripts/check_import_contracts.py
-      - name: Retain identified security tests
-        run: python scripts/check_protected_tests.py
-      - name: Keep bundled icons on the UI icon contract
-        run: uv run python scripts/check_icon_contract.py
-      - name: Keep one error envelope on the wire (ERR-1)
-        run: python scripts/check_error_envelope.py
-      - name: Keep runtime schema changes in migrations
-        run: python scripts/check_runtime_ddl.py
       - name: Extension API matches its snapshot; examples and docs import public roots (LAYER-3)
         run: uv run python scripts/check_extension_api.py
       - name: Configuration reference is generated from config/ (CFG-1, C28)
@@ -132,11 +124,7 @@ jobs:
         run: python scripts/check_migrations.py
       - name: Merged migration history matches migrations/versions.lock (MIG-2)
         run: python scripts/check_migration_lock.py
-      - name: Keep hosted-customer names out of Core (NEUT-1)
-        run: python scripts/check_customer_names.py
-      - name: Keep database test doubles in their consumers
-        run: python scripts/check_database_test_boundaries.py
-      - name: Code rules (rules/; one shrink-only baseline)
+      - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, ratchets)
         run: uv run python scripts/af_rules.py
       - name: Schema conventions over Base.metadata (DATA-1 to DATA-6; baseline only shrinks)
         run: uv run python scripts/check_schema_conventions.py
