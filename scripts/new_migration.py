@@ -70,6 +70,8 @@ def main() -> int:
     cmd = [sys.executable, "-m", "alembic", "revision", "--rev-id", rev_id, "--head", head, "-m", message]
     print(f"Creating migration: {rev_id}")
     result = subprocess.run(cmd, cwd=str(ROOT))
+    if result.returncode == 0:
+        print("When the revision is final, record it: uv run python scripts/check_migration_lock.py --update")
     return int(result.returncode)
 
 

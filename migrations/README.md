@@ -104,6 +104,21 @@ created them; do not collapse, stamp, or update those rows manually. If the
 single marker is any other unknown revision, stop and inspect the database
 history instead of modifying `alembic_version`.
 
+## Immutable history (`versions.lock`)
+
+`migrations/versions.lock` holds a sha256 for every revision file, every `migrations/*.py` helper a revision
+imports (transitively), and the files `reconciled_history_manifest.json` pins. CI (`ci.yml` lint and pre-commit)
+fails when the tree no longer matches the lock. After adding a revision, record it:
+
+```bash
+uv run python scripts/check_migration_lock.py --update
+```
+
+`--update` refreshes an entry only while its file is not yet on `origin/main`, so a revision can still change inside
+its own PR. Editing or deleting merged history is refused; if it is truly unavoidable, rerun with
+`--allow-history-change`, label the PR `migration-history-change`, and get a review from the `migrations/`
+CODEOWNERS. The **Migration history lock** workflow enforces the label against the base branch's lock.
+
 ## Backward compatibility and expand/contract
 
 Every revision declares a module-level `backward_compatible` boolean, and

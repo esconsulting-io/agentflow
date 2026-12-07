@@ -128,6 +128,13 @@ repos:
         pass_filenames: true
         files: ^migrations/versions/.*\.py$
 
+      - id: check-migration-lock
+        name: Keep merged migration history immutable (MIG-2 versions.lock)
+        entry: python scripts/check_migration_lock.py
+        language: python
+        pass_filenames: false
+        files: ^(migrations/.*|scripts/check_migration_lock\.py)$
+
       - id: check-customer-names
         name: Keep hosted-customer names out of Core (NEUT-1)
         entry: python scripts/check_customer_names.py

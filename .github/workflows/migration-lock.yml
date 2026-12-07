@@ -1,0 +1,48 @@
+name: Migration history lock
+
+# MIG-2: merged migration revisions (and the helpers they import) are append-only. This compares the PR's
+# migrations/versions.lock with the base branch's: a changed or removed entry needs the
+# `migration-history-change` label (plus a migrations CODEOWNER review). Runs on label changes too, so adding the
+# label re-evaluates without a new push. The ci.yml lint job separately checks that the tree matches the lock.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  migration-lock:
+    name: migration history lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
+      - name: Locked migration entries are unchanged unless labelled
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'migration-history-change') }}
+        run: |
+          set -euo pipefail
+          if ! git show "refs/remotes/origin/${BASE_REF}:migrations/versions.lock" > "$RUNNER_TEMP/base.lock" 2>/dev/null; then
+            echo "Base branch has no migrations/versions.lock yet; nothing to compare."
+            exit 0
+          fi
+          args=(--base-lock "$RUNNER_TEMP/base.lock")
+          if [[ "$ALLOW" == "true" ]]; then
+            args+=(--allow-history-change)
+          fi
+          python scripts/check_migration_lock.py "${args[@]}"

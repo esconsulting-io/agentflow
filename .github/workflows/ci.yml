@@ -107,6 +107,8 @@ jobs:
         run: python scripts/check_runtime_ddl.py
       - name: Lint migrations above the frozen watermark
         run: python scripts/check_migrations.py
+      - name: Merged migration history matches migrations/versions.lock (MIG-2)
+        run: python scripts/check_migration_lock.py
       - name: Keep hosted-customer names out of Core (NEUT-1)
         run: python scripts/check_customer_names.py
       - name: Keep database test doubles in their consumers

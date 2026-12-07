@@ -1,0 +1,5 @@
+# Changes to these paths need a review from their owners.
+
+# MIG-2: merged migration history is append-only (migrations/versions.lock, scripts/check_migration_lock.py).
+/migrations/ @esconsulting-io/engineers
+/scripts/check_migration_lock.py @esconsulting-io/engineers
