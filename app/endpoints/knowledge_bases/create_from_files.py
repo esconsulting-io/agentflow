@@ -278,67 +278,17 @@ async def create_kb_from_files(
         )
         resolved_embedding_model = await resolve_kb_embedding_model(embedding_model, current_user.tenant_name)
 
-        # Process uploaded files and archives
-        all_files: list[UploadFile] = []
-
-        # Handle individual files
-        if files:
-            for file_obj in files:
-                # Handle zip files
-                if (file_obj.filename or "").lower().endswith(".zip"):
-                    try:
-                        zip_bytes = await file_obj.read()
-                    except OSError as e:
-                        logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Failed to read uploaded file '{file_obj.filename or 'unknown'}'",
-                        ) from e
-                    await _append_archive_bytes(
-                        zip_bytes,
-                        all_files=all_files,
-                        opened_archive_files=opened_archive_files,
-                        temp_paths=archive_temp_paths,
-                        temp_dirs=archive_temp_dirs,
-                        label="zip file",
-                    )
-                else:
-                    all_files.append(file_obj)
-
-        # Handle archive parameter (alternative zip upload method)
-        if archive is not None or archive_bytes is not None:
-            data_bytes = b""
-            if archive_bytes:
-                data_bytes = archive_bytes
-            elif archive is not None:
-                try:
-                    data_bytes = await archive.read()
-                except OSError as e:
-                    logger.warning(f"Error reading uploaded archive '{getattr(archive, 'filename', 'unknown')}': {e}")
-                    raise HTTPException(status_code=400, detail="Failed to read uploaded archive") from e
-
-            await _append_archive_bytes(
-                data_bytes,
-                all_files=all_files,
-                opened_archive_files=opened_archive_files,
-                temp_paths=archive_temp_paths,
-                temp_dirs=archive_temp_dirs,
-                label="archive",
-            )
-
-        # Validate files
-        if not all_files:
-            raise HTTPException(status_code=400, detail="No files provided. Upload at least one file or archive.")
-
+        all_files = await _collect_uploaded_files(
+            files,
+            archive,
+            archive_bytes,
+            opened_archive_files=opened_archive_files,
+            temp_paths=archive_temp_paths,
+            temp_dirs=archive_temp_dirs,
+        )
         await validate_uploaded_files(all_files)
 
-        file_source_config: dict[str, Any] = {}
-        if any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
-            try:
-                image_text_config = await default_file_image_text_config(current_user.tenant_name)
-            except TenantModelPolicyError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            file_source_config = {"file": {"image_text": image_text_config.model_dump()}}
+        file_source_config = await _file_source_config(all_files, current_user.tenant_name)
 
         # Save uploaded files
         saved_files = await save_uploaded_files(
@@ -384,24 +334,7 @@ async def create_kb_from_files(
             raise knowledge_base_settings_error(exc) from exc
         # Storage writes are fenced on the live KB row, so it exists before the originals are uploaded.
         await insert_file_creation_row(kb=kb, creation_scope=creation_scope)
-        storage = get_s3_service(current_user.tenant_name)
-        sources = []
-        for path, filename in zip(saved_files, original_filenames, strict=True):
-            source = prepare_creation_source(
-                kb_id=kb.id,
-                source_path=path,
-                original_filename=filename,
-                media_type=mimetypes.guess_type(filename)[0],
-            )
-            stored_key = await storage.upload_kb_file(
-                kb_id=kb.id,
-                local_file_path=path,
-                original_filename=source.original_filename,
-                expected_kb_created_at=kb.created_at,
-            )
-            if stored_key != source.object_key:
-                raise ValueError("Source storage returned a different object identity")
-            sources.append(source)
+        sources = await _upload_creation_sources(kb, saved_files, original_filenames, current_user.tenant_name)
         submission = await submit_file_creation_job(
             kb=kb,
             sources=sources,
@@ -430,48 +363,12 @@ async def create_kb_from_files(
     except (HTTPException, UploadValidationError):
         raise
     except Exception as e:
-        name_conflict = (
-            draft_creation is not None
-            and isinstance(e, IntegrityError)
-            and constraint_name(e) in {"uq_knowledge_bases_legacy_name", "uq_knowledge_bases_scoped_name"}
+        replacement = await _clean_up_failed_creation(
+            e, kb=None if queued else kb, name=name, draft_creation=draft_creation
         )
-        if not name_conflict and not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
-            logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
-
-        if kb is not None and not queued:
-            try:
-                cleanup_result = await delete_kb_resources_by_identity(
-                    kb_id=kb.id,
-                    kb_name=kb.name,
-                    include_legacy_uploads=False,
-                )
-                if not cleanup_result.verified:
-                    logger.error(
-                        "Failed file-upload KB creation left cleanup work pending",
-                        event="knowledge_base_file_creation_cleanup_incomplete",
-                        data={"kb_id": str(kb.id)},
-                    )
-            except Exception:  # noqa: BLE001 - preserve the original creation failure
-                logger.error(
-                    "Could not clean up failed file-upload knowledge base",
-                    exc_info=not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)),
-                    event="knowledge_base_file_creation_cleanup_failed",
-                    data={"kb_id": str(kb.id)},
-                )
-
-        # Operational failures with dedicated API mappings (429/503 handlers in
-        # app/asgi.py) must keep their identity after cleanup — masking them as
-        # a generic 500 hid the root cause from operators during live testing.
-        if name_conflict:
-            raise CatalogDraftError(
-                "A knowledge base with this name exists or is being created. Reload the draft before retrying."
-            ) from e
-        if isinstance(e, (ApiError, CatalogDraftError, ResourceDraftAlreadyCreated, *_OPERATIONAL_API_ERRORS)):
+        if replacement is None:
             raise
-        if isinstance(e, (PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
-            raise knowledge_base_scope_write_error(e) from e
-
-        raise HTTPException(status_code=500, detail="Error creating knowledge base") from e
+        raise replacement from e
     finally:
         _close_files(opened_archive_files)
         _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
@@ -481,3 +378,153 @@ async def create_kb_from_files(
         )
         if kb is not None:
             await kb.close()
+
+
+async def _collect_uploaded_files(
+    files: list[UploadFile],
+    archive: UploadFile | None,
+    archive_bytes: bytes | None,
+    *,
+    opened_archive_files: list[Any],
+    temp_paths: list[str],
+    temp_dirs: list[str],
+) -> list[UploadFile]:
+    """Expand uploaded zip files and the archive field into one file list; 400 when nothing was uploaded."""
+    all_files: list[UploadFile] = []
+
+    # Handle individual files
+    if files:
+        for file_obj in files:
+            # Handle zip files
+            if (file_obj.filename or "").lower().endswith(".zip"):
+                try:
+                    zip_bytes = await file_obj.read()
+                except OSError as e:
+                    logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Failed to read uploaded file '{file_obj.filename or 'unknown'}'",
+                    ) from e
+                await _append_archive_bytes(
+                    zip_bytes,
+                    all_files=all_files,
+                    opened_archive_files=opened_archive_files,
+                    temp_paths=temp_paths,
+                    temp_dirs=temp_dirs,
+                    label="zip file",
+                )
+            else:
+                all_files.append(file_obj)
+
+    # Handle archive parameter (alternative zip upload method)
+    if archive is not None or archive_bytes is not None:
+        data_bytes = b""
+        if archive_bytes:
+            data_bytes = archive_bytes
+        elif archive is not None:
+            try:
+                data_bytes = await archive.read()
+            except OSError as e:
+                logger.warning(f"Error reading uploaded archive '{getattr(archive, 'filename', 'unknown')}': {e}")
+                raise HTTPException(status_code=400, detail="Failed to read uploaded archive") from e
+
+        await _append_archive_bytes(
+            data_bytes,
+            all_files=all_files,
+            opened_archive_files=opened_archive_files,
+            temp_paths=temp_paths,
+            temp_dirs=temp_dirs,
+            label="archive",
+        )
+
+    # Validate files
+    if not all_files:
+        raise HTTPException(status_code=400, detail="No files provided. Upload at least one file or archive.")
+    return all_files
+
+
+async def _file_source_config(all_files: list[UploadFile], tenant_name: str) -> dict[str, Any]:
+    """PDF uploads get the tenant's default image-text policy; other uploads need no file source config."""
+    if not any(Path(cast(str, file_obj.filename)).suffix.lower() == ".pdf" for file_obj in all_files):
+        return {}
+    try:
+        image_text_config = await default_file_image_text_config(tenant_name)
+    except TenantModelPolicyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"file": {"image_text": image_text_config.model_dump()}}
+
+
+async def _upload_creation_sources(
+    kb: Any, saved_files: list[str], original_filenames: list[str], tenant_name: str
+) -> list[Any]:
+    """Upload each staged original to storage and return its creation source."""
+    storage = get_s3_service(tenant_name)
+    sources = []
+    for path, filename in zip(saved_files, original_filenames, strict=True):
+        source = prepare_creation_source(
+            kb_id=kb.id,
+            source_path=path,
+            original_filename=filename,
+            media_type=mimetypes.guess_type(filename)[0],
+        )
+        stored_key = await storage.upload_kb_file(
+            kb_id=kb.id,
+            local_file_path=path,
+            original_filename=source.original_filename,
+            expected_kb_created_at=kb.created_at,
+        )
+        if stored_key != source.object_key:
+            raise ValueError("Source storage returned a different object identity")
+        sources.append(source)
+    return sources
+
+
+async def _clean_up_failed_creation(
+    e: Exception, *, kb: Any | None, name: str, draft_creation: Any
+) -> Exception | None:
+    """Log and clean up an unqueued KB after a creation failure.
+
+    Returns the exception to raise from ``e``, or ``None`` when ``e`` itself is re-raised.
+    """
+    name_conflict = (
+        draft_creation is not None
+        and isinstance(e, IntegrityError)
+        and constraint_name(e) in {"uq_knowledge_bases_legacy_name", "uq_knowledge_bases_scoped_name"}
+    )
+    if not name_conflict and not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
+        logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
+
+    if kb is not None:
+        try:
+            cleanup_result = await delete_kb_resources_by_identity(
+                kb_id=kb.id,
+                kb_name=kb.name,
+                include_legacy_uploads=False,
+            )
+            if not cleanup_result.verified:
+                logger.error(
+                    "Failed file-upload KB creation left cleanup work pending",
+                    event="knowledge_base_file_creation_cleanup_incomplete",
+                    data={"kb_id": str(kb.id)},
+                )
+        except Exception:  # noqa: BLE001 - preserve the original creation failure
+            logger.error(
+                "Could not clean up failed file-upload knowledge base",
+                exc_info=not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)),
+                event="knowledge_base_file_creation_cleanup_failed",
+                data={"kb_id": str(kb.id)},
+            )
+
+    # Operational failures with dedicated API mappings (429/503 handlers in
+    # app/asgi.py) must keep their identity after cleanup — masking them as
+    # a generic 500 hid the root cause from operators during live testing.
+    if name_conflict:
+        return CatalogDraftError(
+            "A knowledge base with this name exists or is being created. Reload the draft before retrying."
+        )
+    if isinstance(e, (ApiError, CatalogDraftError, ResourceDraftAlreadyCreated, *_OPERATIONAL_API_ERRORS)):
+        return None
+    if isinstance(e, (PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
+        return knowledge_base_scope_write_error(e)
+
+    return HTTPException(status_code=500, detail="Error creating knowledge base")

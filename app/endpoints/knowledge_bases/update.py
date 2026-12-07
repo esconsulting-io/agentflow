@@ -1,5 +1,6 @@
 import copy
-from typing import Annotated, Self
+from datetime import datetime
+from typing import Annotated, Any, Self
 from urllib.parse import urlparse
 
 from fastapi import Depends, Request, status
@@ -38,6 +39,7 @@ from framework.knowledge.kb_persistence import (
     config_changes,
     update_knowledge_base_row,
 )
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.sources.image_text_policy import ImageTextConfig
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -178,7 +180,54 @@ async def update_knowledge_base(
     config_before = copy.deepcopy(build_kb_config_dict(kb))
     description_before = kb.description
 
+    await _validate_requested_models(kb, body, sent, current_user)
     updated_fields: list[str] = []
+    changed_indexing_settings = _apply_display_and_indexing_settings(kb, body, sent, updated_fields)
+    if _WEBSITE_FIELDS & sent:
+        await _apply_website_settings(kb, body, sent, updated_fields)
+    if changed_indexing_settings and kb.source_type == "website":
+        _require_website_refresh(kb, changed_indexing_settings)
+
+    if body.text_search_config is not None:
+        kb.settings.text_search_config = body.text_search_config
+        updated_fields.append("text_search_config")
+
+    if "reranker_model" in sent:
+        kb.reranker_model = body.reranker_model
+        updated_fields.append("reranker_model")
+
+    await _write_knowledge_base_changes(
+        kb,
+        kb_id,
+        config_before=config_before,
+        description_before=description_before,
+        read_at=read_at,
+        reindex=bool(changed_indexing_settings),
+        tenant_name=current_user.tenant_name,
+    )
+    if "available" in sent:
+        await _set_knowledge_base_available(kb, bool(body.available), current_user)
+
+    logger.info(f"Updated knowledge base '{kb_id}': {', '.join(updated_fields)}")
+    return await knowledge_base_detail(kb_id, request, current_user)
+
+
+_WEBSITE_FIELDS = frozenset(
+    {
+        "website_url",
+        "max_crawl_depth",
+        "max_crawl_pages",
+        "crawl_delay",
+        "include_patterns",
+        "exclude_patterns",
+    }
+)
+
+
+async def _validate_requested_models(
+    kb: KnowledgeBase, body: UpdateKnowledgeBaseRequest, sent: set[str], current_user: AuthenticatedPrincipal
+) -> None:
+    """Reject a sent reranker or image-text model the tenant policy does not allow, before anything changes."""
     if "reranker_model" in sent and body.reranker_model is not None:
         try:
             await resolve_tenant_model(
@@ -205,6 +254,11 @@ async def update_knowledge_base(
         except TenantModelPolicyError as exc:
             raise _model_not_allowed(exc) from exc
 
+
+def _apply_display_and_indexing_settings(
+    kb: KnowledgeBase, body: UpdateKnowledgeBaseRequest, sent: set[str], updated_fields: list[str]
+) -> set[str]:
+    """Apply display fields and indexing settings; return the indexing settings whose value changed."""
     for field in ("description", "tags", "group", "icon", "icon_color", "animation_type"):
         value = getattr(body, field)
         if value is not None:
@@ -236,107 +290,108 @@ async def update_knowledge_base(
             changed_indexing_settings.add("overlap_percentage")
         kb.overlap_percentage = body.overlap_percentage
         updated_fields.append("overlap_percentage")
+    return changed_indexing_settings
 
-    website_fields = {
-        "website_url",
-        "max_crawl_depth",
-        "max_crawl_pages",
-        "crawl_delay",
-        "include_patterns",
-        "exclude_patterns",
-    }
-    if website_fields & sent:
-        website_config = dict((kb.source_config or {}).get("website") or {})
-        changed_refresh_settings: set[str] = set()
 
-        if body.website_url is not None:
-            try:
-                safe_url = await assert_url_fetch_allowed(body.website_url)
-            except UnsafeUrlError as e:
-                raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_url_not_allowed", str(e)) from e
-            # Re-saving an equivalent root URL (host case difference or a
-            # root trailing slash) should not trigger a spurious recrawl.
-            # Storage still uses safe_url unchanged.
-            current_url = _canonical_website_url_for_compare(kb.source_paths[0]) if kb.source_paths else None
-            same_url = current_url is not None and current_url == _canonical_website_url_for_compare(safe_url)
-            if kb.source_type != "website" or not same_url:
-                changed_refresh_settings.add("website_url")
-            kb.source_type = "website"
-            kb.source_paths = [safe_url]
-            updated_fields.append("website_url")
+async def _apply_website_settings(
+    kb: KnowledgeBase, body: UpdateKnowledgeBaseRequest, sent: set[str], updated_fields: list[str]
+) -> None:
+    """Apply sent website crawl settings and flag a refresh for any that changed."""
+    website_config = dict((kb.source_config or {}).get("website") or {})
+    changed_refresh_settings: set[str] = set()
 
-        for field in ("max_crawl_depth", "max_crawl_pages", "crawl_delay"):
-            value = getattr(body, field)
-            if value is not None:
-                if website_config.get(field) != value:
-                    changed_refresh_settings.add(field)
-                website_config[field] = value
-                updated_fields.append(field)
-        # A pattern list sent as ``null`` or ``[]`` clears it; an omitted list is unchanged.
-        for field in ("include_patterns", "exclude_patterns"):
-            if field in sent:
-                value = getattr(body, field) or []
-                if website_config.get(field) != value:
-                    changed_refresh_settings.add(field)
-                website_config[field] = value
-                updated_fields.append(field)
+    if body.website_url is not None:
+        try:
+            safe_url = await assert_url_fetch_allowed(body.website_url)
+        except UnsafeUrlError as e:
+            raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_url_not_allowed", str(e)) from e
+        # Re-saving an equivalent root URL (host case difference or a
+        # root trailing slash) should not trigger a spurious recrawl.
+        # Storage still uses safe_url unchanged.
+        current_url = _canonical_website_url_for_compare(kb.source_paths[0]) if kb.source_paths else None
+        same_url = current_url is not None and current_url == _canonical_website_url_for_compare(safe_url)
+        if kb.source_type != "website" or not same_url:
+            changed_refresh_settings.add("website_url")
+        kb.source_type = "website"
+        kb.source_paths = [safe_url]
+        updated_fields.append("website_url")
 
-        if changed_refresh_settings:
-            website_config["needs_refresh"] = True
-            website_config["refresh_required_settings"] = sorted(
-                set(website_config.get("refresh_required_settings") or []) | changed_refresh_settings
-            )
+    for field in ("max_crawl_depth", "max_crawl_pages", "crawl_delay"):
+        value = getattr(body, field)
+        if value is not None:
+            if website_config.get(field) != value:
+                changed_refresh_settings.add(field)
+            website_config[field] = value
+            updated_fields.append(field)
+    # A pattern list sent as ``null`` or ``[]`` clears it; an omitted list is unchanged.
+    for field in ("include_patterns", "exclude_patterns"):
+        if field in sent:
+            value = getattr(body, field) or []
+            if website_config.get(field) != value:
+                changed_refresh_settings.add(field)
+            website_config[field] = value
+            updated_fields.append(field)
 
-        kb.source_config = {**(kb.source_config or {}), "website": website_config}
-
-    if changed_indexing_settings and kb.source_type == "website":
-        source_config = dict(kb.source_config or {})
-        website_config = dict(source_config.get("website") or {})
+    if changed_refresh_settings:
         website_config["needs_refresh"] = True
-        changed_settings = set(website_config.get("refresh_required_settings") or [])
-        changed_settings.update(changed_indexing_settings)
-        website_config["refresh_required_settings"] = sorted(changed_settings)
-        source_config["website"] = website_config
-        kb.source_config = source_config
+        website_config["refresh_required_settings"] = sorted(
+            set(website_config.get("refresh_required_settings") or []) | changed_refresh_settings
+        )
 
-    if body.text_search_config is not None:
-        kb.settings.text_search_config = body.text_search_config
-        updated_fields.append("text_search_config")
+    kb.source_config = {**(kb.source_config or {}), "website": website_config}
 
-    if "reranker_model" in sent:
-        kb.reranker_model = body.reranker_model
-        updated_fields.append("reranker_model")
 
-    # Write only the keys this request changed, against the row exactly as this request read it. The changes were
-    # derived from that read (refresh flags, recrawl detection, the processing fingerprint), so a row written since
-    # is a conflict. A running refresh writes other keys and conflicts only if it commits inside this request.
+def _require_website_refresh(kb: KnowledgeBase, changed_indexing_settings: set[str]) -> None:
+    """Flag a website KB for refresh because an indexing setting changed."""
+    source_config = dict(kb.source_config or {})
+    website_config = dict(source_config.get("website") or {})
+    website_config["needs_refresh"] = True
+    changed_settings = set(website_config.get("refresh_required_settings") or [])
+    changed_settings.update(changed_indexing_settings)
+    website_config["refresh_required_settings"] = sorted(changed_settings)
+    source_config["website"] = website_config
+    kb.source_config = source_config
+
+
+async def _write_knowledge_base_changes(
+    kb: KnowledgeBase,
+    kb_id: str,
+    *,
+    config_before: dict[str, Any],
+    description_before: str | None,
+    read_at: datetime,
+    reindex: bool,
+    tenant_name: str,
+) -> None:
+    """Write only the keys this request changed, against the row exactly as this request read it.
+
+    The changes were derived from that read (refresh flags, recrawl detection, the processing fingerprint), so a row
+    written since is a conflict. A running refresh writes other keys and conflicts only if it commits inside this
+    request.
+    """
     changes = config_changes(config_before, build_kb_config_dict(kb))
-    if changed_indexing_settings:
+    if reindex:
         changes.update(reindex_required_change())
     description = kb.description if kb.description != description_before else None
-    if changes or description is not None:
-        try:
-            with knowledge_base_scope_write_errors():
-                written = await update_knowledge_base_row(
-                    kb.id, lambda _current: changes, expected_updated_at=read_at, description=description
-                )
-        except KnowledgeBaseChanged as exc:
-            raise ApiError(
-                status.HTTP_409_CONFLICT,
-                "knowledge_base_changed",
-                "This knowledge base changed while your update was being saved. Reload it and try again.",
-                {"knowledge_base_id": kb_id},
-            ) from exc
-        if written is None:
-            raise KnowledgeBaseNotFound(kb_id)
-        # Catalog-visible fields (description, icon, ...) may have changed,
-        # so the rendered `<available_knowledge_bases>` block is stale.
-        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    if "available" in sent:
-        await _set_knowledge_base_available(kb, bool(body.available), current_user)
-
-    logger.info(f"Updated knowledge base '{kb_id}': {', '.join(updated_fields)}")
-    return await knowledge_base_detail(kb_id, request, current_user)
+    if not changes and description is None:
+        return
+    try:
+        with knowledge_base_scope_write_errors():
+            written = await update_knowledge_base_row(
+                kb.id, lambda _current: changes, expected_updated_at=read_at, description=description
+            )
+    except KnowledgeBaseChanged as exc:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "knowledge_base_changed",
+            "This knowledge base changed while your update was being saved. Reload it and try again.",
+            {"knowledge_base_id": kb_id},
+        ) from exc
+    if written is None:
+        raise KnowledgeBaseNotFound(kb_id)
+    # Catalog-visible fields (description, icon, ...) may have changed,
+    # so the rendered `<available_knowledge_bases>` block is stale.
+    invalidate_tenant_prompt_block_cache(tenant_name)
 
 
 def _model_not_allowed(exc: TenantModelPolicyError) -> ApiError:
