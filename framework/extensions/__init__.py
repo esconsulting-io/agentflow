@@ -1,141 +1,148 @@
 """Public API for AgentFlow extension authors.
 
 Host code imports loaders, registries, and resolvers from their defining modules.
+
+This facade resolves each public name from its defining module on first access (PEP 562), so importing
+``framework.extensions`` or one of its submodules does not load every contribution contract, integration
+registry, and runtime service at once. That eager load used to put the package on most of the framework's
+import-time cycles.
 """
 
+from __future__ import annotations
+
+import importlib
 from typing import TYPE_CHECKING, Any
 
-from framework.execution.runtime_session_tokens import RuntimeSessionError
-from framework.extensions.budget_context import (
-    BudgetGuardrailIdentityContributor,
-    BudgetPrimaryContextProvider,
-    BudgetReportingEntitlement,
-    BudgetReportingEntitlementProvider,
-    BudgetReportingSubjectLabelProvider,
-    ScopedBudgetDefinitionValidator,
-    ScopedBudgetFundingDefinition,
-    ScopedBudgetFundingResolver,
-    register_budget_guardrail_identity_contributor,
-    register_budget_policy_template_default,
-    register_budget_primary_context_provider,
-    register_budget_reporting_entitlement_provider,
-    register_budget_reporting_subject_label_provider,
-    register_scoped_budget_definition_validator,
-    register_scoped_budget_funding_resolver,
-)
-from framework.extensions.contracts import (
-    EXTENSION_API_VERSION,
-    AgentFlowExtension,
-    EvaluationQuestionSetContribution,
-    ExtensionMigrationSet,
-    InvalidExtensionError,
-)
-from framework.extensions.contributions import (
-    ExtensionApiRouterMount,
-    ExtensionContributionError,
-    ExtensionModelPricingSource,
-    ExtensionReadinessCheck,
-    ExtensionScheduledJobHandler,
-    ExtensionShutdownHook,
-    register_agent_artifact_defaults,
-    register_agent_relationship_defaults,
-    register_agent_tool_defaults,
-    register_api_router,
-    register_catalog_exposure_policy,
-    register_client,
-    register_platform_model_policy,
-    register_readiness_check,
-    register_resource_policy,
-    register_scheduled_job,
-    register_shutdown_hook,
-    register_streaming_tags,
-    register_tool_runtime_policy,
-)
-from framework.extensions.delegation_events import DelegatedExecutionTarget, DelegationEventConflict
-from framework.extensions.eval_environments import (
-    EvalEnvironmentArgumentPhase,
-    EvalEnvironmentArgumentRequest,
-    EvalEnvironmentAttemptPhase,
-    EvalEnvironmentAttemptPreparer,
-    EvalEnvironmentAttemptRequest,
-    EvalEnvironmentAttemptResources,
-    EvalEnvironmentAttemptVerifier,
-    EvalEnvironmentContribution,
-    EvalEnvironmentDataset,
-    EvalEnvironmentError,
-    EvalEnvironmentInteractionHandler,
-    EvalEnvironmentInteractionOutcome,
-    EvalEnvironmentInteractionRequest,
-    EvalEnvironmentJudgeAttemptPreparer,
-    EvalEnvironmentJudgeAttemptRequest,
-    EvalEnvironmentKeyResolver,
-    EvalEnvironmentMetadataSubjectResolver,
-    EvalEnvironmentReferenceGuidance,
-    EvalEnvironmentReferenceGuidanceProvider,
-    register_eval_environment,
-)
-from framework.extensions.request_profiles import (
-    RequestUserProfile,
-    RequestUserProfileProvider,
-    register_request_user_profile_provider,
-)
-from framework.extensions.workflow_events import (
-    DuplicateWorkflowEventProviderError,
-    DurableWorkflowEventProvider,
-    GoalWorkflowPrimitiveType,
-    WorkflowEventProvider,
-    WorkflowEventProviderError,
-    WorkflowEventProviderUnavailableError,
-    WorkflowEventWaitCancellation,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
-    durable_workflow_event_provider,
-    register_workflow_event_provider,
-)
-from framework.identity.principal import PrincipalRef
-from framework.integrations.manifests import (
-    IntegrationAgentBinding,
-    IntegrationField,
-    IntegrationManifest,
-    IntegrationProbeBinding,
-    IntegrationToolBinding,
-    register_integration_manifest,
-    register_integration_manifest_bindings,
-)
-from framework.integrations.native_provisioners import (
-    NativeAgentBindingState,
-    NativeIntegrationAvailability,
-    NativeIntegrationInstallResult,
-    NativeIntegrationProvisioner,
-    NativeIntegrationState,
-    NativeIntegrationTestResult,
-    NativeProvisioningState,
-    NativeProvisioningStateValue,
-    NativeToolBindingState,
-    register_native_integration_provisioner,
-    require_native_integration_manifest,
-)
-from framework.integrations.probes import ProbeResult, register_integration_probe
-from framework.integrations.shared_provider import (
-    DuplicateSharedIntegrationProviderError,
-    SharedIntegrationActionRequest,
-    SharedIntegrationActionResult,
-    SharedIntegrationCapabilityGrant,
-    SharedIntegrationConsumer,
-    SharedIntegrationGrant,
-    SharedIntegrationGrantReason,
-    SharedIntegrationGrantRequest,
-    SharedIntegrationGrantRequirement,
-    SharedIntegrationGrantResult,
-    SharedIntegrationProvider,
-    SharedIntegrationProviderUnavailableError,
-    SharedIntegrationSubject,
-    parse_shared_integration_grant_result,
-    register_shared_integration_provider,
-)
-from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
-
 if TYPE_CHECKING:
+    from framework.execution.runtime_session_tokens import RuntimeSessionError
+    from framework.extensions.budget_context import (
+        BudgetGuardrailIdentityContributor,
+        BudgetPrimaryContextProvider,
+        BudgetReportingEntitlement,
+        BudgetReportingEntitlementProvider,
+        BudgetReportingSubjectLabelProvider,
+        ScopedBudgetDefinitionValidator,
+        ScopedBudgetFundingDefinition,
+        ScopedBudgetFundingResolver,
+        register_budget_guardrail_identity_contributor,
+        register_budget_policy_template_default,
+        register_budget_primary_context_provider,
+        register_budget_reporting_entitlement_provider,
+        register_budget_reporting_subject_label_provider,
+        register_scoped_budget_definition_validator,
+        register_scoped_budget_funding_resolver,
+    )
+    from framework.extensions.contracts import (
+        EXTENSION_API_VERSION,
+        AgentFlowExtension,
+        EvaluationQuestionSetContribution,
+        ExtensionMigrationSet,
+        InvalidExtensionError,
+    )
+    from framework.extensions.contributions import (
+        ExtensionApiRouterMount,
+        ExtensionContributionError,
+        ExtensionModelPricingSource,
+        ExtensionReadinessCheck,
+        ExtensionScheduledJobHandler,
+        ExtensionShutdownHook,
+        register_agent_artifact_defaults,
+        register_agent_relationship_defaults,
+        register_agent_tool_defaults,
+        register_api_router,
+        register_catalog_exposure_policy,
+        register_client,
+        register_platform_model_policy,
+        register_readiness_check,
+        register_resource_policy,
+        register_scheduled_job,
+        register_shutdown_hook,
+        register_streaming_tags,
+        register_tool_runtime_policy,
+    )
+    from framework.extensions.delegation_events import DelegatedExecutionTarget, DelegationEventConflict
+    from framework.extensions.eval_environments import (
+        EvalEnvironmentArgumentPhase,
+        EvalEnvironmentArgumentRequest,
+        EvalEnvironmentAttemptPhase,
+        EvalEnvironmentAttemptPreparer,
+        EvalEnvironmentAttemptRequest,
+        EvalEnvironmentAttemptResources,
+        EvalEnvironmentAttemptVerifier,
+        EvalEnvironmentContribution,
+        EvalEnvironmentDataset,
+        EvalEnvironmentError,
+        EvalEnvironmentInteractionHandler,
+        EvalEnvironmentInteractionOutcome,
+        EvalEnvironmentInteractionRequest,
+        EvalEnvironmentJudgeAttemptPreparer,
+        EvalEnvironmentJudgeAttemptRequest,
+        EvalEnvironmentKeyResolver,
+        EvalEnvironmentMetadataSubjectResolver,
+        EvalEnvironmentReferenceGuidance,
+        EvalEnvironmentReferenceGuidanceProvider,
+        register_eval_environment,
+    )
+    from framework.extensions.request_profiles import (
+        RequestUserProfile,
+        RequestUserProfileProvider,
+        register_request_user_profile_provider,
+    )
+    from framework.extensions.workflow_events import (
+        DuplicateWorkflowEventProviderError,
+        DurableWorkflowEventProvider,
+        GoalWorkflowPrimitiveType,
+        WorkflowEventProvider,
+        WorkflowEventProviderError,
+        WorkflowEventProviderUnavailableError,
+        WorkflowEventWaitCancellation,
+        WorkflowEventWaitHandle,
+        WorkflowEventWaitRequest,
+        durable_workflow_event_provider,
+        register_workflow_event_provider,
+    )
+    from framework.identity.principal import PrincipalRef
+    from framework.integrations.manifests import (
+        IntegrationAgentBinding,
+        IntegrationField,
+        IntegrationManifest,
+        IntegrationProbeBinding,
+        IntegrationToolBinding,
+        register_integration_manifest,
+        register_integration_manifest_bindings,
+    )
+    from framework.integrations.native_provisioners import (
+        NativeAgentBindingState,
+        NativeIntegrationAvailability,
+        NativeIntegrationInstallResult,
+        NativeIntegrationProvisioner,
+        NativeIntegrationState,
+        NativeIntegrationTestResult,
+        NativeProvisioningState,
+        NativeProvisioningStateValue,
+        NativeToolBindingState,
+        register_native_integration_provisioner,
+        require_native_integration_manifest,
+    )
+    from framework.integrations.probes import ProbeResult, register_integration_probe
+    from framework.integrations.shared_provider import (
+        DuplicateSharedIntegrationProviderError,
+        SharedIntegrationActionRequest,
+        SharedIntegrationActionResult,
+        SharedIntegrationCapabilityGrant,
+        SharedIntegrationConsumer,
+        SharedIntegrationGrant,
+        SharedIntegrationGrantReason,
+        SharedIntegrationGrantRequest,
+        SharedIntegrationGrantRequirement,
+        SharedIntegrationGrantResult,
+        SharedIntegrationProvider,
+        SharedIntegrationProviderUnavailableError,
+        SharedIntegrationSubject,
+        parse_shared_integration_grant_result,
+        register_shared_integration_provider,
+    )
+    from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
     from framework.services.delegation_events import bind_current_delegation_event_target
     from framework.services.runtime_session_service import (
         MachineRuntimeSessionRequest,
@@ -279,25 +286,177 @@ __all__ = [
     "issue_machine_runtime_session",
 ]
 
+_EXPORT_MODULES: dict[str, str] = {
+    **dict.fromkeys(["RuntimeSessionError"], "framework.execution.runtime_session_tokens"),
+    **dict.fromkeys(
+        [
+            "BudgetGuardrailIdentityContributor",
+            "BudgetPrimaryContextProvider",
+            "BudgetReportingEntitlement",
+            "BudgetReportingEntitlementProvider",
+            "BudgetReportingSubjectLabelProvider",
+            "ScopedBudgetDefinitionValidator",
+            "ScopedBudgetFundingDefinition",
+            "ScopedBudgetFundingResolver",
+            "register_budget_guardrail_identity_contributor",
+            "register_budget_policy_template_default",
+            "register_budget_primary_context_provider",
+            "register_budget_reporting_entitlement_provider",
+            "register_budget_reporting_subject_label_provider",
+            "register_scoped_budget_definition_validator",
+            "register_scoped_budget_funding_resolver",
+        ],
+        "framework.extensions.budget_context",
+    ),
+    **dict.fromkeys(
+        [
+            "AgentFlowExtension",
+            "EXTENSION_API_VERSION",
+            "EvaluationQuestionSetContribution",
+            "ExtensionMigrationSet",
+            "InvalidExtensionError",
+        ],
+        "framework.extensions.contracts",
+    ),
+    **dict.fromkeys(
+        [
+            "ExtensionApiRouterMount",
+            "ExtensionContributionError",
+            "ExtensionModelPricingSource",
+            "ExtensionReadinessCheck",
+            "ExtensionScheduledJobHandler",
+            "ExtensionShutdownHook",
+            "register_agent_artifact_defaults",
+            "register_agent_relationship_defaults",
+            "register_agent_tool_defaults",
+            "register_api_router",
+            "register_catalog_exposure_policy",
+            "register_client",
+            "register_platform_model_policy",
+            "register_readiness_check",
+            "register_resource_policy",
+            "register_scheduled_job",
+            "register_shutdown_hook",
+            "register_streaming_tags",
+            "register_tool_runtime_policy",
+        ],
+        "framework.extensions.contributions",
+    ),
+    **dict.fromkeys(["DelegatedExecutionTarget", "DelegationEventConflict"], "framework.extensions.delegation_events"),
+    **dict.fromkeys(
+        [
+            "EvalEnvironmentArgumentPhase",
+            "EvalEnvironmentArgumentRequest",
+            "EvalEnvironmentAttemptPhase",
+            "EvalEnvironmentAttemptPreparer",
+            "EvalEnvironmentAttemptRequest",
+            "EvalEnvironmentAttemptResources",
+            "EvalEnvironmentAttemptVerifier",
+            "EvalEnvironmentContribution",
+            "EvalEnvironmentDataset",
+            "EvalEnvironmentError",
+            "EvalEnvironmentInteractionHandler",
+            "EvalEnvironmentInteractionOutcome",
+            "EvalEnvironmentInteractionRequest",
+            "EvalEnvironmentJudgeAttemptPreparer",
+            "EvalEnvironmentJudgeAttemptRequest",
+            "EvalEnvironmentKeyResolver",
+            "EvalEnvironmentMetadataSubjectResolver",
+            "EvalEnvironmentReferenceGuidance",
+            "EvalEnvironmentReferenceGuidanceProvider",
+            "register_eval_environment",
+        ],
+        "framework.extensions.eval_environments",
+    ),
+    **dict.fromkeys(
+        ["RequestUserProfile", "RequestUserProfileProvider", "register_request_user_profile_provider"],
+        "framework.extensions.request_profiles",
+    ),
+    **dict.fromkeys(
+        [
+            "DuplicateWorkflowEventProviderError",
+            "DurableWorkflowEventProvider",
+            "GoalWorkflowPrimitiveType",
+            "WorkflowEventProvider",
+            "WorkflowEventProviderError",
+            "WorkflowEventProviderUnavailableError",
+            "WorkflowEventWaitCancellation",
+            "WorkflowEventWaitHandle",
+            "WorkflowEventWaitRequest",
+            "durable_workflow_event_provider",
+            "register_workflow_event_provider",
+        ],
+        "framework.extensions.workflow_events",
+    ),
+    **dict.fromkeys(["PrincipalRef"], "framework.identity.principal"),
+    **dict.fromkeys(
+        [
+            "IntegrationAgentBinding",
+            "IntegrationField",
+            "IntegrationManifest",
+            "IntegrationProbeBinding",
+            "IntegrationToolBinding",
+            "register_integration_manifest",
+            "register_integration_manifest_bindings",
+        ],
+        "framework.integrations.manifests",
+    ),
+    **dict.fromkeys(
+        [
+            "NativeAgentBindingState",
+            "NativeIntegrationAvailability",
+            "NativeIntegrationInstallResult",
+            "NativeIntegrationProvisioner",
+            "NativeIntegrationState",
+            "NativeIntegrationTestResult",
+            "NativeProvisioningState",
+            "NativeProvisioningStateValue",
+            "NativeToolBindingState",
+            "register_native_integration_provisioner",
+            "require_native_integration_manifest",
+        ],
+        "framework.integrations.native_provisioners",
+    ),
+    **dict.fromkeys(["ProbeResult", "register_integration_probe"], "framework.integrations.probes"),
+    **dict.fromkeys(
+        [
+            "DuplicateSharedIntegrationProviderError",
+            "SharedIntegrationActionRequest",
+            "SharedIntegrationActionResult",
+            "SharedIntegrationCapabilityGrant",
+            "SharedIntegrationConsumer",
+            "SharedIntegrationGrant",
+            "SharedIntegrationGrantReason",
+            "SharedIntegrationGrantRequest",
+            "SharedIntegrationGrantRequirement",
+            "SharedIntegrationGrantResult",
+            "SharedIntegrationProvider",
+            "SharedIntegrationProviderUnavailableError",
+            "SharedIntegrationSubject",
+            "parse_shared_integration_grant_result",
+            "register_shared_integration_provider",
+        ],
+        "framework.integrations.shared_provider",
+    ),
+    **dict.fromkeys(
+        ["PublicFetchPolicyError", "register_public_fetch_policy"], "framework.security.public_fetch_policy"
+    ),
+    **dict.fromkeys(["bind_current_delegation_event_target"], "framework.services.delegation_events"),
+    **dict.fromkeys(
+        ["MachineRuntimeSessionRequest", "RuntimeSessionResult", "issue_machine_runtime_session"],
+        "framework.services.runtime_session_service",
+    ),
+}
+
 
 def __getattr__(name: str) -> Any:
-    if name == "bind_current_delegation_event_target":
-        from framework.services.delegation_events import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.delegation_events
-            bind_current_delegation_event_target,
-        )
+    module_name = _EXPORT_MODULES.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module_name), name)
+    globals()[name] = value
+    return value
 
-        return bind_current_delegation_event_target
-    # Runtime issuance depends on services which themselves use extension registries.
-    # Load this facade only when requested to avoid initializing runtime infrastructure
-    # while the extension contribution contracts are being imported.
-    if name in {
-        "MachineRuntimeSessionRequest",
-        "RuntimeSessionResult",
-        "issue_machine_runtime_session",
-    }:
-        from framework.services import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.runtime_session_service
-            runtime_session_service,
-        )
 
-        return getattr(runtime_session_service, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})

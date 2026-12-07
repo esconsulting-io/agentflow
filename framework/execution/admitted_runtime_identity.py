@@ -7,11 +7,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_validator
 
+from framework.batch import job_store
 from framework.context import tool_context
 from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import parse_canonical_principal_id
 from framework.plugins.contracts import ScopeRef
+from framework.services import conversation_root_turn_service
 
 
 class AdmittedRuntimeIdentity(BaseModel):
@@ -69,23 +71,15 @@ def capture_admitted_runtime_identity(context: Any) -> AdmittedRuntimeIdentity |
     Legacy/unbound ordinary invocations do not acquire invented provenance
     or add correlation I/O. A native binding requires this provenance.
     """
-    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
-        current_job_claim,
-        sub_agent_async_job_id,
-    )
-    from framework.services.conversation_root_turn_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_root_turn_service
-        current_root_turn,
-    )
-
     principal = tool_context.get_auth_principal()
     if principal is None or context.conversation_id is None:
         return None
     partition = current_runtime_scope_partition()
-    claim = current_job_claim()
+    claim = job_store.current_job_claim()
     if context.parent_call_id is not None:
         if (
             claim is None
-            or claim.job_id != sub_agent_async_job_id(context.conversation_id, context.call_id)
+            or claim.job_id != job_store.sub_agent_async_job_id(context.conversation_id, context.call_id)
             or claim.admitted_runtime_identity is None
         ):
             return None
@@ -98,7 +92,7 @@ def capture_admitted_runtime_identity(context: Any) -> AdmittedRuntimeIdentity |
         ):
             raise PermissionError("Parent claim does not match its admitted runtime identity")
         return inherited.model_copy(update={"admitting_call_id": context.call_id})
-    lease = current_root_turn()
+    lease = conversation_root_turn_service.current_root_turn()
     if lease is None:
         return None
     if principal.token_use == "internal_proxy":
