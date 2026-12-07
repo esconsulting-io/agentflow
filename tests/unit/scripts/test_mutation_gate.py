@@ -89,6 +89,40 @@ def test_run_suite_distinguishes_caught_mutations_from_invalid_runs(
     assert outcome is expected
 
 
+def test_a_crashed_suite_reports_the_fatal_error_and_the_crashing_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    crash = "\n".join(
+        [
+            "........",
+            "Fatal Python error: Segmentation fault",
+            "",
+            "Current thread 0x00007f (most recent call first):",
+            '  File "/app/framework/example.py", line 42 in crash_here',
+            *[f'  File "/venv/site-packages/pkg/mod{index}.py", line 1 in frame' for index in range(80)],
+            '  File "/app/tests/integration/test_example.py", line 7 in test_crashing',
+            "",
+            "Thread 0x00007e (most recent call first):",
+            '  File "/venv/threading.py", line 1 in idle_worker',
+            "",
+            "Extension modules: _brotli, psutil (total: 2)",
+        ]
+    )
+    monkeypatch.setattr(
+        mutation_gate.subprocess,
+        "run",
+        lambda *args, **_kwargs: CompletedProcess(args=args, returncode=-11, stdout=crash, stderr=""),
+    )
+
+    outcome, summary = mutation_gate._run_suite(("tests/integration/test_example.py",), database=True)
+
+    assert outcome is mutation_gate.SuiteOutcome.INVALID
+    assert "exit -11" in summary
+    assert "Fatal Python error: Segmentation fault" in summary
+    assert 'File "/app/framework/example.py", line 42 in crash_here' in summary
+    assert "line 7 in test_crashing" in summary
+    assert "idle_worker" not in summary
+    assert "Extension modules" not in summary
+
+
 def test_history_clock_mutation_tracks_its_function_across_formatting():
     mutation = next(entry for entry in mutation_gate.MUTATIONS if entry.id == "M24-sent-at-anchor-wall-clock")
     expression = b"started_at.replace(\n        microsecond = 0,\n    )"

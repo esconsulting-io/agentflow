@@ -1448,6 +1448,27 @@ class SuiteOutcome(Enum):
     INVALID = "invalid"
 
 
+_CRASH_EXCERPT_MAX_LINES = 150
+
+
+def _failure_excerpt(output: str) -> str:
+    """The part of a failed run that explains it.
+
+    A crashed interpreter (segfault, abort) prints ``Fatal Python error``, the crashing thread's stack, every other
+    thread's stack, then the extension module list, so its last lines name nothing. Keep the fatal header and the
+    crashing thread's stack (it ends at the first blank line after ``Current thread``) instead of the tail.
+    """
+    lines = output.splitlines()
+    fatal = next((index for index, line in enumerate(lines) if line.startswith("Fatal Python error")), None)
+    if fatal is None:
+        return "\n".join(lines[-12:])
+    end = len(lines)
+    current = next((index for index in range(fatal, len(lines)) if lines[index].startswith("Current thread")), None)
+    if current is not None:
+        end = next((index for index in range(current, len(lines)) if not lines[index].strip()), len(lines))
+    return "\n".join(lines[fatal : min(end, fatal + _CRASH_EXCERPT_MAX_LINES)])
+
+
 def _run_suite(tests: tuple[str, ...], *, database: bool) -> tuple[SuiteOutcome, str]:
     # A suite run with DATABASE_URL set creates, migrates and catalog-syncs its
     # own session database, so only database mutations receive it.
@@ -1473,8 +1494,7 @@ def _run_suite(tests: tuple[str, ...], *, database: bool) -> tuple[SuiteOutcome,
         tail = "\n".join(output.splitlines()[-12:])
         return SuiteOutcome.CAUGHT, f"{summary}\n{tail}"
     if proc.returncode != 0:
-        tail = "\n".join(output.splitlines()[-12:])
-        return SuiteOutcome.INVALID, f"invalid test run ({summary})\n{tail}"
+        return SuiteOutcome.INVALID, f"invalid test run ({summary}, exit {proc.returncode})\n{_failure_excerpt(output)}"
     # Pytest exits zero when collection produces only skips. Treat that as a
     # failed gate: a mutation must be observed by executed tests, not by an
     # empty or environment-skipped selection.
