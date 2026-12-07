@@ -123,20 +123,37 @@ async def test_available_wiki_tells_the_model_the_wiki_is_unavailable_when_stora
         clear_context()
 
 
-async def test_available_wiki_tells_the_model_the_wiki_is_unavailable_without_a_personal_partition(
+async def test_available_wiki_keeps_strict_prompt_assembly_available_without_a_personal_partition(
     user: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _seed(user, PersonalScopePartition(None), "legacy.md")
     registration = prompt_block_registry.get_block("available_wiki")
-    assert registration is not None and registration.scope_key is not None
-    legacy_key = registration.scope_key()
-    monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    assert registration is not None
+    registry = PromptBlockRegistry()
+    registry._register(registration)
 
-    with pytest.raises(SkipPromptBlockCache) as skipped:
-        await available_wiki_prompt.render()
+    with patch.object(registry, "_distributed_cache_keys", new=AsyncMock(side_effect=lambda keys: keys)):
+        monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+        legacy = await registry.build_blocks("MainAgent", names=["available_wiki"], raise_on_error=True)
+        assert '<page path="legacy.md" />' in legacy["available_wiki"]
 
-    assert skipped.value.content == available_wiki_prompt.WIKI_UNAVAILABLE_NOTE
-    assert registration.scope_key() != legacy_key
+        monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+        with (
+            patch.object(available_wiki_prompt, "list_wiki_page_summaries", new_callable=AsyncMock) as pages,
+            patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new_callable=AsyncMock) as dirs,
+        ):
+            scoped = await registry.build_blocks("MainAgent", names=["available_wiki"], raise_on_error=True)
+
+        assert scoped == {
+            "available_wiki": (
+                "<available_wiki>\n"
+                "  <unavailable>Personal Wiki requires a verified account or HQ scope. "
+                "Do not assume the user's wiki is empty.</unavailable>\n"
+                "</available_wiki>"
+            ),
+        }
+        pages.assert_not_awaited()
+        dirs.assert_not_awaited()
 
 
 async def test_available_wiki_propagates_errors_other_than_storage_and_partition(user: str) -> None:

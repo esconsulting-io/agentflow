@@ -23,6 +23,12 @@ MAX_ROOT_PAGES = 12
 MAX_ROOT_PAGE_QUERY_ROWS = MAX_ROOT_PAGES + 1
 MAX_TOP_LEVEL_DIRECTORIES = 12
 MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS = MAX_TOP_LEVEL_DIRECTORIES + 1
+WIKI_SCOPE_REQUIRED_NOTE = (
+    "<available_wiki>\n"
+    "  <unavailable>Personal Wiki requires a verified account or HQ scope. "
+    "Do not assume the user's wiki is empty.</unavailable>\n"
+    "</available_wiki>"
+)
 WIKI_UNAVAILABLE_NOTE = (
     "<available_wiki>\n"
     "  <unavailable>The user's wiki is temporarily unavailable, so its pages are not listed here. It is not empty: "
@@ -39,7 +45,6 @@ def _wiki_scope_key() -> str:
     try:
         scope_partition_key = PersonalScopePartition.current().scope_partition_key
     except PersonalScopePartitionRequired:
-        # The builder renders the uncached unavailable note for the same reason; never share the legacy map's key.
         return f"{base_key}|partition:unavailable"
     if scope_partition_key is None:
         return base_key
@@ -140,13 +145,15 @@ async def render() -> str:
             list_wiki_page_summaries(user_id, limit=MAX_ROOT_PAGE_QUERY_ROWS, partition=partition),
             list_wiki_directory_summaries(user_id, limit=MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS, partition=partition),
         )
-    except (SQLAlchemyError, PersonalScopePartitionRequired) as e:
+    except PersonalScopePartitionRequired:
+        return WIKI_SCOPE_REQUIRED_NOTE
+    except SQLAlchemyError as e:
         logger.warning(
             "Wiki prompt map unavailable",
             event="prompt.available_wiki_failed",
             data={"error_type": type(e).__name__, "message": redact_text(str(e))},
         )
-        raise SkipPromptBlockCache(WIKI_UNAVAILABLE_NOTE, reason="wiki storage or partition unavailable") from e
+        raise SkipPromptBlockCache(WIKI_UNAVAILABLE_NOTE, reason="wiki storage unavailable") from e
     if not summaries and not directories:
         raise PromptBlockEmpty()
     return _render_xml(summaries, directories)
