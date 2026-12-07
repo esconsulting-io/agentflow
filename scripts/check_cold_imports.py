@@ -4,15 +4,22 @@ Two PRs can each pass CI and still break ``main`` together by closing an import 
 when ``a`` is only partially initialized, and whether it is depends on which module of the cycle is imported first.
 Unit tests catch that only at collection time, after the merge.
 
-Order only matters inside a cycle of module-level imports, so this gate:
+This gate:
 
 1. Builds the static graph of imports that run at import time (module and class bodies, including ``if``/``try``
-   blocks; not function bodies and not ``if TYPE_CHECKING:``), and finds its cycles (strongly connected components).
+   blocks; not function bodies and not ``if TYPE_CHECKING:``), plus the files a module execs by path while it is
+   being imported (``DYNAMIC_IMPORTERS``: prompt discovery runs every dynamic ``PROMPT.py``), and finds its cycles
+   (strongly connected components).
 2. Fails when a module joins a cycle that ``verification/import_cycles.json`` does not already list. The baseline
    only shrinks: ``--update`` drops modules that left a cycle; nothing but ``--regenerate`` adds one.
-3. Imports ``main`` and every module in a cycle, each in its own fresh interpreter, so every entry order is tried.
+3. Imports every production module alone, with no first-party module loaded, so every entry order into every cycle
+   is tried, including cycles the static graph cannot see. ``scripts/cold_import_worker.py`` preloads only
+   third-party packages and forks once per module, which keeps the cost to minutes; it strips editable installs of
+   other trees and proves each first-party module came from this checkout.
 
-    python scripts/check_cold_imports.py               # CI: static cycle ratchet + cold imports
+    python scripts/check_cold_imports.py               # static cycle ratchet + every module cold
+    python scripts/check_cold_imports.py --shard 2/4    # CI matrix: the second of four slices
+    python scripts/check_cold_imports.py --scope cycles # cold-import only main and the cycle members
     python scripts/check_cold_imports.py --static-only # cycle ratchet only (fast, pre-commit)
     python scripts/check_cold_imports.py --update      # drop modules that are no longer in a cycle
 """
@@ -22,11 +29,13 @@ from __future__ import annotations
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 _ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = _ROOT / "verification" / "import_cycles.json"
@@ -34,6 +43,15 @@ PACKAGES = ("agents", "app", "artifacts", "config", "connection_providers", "con
 ENTRYPOINTS = ("main",)
 _SKIP_PARTS = frozenset({"__pycache__", "tests"})
 _IMPORT_TIMEOUT_SECONDS = 300
+# Modules that only run inside a host which sets up their context first. They stay in the cycle graph; they are not
+# cold-imported alone because they fail by design outside that host. Each pattern needs its reason.
+HOST_RUN_MODULES: dict[str, str] = {
+    "framework.extensions.alembic.env": "Alembic's env script: runs only under alembic, which provides context.config",
+    "connection_providers.*.tools": (
+        "framework.connections.providers imports a provider's tools only after registering its manifest, "
+        "which their Connection(...) requirements look up at import time"
+    ),
+}
 
 
 def first_party_modules(root: Path = _ROOT) -> dict[str, Path]:
@@ -103,9 +121,42 @@ def _is_package_name(module: str, known: set[str]) -> bool:
     return any(other.startswith(prefix) for other in known)
 
 
-def build_graph(modules: dict[str, Path]) -> dict[str, set[str]]:
+# Modules that execute other first-party files by path while they are being imported. The static graph cannot see
+# those imports, so each such file counts as an import-time edge of its loader (a cycle through it is a real cycle).
+# framework.prompts.blocks runs prompt discovery at import time, which execs every dynamic PROMPT.py it finds.
+DYNAMIC_IMPORTERS: dict[str, tuple[str, ...]] = {
+    "framework.prompts.blocks": (
+        "framework/prompts/builtins/dynamic/*/PROMPT.py",
+        "prompts/dynamic/*/PROMPT.py",
+        "content_packs/*/prompts/dynamic/*/PROMPT.py",
+    ),
+}
+
+
+def dynamically_imported_files(loader: str, root: Path = _ROOT) -> list[Path]:
+    """Files ``loader`` execs at import time; discovery skips folders whose name starts with ``_`` or ``.``."""
+    return [
+        path
+        for pattern in DYNAMIC_IMPORTERS.get(loader, ())
+        for path in sorted(root.glob(pattern))
+        if not path.parent.name.startswith(("_", "."))
+    ]
+
+
+def build_graph(modules: dict[str, Path], root: Path = _ROOT) -> dict[str, set[str]]:
     known = set(modules)
-    return {name: import_time_edges(name, path.read_text(encoding="utf-8"), known) for name, path in modules.items()}
+    graph = {name: import_time_edges(name, path.read_text(encoding="utf-8"), known) for name, path in modules.items()}
+    by_path = {path.resolve(): name for name, path in modules.items()}
+    for loader in DYNAMIC_IMPORTERS:
+        if loader not in graph:
+            continue
+        for path in dynamically_imported_files(loader, root):
+            module = by_path.get(path.resolve())
+            if module is not None:
+                graph[loader].add(module)
+            else:  # a file outside the scanned packages: its imports run as the loader's own
+                graph[loader] |= import_time_edges(loader, path.read_text(encoding="utf-8"), known)
+    return graph
 
 
 def cycles(graph: dict[str, set[str]]) -> list[list[str]]:
@@ -175,38 +226,70 @@ def write_baseline(members: set[str]) -> None:
     BASELINE_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-# -I ignores PYTHONPATH and user site; the checkout goes first on sys.path so an editable install of another tree
-# (a shared venv, CI's site-packages) can never supply the module. The child proves where it imported from.
-_CHILD = """
-import importlib, pathlib, sys
-root = pathlib.Path({root!r}).resolve()
-sys.path.insert(0, str(root))
-module = importlib.import_module({module!r})
-location = module.__file__ or next(iter(module.__path__))
-origin = pathlib.Path(location).resolve()
-if root not in origin.parents:
-    sys.exit(f"{{module.__name__}} imported from {{origin}}, outside the checkout {{root}}")
-"""
+_WORKER = _ROOT / "scripts" / "cold_import_worker.py"
 
 
-def cold_import(module: str) -> str | None:
-    """Import ``module`` alone in a fresh interpreter from this checkout; return the error tail, or None on success."""
+def is_host_run(module: str) -> bool:
+    return any(fnmatchcase(module, pattern) for pattern in HOST_RUN_MODULES)
+
+
+def _worker_env() -> dict[str, str]:
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-    try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-c", _CHILD.format(root=str(_ROOT), module=module)],
-            cwd=_ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=_IMPORT_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return f"timed out after {_IMPORT_TIMEOUT_SECONDS}s"
-    if result.returncode == 0:
-        return None
-    return "\n".join(result.stderr.strip().splitlines()[-6:])
+    if sys.platform == "darwin":
+        env["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"  # the worker forks after importing third-party code
+    return env
+
+
+def _run_shard(modules: list[str]) -> tuple[dict[str, str | None], tuple[str, ...]]:
+    """Cold-import ``modules`` in one worker (``-I``: no PYTHONPATH, no user site; editable finders stripped)."""
+    result = subprocess.run(
+        [sys.executable, "-I", str(_WORKER), str(_ROOT)],
+        input=json.dumps({"modules": modules}),
+        cwd=_ROOT,
+        env=_worker_env(),
+        capture_output=True,
+        text=True,
+        timeout=_IMPORT_TIMEOUT_SECONDS * max(1, len(modules)),
+        check=False,
+    )
+    outcomes: dict[str, str | None] = {}
+    removed: tuple[str, ...] = ()
+    for line in result.stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        record = json.loads(line)
+        if "fatal" in record:
+            raise RuntimeError(f"cold-import worker failed: {record['fatal']}")
+        if "removed" in record:
+            removed = tuple(record["removed"])
+        if "module" in record:
+            outcomes[record["module"]] = record["error"]
+    missing = [module for module in modules if module not in outcomes]
+    if missing:
+        tail = "\n".join(result.stderr.strip().splitlines()[-6:])
+        raise RuntimeError(f"cold-import worker exited {result.returncode} before {missing[0]}:\n{tail}")
+    return outcomes, removed
+
+
+def cold_import_all(modules: list[str], jobs: int) -> dict[str, str | None]:
+    """Import each module alone with no first-party module loaded; map module -> error tail, or None on success."""
+    shards = [shard for shard in (modules[index::jobs] for index in range(max(1, jobs))) if shard]
+    outcomes: dict[str, str | None] = {}
+    removed: set[str] = set()
+    with ThreadPoolExecutor(max_workers=len(shards) or 1) as pool:
+        for shard_outcomes, shard_removed in pool.map(_run_shard, shards):
+            outcomes.update(shard_outcomes)
+            removed.update(shard_removed)
+    if removed:
+        print(f"Ignored editable installs of another tree: {', '.join(sorted(removed))}")
+    return outcomes
+
+
+def _shard(value: str) -> tuple[int, int]:
+    index, _, count = value.partition("/")
+    if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+        raise argparse.ArgumentTypeError(f"expected K/N with 1 <= K <= N, got {value!r}")
+    return int(index), int(count)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -214,7 +297,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--static-only", action="store_true", help="only run the import-cycle ratchet")
     parser.add_argument("--update", action="store_true", help="drop modules that are no longer in a cycle")
     parser.add_argument("--regenerate", action="store_true", help="rewrite the baseline from scratch (owner only)")
-    parser.add_argument("--jobs", type=int, default=max(2, os.cpu_count() or 2), help="parallel cold imports")
+    parser.add_argument("--jobs", type=int, default=max(2, os.cpu_count() or 2), help="parallel cold-import workers")
+    parser.add_argument(
+        "--scope",
+        choices=("all", "cycles"),
+        default="all",
+        help="cold-import every production module (default) or only main and the baselined cycle members",
+    )
+    parser.add_argument(
+        "--shard",
+        type=_shard,
+        default=(1, 1),
+        metavar="K/N",
+        help="cold-import only the K-th of N interleaved slices of the targets (CI matrix)",
+    )
     args = parser.parse_args(argv)
 
     modules = first_party_modules()
@@ -244,10 +340,12 @@ def main(argv: list[str] | None = None) -> int:
     shrinkable = len(baseline - members)
 
     if not args.static_only:
-        targets = sorted({*ENTRYPOINTS, *members} & set(modules))
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            results = list(zip(targets, pool.map(cold_import, targets), strict=True))
-        broken = [(module, error) for module, error in results if error]
+        scope = set(modules) if args.scope == "all" else {*ENTRYPOINTS, *members} & set(modules)
+        index, count = args.shard
+        targets = sorted(module for module in scope if not is_host_run(module))[index - 1 :: count]
+        started = time.monotonic()
+        outcomes = cold_import_all(targets, args.jobs)
+        broken = [(module, outcomes[module]) for module in targets if outcomes[module]]
         if broken:
             failed = True
             print(f"Cold import failed for {len(broken)} of {len(targets)} module(s) (each in a fresh interpreter):")
@@ -255,7 +353,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {module}:")
                 print("    " + error.replace("\n", "\n    "))
         else:
-            print(f"Cold imports OK: {len(targets)} module(s) (main + every module in a cycle).")
+            print(f"Cold imports OK: {len(targets)} module(s), {args.scope} scope, shard {index}/{count}.")
+        print(f"Cold imports took {time.monotonic() - started:.0f}s with {args.jobs} worker(s).")
 
     if failed:
         return 1

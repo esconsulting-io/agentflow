@@ -95,8 +95,8 @@ jobs:
 
       - name: Check first-party import layering
         run: python scripts/check_import_layering.py
-      - name: No new import cycles; cold-import main and every cycle member (LAYER-2)
-        run: uv run python scripts/check_cold_imports.py
+      - name: No new import cycles (LAYER-2; the cold-imports job imports every module)
+        run: uv run python scripts/check_cold_imports.py --static-only
       - name: Retain identified security tests
         run: python scripts/check_protected_tests.py
       - name: Keep bundled icons on the UI icon contract
@@ -234,6 +234,37 @@ jobs:
           fi
 
           echo "No protected deployment files changed."
+
+  cold-imports:
+    # LAYER-2: every production module imported alone, with no first-party module loaded. One worker run takes about
+    # 9.5 minutes on two cores, so the modules are split across shards that run beside the other jobs.
+    name: cold imports ${{ matrix.shard }}/4
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Cold-import every production module (LAYER-2)
+        run: uv run python scripts/check_cold_imports.py --shard ${{ matrix.shard }}/4
 
   typecheck:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}

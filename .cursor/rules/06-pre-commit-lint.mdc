@@ -41,7 +41,11 @@ code, defaults and fixtures belong in that customer's AgentFlowExtension. The de
 
 `python scripts/check_cold_imports.py` (CI lint; pre-commit runs `--static-only`, rulebook LAYER-2) stops import
 cycles from landing. Two PRs can each pass and together close a cycle in which `from a import name` meets a partially
-initialized `a`. It builds the graph of imports that run at import time (not function bodies or `TYPE_CHECKING`)
+initialized `a`. It builds the graph of imports that run at import time (not function bodies or `TYPE_CHECKING`),
+plus files a module execs by path while importing (`DYNAMIC_IMPORTERS`, e.g. prompt discovery's `PROMPT.py` files),
 and fails when a module joins a cycle not listed in `verification/import_cycles.json` (shrink-only; `--update`
-drops modules that left a cycle). CI then imports `main` and every cycle member, each in a fresh interpreter. Break
-a cycle by moving the shared name to a leaf module or importing the module instead of the name.
+drops modules that left a cycle). CI's sharded `cold-imports` job then imports every production module alone, with no first-party module loaded
+(`scripts/cold_import_worker.py` forks per module after preloading third-party packages), from this checkout only:
+editable installs of other trees are stripped. A module that execs first-party files at import time belongs in
+`DYNAMIC_IMPORTERS`. Break a cycle by moving the shared name to a leaf module or importing the module instead of the
+name.
