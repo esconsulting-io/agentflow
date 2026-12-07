@@ -1,0 +1,148 @@
+name: Tenant routing (context mode)
+
+# SEC-3: server code never infers a tenant. This runs the database/security suite with tenant routing in context
+# mode, where a DB or cache access outside an explicitly bound tenant_context fails instead of falling back to TENANT
+# or DATABASE_URL. It costs about 140 runner-minutes, so it runs on main, nightly, and on pull requests that touch
+# tenant routing, not on every pull request.
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "docs/**"
+      - ".cursor/**"
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "framework/database/connection.py"
+      - "framework/database/connection_metrics.py"
+      - "framework/database/tenant_provisioning*.py"
+      - "framework/database/__init__.py"
+      - "framework/tenant_discovery.py"
+      - "config/tenant_database.py"
+      - "app/middleware/**"
+      - "tests/fixtures/session_database.py"
+      - "scripts/run_ci_tests.sh"
+      - ".github/actions/test-environment/**"
+      - ".github/workflows/tenant-routing.yml"
+      - "scripts/ci_known_failures.py"
+      - "verification/context_routing_known_failures.txt"
+
+permissions:
+  contents: read
+
+env:
+  PLATFORM_LLM_API_KEY_SOURCE: environment
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  known-failures-shrink-only:
+    name: known failures / list only shrinks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reject entries added to the known-failures list
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_known_failures.py check --base "$BASE_SHA"
+
+  test-serial-context-routing:
+    name: test / database-security context routing ${{ matrix.shard_number }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The serial shard count is the length of this list; the run step and
+        # the report merge read it back through strategy.job-total.
+        shard_number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    permissions:
+      contents: read
+    env:
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+      PYTHONPATH: ${{ github.workspace }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentflow
+          POSTGRES_PASSWORD: agentflow
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/test-environment
+        with:
+          restartable-redis: 'true'
+          redis-service-container: ${{ job.services.redis.id }}
+
+      - name: Run serial database and security shard
+        env:
+          # Locates the server only: the pytest session creates, migrates, and
+          # drops its own database (tests/fixtures/session_database.py) and
+          # points DATABASE_URL, TENANT, and the budget/runtime-session test
+          # URLs at it.
+          DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
+          REDIS_URL: redis://localhost:6379/0
+          BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
+          PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
+          # Enable the dev-auth bypass so admin-gated test fixtures using
+          # ``auth0_user_id="dev|local-dev-user"`` clear the new
+          # ``require_tenant_admin_principal`` short-circuit. Production
+          # gates this same flag — see app/endpoints/principal_guards.py.
+          DEV_AUTH_BYPASS: "true"
+          AGENTFLOW_TENANT_ROUTING_MODE: context
+          CI_TEST_SHARD: serial
+          # The unit shards run the tree-wide skip-policy check.
+          CI_CHECK_TEST_SKIPS: "0"
+          CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
+          CI_REPORT_DIR: test-reports/context-serial-${{ matrix.shard_number }}
+          COVERAGE_FILE: test-reports/context-serial-${{ matrix.shard_number }}/.coverage
+          # Listed tests are non-strict xfail in this leg only; any other failure blocks.
+          CI_KNOWN_FAILURES_FILE: verification/context_routing_known_failures.txt
+        run: |
+          mkdir -p "$CI_REPORT_DIR"
+          echo "$CI_SERIAL_SHARD_TOTAL" > "$CI_REPORT_DIR/serial-shard-total"
+          uv run bash scripts/run_ci_tests.sh -p scripts.ci_known_failures
+
+      - name: Upload context-routing shard reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: context-routing-reports-${{ matrix.shard_number }}
+          path: test-reports/context-serial-${{ matrix.shard_number }}
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 14
