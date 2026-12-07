@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.knowledge.sources.image_text import PdfRegionImageTextConfig, default_file_image_text_config
+from framework.knowledge.sources.image_text import default_file_image_text_config
+from framework.knowledge.sources.image_text_policy import PdfRegionImageTextConfig
 from framework.llm import provider_model_access
 from framework.llm.provider_model_access import ProviderModelAccess
 from framework.services import tenant_llm_service

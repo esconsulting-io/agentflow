@@ -235,9 +235,11 @@ def _read_pdf_pages(request: Request) -> Any:
 
 
 def _read_image_detail(request: Request) -> Any:
-    from framework.knowledge.sources.image_text import _detail_image_views  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        detail_image_views,
+    )
 
-    return _detail_image_views(Path(request["path"]).read_bytes())
+    return detail_image_views(Path(request["path"]).read_bytes())
 
 
 def _read_image(request: Request) -> Any:
@@ -327,7 +329,7 @@ def _unexpected_error_envelope(reader: str, exc: Exception) -> dict[str, Any]:
     if reader in _IMAGE_READERS and isinstance(exc, ValueError):
         envelope = {"error": "image_input", "message": str(exc)}
     if reader == "image_detail":
-        from framework.knowledge.sources.image_text import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1: after rlimits
             ImageTextExtractionError,
         )
 
@@ -336,7 +338,7 @@ def _unexpected_error_envelope(reader: str, exc: Exception) -> dict[str, Any]:
     if reader.startswith("pdf"):
         import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1: after rlimits
 
-        from framework.knowledge.sources.image_text import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1: after rlimits
             ImageTextExtractionError,
         )
 

@@ -38,6 +38,7 @@ from framework.services.catalog_ownership import guard_owned_catalog_write
 from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
+from framework.skills.history import archive_skill_definition
 from framework.skills.validation import validate_skill_frontmatter
 from framework.utils.db_session import session_scope
 
@@ -318,7 +319,7 @@ class _ContentCatalogMixin:
                     )
                     await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 if row and row["changed"]:
-                    from framework.execution.runtime_sessions import (
+                    from framework.execution.runtime_sessions import (  # noqa: PLC0415  # LAYER-1: tests patch framework.execution.runtime_sessions.revoke_runtime_snapshots_for_scope_in_session at its source; a module-level binding would bypass the patch
                         revoke_runtime_snapshots_for_scope_in_session,
                     )
 
@@ -492,7 +493,7 @@ class _ContentCatalogMixin:
                         )
 
                 if owner_path:
-                    from framework.services.scoped_resource_binding_service import (
+                    from framework.services.scoped_resource_binding_service import (  # noqa: PLC0415  # LAYER-1: services.scoped_resource_binding_service imports framework.database back (cycle)
                         upsert_scoped_resource_binding_in_session,
                     )
 
@@ -707,8 +708,6 @@ class _ContentCatalogMixin:
                         await session.rollback()
                     return None
                 if changes_definition and not current.is_system_skill:
-                    from framework.skills.history import archive_skill_definition
-
                     await archive_skill_definition(session, skill_id, actor_user_id)
                 if required_tools is not None:
                     await lock_catalog_resource_assignments(session, tool_names=required_tools)

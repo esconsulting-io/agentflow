@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from uuid import UUID
 
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.migration_models import KnowledgeBaseModel, ScopedResourceBindingModel
+from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, ScopedResourceBindingModel
 from framework.knowledge import kb_registry
+from framework.knowledge.kb_purge import lock_kb_identity, process_kb_purge_job, request_purge_in_session
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
@@ -43,7 +45,6 @@ async def _delete_kb_database_state(
     db = await get_database()
     async with db.async_session_factory() as session:
         await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-        from framework.knowledge.kb_purge import lock_kb_identity, request_purge_in_session
 
         await lock_kb_identity(session, kb_id)
         row = (
@@ -98,7 +99,9 @@ async def _delete_kb_database_state(
             )
             for row in binding_rows
         }
-        from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
+        from framework.execution.runtime_sessions import (  # noqa: PLC0415  # LAYER-1: tests patch framework.execution.runtime_sessions.revoke_runtime_snapshots_for_scope_in_session at its source; a module-level binding would bypass the patch
+            revoke_runtime_snapshots_for_scope_in_session,
+        )
 
         for scope in affected_scopes.values():
             await revoke_runtime_snapshots_for_scope_in_session(
@@ -138,10 +141,6 @@ async def delete_kb_resources_by_identity(
     those unpublished rows on the same canonical teardown path as published
     knowledge bases.
     """
-    from uuid import UUID
-
-    from framework.database.migration_models import KnowledgeBaseDeletion
-    from framework.knowledge.kb_purge import process_kb_purge_job
 
     tenant = require_resolved_tenant_name()
     deletion_id = await _delete_kb_database_state(

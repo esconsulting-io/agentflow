@@ -26,7 +26,9 @@ _USES = "agentflow_socket_uses"
 def install_connection_metrics(engine: Engine, *, pool_settings: dict[str, Any] | None = None) -> str:
     """Install once on a newly created engine, before its first connection."""
 
-    from framework.database.connection import get_current_tenant
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: database.connection composes PostgreSQLDatabase, which imports this module
+        get_current_tenant,
+    )
 
     pool_id = uuid4().hex
     tenant = get_current_tenant()

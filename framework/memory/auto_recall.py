@@ -18,6 +18,7 @@ from framework.memory.recall import MemoryRecallMatch
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy
 from framework.security.redaction import redact_text
+from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
 
@@ -93,7 +94,9 @@ async def auto_recall_archival_memory(
     if not message or not message.strip():
         return AutoRecallOutcome(())
 
-    from framework.memory.memory_service import recall_archival_matches
+    from framework.memory.memory_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.memory.memory_service.recall_archival_matches at its source; a module-level binding would bypass the patch
+        recall_archival_matches,
+    )
 
     async def _recall() -> list[MemoryRecallMatch]:
         recall = await recall_archival_matches(
@@ -128,8 +131,6 @@ async def auto_recall_conversations(
 ) -> AutoRecallOutcome[ConversationRecallMatch]:
     if not query.strip():
         return AutoRecallOutcome(())
-
-    from framework.services.conversation_service import ConversationService
 
     return await _run_auto_recall(
         # Keyword ranks use the search service's default cutoff, not archival similarity.

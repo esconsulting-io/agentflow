@@ -82,7 +82,9 @@ class _AgentCatalogMixin:
     @staticmethod
     async def lock_agent_model_policy_in_session(session: AsyncSession) -> None:
         """Take the policy lock before any agent/resource locks in a selection write."""
-        from framework.services.tenant_llm_service import get_tenant_llm_service
+        from framework.services.tenant_llm_service import (  # noqa: PLC0415  # LAYER-1: services.tenant_llm_service imports framework.database back (cycle)
+            get_tenant_llm_service,
+        )
 
         await get_tenant_llm_service()._lock_model_policy_state_in_session(session)
 
@@ -93,7 +95,9 @@ class _AgentCatalogMixin:
         model = llm_config.get("model")
         if is_active and (current is None or not bool(current.is_active) or model != current.llm_config.get("model")):
             # Import at the call boundary: tenant routing also imports this catalog.
-            from framework.services.tenant_llm_service import get_tenant_llm_service
+            from framework.services.tenant_llm_service import (  # noqa: PLC0415  # LAYER-1: services.tenant_llm_service imports framework.database back (cycle)
+                get_tenant_llm_service,
+            )
 
             await get_tenant_llm_service().validate_agent_model_selection_in_session(session, model)
 

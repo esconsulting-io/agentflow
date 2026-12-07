@@ -38,7 +38,7 @@ from framework.knowledge.kb_persistence import (
     config_changes,
     update_knowledge_base_row,
 )
-from framework.knowledge.sources.image_text import ImageTextConfig
+from framework.knowledge.sources.image_text_policy import ImageTextConfig
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed

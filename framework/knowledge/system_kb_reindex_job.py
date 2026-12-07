@@ -131,7 +131,10 @@ async def enqueue_system_kb_reindex(
 
 
 async def _run_reindex(*, tenant_id: str, force_rebuild: bool) -> dict[str, int]:
-    from framework.knowledge.system_kbs import load_tenant_system_kb_specs, reindex_system_kb_sources
+    from framework.knowledge.system_kbs import (  # noqa: PLC0415  # LAYER-1: tests patch framework.knowledge.system_kbs.reindex_system_kb_sources at its source; a module-level binding would bypass the patch
+        load_tenant_system_kb_specs,
+        reindex_system_kb_sources,
+    )
 
     db = await get_database()
     if db is None:

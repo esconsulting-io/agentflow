@@ -17,11 +17,13 @@ import uuid
 import asyncpg
 
 from config.settings import settings
+from framework.batch.job_store import BatchJobClaimLost
 from framework.database.connection import resolved_tenant_name, tenant_asyncpg_connection
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS, TextSearchConfiguration
+from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.metadata_filters import compile_metadata_filters
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
@@ -386,25 +388,22 @@ class PGVectorDB:
         publish_index_state: IndexStatePublisher | None = None,
     ) -> int:
         async with tenant_asyncpg_connection() as conn, conn.transaction():
-            if job_ownership is not None:
-                from framework.batch.job_store import BatchJobClaimLost
-
-                # Order is job, KB, source rows. The job lock makes publication
-                # atomic with cancellation/takeover, beyond heartbeat checks.
-                if (
-                    await conn.fetchval(
-                        "SELECT id FROM batch_jobs WHERE id = $1 AND status = 'processing' "
-                        "AND claim_token = $2 AND metadata->>'operation' = ANY($4::text[]) "
-                        "AND metadata->'config'->>'kb_id' = $3 FOR UPDATE",
-                        job_ownership.job_id,
-                        job_ownership.token,
-                        str(self.kb_id),
-                        # A creation's initial build publishes additively under its kb_reindex claim.
-                        ["kb_reindex"] if replace_all else ["kb_ingest", "kb_reindex"],
-                    )
-                    is None
-                ):
-                    raise BatchJobClaimLost("KB job no longer owns publication for this knowledge base")
+            # Order is job, KB, source rows. The job lock makes publication
+            # atomic with cancellation/takeover, beyond heartbeat checks.
+            if job_ownership is not None and (
+                await conn.fetchval(
+                    "SELECT id FROM batch_jobs WHERE id = $1 AND status = 'processing' "
+                    "AND claim_token = $2 AND metadata->>'operation' = ANY($4::text[]) "
+                    "AND metadata->'config'->>'kb_id' = $3 FOR UPDATE",
+                    job_ownership.job_id,
+                    job_ownership.token,
+                    str(self.kb_id),
+                    # A creation's initial build publishes additively under its kb_reindex claim.
+                    ["kb_reindex"] if replace_all else ["kb_ingest", "kb_reindex"],
+                )
+                is None
+            ):
+                raise BatchJobClaimLost("KB job no longer owns publication for this knowledge base")
             source_ids, replacements = await self._lock_source_batches(conn, batches, replace_all=replace_all)
             document_ids = [batch.document_id for batch in batches] + replacements
             existing_rows = await conn.fetch(
@@ -444,7 +443,6 @@ class PGVectorDB:
                     [batch.document_id for batch in batches if batch.records],
                 )
             await self._synchronize_published_index_state(conn)
-            from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 
             retired_keys = (
                 await conn.fetch(
@@ -606,7 +604,6 @@ class PGVectorDB:
             if retired_source is None:
                 raise SourceGenerationConflict("Source changed or was removed before this removal")
             object_key = retired_source["object_key"]
-            from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 
             deletion_ids = await request_object_purge_on_connection(
                 conn,
@@ -677,7 +674,6 @@ class PGVectorDB:
                 ],
                 replace_all=False,
             )
-            from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 
             retired_keys = await conn.fetch(
                 "SELECT DISTINCT s3_key FROM kb_documents WHERE kb_id=$1 "

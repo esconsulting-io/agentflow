@@ -19,10 +19,11 @@ import uuid
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.database.migration_models import KnowledgeBaseModel
+from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
@@ -150,7 +151,9 @@ async def load_knowledge_base_for_runtime(
 
     ``kb_id`` must be a UUID; any other value raises ``ValueError``.
     """
-    from framework.database.connection import get_database
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.connection.get_database at its source; a module-level binding would bypass the patch
+        get_database,
+    )
 
     query = sa.select(KnowledgeBaseModel).where(
         KnowledgeBaseModel.id == uuid.UUID(kb_id),
@@ -202,8 +205,9 @@ async def list_agent_knowledge_base_records(
     ``agent_id`` limits the rows to the agent's active assignments; ``kb_ids``
     limits them to those UUIDs. At least one of the two is required.
     """
-    from framework.database.connection import get_database
-    from framework.database.migration_models import AgentKnowledgeBases
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.connection.get_database at its source; a module-level binding would bypass the patch
+        get_database,
+    )
 
     if agent_id is None and kb_ids is None:
         raise ValueError("list_agent_knowledge_base_records requires agent_id or kb_ids")
@@ -236,7 +240,6 @@ async def resolve_knowledge_base_records(
     include_unavailable: bool = False,
 ) -> tuple[list[KnowledgeBase], list[KnowledgeBaseLoadFailure]]:
     """Load the search runtime for each row; return the loaded KBs and the rows that failed, in row order."""
-    from framework.security.redaction import redact_text
 
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 

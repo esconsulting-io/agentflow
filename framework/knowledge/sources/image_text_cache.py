@@ -9,13 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources.image_text import (
-    ImageTextConfig,
-    ImageTextExtractionError,
-    ImageTextResult,
-    image_text_prompt,
-    transcribe_document_image,
-)
+from framework.knowledge.sources.image_text import ImageTextResult, image_text_prompt, transcribe_document_image
+from framework.knowledge.sources.image_text_policy import ImageTextConfig, ImageTextExtractionError
 from framework.services.s3_service import get_s3_service
 
 _MAX_RECEIPT_BYTES = 1024 * 1024

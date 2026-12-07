@@ -55,7 +55,9 @@ class BaseKnowledgeSource(ABC):
         enrichment_schema: Any | None = None,
         kb_metadata: dict | None = None,
     ) -> None:
-        from framework.knowledge.chunking import DocumentSplitter
+        from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1: knowledge.chunking imports knowledge.base.document back (cycle)
+            DocumentSplitter,
+        )
 
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
@@ -147,7 +149,9 @@ class BaseKnowledgeSource(ABC):
 
         context_builder = build_context or _default_context
 
-        from framework.knowledge.enrichment import EnrichmentProcessor
+        from framework.knowledge.enrichment import (  # noqa: PLC0415  # LAYER-1: tests patch framework.knowledge.enrichment.EnrichmentProcessor at its source; a module-level binding would bypass the patch
+            EnrichmentProcessor,
+        )
 
         processor = EnrichmentProcessor(self.enrichment_schema)
         batch_items = [(item[content_key], context_builder(item)) for item in items_to_process]

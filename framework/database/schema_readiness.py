@@ -6,18 +6,18 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import dialect
 
 from config import environment as envvars
+from config.settings import production_like_environment
 from framework.database.errors import TenantSchemaNotReady
 from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
 from framework.extensions.migrations import MigrationPlan, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
-from framework.tenant_discovery import TENANT_LIST_ENV_VARS, resolve_business_tenants
+from framework.tenant_discovery import TENANT_LIST_ENV_VARS, excluded_tenant_database_names, resolve_business_tenants
 
 logger = get_logger()
 _QUOTE = dialect().identifier_preparer.quote_identifier
 
 
 def uses_fleet_readiness() -> bool:
-    from config.settings import production_like_environment
 
     return not envvars.TENANT.get("").strip() and (
         any(envvars.read_env(key) for key in (*TENANT_LIST_ENV_VARS, "DB_HEALTHCHECK_DATABASE"))
@@ -70,7 +70,6 @@ async def fleet_migrations_current(session: Any, plan: MigrationPlan, env: dict[
     ).all()
     if not explicit:
         # Reuse exactly the workload discovery exclusions, including the readiness database.
-        from framework.tenant_discovery import excluded_tenant_database_names
 
         excluded = excluded_tenant_database_names(env) | {env.get("DB_HEALTHCHECK_DATABASE", "").strip().lower()}
         rows = [(name, config, comment) for name, config, comment in rows if name not in excluded]

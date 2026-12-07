@@ -25,7 +25,7 @@ from framework.document_parsing.parser_transport import (
 )
 from framework.document_parsing.slide_archive import SlideAssetError
 from framework.knowledge.exceptions import ChunkingError
-from framework.knowledge.sources.image_text import ImageTextExtractionError
+from framework.knowledge.sources.image_text_policy import ImageTextExtractionError
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.upload_staging import ZipExtractionError
 from framework.logging.enhanced_logger import get_logger

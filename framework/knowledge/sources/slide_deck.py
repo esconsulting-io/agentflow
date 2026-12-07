@@ -142,7 +142,9 @@ async def prepare_slide_deck(
 ) -> SlideDeck:
     """Explicit preparation operation, shared by ingestion workers and slide tools."""
     asset_key(original_key, original_sha256)
-    from framework.knowledge.kb_storage_writes import capture_kb_storage_identity
+    from framework.knowledge.kb_storage_writes import (  # noqa: PLC0415  # LAYER-1: knowledge.kb_storage_writes imports framework.knowledge back (cycle)
+        capture_kb_storage_identity,
+    )
 
     incarnation = await capture_kb_storage_identity(tenant, original_key)
     if file_path is not None:

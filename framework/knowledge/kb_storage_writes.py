@@ -1,5 +1,6 @@
 """Short durable write intents: a retired KB's purge must never overtake outstanding object-store I/O."""
 
+import asyncio
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ import socket
 from typing import Any
 from uuid import UUID, uuid4
 
+from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 import sqlalchemy as sa
 
 from framework.batch.job_store import current_job_claim
@@ -16,6 +18,9 @@ from framework.database.connection import get_current_tenant, get_database, tena
 from framework.database.migration_models import KnowledgeBaseModel, KnowledgeBaseStorageWrite
 from framework.knowledge.source_files import SourceGenerationConflict
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+from framework.services.response_write_fences import fence_active_job_claim_in_session
+from framework.services.s3_service import S3PurgeIncomplete
+from framework.utils.async_tasks import await_cancellation_safe
 
 _PROCESS_PID = os.getpid()
 _PROCESS_ID = uuid4()
@@ -80,8 +85,6 @@ async def begin_kb_storage_write(
     async with _storage_session(tenant) as session:
         claim = current_job_claim()
         if claim is not None:
-            from framework.services.response_write_fences import fence_active_job_claim_in_session
-
             await fence_active_job_claim_in_session(session, claim)
         row = (
             await session.execute(
@@ -161,12 +164,6 @@ async def settle_kb_storage_write(ticket: KBStorageWrite, *, error_type: str | N
 
 async def execute_purge_with_intent(ticket: KBStorageWrite, operation: Coroutine[Any, Any, None]) -> None:
     """Keep uncertain or crashed SDK work visible; wait for known cancellation completion."""
-    import asyncio
-
-    from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
-
-    from framework.services.s3_service import S3PurgeIncomplete
-    from framework.utils.async_tasks import await_cancellation_safe
 
     task = asyncio.create_task(operation)
 

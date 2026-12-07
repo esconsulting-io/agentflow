@@ -10,6 +10,7 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_request_options import validate_exact_non_empty_string
+from framework.context.tool_context import get_is_tenant_admin, get_user_id
 from framework.knowledge.access_policy import read_policy_sql_predicate
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.plugins.contracts import ScopeRef
@@ -50,8 +51,6 @@ async def list_knowledge_bases(
     """
     validate_exact_non_empty_string(agent_id, "agent_id", required=False)
     if enforce_read_policy and user_id is None:
-        from framework.context.tool_context import get_is_tenant_admin, get_user_id
-
         user_id = get_user_id()
         include_private = include_private or get_is_tenant_admin()
 

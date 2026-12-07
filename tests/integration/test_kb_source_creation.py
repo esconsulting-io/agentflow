@@ -86,7 +86,7 @@ def _stage(kb, tmp_path, inputs):
 @pytest.fixture
 def pipeline(monkeypatch):
 
-    from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
+    from framework.knowledge.sources.image_text_policy import PdfRegionImageTextConfig
 
     monkeypatch.setattr(
         "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",

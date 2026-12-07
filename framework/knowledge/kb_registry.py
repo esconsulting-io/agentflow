@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from framework.database.connection import require_resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -21,7 +22,6 @@ logger = get_logger()
 
 def _tenant_key() -> str:
     """Get the current tenant key for registry scoping."""
-    from framework.database.connection import require_resolved_tenant_name
 
     return require_resolved_tenant_name()
 
@@ -79,7 +79,9 @@ def _emit_cache_metric(event: str, lookup: str) -> None:
     explode the tag space, and the tenant-scoped registry already isolates
     per-tenant lookup behavior in the underlying dicts.
     """
-    from framework.observability.metrics import safe_increment
+    from framework.observability.metrics import (  # noqa: PLC0415  # LAYER-1: tests patch framework.observability.metrics.safe_increment at its source; a module-level binding would bypass the patch
+        safe_increment,
+    )
 
     safe_increment(
         "kb_registry_cache",

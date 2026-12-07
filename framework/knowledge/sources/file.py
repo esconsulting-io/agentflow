@@ -12,6 +12,7 @@ import tempfile
 from typing import TYPE_CHECKING, Any
 import zipfile
 
+from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
 from framework.document_parsing.native_parser import (
     extract_native_source_zip,
     run_native_parser,
@@ -26,12 +27,15 @@ from framework.knowledge.chunking import (
 )
 from framework.knowledge.exceptions import ChunkingError, IndexingError
 from framework.knowledge.metadata_extractor import extract_document_metadata
-from framework.knowledge.sources.image_text import ImageTextConfig, ImageTextExtractionError
+from framework.knowledge.source_files import verify_local_source_file
+from framework.knowledge.sources.image_text_cache import ImageTextCache
+from framework.knowledge.sources.image_text_policy import ImageTextConfig, ImageTextExtractionError
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, save_temp_file
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
+from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import await_cancellation_safe
@@ -58,7 +62,9 @@ async def extract_file_document(
     document_type = get_document_type_from_extension(ext)
 
     if ext in HTML_FILE_SUFFIXES:
-        from framework.knowledge.sources.html_text import read_html
+        from framework.knowledge.sources.html_text import (  # noqa: PLC0415  # LAYER-1: knowledge.sources.html_text pulls heavy third-party parsers; loaded only for its format
+            read_html,
+        )
 
         content, metadata = await read_html(file_path)
         return content, metadata, document_type
@@ -67,24 +73,32 @@ async def extract_file_document(
         # parser dependencies (pypdfium2, pandas/openpyxl, python-docx, python-pptx),
         # and staying lazy keeps module import cheap for every process that never
         # parses that format. Framework-internal and stdlib imports live at module top.
-        from framework.knowledge.sources.docx import read_docx
+        from framework.knowledge.sources.docx import (  # noqa: PLC0415  # LAYER-1: knowledge.sources.docx pulls heavy third-party parsers; loaded only for its format
+            read_docx,
+        )
 
         content, metadata = await read_docx(file_path)
         return content, metadata, document_type
     if ext == ".pdf":
-        from framework.knowledge.sources.pdf import read_pdf
+        from framework.knowledge.sources.pdf import (  # noqa: PLC0415  # LAYER-1: knowledge.sources.pdf pulls heavy third-party parsers; loaded only for its format
+            read_pdf,
+        )
 
         content, metadata = await read_pdf(
             file_path, image_text=image_text, tenant_id=tenant_id, image_text_cache=image_text_cache
         )
         return content, metadata, document_type
     if ext in {".xlsx", ".xls"}:
-        from framework.knowledge.sources.xlsx import read_excel
+        from framework.knowledge.sources.xlsx import (  # noqa: PLC0415  # LAYER-1: knowledge.sources.xlsx pulls heavy third-party parsers; loaded only for its format
+            read_excel,
+        )
 
         content, metadata = await read_excel(file_path, max_rows=None if full_source else 1000)
         return content, metadata, document_type
     if ext == ".pptx":
-        from framework.knowledge.sources.pptx import read_powerpoint
+        from framework.knowledge.sources.pptx import (  # noqa: PLC0415  # LAYER-1: knowledge.sources.pptx pulls heavy third-party parsers; loaded only for its format
+            read_powerpoint,
+        )
 
         content, metadata = await read_powerpoint(file_path)
         return content, metadata, document_type
@@ -277,8 +291,6 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         """Image-transcription budget and rate-limit errors stop the whole load instead of failing one file."""
         if self.image_text is None:
             return ()
-        from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
-        from framework.llm.litellm_service import LLMRateLimitExceeded
 
         return (
             BudgetEnforcementUnavailable,
@@ -320,8 +332,6 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             or Path(file_path).suffix.lower() != ".pdf"
         ):
             return None
-        from framework.knowledge.source_files import verify_local_source_file
-        from framework.knowledge.sources.image_text_cache import ImageTextCache
 
         if self.tenant_id is None:
             raise ValueError("Image transcription cache requires an explicit tenant")
@@ -339,8 +349,10 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         self, file_path: str, original: SourceFileInput, extraction_metadata: dict[str, Any]
     ) -> str:
         """Return a managed deck's prepared slide text, recording each slide's span in ``extraction_metadata``."""
-        from framework.knowledge.source_files import verify_local_source_file
-        from framework.knowledge.sources.slide_deck import ASSET_VERSION, prepare_slide_deck
+        from framework.knowledge.sources.slide_deck import (  # noqa: PLC0415  # LAYER-1: knowledge.sources.slide_deck pulls heavy third-party parsers; loaded only for its format
+            ASSET_VERSION,
+            prepare_slide_deck,
+        )
 
         if self.tenant_id is None:
             raise ValueError("Slide preparation requires an explicit tenant")

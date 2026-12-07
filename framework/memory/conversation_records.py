@@ -25,6 +25,7 @@ import json
 import re
 from typing import Any
 
+from framework.agents.agent import Agent
 from framework.agents.message_seq import message_seq
 from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
 from framework.citations.source_slots import without_source_handles
@@ -37,6 +38,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import normalize_role
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 from framework.tools.content_trust import content_trust_label
 
@@ -411,10 +413,6 @@ async def render_conversation_recall(
         return ""
     budget = max_total_chars - (len(omitted_marker) + 1 if omitted_marker else 0)
 
-    # Imported lazily to avoid module import cycles during bootstrap — the
-    # rebuilder pulls in the full Agent class.
-    from framework.agents.agent import Agent
-
     async def rebuild_history(
         match: ConversationRecallMatch,
     ) -> tuple[list[dict[str, Any]], ConversationRecallMatch] | None:
@@ -604,7 +602,6 @@ async def render_current_conversation_recall(
     rank and added whole while they fit ``max_total_chars``. An oversized best
     group shrinks around its best anchor; all omissions carry a paged-read hint.
     """
-    from framework.services.conversation_service import ConversationService
 
     if not matches:
         return ""

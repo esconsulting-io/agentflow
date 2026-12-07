@@ -14,10 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
+from framework.database._conversation_recovery_mixin import RECOVERY_CHANGE_IDS_SQL
 from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
+    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     TRACE_PHASE_PART_TYPES,
@@ -37,6 +39,7 @@ from framework.database.migration_models import (
     visible_root_message_part_filter,
 )
 from framework.exceptions import OptimisticLockError
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.observability.trace_payloads import (
@@ -1574,7 +1577,6 @@ class _ConversationPartsMixin:
         self, conversation_id: str, *, recovery_snapshot: str | None = None
     ) -> dict[str, Any] | None:
         """Return cheap scalar fields that change when stream change state may need a refresh."""
-        from framework.database._conversation_recovery_mixin import RECOVERY_CHANGE_IDS_SQL
 
         recovery_changed_sql = (
             ", EXISTS (" + RECOVERY_CHANGE_IDS_SQL + ") AS recovery_changed " if recovery_snapshot is not None else " "
@@ -2348,9 +2350,7 @@ class _ConversationPartsMixin:
             enqueue_response_stops_in_session,
             schedule_subtree_cancellation,
         )
-        from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
         from framework.database.connection import resolved_tenant_name
-        from framework.execution.runtime_partition import current_runtime_scope_partition
         from framework.services.access_control_service import require_conversation_access
         from framework.services.response_write_fences import select_response_writer_in_session
 

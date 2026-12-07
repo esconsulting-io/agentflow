@@ -820,8 +820,10 @@ class PromptBlockDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _validate_prompt_block(self) -> Self:
-        from framework.prompts.agent_targets import validate_prompt_block_agents
-        from framework.prompts.block_registry import (
+        from framework.prompts.agent_targets import (  # noqa: PLC0415  # LAYER-1: prompts.agent_targets imports framework.database back (cycle)
+            validate_prompt_block_agents,
+        )
+        from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: prompts.block_registry imports framework.database back (cycle)
             validate_prompt_block_name,
             validate_prompt_block_placement,
             validate_prompt_mode,

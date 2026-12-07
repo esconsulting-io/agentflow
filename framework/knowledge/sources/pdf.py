@@ -8,11 +8,8 @@ from typing import TYPE_CHECKING
 
 from framework.document_parsing.native_parser import read_native_document, run_native_parser
 from framework.document_parsing.pdf_reader import PdfCapturedRegion, PdfImagePreflight, format_pdf_pages
-from framework.knowledge.sources.image_text import (
-    ImageTextConfig,
-    ImageTextExtractionError,
-    transcribe_document_image,
-)
+from framework.knowledge.sources.image_text import transcribe_document_image
+from framework.knowledge.sources.image_text_policy import ImageTextConfig, ImageTextExtractionError
 from framework.utils.timeout_utils import run_with_timeout
 
 if TYPE_CHECKING:

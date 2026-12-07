@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+import socket
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -120,7 +121,6 @@ async def _prepare_purge(deletion_id: UUID, ownership: BatchJobOwnership):
             raise KBPurgePending("purge_metadata_missing")
         pid, process_id, started = _process_identity()
         ticket = KBStorageWrite(uuid4(), require_resolved_tenant_name(), receipt.kb_id, process_id)
-        import socket
 
         session.add(
             KnowledgeBaseStorageWrite(
@@ -154,7 +154,9 @@ async def _record_failure(deletion_id: UUID, code: str, ownership: BatchJobOwner
 
 
 async def _run_purge(deletion_id: UUID, ownership: BatchJobOwnership) -> None:
-    from framework.services.s3_service import get_s3_service
+    from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
+        get_s3_service,
+    )
 
     storage = get_s3_service(require_resolved_tenant_name())
     state = await _prepare_purge(deletion_id, ownership)

@@ -103,6 +103,8 @@ from framework.services.tenant_llm_service import (
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
+from framework.knowledge.chunking import ChunkingOverrides
+from framework.knowledge.sources.image_text import file_image_text_config
 from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name
 
 logger = get_logger()
@@ -353,7 +355,6 @@ class KnowledgeBase:
         absolute overlap from its resolved size — including the per-type YAML
         size when ``chunk_size`` is None (auto).
         """
-        from framework.knowledge.chunking import ChunkingOverrides
 
         return ChunkingOverrides(
             chunk_size=self.chunk_size,
@@ -515,7 +516,6 @@ class KnowledgeBase:
         return PGVectorDB(kb_id=self._id, additional_vector_fields=list[str](self.multi_vector_fields))
 
     def _file_extraction_kwargs(self) -> dict[str, Any]:
-        from framework.knowledge.sources.image_text import file_image_text_config
 
         config = file_image_text_config(self.source_config)
         return {

@@ -180,10 +180,9 @@ async def _load_url_bindings() -> dict[str, str | None]:
     Today only ``tenant.website_url`` is bound. Future bindings (e.g.
     per-tenant LinkedIn, doc-site URL) plug in here.
     """
-    # Local import to avoid a tight coupling at module load — kb_templates
-    # is imported eagerly during agent factory init, well before the
-    # tenant_config_service module is loaded in the typical request path.
-    from framework.services.tenant_config_service import get_brand_assets
+    from framework.services.tenant_config_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.tenant_config_service.get_brand_assets at its source; a module-level binding would bypass the patch
+        get_brand_assets,
+    )
 
     assets = await get_brand_assets()
     return {"tenant.website_url": assets.get("website_url")}

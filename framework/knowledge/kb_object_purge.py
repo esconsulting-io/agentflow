@@ -157,7 +157,9 @@ async def _prepare_object_purge(deletion_id: UUID, ownership):
 
 async def _run_object_purge(deletion_id: UUID, ownership) -> None:
 
-    from framework.services.s3_service import get_s3_service
+    from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
+        get_s3_service,
+    )
 
     state = await _prepare_object_purge(deletion_id, ownership)
     if state is None:

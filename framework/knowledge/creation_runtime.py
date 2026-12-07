@@ -28,10 +28,13 @@ from framework.knowledge.source_files import (
 from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.plugins.contracts import ScopeRef
 from framework.services import ServiceRegistry
 from framework.services.resource_drafts import ResourceDraftCreation
+from framework.services.s3_service import build_s3_key
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
+from framework.services.tenant_llm_service import resolve_tenant_model
 
 logger = get_logger()
 
@@ -50,11 +53,15 @@ async def generate_and_persist_kb_description(
     Raises on LLM/persistence failure; the create route runs it under
     ``fire_and_forget``, which owns the best-effort boundary.
     """
-    from framework.knowledge.kb_persistence import update_kb_description
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
-    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-    from framework.services.tenant_llm_service import resolve_tenant_model
+    from framework.knowledge.kb_persistence import (  # noqa: PLC0415  # LAYER-1: tests patch framework.knowledge.kb_persistence.update_kb_description at its source; a module-level binding would bypass the patch
+        update_kb_description,
+    )
+    from framework.llm.litellm_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.llm.litellm_service.LiteLLMService at its source; a module-level binding would bypass the patch
+        LiteLLMService,
+    )
+    from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: tests patch framework.prompts.block_registry.invalidate_tenant_prompt_block_cache at its source; a module-level binding would bypass the patch
+        invalidate_tenant_prompt_block_cache,
+    )
 
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     file_list_preview = "\n".join(f"- {Path(name).name}" for name in file_names[:20])
@@ -174,7 +181,6 @@ def prepare_creation_source(
     *, kb_id: str, source_path: str, original_filename: str | None, media_type: str | None
 ) -> SourceFileInput:
     """Bind a staged original to its exact retained object and byte identity."""
-    from framework.services.s3_service import build_s3_key
 
     path = Path(source_path)
     object_key = build_s3_key("knowledge_bases", kb_id, path.name)

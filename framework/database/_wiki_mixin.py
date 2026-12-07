@@ -470,7 +470,9 @@ class _WikiMixin(SessionHost):
                     session.add(row)
 
                 if maintenance_claim is not None:
-                    from framework.memory.maintenance_progress import record_maintenance_application_in_session
+                    from framework.memory.maintenance_progress import (  # noqa: PLC0415  # LAYER-1: memory.maintenance_progress imports database.connection, which composes this mixin
+                        record_maintenance_application_in_session,
+                    )
 
                     await record_maintenance_application_in_session(session, maintenance_claim, outcome="wiki_updated")
 

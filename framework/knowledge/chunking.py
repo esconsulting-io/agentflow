@@ -21,6 +21,8 @@ from langchain_text_splitters import (
 from pydantic import BaseModel, ConfigDict, Field
 import yaml
 
+from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser_bytes
+from framework.document_parsing.parser_transport import encode_result
 from framework.knowledge.base.document import Document
 from framework.knowledge.constants import (
     DEFAULT_CHUNK_SIZE,
@@ -315,9 +317,6 @@ class BaseChunker(ABC):
         """
         # Only code-owned structural parsers cross the fixed worker protocol; custom chunkers keep their contract.
         if type(self) in (JsonChunker, HtmlChunker):
-            from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser_bytes
-            from framework.document_parsing.parser_transport import encode_result
-
             try:
                 result = await run_native_parser_bytes(
                     "structured_chunks",
@@ -530,7 +529,9 @@ class TokenAwareChunker(BaseChunker):
                 "The chunking configuration must use token length accounting."
             )
 
-        from chonkie import TokenChunker as ChonkieTokenChunker
+        from chonkie import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
+            TokenChunker as ChonkieTokenChunker,
+        )
 
         if not text or text.isspace():
             return []
@@ -789,9 +790,15 @@ def semantic_boundary_embeddings() -> Any:
     with _semantic_embeddings_lock:
         if _semantic_embeddings is None:
             try:
-                from chonkie.embeddings.model2vec import Model2VecEmbeddings
-                from huggingface_hub import snapshot_download
-                from model2vec import StaticModel
+                from chonkie.embeddings.model2vec import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
+                    Model2VecEmbeddings,
+                )
+                from huggingface_hub import (  # noqa: PLC0415  # LAYER-1: huggingface_hub is a heavy dependency, loaded on first use
+                    snapshot_download,
+                )
+                from model2vec import (  # noqa: PLC0415  # LAYER-1: model2vec is a heavy dependency, loaded on first use
+                    StaticModel,
+                )
 
                 class _Cl100kBudgetEmbeddings(Model2VecEmbeddings):
                     """Boundary model whose chunker budgets in cl100k tokens.
@@ -844,7 +851,9 @@ class SemanticChunker(BaseChunker):
     def _chonkie_chunker(self) -> Any:
         if self._chonkie is None:
             try:
-                from chonkie.chunker.semantic import SemanticChunker as ChonkieSemanticChunker
+                from chonkie.chunker.semantic import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
+                    SemanticChunker as ChonkieSemanticChunker,
+                )
 
                 self._chonkie = ChonkieSemanticChunker(
                     embedding_model=semantic_boundary_embeddings(),

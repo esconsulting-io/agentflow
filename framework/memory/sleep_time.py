@@ -63,6 +63,8 @@ from framework.memory.memory_service import (
 )
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
+from framework.services.service_registry import ServiceRegistry
+from framework.services.settings_service import SettingsService
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
@@ -131,7 +133,9 @@ def _log_redis_unavailable(operation: str, conversation_id: str, error: Exceptio
 
 
 async def _get_redis() -> Any | None:
-    from framework.utils.redis_pool import get_shared_redis
+    from framework.utils.redis_pool import (  # noqa: PLC0415  # LAYER-1: tests patch framework.utils.redis_pool.get_shared_redis at its source; a module-level binding would bypass the patch
+        get_shared_redis,
+    )
 
     return await get_shared_redis()
 
@@ -506,7 +510,6 @@ def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
 
 
 async def _memory_enabled(user_id: str) -> bool:
-    from framework.services.settings_service import SettingsService
 
     user_settings = await SettingsService().get_settings(user_id)
     return user_settings["capabilities"]["memoryEnabled"]
@@ -791,8 +794,14 @@ async def _run_maintenance(run: _MaintenanceRun, local_generation: int) -> None:
             _record_outcome(run, operation, _SUPERSEDED_OUTCOMES[operation])
         return
 
-    from framework.context.tool_context import build_internal_proxy_principal, set_full_context
-    from framework.database.connection import get_database, set_current_tenant
+    from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: tests patch framework.context.tool_context.build_internal_proxy_principal, set_full_context at its source; a module-level binding would bypass the patch
+        build_internal_proxy_principal,
+        set_full_context,
+    )
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.connection.get_database, set_current_tenant at its source; a module-level binding would bypass the patch
+        get_database,
+        set_current_tenant,
+    )
 
     set_full_context(
         bearer_token=None,
@@ -836,7 +845,9 @@ def _schedule_maintenance(run: _MaintenanceRun) -> None:
 
 
 def _is_fresh_owner_activity(tenant_id: str, user_id: str) -> bool:
-    from framework.context.tool_context import get_auth_principal
+    from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: tests patch framework.context.tool_context.build_internal_proxy_principal, set_full_context at its source; a module-level binding would bypass the patch
+        get_auth_principal,
+    )
 
     principal = get_auth_principal()
     return (
@@ -900,8 +911,9 @@ async def _run_sleep_time_creation(
     ``on_provider_dispatch`` must be idempotent: the provider may report dispatch, and it is reported again once the
     call returns.
     """
-    from framework.services.service_registry import ServiceRegistry
-    from framework.services.tenant_llm_service import resolve_task_model
+    from framework.services.tenant_llm_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.tenant_llm_service.resolve_task_model at its source; a module-level binding would bypass the patch
+        resolve_task_model,
+    )
 
     llm_service = ServiceRegistry.get("llm_service")
     resolved = await resolve_task_model("memory review", require_json_schema=True)
@@ -1189,7 +1201,9 @@ async def _review_memory(
 
 
 def _count_transcript_tokens(text: str) -> int:
-    from framework.llm.usage_helpers import count_local_tokens
+    from framework.llm.usage_helpers import (  # noqa: PLC0415  # LAYER-1: tests patch framework.llm.usage_helpers.count_local_tokens at its source; a module-level binding would bypass the patch
+        count_local_tokens,
+    )
 
     # LiteLLM's default tokenizer (empty model id): the transcript budget is sized before the model is resolved.
     count = count_local_tokens(model="", text=text)

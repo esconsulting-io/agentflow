@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter
 
-from framework.knowledge.sources.image_text import (
+from framework.knowledge.sources.image_text_policy import (
     ImageTextConfig,
     ImageTextExtractionError,
     PdfDetailRegionImageTextConfig,

@@ -14,6 +14,7 @@ import zipfile
 
 import lxml.etree as ElementTree
 from PIL import Image
+import resvg_py
 import tinycss2
 from tinycss2 import ast as css_ast
 
@@ -70,7 +71,6 @@ def _validate_svg_css(value: str) -> None:
 
 
 def _rasterize_svg(payload: bytes, *, max_image_side: int) -> bytes:
-    import resvg_py
 
     if b"<!DOCTYPE" in payload.upper() or b"<!ENTITY" in payload.upper():
         raise SlidePreparationError("SVG document declarations are unsupported. Use an embedded PNG image.")

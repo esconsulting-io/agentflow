@@ -17,6 +17,7 @@ from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
+from config.settings import settings
 from framework.database.base import (
     DB_MAX_OVERFLOW_DEFAULT,
     DB_POOL_SIZE_DEFAULT,
@@ -230,12 +231,12 @@ def require_matching_tenant_identity(tenant_name: str) -> str:
     """
     tenant_name = validate_tenant_name(tenant_name)
     task_tenant = get_current_tenant()
-    if task_tenant is None:
-        from config.settings import settings
-
-        if settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
-            raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Bind tenant_context before business cache access.")
-    from framework.context.tool_context import get_auth_principal, get_tenant_id
+    if task_tenant is None and settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
+        raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Bind tenant_context before business cache access.")
+    from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: tests patch framework.context.tool_context.get_auth_principal at its source; a module-level binding would bypass the patch
+        get_auth_principal,
+        get_tenant_id,
+    )
 
     principal = get_auth_principal()
     principal_tenant = principal.tenant_name if principal is not None else None
@@ -258,8 +259,6 @@ def resolved_tenant_name() -> str | None:
     """
     tenant_name = get_current_tenant()
     if tenant_name is None:
-        from config.settings import settings
-
         if settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
             return None
         tenant_name = envvars.TENANT.get()
@@ -431,7 +430,7 @@ async def check_migrations_current() -> bool:
     """
     try:
         plan = build_migration_plan()
-        from framework.database.schema_readiness import (
+        from framework.database.schema_readiness import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.schema_readiness.uses_fleet_readiness at its source; a module-level binding would bypass the patch
             database_migrations_current,
             fleet_migrations_current,
             uses_fleet_readiness,

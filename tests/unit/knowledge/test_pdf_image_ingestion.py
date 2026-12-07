@@ -21,13 +21,13 @@ from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.source_files import SourceFileInput
 from framework.knowledge.sources import file as file_source
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
-from framework.knowledge.sources.image_text import (
+from framework.knowledge.sources.image_text import file_image_text_config
+from framework.knowledge.sources.image_text_policy import (
     ImageTextConfig,
     PdfDetailRegionImageTextConfig,
     PdfPageImageTextConfig,
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
-    file_image_text_config,
 )
 from framework.services import ServiceRegistry
 from framework.utils import pdf_pages

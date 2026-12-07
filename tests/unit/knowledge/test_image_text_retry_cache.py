@@ -16,13 +16,13 @@ from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.source_files import SourceFileInput
 from framework.knowledge.sources import image_text_cache as cache_module
 from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.image_text import (
+from framework.knowledge.sources.image_text_cache import ImageTextCache
+from framework.knowledge.sources.image_text_policy import (
     ImageTextExtractionError,
     PdfDetailRegionImageTextConfig,
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
 )
-from framework.knowledge.sources.image_text_cache import ImageTextCache
 from framework.services import ServiceRegistry
 from framework.services.s3_service import S3Service
 from tests.fixtures.pdf_documents import Page, Picture, build_pdf

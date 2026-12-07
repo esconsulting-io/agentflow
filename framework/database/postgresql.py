@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
+from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
@@ -119,8 +120,10 @@ from framework.database.base import (
 from framework.database.connection_metrics import install_connection_metrics
 from framework.database.migration_models import (
     Agent,
+    ApprovalDispatchWait,
     ArtifactInstance,
     Attachment,
+    BatchJob,
     Conversation,
     ConversationContextRef,
     ConversationGrant,
@@ -130,6 +133,7 @@ from framework.database.migration_models import (
     ConversationTopicAssignment,
     ConversationUserState,
     ExecutionMetric,
+    ForegroundApprovalCheckpoint,
     GoalRun,
     PromptBlock,
     PromptConfig,
@@ -147,6 +151,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
 from framework.services.child_notice_receipts import consume_receipts_in_session
+from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
 from framework.services.prompt_block_ownership import validate_prompt_block_owners_in_session
 from framework.streaming.conversation_stream_notifications import (
     notify_conversation_stream_changed,
@@ -1172,7 +1177,6 @@ class PostgreSQLDatabase(
         """Atomically commit a source-verified root checkpoint and its events."""
         from framework.agents.history_rebuilder import rebuild_in_session
         from framework.agents.hydration_retention import replay_tool_result_evictions
-        from framework.agents.message_seq import strip_seq_keys
         from framework.citations.egress import expand_owned_citation_messages
         from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
         from framework.services.conversation_service import ConversationService
@@ -2370,11 +2374,6 @@ class PostgreSQLDatabase(
         if statuses is not None:
             status_filter = ConversationRun.status.in_(statuses)
             if include_runs_with_active_children:
-                from framework.services.execution_contract import (
-                    EXECUTION_REQUEST_PART_TYPES,
-                    PENDING_EXECUTION_STATUSES,
-                )
-
                 status_filter = or_(
                     status_filter,
                     exists(
@@ -4094,8 +4093,6 @@ class PostgreSQLDatabase(
                 current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
                 previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
                 if required_approval_dispatch_job_id is not None:
-                    from framework.database.migration_models import ApprovalDispatchWait, BatchJob
-
                     if not isinstance(review_marker_projection, ApprovalArtifactPersistenceProjection):
                         raise ValueError("A required approval dispatch belongs only to an approval projection")
                     active_dispatch = await session.scalar(
@@ -4115,7 +4112,6 @@ class PostgreSQLDatabase(
                     if active_dispatch is None:
                         return self._artifact_to_data(db_artifact), previous_state, False
                     if active_dispatch == "foreground_v1":
-                        from framework.database.migration_models import ConversationRun, ForegroundApprovalCheckpoint
                         from framework.services.approval_dispatch_waits import foreground_dispatch_run_query
 
                         live_run = await session.scalar(

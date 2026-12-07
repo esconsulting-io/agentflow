@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from framework.knowledge.search_config import get_performance_constant
+
 
 @dataclass
 class TimeoutConfig:
@@ -22,8 +24,6 @@ class TimeoutConfig:
         if self.search_timeout is not None:
             timeout: float = self.search_timeout
         else:
-            from framework.knowledge.search_config import get_performance_constant
-
             timeout = float(get_performance_constant("retrieval_tool_timeout", 32.0))
 
         if batch_size and batch_size > 10:

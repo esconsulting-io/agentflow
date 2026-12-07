@@ -31,6 +31,7 @@ from framework.knowledge.document_source import (
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.mixins.context_expansion import expand_final_results
 from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance, reciprocal_rank_fusion
 from framework.knowledge.mixins.scoring import apply_freshness_boost
 from framework.knowledge.query_processing import search_queries
@@ -529,8 +530,9 @@ async def _expand_final_documents(
     winners only. The windows of all KBs are read in a single round trip, then
     each KB's winners are expanded from that prefetched set, in fused order.
     """
-    from framework.knowledge.mixins.context_expansion import expand_final_results
-    from framework.knowledge.vectordb.pgvector_db import fetch_neighbor_chunks_across_kbs
+    from framework.knowledge.vectordb.pgvector_db import (  # noqa: PLC0415  # LAYER-1: tests patch framework.knowledge.vectordb.pgvector_db.fetch_neighbor_chunks_across_kbs at its source; a module-level binding would bypass the patch
+        fetch_neighbor_chunks_across_kbs,
+    )
 
     kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
     grouped: dict[str, list[Document]] = {}

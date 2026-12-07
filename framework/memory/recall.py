@@ -99,7 +99,10 @@ def build_archival_memory_block(recall_items: list[dict[str, Any]]) -> str | Non
     """Render recalled archival memories for the agent prompt."""
     if not recall_items:
         return None
-    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
+    from framework.prompts.system_context import (  # noqa: PLC0415  # LAYER-1: prompts.system_context imports framework.memory back (cycle)
+        data_provenance_disclosure,
+        named_context_block,
+    )
 
     body = data_provenance_disclosure(
         "\n".join(item["content"] for item in recall_items),
@@ -148,8 +151,12 @@ def fuse_archival_matches(
     canonical scope/kind/agent/updated_at), with the RRF score replacing the
     per-branch relevance score. The result is truncated to ``limit``.
     """
-    from framework.knowledge.base import Document
-    from framework.knowledge.mixins.result_fusion import reciprocal_rank_fusion
+    from framework.knowledge.base import (  # noqa: PLC0415  # LAYER-1: knowledge.base reaches framework.memory.recall back through its search mixins
+        Document,
+    )
+    from framework.knowledge.mixins.result_fusion import (  # noqa: PLC0415  # LAYER-1: knowledge.mixins.result_fusion reaches framework.memory.recall back
+        reciprocal_rank_fusion,
+    )
 
     matches_by_id: dict[str, MemoryRecallMatch] = {}
 

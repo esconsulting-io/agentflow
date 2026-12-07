@@ -11,6 +11,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
+import json
 from pathlib import Path
 import re
 from typing import Any
@@ -18,10 +19,13 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from framework.content_frontmatter import parse_frontmatter_text
+from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser
+from framework.document_parsing.office_package import OfficePackageError
 from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.mixins.scoring import parse_chunk_timestamp
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
+from framework.utils import pdf_pages
 
 logger = get_logger()
 
@@ -339,7 +343,6 @@ class MetadataExtractor:
 
     async def _extract_pdf_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract PDF-specific metadata."""
-        from framework.utils import pdf_pages
 
         def read_sync() -> tuple[int, dict[str, str]]:
             with pdf_pages.open_pdf(file_path) as doc:
@@ -360,7 +363,7 @@ class MetadataExtractor:
 
     async def _extract_docx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract DOCX-specific metadata."""
-        import docx
+        import docx  # noqa: PLC0415  # LAYER-1: docx is a heavy dependency, loaded on first use
 
         doc = docx.Document(file_path)
 
@@ -389,7 +392,7 @@ class MetadataExtractor:
 
     async def _extract_pptx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract PPTX core properties, including the dates the deck records."""
-        from pptx import Presentation
+        from pptx import Presentation  # noqa: PLC0415  # LAYER-1: pptx is a heavy dependency, loaded on first use
 
         props = Presentation(file_path).core_properties
         return {
@@ -442,7 +445,6 @@ class MetadataExtractor:
 
     async def _extract_json_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract JSON-specific metadata."""
-        import json
 
         try:
             data = json.loads(content)
@@ -490,8 +492,6 @@ metadata_extractor = MetadataExtractor()
 
 async def extract_document_metadata(file_path: str, content: str) -> DocumentMetadata:
     """Core ingestion's killable metadata reader; retain the standalone extractor API."""
-    from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser
-    from framework.document_parsing.office_package import OfficePackageError
 
     try:
         result = await run_native_parser("document_metadata", file_path, content=content)

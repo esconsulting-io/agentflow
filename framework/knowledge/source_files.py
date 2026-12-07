@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.batch.job_store import lock_processing_claim_in_session
 from framework.database.connection import get_async_session
 from framework.database.migration_models import KBSourceFileModel
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
@@ -330,8 +331,6 @@ async def begin_source_processing(
         raise ValueError("Source versions must be non-empty and refer to unique documents")
     async with get_async_session() as session:
         if job_ownership is not None:
-            from framework.batch.job_store import lock_processing_claim_in_session
-
             await lock_processing_claim_in_session(session, job_ownership)
         current_fingerprint = await lock_kb_source_custody_in_session(session, kb_id=kb_id)
         if processing_fingerprint != current_fingerprint:
@@ -428,8 +427,6 @@ async def fail_source_processing(
         raise ValueError("Source failures must refer to unique documents")
     async with get_async_session() as session:
         if job_ownership is not None:
-            from framework.batch.job_store import lock_processing_claim_in_session
-
             await lock_processing_claim_in_session(session, job_ownership)
         await session.execute(
             sa.text(

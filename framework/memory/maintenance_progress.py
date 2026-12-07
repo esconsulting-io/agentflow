@@ -22,9 +22,11 @@ from sqlalchemy import text
 
 from config import settings
 from framework.database.connection import get_async_session
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_increment
+from framework.observability.usage_context import LLMUsageContext
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.background_retry import (
     BACKOFF_SECONDS_SQL as _BACKOFF_SECONDS_SQL,
@@ -264,7 +266,6 @@ def _claimable_params() -> dict[str, Any]:
 
 def maintenance_usage_context(*, agent_id: str | None = None) -> LLMUsageContext:
     """Usage context for a maintenance provider call, keyed to the current claim's conversation and token."""
-    from framework.observability.usage_context import LLMUsageContext
 
     claim = current_maintenance_claim.get()
     return LLMUsageContext(
@@ -362,8 +363,6 @@ async def claim_maintenance(
     """Claim one operation in two bounded statements, without holding a pool slot during provider I/O."""
     current_scope_partition_key = None
     if allow_fresh_owner_activity:
-        from framework.execution.runtime_partition import current_runtime_scope_partition
-
         # The scheduling boundary sets this only for a fresh, matching human
         # request. The async worker runs under an internal proxy principal by
         # the time it reaches this claim.

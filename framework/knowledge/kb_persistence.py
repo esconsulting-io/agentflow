@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.connection import get_async_session
+from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.chunking import (
     ChunkingOverrides,
     ChunkingStrategy,
@@ -25,6 +27,7 @@ from framework.knowledge.chunking import (
 )
 from framework.knowledge.kb_config import CACHE_FINGERPRINT_KEY, KnowledgeBaseSettings
 from framework.knowledge.processing_status import get_processing_status, with_processing_status
+from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.logging.enhanced_logger import get_logger
 
@@ -123,7 +126,6 @@ async def update_knowledge_base_row(
     ``description`` replaces the description column when given. A scope-owned row is written only while its owner
     scope accepts writes (``KnowledgeBaseOwnerError`` otherwise).
     """
-    from framework.database.connection import get_async_session
 
     async with get_async_session() as session:
         written = await update_knowledge_base_row_in_session(
@@ -141,8 +143,6 @@ async def update_knowledge_base_row_in_session(
     expected_updated_at: datetime | None,
     description: str | None = None,
 ) -> KnowledgeBaseRowWrite | None:
-    from framework.database.migration_models import KnowledgeBaseModel
-    from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 
     row = (
         await session.execute(
@@ -289,8 +289,9 @@ async def update_kb_description(kb_id: str, description: str) -> None:
     critical path; the detached task uses this to write the result back when
     the LLM call eventually returns. It updates only the description column.
     """
-    from framework.database.connection import get_database
-    from framework.database.migration_models import KnowledgeBaseModel
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.connection.get_database at its source; a module-level binding would bypass the patch
+        get_database,
+    )
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -306,8 +307,9 @@ async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:
     Used after ``build_or_load`` ran chunk enrichment. It updates only that
     column, so concurrent writers of other columns and config keys keep theirs.
     """
-    from framework.database.connection import get_database
-    from framework.database.migration_models import KnowledgeBaseModel
+    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.connection.get_database at its source; a module-level binding would bypass the patch
+        get_database,
+    )
 
     db = await get_database()
     async with db.async_session_factory() as session:

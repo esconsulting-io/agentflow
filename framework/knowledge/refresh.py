@@ -26,6 +26,7 @@ from framework.batch.job_store import (
     mark_completed,
     mark_completed_in_session,
     mark_failed,
+    mark_failed_in_session,
     parse_job_metadata,
     run_with_processing_lease,
     save_results,
@@ -607,7 +608,9 @@ async def _reindex_files(
     ownership: BatchJobOwnership,
     creation: bool,
 ) -> dict[str, int]:
-    from framework.services.s3_service import get_s3_service
+    from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
+        get_s3_service,
+    )
 
     terminal = [record for record in records if record.state in {"indexed", "empty"}]
     if terminal:
@@ -659,7 +662,6 @@ async def _reindex_files(
 
 async def _publish_created_files(kb: KnowledgeBase, *, ownership: BatchJobOwnership, result: dict[str, int]) -> None:
     """Record the build result and terminalize the creation job and its KB in one transaction."""
-    from framework.batch.job_store import mark_failed_in_session
 
     async with get_async_session() as session:
         await save_results_in_session(

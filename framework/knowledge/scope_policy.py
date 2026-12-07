@@ -61,8 +61,12 @@ def owner_scope_from_columns(
 
 def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | None) -> bool:
     """Apply the ownership ceiling for runtime callers and callers with no signed scope."""
-    from framework.context.tool_context import get_knowledge_base_scope
-    from framework.execution.scoped_runtime import has_runtime_scope_context
+    from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: context.tool_context imports framework.knowledge back (cycle)
+        get_knowledge_base_scope,
+    )
+    from framework.execution.scoped_runtime import (  # noqa: PLC0415  # LAYER-1: execution.scoped_runtime imports framework.knowledge back (cycle)
+        has_runtime_scope_context,
+    )
 
     projection = get_knowledge_base_scope()
     if projection is not None:
@@ -78,7 +82,9 @@ def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | 
 
 def runtime_principal_can_read_knowledge_base(principal: object, kb_id: str, owner_scope: ScopeRef | None) -> bool:
     """Intersect the principal's owner ceiling with a saved execution projection."""
-    from framework.context.tool_context import get_knowledge_base_scope
+    from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: context.tool_context imports framework.knowledge back (cycle)
+        get_knowledge_base_scope,
+    )
 
     if not runtime_principal_can_read_owner(principal, owner_scope):
         return False

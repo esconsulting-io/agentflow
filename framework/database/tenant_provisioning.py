@@ -31,6 +31,7 @@ from sqlalchemy.engine.url import URL
 from config import environment as envvars
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
+from framework.database.schema_readiness import current_lineages
 from framework.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
 from framework.database.tenant_provisioning_state import (
     ProvisioningBusy,
@@ -43,6 +44,7 @@ from framework.database_endpoint import DatabaseEndpoint
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
+from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 # Repository root, resolved once at import so migration runs do no path I/O on the event loop.
@@ -163,8 +165,9 @@ class TenantProvisioner:
 
     async def provisioning_status(self, tenant: str) -> tuple[bool, bool]:
         """Distinguish an allocated database from a completed, migrated tenant."""
-        from framework.database.schema_readiness import current_lineages
-        from framework.extensions.migrations import build_migration_plan
+        from framework.extensions.migrations import (  # noqa: PLC0415  # LAYER-1: tests patch framework.extensions.migrations.build_migration_plan at its source; a module-level binding would bypass the patch
+            build_migration_plan,
+        )
 
         tenant = validate_tenant_name(tenant)
         connection = await self._connect_admin_database()
@@ -175,7 +178,9 @@ class TenantProvisioner:
         if settings is None:
             return False, False
         receipt = read_receipt(settings)
-        from framework.database.tenant_provisioning_jobs import operation
+        from framework.database.tenant_provisioning_jobs import (  # noqa: PLC0415  # LAYER-1: database.tenant_provisioning_jobs imports TenantProvisioner from this module
+            operation,
+        )
 
         queued_operation = operation(receipt)
         if queued_operation is not None and queued_operation["status"] != "completed":
@@ -241,7 +246,6 @@ class TenantProvisioner:
         try:
             stdout_bytes, stderr_bytes = await proc.communicate()
         except asyncio.CancelledError:
-            from framework.utils.async_tasks import await_cancellation_safe
 
             async def stop_migration() -> None:
                 if proc.returncode is None:
@@ -276,8 +280,12 @@ class TenantProvisioner:
         tenant = validate_tenant_name(tenant)
 
         try:
-            from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-            from framework.database.connection import get_database
+            from framework.bootstrap.tenant_bootstrap import (  # noqa: PLC0415  # LAYER-1: bootstrap.tenant_bootstrap loads the runtime, which imports framework.database
+                bootstrap_tenant,
+            )
+            from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: database.connection composes PostgreSQLDatabase, which imports this module
+                get_database,
+            )
 
             async with tenant_context(tenant):
                 db = await get_database()
@@ -302,8 +310,13 @@ class TenantProvisioner:
         only after migrating a newly created database. The defaults and clearing
         the pending intent commit together so retries preserve later saved choices.
         """
-        from framework.extensions.loader import load_configured_extensions
-        from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
+        from framework.extensions.loader import (  # noqa: PLC0415  # LAYER-1: tests patch framework.extensions.loader.load_configured_extensions at its source; a module-level binding would bypass the patch
+            load_configured_extensions,
+        )
+        from framework.llm.model_registry import (  # noqa: PLC0415  # LAYER-1: tests patch framework.llm.model_registry.get_default_enabled_model_ids at its source; a module-level binding would bypass the patch
+            get_default_enabled_model_ids,
+            get_image_generation_model_ids,
+        )
 
         tenant = validate_tenant_name(tenant)
         load_configured_extensions()
@@ -346,7 +359,9 @@ class TenantProvisioner:
         """Provision the tenant-scoped S3 bucket used by AgentFlow file storage."""
         tenant = validate_tenant_name(tenant)
 
-        from framework.services.s3_service import get_s3_service
+        from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
+            get_s3_service,
+        )
 
         s3_service = get_s3_service(tenant)
         bucket_created = await s3_service.ensure_bucket_provisioned()
@@ -356,7 +371,9 @@ class TenantProvisioner:
         """Permanently delete the tenant-scoped S3 bucket and its contents."""
         tenant = validate_tenant_name(tenant)
 
-        from framework.services.s3_service import get_s3_service
+        from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
+            get_s3_service,
+        )
 
         s3_service = get_s3_service(tenant)
         bucket_deleted = await s3_service.delete_bucket_and_all_objects()
@@ -404,7 +421,9 @@ class TenantProvisioner:
             "errors": [],
         }
 
-        from framework.database.tenant_provisioning_jobs import operation
+        from framework.database.tenant_provisioning_jobs import (  # noqa: PLC0415  # LAYER-1: database.tenant_provisioning_jobs imports TenantProvisioner from this module
+            operation,
+        )
 
         async with self._provisioning_session(tenant) as maintenance:
             # A discovered operation may have been removed before this worker acquired the lock.
@@ -480,8 +499,6 @@ class TenantProvisioner:
                     await phase("complete")
                 except BaseException as error:
                     if queued_operation is not None:
-                        from framework.utils.async_tasks import await_cancellation_safe
-
                         queued_operation["status"] = "queued" if isinstance(error, asyncio.CancelledError) else "failed"
                         queued_operation["error_code"] = f"provisioning_interrupted:{type(error).__name__}"
                         await await_cancellation_safe(write_receipt(connection, tenant, receipt))
