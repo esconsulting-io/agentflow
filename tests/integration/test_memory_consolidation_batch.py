@@ -899,6 +899,7 @@ async def test_batch_rejects_converging_core_updates_without_partial_write(memor
 
 
 async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
+    requires_database: str,
     memory_case: MemoryTestCase,
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id

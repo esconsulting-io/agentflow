@@ -14,7 +14,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
@@ -111,10 +111,11 @@ async def card(processing_tenant):
         )
     finally:
         clear_context()
-        async with db.async_session_factory() as session, session.begin():
-            await session.execute(sa.text("DELETE FROM conversations WHERE id = :id"), {"id": conversation.id})
-        await McpService.delete_server(server.id)
-        await db.delete_agent(agent_id)
+        async with tenant_context(processing_tenant):
+            async with db.async_session_factory() as session, session.begin():
+                await session.execute(sa.text("DELETE FROM conversations WHERE id = :id"), {"id": conversation.id})
+            await McpService.delete_server(server.id)
+            await db.delete_agent(agent_id)
 
 
 async def _complete(card):

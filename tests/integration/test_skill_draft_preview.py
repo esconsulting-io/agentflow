@@ -14,7 +14,7 @@ from app.endpoints import shared
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context, set_agent_id, set_runtime_resources, set_tools
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.migration_models import Agent, AgentSkills, AgentTools, ConversationGrant, SkillModel, ToolModel
 from framework.evals.context import EvalChatContext
 from framework.exceptions import ToolError
@@ -83,6 +83,8 @@ async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_
             user_id=canonical_test_user_id("skill-preview"),
             agent_id=agent_id,
         )
+        # The auth dependency binds the DB-routing tenant alongside the tool context.
+        set_current_tenant(processing_tenant)
         set_tools(tools)
         baseline = await runtime_resource_catalog(db=db, agent_id=agent_id, tool_names=tools)
         set_runtime_resources(baseline)

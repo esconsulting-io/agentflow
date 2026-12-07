@@ -20,6 +20,7 @@ import pytest
 from app.endpoints import manifests
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
+from framework.database.connection import tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
@@ -43,7 +44,8 @@ async def _owner_context(processing_tenant: str):
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_OWNER)
     try:
-        yield
+        async with tenant_context(processing_tenant):
+            yield
     finally:
         clear_context()
 

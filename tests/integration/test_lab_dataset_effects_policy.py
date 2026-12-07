@@ -16,7 +16,7 @@ from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import get_status
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
 from framework.models.agent_models import AgentConfig
@@ -135,13 +135,16 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
         run = await evals.EvaluationRunService.get_run(run_id=run_id)
         job = await get_status(run.active_job_id)
         metadata = parse_metadata_dict(job["metadata"])
-        await evals.process_evaluation_run_job(
-            job_id=job["id"],
-            request_payload=_request_payload_from_job(job, metadata),
-            budget_context=metadata["budget_context"],
-            tenant_id=bootstrapped_tenant,
-            user_id=job["created_by_user_id"],
-        )
+        # The batch worker runs each job inside its tenant's tenant_context; the job's own clear_context()
+        # must not strip the tenant this test keeps using.
+        async with tenant_context(bootstrapped_tenant):
+            await evals.process_evaluation_run_job(
+                job_id=job["id"],
+                request_payload=_request_payload_from_job(job, metadata),
+                budget_context=metadata["budget_context"],
+                tenant_id=bootstrapped_tenant,
+                user_id=job["created_by_user_id"],
+            )
         result = await client.get(f"/api/v1/evals/runs/{run_id}")
         assert result.status_code == 200, result.text
         assert result.json()["status"] == "completed", result.text

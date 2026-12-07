@@ -17,7 +17,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.discovery import import_context_modules
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -31,7 +31,8 @@ _OTHER = canonical_test_user_id("agentflow-output-other")
 async def _resolve_as(tenant: str, user_id: str, refs: list[dict[str, str]]):
     set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=user_id)
     try:
-        return await resolve_entities(refs, db=await get_database())
+        async with tenant_context(tenant):
+            return await resolve_entities(refs, db=await get_database())
     finally:
         clear_context()
 

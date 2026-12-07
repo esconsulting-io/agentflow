@@ -15,6 +15,7 @@ import pytest
 from app.asgi import app
 from app.endpoints import cancellation as cancellation_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.database.connection import tenant_context
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
@@ -446,12 +447,14 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
     )
     monkeypatch.setattr(cancellation_endpoints.ConversationService, "resolve_marker", _resolve_marker)
 
-    confirmed = await cancellation_endpoints._mark_active_execution_children_cancelled(
-        conversation_id,
-        root_call_id,
-        tenant="test-tenant",
-        user_id=user_id,
-    )
+    # The cancel endpoint runs this under the request's bound tenant; calling the helper directly must bind it too.
+    async with tenant_context("test-tenant"):
+        confirmed = await cancellation_endpoints._mark_active_execution_children_cancelled(
+            conversation_id,
+            root_call_id,
+            tenant="test-tenant",
+            user_id=user_id,
+        )
 
     assert confirmed is False
     assert artifact_lookups == [conversation_id]

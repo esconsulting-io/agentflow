@@ -36,7 +36,7 @@ def _tenant_context():
 
 
 @pytest.fixture(autouse=True)
-async def _cleanup_execution_metrics():
+async def _cleanup_execution_metrics(_tenant_context):
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM execution_metrics"))

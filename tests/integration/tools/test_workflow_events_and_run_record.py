@@ -22,7 +22,7 @@ import pytest
 from app.endpoints.shared import _workflow_run_record_payload
 from framework.context.tool_context import clear_context, get_user_id
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
@@ -56,7 +56,8 @@ async def _owner_context(processing_tenant: str):
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_OWNER)
     try:
-        yield
+        async with tenant_context(processing_tenant):
+            yield
     finally:
         clear_context()
 

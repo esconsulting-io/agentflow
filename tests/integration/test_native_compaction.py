@@ -19,7 +19,7 @@ from framework.agents import conversation_memory
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
 from framework.agents.history_rebuilder import rebuild
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import Agent, Conversation, ConversationPart
 from framework.llm.http_client import close_shared_http_client
 from framework.llm.model_registry import get_model_spec
@@ -121,6 +121,12 @@ def _long_history() -> list[dict[str, Any]]:
     return history
 
 
+async def _run_bound_turn(**kwargs: Any) -> tuple[list, Any]:
+    """Run ``_run_turn``, which clears the request context, and keep the test's tenant bound afterwards."""
+    async with tenant_context(kwargs["processing_tenant"]):
+        return await _run_turn(**kwargs)
+
+
 async def _compact_usage_events() -> list[Any]:
     async with get_async_session() as session:
         return list(
@@ -152,7 +158,7 @@ async def test_native_model_compacts_once_and_resends_the_item_verbatim(
 
     first_turn = [_ScriptedResponse("resp_1", [_message_item("Supplier 3 is cheapest.")])]
     async with _provider(first_turn, compaction, monkeypatch) as requests:
-        events, context = await _run_turn(
+        events, context = await _run_bound_turn(
             model=model,
             user_input="Which supplier is cheapest?",
             prior_history=_long_history(),
@@ -177,7 +183,7 @@ async def test_native_model_compacts_once_and_resends_the_item_verbatim(
 
     second_turn = [_ScriptedResponse("resp_2", [_message_item("Supplier 4 is second.")])]
     async with _provider(second_turn, _compaction_item(model), monkeypatch) as requests:
-        events, _context = await _run_turn(
+        events, _context = await _run_bound_turn(
             model=model,
             user_input="And second cheapest?",
             prior_history=[message for message in context.conversation_history if message["role"] != "system"],

@@ -20,7 +20,7 @@ from sqlalchemy import text
 from agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_database
+from framework.database.connection import get_database, set_current_tenant
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
 from framework.llm.response_formats import strict_json_schema
@@ -258,6 +258,8 @@ async def test_an_unattended_goal_turn_waits_only_on_a_draft_that_requires_revie
     assert goal_context is not None and goal_context.request_context.goal_mode_active
     clear_context()
     set_full_context_fixture(None, tenant, harness.user_id)
+    # clear_context() unbinds the routing tenant too; the batch worker running a goal wake keeps it bound.
+    set_current_tenant(tenant)
 
     result = await trigger_agent_follow_up(
         conversation_id=conversation_id,

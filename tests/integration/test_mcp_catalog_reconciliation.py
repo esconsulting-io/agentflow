@@ -9,7 +9,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.mcp import service as mcp_service_module
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.models import index_imported_mcp_tools
@@ -647,11 +647,12 @@ async def test_background_access_refresh_preserves_authority_without_remote_io_a
             await require_active_agent_tools(db, agent_id, [tool.name], expected)
     finally:
         clear_context()
-        async with db.async_session_factory() as session:
-            await session.execute(sa.delete(AgentTools).where(AgentTools.agent_id == agent_id))
-            await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
-            await session.commit()
-        await McpService.delete_server(server.id)
+        async with tenant_context(processing_tenant):
+            async with db.async_session_factory() as session:
+                await session.execute(sa.delete(AgentTools).where(AgentTools.agent_id == agent_id))
+                await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
+                await session.commit()
+            await McpService.delete_server(server.id)
         get_encryption_service.cache_clear()
 
 

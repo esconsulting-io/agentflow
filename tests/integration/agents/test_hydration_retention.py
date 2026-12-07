@@ -548,6 +548,7 @@ async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_au
         await ConversationService.delete_conversation(conversation_id)
 
 
+@pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
@@ -625,6 +626,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
         await ConversationService.delete_conversation(conversation_id)
 
 
+@pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
@@ -810,6 +812,7 @@ def _tool_contents(messages: list[dict]) -> dict[str, str]:
     return {m["tool_call_id"]: m["content"] for m in messages if m.get("role") in (MessageRole.TOOL, "tool")}
 
 
+@pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
@@ -878,6 +881,7 @@ async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tok
         await ConversationService.delete_conversation(conversation_id)
 
 
+@pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
@@ -1231,6 +1235,7 @@ async def test_only_cache_eligible_dispatch_evidence_keeps_results_warm(
         _assert_stub(content, tool_name="search_web", call_id="call_search_1")
 
 
+@pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),

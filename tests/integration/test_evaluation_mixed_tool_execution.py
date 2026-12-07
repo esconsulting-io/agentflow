@@ -24,7 +24,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import get_status
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.services import ServiceRegistry
@@ -175,13 +175,15 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         assert job is not None
         metadata = parse_metadata_dict(job["metadata"])
         assert metadata is not None
-        await evals.process_evaluation_run_job(
-            job_id=job["id"],
-            request_payload=_request_payload_from_job(job, metadata),
-            budget_context=metadata["budget_context"],
-            tenant_id=os.environ["TENANT"],
-            user_id=job["created_by_user_id"],
-        )
+        # The batch worker binds each job's tenant; the eval job clears its context on exit.
+        async with tenant_context(os.environ["TENANT"]):
+            await evals.process_evaluation_run_job(
+                job_id=job["id"],
+                request_payload=_request_payload_from_job(job, metadata),
+                budget_context=metadata["budget_context"],
+                tenant_id=os.environ["TENANT"],
+                user_id=job["created_by_user_id"],
+            )
 
         run_response = await client.get(f"/api/v1/evals/runs/{run_id}")
         assert run_response.status_code == 200, run_response.text

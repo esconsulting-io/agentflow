@@ -16,6 +16,7 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context
+from framework.database.connection import tenant_context
 from framework.decorators.tool import _process_approval_config
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
@@ -41,7 +42,8 @@ async def _principal_context(processing_tenant: str):
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_TEST_USER_ID)
     try:
-        yield
+        async with tenant_context(processing_tenant):
+            yield
     finally:
         clear_context()
 

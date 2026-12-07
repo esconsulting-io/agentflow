@@ -106,7 +106,7 @@ def toolkit_s3_objects(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
 
 
 @pytest.fixture(autouse=True)
-async def _ensure_main_agent() -> None:
+async def _ensure_main_agent(_tenant_context) -> None:
     """Ensure the main agent exists for management-route coverage."""
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -142,7 +142,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-async def _wipe_test_toolkit_rows() -> None:
+async def _wipe_test_toolkit_rows(_tenant_context) -> None:
     """Drop any tools / agent_tools rows tagged with our test module prefix.
 
     Runs before and after every test so the suite is self-cleaning even when

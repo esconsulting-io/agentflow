@@ -33,7 +33,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationGrantData
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
 from framework.execution import request_preparation
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.goals import GOAL_SKILL_NAME
@@ -188,36 +188,41 @@ class _Conversation:
 
     async def wake(self, conversation_id: str, request_context: RuntimeContext) -> None:
         """Run one hidden root turn as unattended goal and follow-up wakes do: a bare runtime context."""
+        outer_tenant = get_current_tenant()
+        tenant = os.environ["TENANT"]
         clear_context()
-        set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=self.principal.user_id)
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=self.principal.user_id)
         try:
-            agent = await AgentFactory.create_from_db(self.agent_id)
-            assert agent is not None
-            seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
-            message_id = f"msg_{uuid4().hex[:10]}"
-            root_call_id = f"agent_{uuid4().hex[:10]}"
-            await ConversationService.add_user_message_part(
-                conversation_id=conversation_id,
-                content="Goal check-in",
-                seq=seq,
-                part_id=message_id,
-                root_call_id=root_call_id,
-            )
-            async for _event in agent.run(
-                input="Goal check-in",
-                stream=False,
-                verbose=False,
-                call_id=root_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=[],
-                initial_seq=seq + 1,
-                user_id=self.principal.user_id,
-                request_context=request_context,
-            ):
-                pass
+            # A wake runs in a job runner, which binds the job's tenant.
+            async with tenant_context(tenant):
+                agent = await AgentFactory.create_from_db(self.agent_id)
+                assert agent is not None
+                seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
+                message_id = f"msg_{uuid4().hex[:10]}"
+                root_call_id = f"agent_{uuid4().hex[:10]}"
+                await ConversationService.add_user_message_part(
+                    conversation_id=conversation_id,
+                    content="Goal check-in",
+                    seq=seq,
+                    part_id=message_id,
+                    root_call_id=root_call_id,
+                )
+                async for _event in agent.run(
+                    input="Goal check-in",
+                    stream=False,
+                    verbose=False,
+                    call_id=root_call_id,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    conversation_history=[],
+                    initial_seq=seq + 1,
+                    user_id=self.principal.user_id,
+                    request_context=request_context,
+                ):
+                    pass
         finally:
             clear_context()
+            set_current_tenant(outer_tenant)
 
     def fail_company_context(self) -> None:
         async def unavailable() -> dict[str, str | None]:

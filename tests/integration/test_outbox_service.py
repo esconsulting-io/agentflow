@@ -28,7 +28,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant
+from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
@@ -436,15 +436,17 @@ class TestDrainOutbox:
             monkeypatch.setattr("config.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
             wake_parent = AsyncMock(side_effect=_wake_parent_in_conversation_partition)
             monkeypatch.setattr(child_message_wake_jobs, "wake_parent_with_child_message", wake_parent)
-            await process_async_job(
-                wake_job_id,
-                request_payload=_request_payload_from_job(
-                    {"request_payload": {"operation": row["metadata"]["operation"], **row["metadata"]["config"]}},
-                    row["metadata"],
-                ),
-                tenant_id=get_current_tenant(),
-                user_id=payload["user_id"],
-            )
+            # The batch worker runs each job inside its tick's tenant_context; the job clears context on exit.
+            async with tenant_context(get_current_tenant()):
+                await process_async_job(
+                    wake_job_id,
+                    request_payload=_request_payload_from_job(
+                        {"request_payload": {"operation": row["metadata"]["operation"], **row["metadata"]["config"]}},
+                        row["metadata"],
+                    ),
+                    tenant_id=get_current_tenant(),
+                    user_id=payload["user_id"],
+                )
             assert current_runtime_scope_partition() is None
             wake_parent.assert_awaited_once()
             async with db.async_session_factory() as session:

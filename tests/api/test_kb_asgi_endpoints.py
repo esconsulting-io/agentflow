@@ -555,6 +555,9 @@ def kb_catalog(monkeypatch):
 
 def _set_dependency_override(dep, value) -> None:
     async def _override():
+        # The real auth dependencies bind the principal's tenant for the request; an override skips that.
+        if isinstance(value, AuthenticatedPrincipal):
+            auth0_middleware._apply_tenant_context(value.tenant_name, invalid_detail="invalid test tenant")
         return value
 
     app.dependency_overrides[dep] = _override

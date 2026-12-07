@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import event, text
 
 from framework.context.tool_context import clear_context, set_memory_policy, set_skills, set_tools
-from framework.database.connection import parse_database_url
+from framework.database.connection import parse_database_url, tenant_context
 from framework.database.migration_models import (
     Agent,
     AgentArtifacts,
@@ -211,8 +211,10 @@ async def preparation_fixture(monkeypatch, count):
                 ]
             )
             await session.commit()
-        with bound_scope_partition(partition):
-            yield db, registry, ids
+        # Chat preparation runs under the request's bound tenant; the prompt cache keys on it.
+        async with tenant_context(os.environ["TENANT"]):
+            with bound_scope_partition(partition):
+                yield db, registry, ids
     finally:
         clear_context()
         async with db.async_session_factory() as session:

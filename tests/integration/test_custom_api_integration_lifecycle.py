@@ -370,7 +370,9 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
         definition = await service.get_runtime_definition("probe-test", slug)
         assert definition is not None and definition.id == created.id
         assert definition.auth_header_name == ("Authorization" if auth_type == "bearer" else header)
-        key = await workspace_keys.resolve_tenant_workspace_api_key("probe-test", provider_id=provider_id)
+        # Production resolves keys inside a request or job that has bound the tenant.
+        async with tenant_context("probe-test"):
+            key = await workspace_keys.resolve_tenant_workspace_api_key("probe-test", provider_id=provider_id)
         assert key.value("api_key") == "dummy-encrypted-key"
         async with tenant_context("probe-test"), database.async_session_factory() as session:
             assert await workspace_keys.record_stored_key_check(session, provider_id=provider_id, error=None)

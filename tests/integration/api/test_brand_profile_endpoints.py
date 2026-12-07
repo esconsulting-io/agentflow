@@ -62,7 +62,7 @@ def _tenant_context():
 
 
 @pytest.fixture(autouse=True)
-async def _reset_brand_state():
+async def _reset_brand_state(_tenant_context):
     """Clear brand_profile and tenant_config asset columns between tests."""
     await _wipe_state()
     invalidate_tenant_cache(TENANT)

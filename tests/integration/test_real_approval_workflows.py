@@ -20,6 +20,8 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
     pytest.mark.integration,
+    # The tool runtime registers approvals under the execution's bound tenant; bind the session tenant.
+    pytest.mark.usefixtures("requires_database"),
 ]
 
 _APPROVER_ID = canonical_test_user_id("approval-workflow-approver")

@@ -17,6 +17,7 @@ from framework.agents.history_rebuilder import rebuild
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
+from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm import litellm_service as litellm_service_module
 from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
@@ -243,20 +244,23 @@ async def _run_turn(
         )
 
     monkeypatch.setattr(agent, "_prepare_run", _prepare_run)
-    set_full_context_fixture(
-        bearer_token=None,
-        tenant_id=processing_tenant,
-        user_id=USER_ID,
-        auth_principal=authenticated_principal_fixture(
-            user_id=USER_ID, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
-        ),
-    )
-    try:
-        events = [event async for event in agent.run(user_input, stream=True, verbose=True, call_id="store_gate")]
-        await drain_background_tasks(timeout=5.0)
-    finally:
-        clear_context()
-        await close_llm_counter_redis()
+    # Each turn runs under its own tenant scope, as a request does, so the clear_context() that ends it does not
+    # unbind the tenant the next turn runs under.
+    async with tenant_context(processing_tenant):
+        set_full_context_fixture(
+            bearer_token=None,
+            tenant_id=processing_tenant,
+            user_id=USER_ID,
+            auth_principal=authenticated_principal_fixture(
+                user_id=USER_ID, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
+            ),
+        )
+        try:
+            events = [event async for event in agent.run(user_input, stream=True, verbose=True, call_id="store_gate")]
+            await drain_background_tasks(timeout=5.0)
+        finally:
+            clear_context()
+            await close_llm_counter_redis()
     return events, run_context["context"]
 
 

@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_async_session, get_current_tenant
+from framework.database.connection import get_async_session, get_current_tenant, tenant_context
 from framework.database.migration_models import Agent, AgentKnowledgeBases
 from framework.exceptions import ToolError
 from framework.knowledge import kb_document_reader
@@ -88,7 +88,7 @@ async def owned_source_kb(requires_database, monkeypatch):
     yield owned
     clear_context()
     await kb.close()
-    async with get_async_session() as session:
+    async with tenant_context(tenant), get_async_session() as session:
         await session.execute(sa.text("DELETE FROM batch_jobs WHERE id = ANY(:ids)"), {"ids": owned.jobs})
         await session.execute(sa.text("DELETE FROM scoped_resource_bindings WHERE resource_id = :id"), {"id": kb.id})
         await session.execute(sa.text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})

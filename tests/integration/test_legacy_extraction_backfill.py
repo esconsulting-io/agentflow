@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 from framework.batch.job_store import BatchJobDeletionConflict, delete_job, mark_cancelled
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseObjectDeletion
 from framework.exceptions import ToolError
 from framework.knowledge import legacy_extraction_backfill as backfill
@@ -173,7 +173,7 @@ asyncio.run(run())
             assert error.value.error_type == "NOT_FOUND" and storage.reads() == reads
     finally:
         clear_context()
-        async with get_async_session() as session, session.begin():
+        async with tenant_context(processing_tenant), get_async_session() as session, session.begin():
             await session.execute(sa.text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
 
 

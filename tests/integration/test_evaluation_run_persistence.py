@@ -1678,13 +1678,15 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
                     {"run_id": run["id"]},
                 )
             ).one()
-        await evals_endpoint.process_evaluation_run_job(
-            job_id=job.id,
-            request_payload=_request_payload_from_job(dict(job._mapping), job.metadata),
-            budget_context=job.metadata["budget_context"],
-            tenant_id=processing_tenant,
-            user_id=job.created_by_user_id,
-        )
+        # The batch worker binds each job's tenant; the eval job clears its context on exit.
+        async with tenant_context(processing_tenant):
+            await evals_endpoint.process_evaluation_run_job(
+                job_id=job.id,
+                request_payload=_request_payload_from_job(dict(job._mapping), job.metadata),
+                budget_context=job.metadata["budget_context"],
+                tenant_id=processing_tenant,
+                user_id=job.created_by_user_id,
+            )
         # The eval job clears its tenant on exit; the outbox worker only applies its own tenant's usage.
         async with tenant_context(processing_tenant):
             await _deliver_usage()
@@ -2020,6 +2022,8 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
         )
 
 
+# Both jobs share the session database through real service paths; bind its tenant as the batch worker would.
+@pytest.mark.usefixtures("requires_database")
 async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_out_bound(monkeypatch) -> None:
     """Fails when one process lets an eval job exceed its fan-out bound or serializes another tenant behind it.
 
@@ -2184,6 +2188,8 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
         await database.close()
 
 
+# Both jobs share the session database through real service paths; bind its tenant as the batch worker would.
+@pytest.mark.usefixtures("requires_database")
 async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as_it_finishes(monkeypatch) -> None:
     """Fails when one slow attempt holds back the rest of its job, or a finished item's result waits for others.
 
@@ -2876,13 +2882,15 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
                     {"run_id": run["id"]},
                 )
             ).one()
-        await evals_endpoint.process_evaluation_run_job(
-            job_id=job.id,
-            request_payload=_request_payload_from_job(dict(job._mapping), job.metadata),
-            budget_context=job.metadata["budget_context"],
-            tenant_id=processing_tenant,
-            user_id=job.created_by_user_id,
-        )
+        # The batch worker binds each job's tenant; the eval job clears its context on exit.
+        async with tenant_context(processing_tenant):
+            await evals_endpoint.process_evaluation_run_job(
+                job_id=job.id,
+                request_payload=_request_payload_from_job(dict(job._mapping), job.metadata),
+                budget_context=job.metadata["budget_context"],
+                tenant_id=processing_tenant,
+                user_id=job.created_by_user_id,
+            )
         finished = (await client.get(f"/api/v1/evals/runs/{run['id']}")).json()
         report = (await client.get(f"/api/v1/evals/runs/{run['id']}/report")).json()
 

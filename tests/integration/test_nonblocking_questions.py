@@ -105,13 +105,16 @@ async def chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):
     )
     conversation_id = conversation.id
     clear_context()
-    set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=user_id)
     try:
-        yield SimpleNamespace(tenant=processing_tenant, user_id=user_id, agent_id=agent_id, id=conversation_id)
+        # Bind both tenant vars, as the auth dependency does for a request.
+        async with tenant_context(processing_tenant):
+            set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=user_id)
+            yield SimpleNamespace(tenant=processing_tenant, user_id=user_id, agent_id=agent_id, id=conversation_id)
     finally:
         clear_context()
-        await _sql("DELETE FROM conversations WHERE id = :id", id=conversation_id)
-        await db.delete_agent(agent_id)
+        async with tenant_context(processing_tenant):
+            await _sql("DELETE FROM conversations WHERE id = :id", id=conversation_id)
+            await db.delete_agent(agent_id)
 
 
 def _respond_client(user_id: str) -> httpx.AsyncClient:

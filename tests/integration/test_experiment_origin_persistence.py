@@ -19,7 +19,7 @@ pytestmark = [
 ]
 
 
-async def test_experiment_origin_round_trips_through_conversations() -> None:
+async def test_experiment_origin_round_trips_through_conversations(requires_database) -> None:
     """The eval route's experiment origin survives the same database API used by chat."""
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     conversation_id = f"experiment-origin-{uuid4().hex}"

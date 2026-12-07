@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime, agent_message_service, retained_run_cancellation
@@ -332,12 +332,14 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 if legacy_source:
                     from framework.batch.processor import process_async_job
 
-                    await process_async_job(
-                        job_id,
-                        request_payload={"operation": "subtree_cancellation", **job["metadata"]["config"]},
-                        tenant_id=state.tenant,
-                        user_id=state.owner,
-                    )
+                    # The batch worker binds the job's tenant; the legacy async job clears its context on exit.
+                    async with tenant_context(state.tenant):
+                        await process_async_job(
+                            job_id,
+                            request_payload={"operation": "subtree_cancellation", **job["metadata"]["config"]},
+                            tenant_id=state.tenant,
+                            user_id=state.owner,
+                        )
                 else:
                     await process_subtree_cancellation_job(
                         job_id=job_id,

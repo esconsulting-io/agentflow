@@ -17,7 +17,7 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_database
+from framework.database.connection import get_database, tenant_context
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
@@ -30,14 +30,17 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 
 @pytest.fixture
 async def writer_principal(requires_database: str) -> AsyncIterator[AuthenticatedPrincipal]:  # noqa: ARG001 - database gate
+    tenant = os.environ["TENANT"]
     clear_context()
     principal = set_full_context_fixture(
         bearer_token=None,
-        tenant_id=os.environ["TENANT"],
+        tenant_id=tenant,
         user_id=canonical_test_user_id(f"postgres-writer-{uuid.uuid4().hex}"),
     )
     try:
-        yield principal
+        # clear_context() unbinds the routing tenant requires_database set; rebind it as the auth dependency would.
+        async with tenant_context(tenant):
+            yield principal
     finally:
         clear_context()
 

@@ -7,6 +7,7 @@ import sys
 from uuid import uuid4
 
 from framework import cancellation
+from framework.database.connection import set_current_tenant
 from framework.execution import root_turn
 from framework.services import client_request_cancellation, conversation_root_turn_service
 from framework.services.conversation_service import ConversationService
@@ -15,6 +16,8 @@ from tests.fixtures.principals import set_full_context_fixture
 
 async def hold(tenant: str, owner: str, conversation_id: str, agent_id: str) -> None:
     set_full_context_fixture(None, tenant, owner, agent_id)
+    # The request's auth dependency binds the routing tenant alongside the principal.
+    set_current_tenant(tenant)
     correlation, root_call_id = f"client_{uuid4().hex}", f"agent_{uuid4().hex}"
     prepared = await client_request_cancellation.prepare_client_request_scope(correlation)
     async with AsyncExitStack() as resources:

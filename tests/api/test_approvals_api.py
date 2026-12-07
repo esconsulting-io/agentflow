@@ -8,6 +8,7 @@ import pytest
 from app.asgi import app
 from app.endpoints import approval as approval_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.database.connection import tenant_context
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalRequest,
@@ -83,7 +84,12 @@ async def api_client(
 
     transport = ASGITransport(app=app)
     try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Bind the principal's tenant, as the real auth dependency does for the request and the tool
+        # runtime does where it registers approvals; the tests open approvals directly on the manager.
+        async with (
+            tenant_context(auth_user.tenant_name),
+            AsyncClient(transport=transport, base_url="http://test") as client,
+        ):
             yield client
     finally:
         app.dependency_overrides.pop(get_current_user, None)

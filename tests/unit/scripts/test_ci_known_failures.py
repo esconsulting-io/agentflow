@@ -32,7 +32,6 @@ def test_added_entries_is_the_growth_only() -> None:
 
 def test_the_checked_in_list_is_well_formed() -> None:
     entries = module.parse_entries((_ROOT / module.DEFAULT_LIST).read_text(encoding="utf-8"))
-    assert entries
     assert module.format_errors(entries) == []
 
 

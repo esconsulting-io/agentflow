@@ -63,7 +63,7 @@ def _tenant_context():
 
 
 @pytest.fixture(autouse=True)
-async def _cleanup_usage_metric_sources():
+async def _cleanup_usage_metric_sources(_tenant_context):
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM conversation_parts"))
