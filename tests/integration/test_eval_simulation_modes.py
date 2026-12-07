@@ -16,7 +16,7 @@ from framework.extensions import (
     EvalEnvironmentError,
     EvalEnvironmentInteractionOutcome,
 )
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
 

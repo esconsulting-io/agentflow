@@ -24,7 +24,7 @@ from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.identity.principal import PrincipalRef
 from framework.llm.model_registry import (
     get_default_enabled_model_ids,

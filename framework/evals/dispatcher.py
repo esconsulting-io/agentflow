@@ -27,13 +27,13 @@ from framework.evals.demo_simulation import (
     simulate_interaction,
 )
 from framework.evals.errors import EvalEnvironmentDispatchError
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import (
     EvalEnvironmentArgumentPhase,
     EvalEnvironmentArgumentRequest,
     EvalEnvironmentError,
     EvalEnvironmentInteractionOutcome,
     EvalEnvironmentInteractionRequest,
-    eval_environment_registry,
 )
 
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})

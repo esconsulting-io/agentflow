@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from framework.evals.datasets import EvaluationQuestionInput, load_answered_questions
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.registry import extension_registry
 
 

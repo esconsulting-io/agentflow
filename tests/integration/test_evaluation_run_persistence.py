@@ -82,7 +82,7 @@ from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_sets import packaged_question_set_page
-from framework.extensions.eval_environments import EvalEnvironmentRegistry
+from framework.extensions.eval_environment_registry import EvalEnvironmentRegistry
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig

@@ -127,11 +127,8 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.extensions.eval_environments import (
-    EvalEnvironmentAttemptRequest,
-    EvalEnvironmentError,
-    eval_environment_registry,
-)
+from framework.extensions.eval_environment_registry import eval_environment_registry
+from framework.extensions.eval_environments import EvalEnvironmentAttemptRequest, EvalEnvironmentError
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import (

@@ -8,14 +8,13 @@ import pytest
 
 from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.context import active_eval_attempt, eval_environment_scope
+from framework.extensions.eval_environment_registry import EvalEnvironmentRegistry, eval_environment_registry
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
     EvalEnvironmentContribution,
     EvalEnvironmentError,
-    EvalEnvironmentRegistry,
-    eval_environment_registry,
 )
 
 

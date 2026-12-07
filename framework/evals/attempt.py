@@ -15,13 +15,13 @@ from framework.evals.context import (
     evaluation_prompt_active,
     verified_metadata_egress_binding,
 )
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
     EvalEnvironmentError,
     EvalEnvironmentJudgeAttemptRequest,
-    eval_environment_registry,
 )
 
 EVAL_ATTEMPT_LIFECYCLE_TIMEOUT_SECONDS = 30

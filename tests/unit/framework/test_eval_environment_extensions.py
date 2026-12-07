@@ -24,7 +24,7 @@ from framework.extensions import (
     EvalEnvironmentReferenceGuidance,
     register_eval_environment,
 )
-from framework.extensions.eval_environments import EvalEnvironmentRegistry, eval_environment_registry
+from framework.extensions.eval_environment_registry import EvalEnvironmentRegistry, eval_environment_registry
 from framework.extensions.loader import discover_extensions, load_extensions
 from framework.extensions.migrations import build_migration_plan
 from framework.extensions.registry import ExtensionRegistry

@@ -15,10 +15,8 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, EvaluationEnvironmentSession
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.evals import dispatcher
-from framework.extensions.eval_environments import (
-    EvalEnvironmentContribution,
-    eval_environment_registry,
-)
+from framework.extensions.eval_environment_registry import eval_environment_registry
+from framework.extensions.eval_environments import EvalEnvironmentContribution
 
 pytestmark = [
     pytest.mark.integration,

@@ -61,6 +61,7 @@ if TYPE_CHECKING:
         register_tool_runtime_policy,
     )
     from framework.extensions.delegation_events import DelegatedExecutionTarget, DelegationEventConflict
+    from framework.extensions.eval_environment_registry import register_eval_environment
     from framework.extensions.eval_environments import (
         EvalEnvironmentArgumentPhase,
         EvalEnvironmentArgumentRequest,
@@ -81,7 +82,6 @@ if TYPE_CHECKING:
         EvalEnvironmentMetadataSubjectResolver,
         EvalEnvironmentReferenceGuidance,
         EvalEnvironmentReferenceGuidanceProvider,
-        register_eval_environment,
     )
     from framework.extensions.request_profiles import (
         RequestUserProfile,
@@ -364,10 +364,10 @@ _EXPORT_MODULES: dict[str, str] = {
             "EvalEnvironmentMetadataSubjectResolver",
             "EvalEnvironmentReferenceGuidance",
             "EvalEnvironmentReferenceGuidanceProvider",
-            "register_eval_environment",
         ],
         "framework.extensions.eval_environments",
     ),
+    **dict.fromkeys(["register_eval_environment"], "framework.extensions.eval_environment_registry"),
     **dict.fromkeys(
         ["RequestUserProfile", "RequestUserProfileProvider", "register_request_user_profile_provider"],
         "framework.extensions.request_profiles",

@@ -22,7 +22,7 @@ from framework.evals.datasets import QuestionTurn
 from framework.evals.dispatcher import eval_environment_mocked_tools, get_eval_environment_initial_state_value
 from framework.evals.eval_accounts import EVAL_RECORD_COLLECTIONS, eval_record_uuids
 from framework.evals.reference import eval_environment_reference_datetime
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES
 
 JUDGE_SECTION_HEADINGS = ("Context", "Turns", "Candidate trace")

@@ -32,7 +32,7 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import require_resolved_tenant_name
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
 from framework.evals.context import EvalChatContext, eval_environment_scope
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.services.goal_continuation_runner import (

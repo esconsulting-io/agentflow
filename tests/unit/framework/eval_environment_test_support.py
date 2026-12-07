@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from framework.evals import dispatcher
-from framework.extensions.eval_environments import EvalEnvironmentContribution, eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
+from framework.extensions.eval_environments import EvalEnvironmentContribution
 
 
 def register_test_eval_environment(monkeypatch: Any, environment_root: Path) -> None:

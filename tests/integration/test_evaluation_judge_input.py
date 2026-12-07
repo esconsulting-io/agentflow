@@ -25,7 +25,8 @@ from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
-from framework.extensions.eval_environments import EvalEnvironmentContribution, eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
+from framework.extensions.eval_environments import EvalEnvironmentContribution
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (

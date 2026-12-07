@@ -64,7 +64,7 @@ from framework.evals.judge_contract import EvaluationJudgeContract
 from framework.evals.question_sets import find_packaged_question_set
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import ExecutionType

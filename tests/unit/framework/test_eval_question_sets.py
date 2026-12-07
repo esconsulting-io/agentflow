@@ -6,7 +6,7 @@ from pathlib import Path
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.question_sets import find_packaged_question_set, packaged_question_set_count
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.registry import LoadedExtension, extension_registry
 
 

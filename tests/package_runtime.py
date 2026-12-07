@@ -16,7 +16,7 @@ import config
 import framework
 from framework.bootstrap.startup import get_application
 from framework.evals.dispatcher import _load_environment
-from framework.extensions.eval_environments import eval_environment_registry
+from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.migrations import build_migration_plan
 from framework.skills.defaults import load_skill_defaults
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
