@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 import importlib
 import json
-import os
 from typing import Any
 import uuid
 
@@ -25,7 +24,6 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _OWNER = canonical_test_user_id("reflection-removal")

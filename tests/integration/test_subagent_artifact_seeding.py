@@ -15,10 +15,6 @@ from framework.database.connection import close_database, get_database, set_curr
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
 ]
 
 TENANT = os.getenv("TENANT", "contoso")

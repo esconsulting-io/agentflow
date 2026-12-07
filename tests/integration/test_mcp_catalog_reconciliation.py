@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-import os
 import uuid
 
 import pytest
@@ -22,7 +21,6 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.usefixtures("processing_tenant"),
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}

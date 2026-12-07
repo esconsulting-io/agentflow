@@ -30,7 +30,6 @@ from tests.utils.real_data_factory import RealTestDataFactory
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

@@ -53,7 +53,6 @@ from tools.memory.memory_tools import recall_memory
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 TENANT = os.getenv("TENANT", "contoso")
 EXECUTION_MODEL = "anthropic/claude-sonnet-4-5"

@@ -18,7 +18,6 @@ AUTHORING_ARTIFACT_TYPES = ("draft_artifact_renderer", "draft_skill", "draft_too
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

@@ -18,7 +18,6 @@ from framework.execution.runtime_scope_keys import canonical_scope_partition
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

@@ -36,9 +36,6 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.real_api,
-    pytest.mark.skipif(
-        not os.environ.get("INTEGRATION_QUALIFICATION_OPENROUTER_KEY"), reason="Explicit qualification key required"
-    ),
 ]
 
 
@@ -48,6 +45,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     request,
     processing_tenant,
     funded_processing_tenant,
+    qualification_openrouter_key,
     monkeypatch,
 ):
     from app.endpoints.mcp_server_oauth import oauth_callback_router, router as oauth_router
@@ -73,7 +71,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     monkeypatch.setattr(deployment_settings, "REDIS_URL", redis_url)
     monkeypatch.setenv("REDIS_URL", redis_url)
     model = os.environ.get("INTEGRATION_QUALIFICATION_MODEL", "openrouter/openai/gpt-5.4-mini")
-    key = os.environ["INTEGRATION_QUALIFICATION_OPENROUTER_KEY"]
+    key = qualification_openrouter_key
     budget, fence, authority = funded_processing_tenant
     suffix = uuid4().hex[:10]
     principal = authenticated_principal_fixture(

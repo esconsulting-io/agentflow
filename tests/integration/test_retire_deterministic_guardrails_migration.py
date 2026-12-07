@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import uuid
 
 from alembic.migration import MigrationContext
@@ -28,7 +27,6 @@ from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tena
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 # slug -> (stage, execution mode, config) as the previous release's bootstrap wrote each built-in. That bootstrap

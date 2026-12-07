@@ -56,7 +56,6 @@ Skipped when ``DATABASE_URL`` isn't configured (see ``conftest.py``).
 
 from __future__ import annotations
 
-import os
 from typing import Any
 import uuid
 
@@ -76,7 +75,6 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

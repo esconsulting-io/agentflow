@@ -571,10 +571,6 @@ async def test_member_http_states_and_dismiss_contract(world):
 
 
 @pytest.mark.real_api
-@pytest.mark.skipif(
-    not os.environ.get("INTEGRATION_QUALIFICATION_OPENROUTER_KEY"),
-    reason="Explicit provider qualification key required",
-)
 @pytest.mark.parametrize(
     "prompt,topic",
     [
@@ -583,7 +579,7 @@ async def test_member_http_states_and_dismiss_contract(world):
     ],
 )
 async def test_live_model_indirect_need_dispatches_durable_card(
-    world, funded_processing_tenant, monkeypatch, prompt, topic
+    world, funded_processing_tenant, qualification_openrouter_key, monkeypatch, prompt, topic
 ):
     """Opt-in provider choice + real tool dispatch + PostgreSQL persistence, without a forced tool choice."""
     import json
@@ -599,9 +595,7 @@ async def test_live_model_indirect_need_dispatches_durable_card(
     )
     from tools.internal.suggest_integrations import suggest_integrations
 
-    key = os.environ.get("INTEGRATION_QUALIFICATION_OPENROUTER_KEY")
-    if key is None:
-        pytest.skip("Explicit INTEGRATION_QUALIFICATION_OPENROUTER_KEY required; no dotenv autoload")
+    key = qualification_openrouter_key
     budget, _, _ = funded_processing_tenant
     principal = authenticated_principal_fixture(
         user_id=world.principal.user_id,

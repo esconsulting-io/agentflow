@@ -19,7 +19,6 @@ from framework.database.tenant_provisioning import TenantProvisioner
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _PREVIOUS_REVISION = "0278_retire_workspace_file_tools"

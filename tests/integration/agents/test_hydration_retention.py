@@ -12,7 +12,6 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
-import os
 from types import SimpleNamespace
 import uuid
 
@@ -411,10 +410,6 @@ def _isolated_history_cache(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_audit(
     _isolated_history_cache, owned_agent_runtime
 ):
@@ -550,10 +545,6 @@ async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_au
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_history_cache):
     base_ts = utc_now_naive()
     payload_body = "y" * (EVICTION_SIZE_THRESHOLD + 4096)
@@ -628,10 +619,6 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_history_cache):
     base_ts = utc_now_naive()
     payload_body = "z" * (EVICTION_SIZE_THRESHOLD + 4096)
@@ -814,10 +801,6 @@ def _tool_contents(messages: list[dict]) -> dict[str, str]:
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tokens_pay(
     _isolated_history_cache, monkeypatch
 ):
@@ -883,10 +866,6 @@ async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tok
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_conversation_persisted_before_batching_replays_unchanged(_isolated_history_cache):
     """Fails when an existing conversation's older user turns re-render or its results are evicted
     without a batch decision."""
@@ -1237,10 +1216,6 @@ async def test_only_cache_eligible_dispatch_evidence_keeps_results_warm(
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_regenerating_an_earlier_turn_keeps_evicted_results_stubbed(_isolated_history_cache):
     """Fails when a regenerate that leaves an evicted result young makes it replay in full (changing bytes
     before the regenerate point), or when it re-stubs later without a batch."""

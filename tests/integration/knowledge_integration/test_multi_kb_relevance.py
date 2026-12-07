@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 from unittest.mock import AsyncMock
 import zlib
@@ -29,7 +28,6 @@ from tests.fixtures.vector_store import new_knowledge_base_id
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _DIMENSIONS = 128

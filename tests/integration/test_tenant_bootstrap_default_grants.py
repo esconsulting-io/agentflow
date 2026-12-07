@@ -11,7 +11,6 @@ tenant database because bootstrap writes and prunes the whole system catalog.
 
 from __future__ import annotations
 
-import os
 from unittest.mock import Mock
 import uuid
 
@@ -27,7 +26,6 @@ from framework.extensions.contributions import extension_contribution_registry
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

@@ -54,7 +54,6 @@ from tools.basic.calculator import calculator
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
     pytest.mark.usefixtures("processing_tenant"),
 ]
 

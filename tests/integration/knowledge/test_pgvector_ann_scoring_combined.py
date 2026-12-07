@@ -12,7 +12,6 @@ deterministic so the recall scenario can be constructed exactly. Covers:
 """
 
 import math
-import os
 
 import pytest
 
@@ -24,16 +23,6 @@ from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 pytestmark = [pytest.mark.usefixtures("requires_database")]
 
 _DIM = 1536
-
-
-def _dsn() -> str | None:
-    return os.getenv("DATABASE_URL")
-
-
-pytest_skip = pytest.mark.skipif(
-    not _dsn(),
-    reason="DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests",
-)
 
 
 def _unit(seed: int) -> list[float]:
@@ -68,7 +57,6 @@ async def _fresh_db(tenant: str, additional_vector_fields: list[str] | None = No
 @pytest.mark.asyncio
 @pytest.mark.database
 @pytest.mark.integration
-@pytest_skip
 async def test_body_only_similarity_equals_raw_cosine(processing_tenant):
     """ADV-2 P0-3: a body-only KB must not down-scale by (1 - title_alpha)."""
     db = await _fresh_db(processing_tenant)
@@ -101,7 +89,6 @@ async def test_body_only_similarity_equals_raw_cosine(processing_tenant):
 @pytest.mark.asyncio
 @pytest.mark.database
 @pytest.mark.integration
-@pytest_skip
 async def test_high_title_low_body_chunk_is_recalled(processing_tenant):
     """ADV-2 P0-3 recall: option (a) per-field ANN probe must surface a doc the
     body-only prefilter would drop but the blended score ranks top-k."""
@@ -172,7 +159,6 @@ async def test_high_title_low_body_chunk_is_recalled(processing_tenant):
 @pytest.mark.asyncio
 @pytest.mark.database
 @pytest.mark.integration
-@pytest_skip
 async def test_keyword_uses_websearch_to_tsquery_and_semantics(processing_tenant):
     """websearch_to_tsquery keeps AND semantics: a doc missing one query term
     must not match (plainto→OR rewrite previously matched it)."""
@@ -227,7 +213,6 @@ async def _insert_null_body_row(
 @pytest.mark.asyncio
 @pytest.mark.database
 @pytest.mark.integration
-@pytest_skip
 async def test_null_body_embedding_chunk_recalled_and_scored_via_title(processing_tenant):
     """Regression: a chunk with a NULL body ``embedding`` but a present
     ``title_embedding`` is recalled by the title ANN probe; its blended score
@@ -301,7 +286,6 @@ async def test_null_body_embedding_chunk_recalled_and_scored_via_title(processin
 @pytest.mark.asyncio
 @pytest.mark.database
 @pytest.mark.integration
-@pytest_skip
 async def test_title_only_alpha_null_body_rows_not_all_zero(processing_tenant):
     """With ``title_alpha=1.0`` (title-only weighting) a recalled NULL-body row
     must score by its title cosine alone, not collapse to 0.0. Pre-fix every

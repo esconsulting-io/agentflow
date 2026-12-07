@@ -1,6 +1,5 @@
 """Skill rows, files, and scoped availability commit or roll back together."""
 
-import os
 from uuid import uuid4
 
 import pytest
@@ -17,7 +16,6 @@ active_catalog_owner_writes = catalog_ownership.active_catalog_owner_writes
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

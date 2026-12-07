@@ -5,7 +5,6 @@ database with their stable decorator-supplied IDs.
 """
 
 import dataclasses
-import os
 from uuid import uuid4
 
 import pytest
@@ -63,10 +62,6 @@ async def isolated_catalog_tenant(monkeypatch):
 
 @pytest.mark.integration
 @pytest.mark.database
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 class TestAgentDatabaseSync:
     """Test suite for agent database synchronization."""
 
@@ -229,10 +224,6 @@ class TestAgentDatabaseSync:
 
 @pytest.mark.integration
 @pytest.mark.database
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 @pytest.mark.asyncio
 async def test_relationship_exclusion_converges_without_removing_other_parents(isolated_catalog_tenant, monkeypatch):
     """The installation removes one existing edge, not Research or other owners' choices."""

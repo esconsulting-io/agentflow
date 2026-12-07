@@ -17,7 +17,6 @@ from framework.services.execution_contract import build_execution_part_id
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

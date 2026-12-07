@@ -73,7 +73,6 @@ _CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 SUMMARY_TOTALS_INTERNAL_FIELDS = ("provider_event_cost_usd",)

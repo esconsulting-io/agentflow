@@ -15,7 +15,6 @@ from framework.skills import SkillFileEntry, list_skill_file_entries
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

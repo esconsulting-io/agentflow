@@ -6,7 +6,6 @@ real PostgreSQL FTS, and assert the behavior the adapter promises.
 """
 
 import math
-import os
 import uuid
 
 import pytest
@@ -18,7 +17,6 @@ from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _EMBEDDING_DIM = 16

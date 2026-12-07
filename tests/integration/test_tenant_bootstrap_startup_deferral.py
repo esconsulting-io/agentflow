@@ -12,8 +12,6 @@ tenant database because bootstrap writes the whole system catalog.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import sqlalchemy as sa
 
@@ -26,7 +24,6 @@ from framework.knowledge import system_kbs
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

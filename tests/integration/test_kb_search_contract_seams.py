@@ -31,10 +31,6 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
 ]
 
 TENANT = os.getenv("TENANT", "")

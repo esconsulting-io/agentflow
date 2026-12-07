@@ -18,10 +18,6 @@ _SENT_AT = datetime(2026, 7, 15, 12, 0)
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL and TENANT are required",
-    ),
 ]
 
 

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import timedelta
-import os
 from uuid import uuid4
 
 import pytest
@@ -40,7 +39,6 @@ from framework.utils.datetime_utils import utc_now_naive
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

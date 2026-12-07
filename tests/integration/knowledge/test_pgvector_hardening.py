@@ -9,7 +9,6 @@ Covers:
 
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -68,10 +67,6 @@ def _knowledge_base_with_local_embedder(*, name: str, description: str):
     )
     kb._embedder = _DeterministicEmbedder()
     return kb
-
-
-def _pg_available() -> bool:
-    return bool(os.getenv("DATABASE_URL"))
 
 
 @pytest.fixture
@@ -149,10 +144,6 @@ class TestBatchDimValidation:
 @pytest.mark.asyncio
 @pytest.mark.database
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not _pg_available(),
-    reason="DATABASE_URL not configured; set DATABASE_URL to enable pgvector dedup test",
-)
 async def test_reingest_with_fewer_chunks_removes_stale_rows(local_kb_storage):
     """The regression we're protecting against.
 

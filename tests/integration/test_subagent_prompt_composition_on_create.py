@@ -35,7 +35,6 @@ from tests.utils.real_data_factory import RealTestDataFactory
 # atomic-composition-on-create behavior unverified.
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 TENANT = os.getenv("TENANT", "contoso")

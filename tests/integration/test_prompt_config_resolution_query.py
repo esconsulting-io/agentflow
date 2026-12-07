@@ -15,7 +15,6 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

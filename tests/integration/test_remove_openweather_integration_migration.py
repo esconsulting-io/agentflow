@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import uuid
 
 from alembic.migration import MigrationContext
@@ -20,7 +19,6 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _OWNER = canonical_test_user_id("openweather-removal")

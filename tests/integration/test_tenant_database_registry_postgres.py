@@ -15,7 +15,6 @@ from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDat
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL not set"),
 ]
 
 

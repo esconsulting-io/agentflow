@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -40,7 +39,6 @@ _JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=Reasoni
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

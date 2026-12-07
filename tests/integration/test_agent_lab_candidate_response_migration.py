@@ -18,7 +18,6 @@ def _sync_url() -> str:
     return parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
 
 
-@pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required")
 def test_upgrade_embeds_candidate_conversations_and_renames_responses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -175,7 +174,6 @@ def test_upgrade_embeds_candidate_conversations_and_renames_responses(
     assert "lanes" not in message
 
 
-@pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required")
 def test_upgrade_carries_legacy_target_sessions_into_the_candidate_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

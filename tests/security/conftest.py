@@ -62,10 +62,6 @@ def _unique_tenant_name(role: str) -> str:
     return f"isolation-{role}-{uuid.uuid4().hex[:8]}"
 
 
-def _pg_available() -> bool:
-    return bool(os.getenv("DATABASE_URL"))
-
-
 async def _drop_tenant_engine_cache(tenants: list[str]) -> None:
     """Evict the SQLAlchemy engine cache for the given tenants.
 
@@ -181,8 +177,11 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
     A failed provision still triggers the teardown branch so a half-set-up
     tenant doesn't leak state between sessions.
     """
-    if not _pg_available():
-        pytest.skip("DATABASE_URL not configured")
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail(
+            "Prerequisite missing: tenant-isolation tests provision two PostgreSQL tenants, so DATABASE_URL "
+            "must locate a server (CI uses pgvector/pgvector:pg16 - see .github/workflows/ci.yml)."
+        )
 
     from framework.database.connection import close_database
     from framework.database.tenant_provisioning import TenantProvisioner

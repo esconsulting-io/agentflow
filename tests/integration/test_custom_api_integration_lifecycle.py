@@ -20,7 +20,6 @@ from framework.services.tool_service import ToolService, tool_runtime_from_data
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

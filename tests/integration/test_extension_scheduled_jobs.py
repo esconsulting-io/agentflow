@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import os
 
 import pytest
 from sqlalchemy import text
@@ -12,7 +11,6 @@ from framework.database.connection import get_current_tenant, get_database, tena
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _JOB_TYPE = "integration_extension_refresh"

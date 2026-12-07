@@ -12,8 +12,6 @@ catalog, so it runs in a freshly migrated database the test owns.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import sqlalchemy as sa
 
@@ -24,7 +22,6 @@ from framework.services.agent_tool_requirements import RequiredToolError, sync_a
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 TOOL = "load_skill"

@@ -12,18 +12,9 @@ import sqlalchemy as sa
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from tests.fixtures.knowledge_bases import stored_config
 
-
-def _pg_available() -> bool:
-    return bool(os.getenv("DATABASE_URL"))
-
-
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
-    pytest.mark.skipif(
-        not _pg_available(),
-        reason="DATABASE_URL required for kb_documents lookup tests",
-    ),
 ]
 
 

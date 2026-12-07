@@ -30,10 +30,6 @@ from framework.services.agent_tool_requirements import (
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
 ]
 
 TENANT = os.getenv("TENANT", "contoso")

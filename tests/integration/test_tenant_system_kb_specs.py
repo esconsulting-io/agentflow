@@ -11,7 +11,6 @@ tenant's ``tenant_config``; the catalog sync writes its ``knowledge_bases``.
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
 
 import pytest
@@ -26,7 +25,6 @@ from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, load_tenant_system_k
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 OTHER_TENANT = "other-tenant"

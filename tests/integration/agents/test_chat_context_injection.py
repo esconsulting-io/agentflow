@@ -28,10 +28,6 @@ from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.settings import user_settings_fixture
 
 
-def _pg_available() -> bool:
-    return bool(os.getenv("DATABASE_URL"))
-
-
 class _DeterministicTestEmbedder:
     """Tiny local embedder for KB context tests.
 
@@ -837,15 +833,10 @@ async def test_processing_placeholder_injection(monkeypatch):
     assert "Processing..." not in fake_agent.last_input
 
 
-@pytest.mark.skipif(
-    not _pg_available(),
-    reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
-)
 @pytest.mark.database
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_kb_only_context_injected(monkeypatch):
-    import os
     import shutil
     import tempfile
 
@@ -916,15 +907,10 @@ and more widgets.
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-@pytest.mark.skipif(
-    not _pg_available(),
-    reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
-)
 @pytest.mark.database
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_combined_files_and_kb_injected(monkeypatch):
-    import os
     import shutil
     import tempfile
 
@@ -1100,10 +1086,6 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     ]
 
 
-@pytest.mark.skipif(
-    not _pg_available(),
-    reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
-)
 @pytest.mark.database
 @pytest.mark.integration
 @pytest.mark.asyncio

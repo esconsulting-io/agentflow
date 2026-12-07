@@ -22,7 +22,6 @@ from tests.fixtures.session_database import clone_migrated_tenant
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL not set"),
 ]
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]

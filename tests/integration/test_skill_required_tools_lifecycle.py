@@ -25,10 +25,6 @@ from framework.skills import get_skill_by_id, list_skills
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
 ]
 
 TENANT = os.getenv("TENANT", "contoso")

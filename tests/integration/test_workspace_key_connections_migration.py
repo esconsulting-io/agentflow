@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import importlib
 import json
-import os
 from typing import Any
 import uuid
 
@@ -29,7 +28,6 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.regression,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _ENCRYPTION_KEY = "5" * 64

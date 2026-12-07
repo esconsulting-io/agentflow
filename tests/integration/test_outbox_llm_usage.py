@@ -20,7 +20,6 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
-import os
 
 import pytest
 import sqlalchemy as sa
@@ -37,7 +36,6 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.usefixtures("processing_tenant"),
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

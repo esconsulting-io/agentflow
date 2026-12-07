@@ -58,7 +58,6 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 

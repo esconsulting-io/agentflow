@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 import time
 
 import pytest
@@ -44,10 +43,6 @@ from framework.tools.sandbox.worker_pool import (
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not os.getenv("DATABASE_URL"),
-        reason="DATABASE_URL required (test cleanup touches DB)",
-    ),
     pytest.mark.skipif(
         not deno_module.deno_runtime_available(),
         reason="Deno runtime not available",

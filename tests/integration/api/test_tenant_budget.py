@@ -54,7 +54,6 @@ from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 TENANT = os.getenv("TENANT", "")

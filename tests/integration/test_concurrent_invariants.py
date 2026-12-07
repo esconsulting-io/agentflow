@@ -297,10 +297,6 @@ class TestOutboxExactlyOnceDrain:
     @pytest.mark.asyncio
     @pytest.mark.database
     @pytest.mark.integration
-    @pytest.mark.skipif(
-        not os.getenv("DATABASE_URL"),
-        reason="DATABASE_URL required for real SKIP LOCKED semantics",
-    )
     async def test_concurrent_drainers_process_each_row_exactly_once(self):
         import sqlalchemy as sa
 

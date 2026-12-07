@@ -121,6 +121,42 @@ _MISSING_DATABASE_PREREQUISITE = (
 )
 
 
+_MISSING_SESSION_TENANT = (
+    "Prerequisite missing: DATABASE_URL is set but TENANT is not. The test session sets TENANT to the "
+    "database it provisions (tests/fixtures/session_database.py), so an unset TENANT means session "
+    "provisioning did not run; run integration tests through pytest from the repository root."
+)
+_MISSING_QUALIFICATION_KEY = (
+    "Prerequisite missing: this real_api qualification test calls OpenRouter, so "
+    "INTEGRATION_QUALIFICATION_OPENROUTER_KEY must hold an explicit key (no dotenv autoload). "
+    "CI deselects real_api tests; select this test only when you can supply the key."
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _integration_prerequisites() -> None:
+    """Fail every integration test whose PostgreSQL prerequisite is missing; never skip it.
+
+    Integration tests run in CI's serial shard against PostgreSQL and Redis. A
+    selected test either runs its contract or fails here naming the missing
+    variable. Fixtures run only for selected tests, so collecting ``tests/``
+    without ``DATABASE_URL`` (the unit shard) is unaffected.
+    """
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail(_MISSING_DATABASE_PREREQUISITE)
+    if not os.getenv("TENANT"):
+        pytest.fail(_MISSING_SESSION_TENANT)
+
+
+@pytest.fixture
+def qualification_openrouter_key() -> str:
+    """The explicit OpenRouter key a real_api qualification test spends; fails when it is absent."""
+    key = os.getenv("INTEGRATION_QUALIFICATION_OPENROUTER_KEY")
+    if not key:
+        pytest.fail(_MISSING_QUALIFICATION_KEY)
+    return key
+
+
 @pytest.fixture
 def requires_database() -> Iterator[str]:
     """Declare the Postgres prerequisite, and bind the session tenant the test writes through.

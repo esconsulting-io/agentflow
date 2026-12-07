@@ -24,10 +24,6 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
 ]
 
 TENANT = os.getenv("TENANT", "contoso")

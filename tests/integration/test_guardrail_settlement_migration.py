@@ -15,7 +15,6 @@ from framework.guardrails.review import guardrail_review_from_run_metadata
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _VERDICT = {

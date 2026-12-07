@@ -15,8 +15,6 @@ tenant's real MainAgent row.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import sqlalchemy as sa
 
@@ -26,7 +24,6 @@ from framework.database.connection import get_database
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 IMPOSTOR_ID = "itk-fixture-main-agent"

@@ -46,7 +46,6 @@ from tests.fixtures.workspace_keys import converge_platform_keys
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 TENANT = os.getenv("TENANT", "contoso")

@@ -116,7 +116,6 @@ _CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 
@@ -2950,7 +2949,6 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     ) == ("partial", pytest.approx(sum(settled)), len(settled), len(attempt_costs))
 
 
-@pytest.mark.skipif(not os.getenv("TENANT"), reason="TENANT required for the tenant model policy")
 async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_refused_before_planning(
     monkeypatch,
 ) -> None:

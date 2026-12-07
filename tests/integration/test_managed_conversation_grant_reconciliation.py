@@ -18,7 +18,6 @@ from framework.services.conversation_service import ConversationService
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 _MANAGED_SOURCES = frozenset({"conversation_access_visibility", "conversation_access_share"})

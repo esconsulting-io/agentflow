@@ -25,7 +25,6 @@ Scope of the extension (W2.5, Wave 2):
 from __future__ import annotations
 
 import hashlib
-import os
 from typing import Any
 import uuid
 
@@ -39,7 +38,6 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
 

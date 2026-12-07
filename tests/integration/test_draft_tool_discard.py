@@ -17,10 +17,6 @@ from tests.utils.real_data_factory import RealTestDataFactory
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
 ]
 
 _DISCARDED_AT = "2026-09-06T12:00:00+00:00"
