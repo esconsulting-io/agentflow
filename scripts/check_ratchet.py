@@ -217,6 +217,29 @@ RULES: dict[str, Rule] = {
             "framework/database/tenant_provisioning_jobs.py:187",
         ),
         Rule(
+            "OBS-1/log-and-reraise",
+            "except block logs at ERROR and re-raises",
+            "Log an exception once, where it is handled. Code that re-raises adds context to the exception "
+            "(`raise DomainError(...) from exc`, or `exc.add_note(...)`) instead of logging; the handler that "
+            "finally catches it logs it with the traceback.",
+            "framework/database/postgresql.py:724",
+        ),
+        Rule(
+            "OBS-2/warning-event",
+            "warning-or-above log call without event=",
+            'Give the call a stable dotted event name and put identifiers in data=: `logger.warning("Tenant '
+            'poll timed out", event="scheduler.poll.timeout", data={"tenant": name})`.',
+            "app/endpoints/llm.py:400",
+        ),
+        Rule(
+            "OBS-2/stdlib-logger",
+            "stdlib logging.getLogger outside framework/logging",
+            "Use `get_logger()` from framework.logging.enhanced_logger: a stdlib logger skips the JSON and "
+            "redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures "
+            "stdlib loggers.",
+            "framework/agents/database_registry.py:50",
+        ),
+        Rule(
             "ERR-1/HTTPException",
             "new HTTPException (gate only; converting existing sites is deferred)",
             "Do not add HTTPException. Raise `ApiError(status_code, code, message, details)` from "
@@ -370,6 +393,10 @@ _HTTP_CLIENT_CONSTRUCTORS = frozenset(
     | {("boto3", "resource")}
 )
 _HTTP_CLIENT_OWNERS = ("framework/llm/http_client.py", "framework/llm/providers/bedrock_identity.py")
+# OBS-1/OBS-2: the levels that need event=, and who may configure stdlib loggers.
+_ERROR_LEVELS = frozenset({"error", "exception", "critical"})
+_EVENT_LEVELS = _ERROR_LEVELS | {"warning", "warn"}
+_STDLIB_LOGGER_OWNERS = ("framework/logging/", "app/asgi.py")
 _REDIS_CLIENT_CLASSES = frozenset({"Redis", "StrictRedis", "ConnectionPool", "BlockingConnectionPool"})
 _ASYNCIO_RUN_OWNERS = ("framework/database/tenant_provisioning", "framework/document_parsing/parser_worker.py")
 
@@ -429,7 +456,35 @@ def single_site_violations(
     )
     if is_http_client and relative not in _HTTP_CLIENT_OWNERS:
         add("CONN-3/http-client")
+    if _is_log_call(func, _EVENT_LEVELS) and not any(keyword.arg == "event" for keyword in node.keywords):
+        add("OBS-2/warning-event")
+    if name == "getLogger" and receiver in {"logging", ""} and not relative.startswith(_STDLIB_LOGGER_OWNERS):
+        add("OBS-2/stdlib-logger")
     return found
+
+
+def _is_log_call(func: ast.expr, levels: frozenset[str]) -> bool:
+    """``logger.error(...)``, ``self.logger.warning(...)``: a level method on a receiver named like a logger."""
+    if not isinstance(func, ast.Attribute) or func.attr not in levels:
+        return False
+    receiver = func.value.attr if isinstance(func.value, ast.Attribute) else getattr(func.value, "id", "")
+    return receiver.lower().endswith(("logger", "log")) or receiver == "logging"
+
+
+def log_and_reraise_sites(handler: ast.ExceptHandler) -> list[int]:
+    """Lines of ERROR-level log statements followed, within two statements, by a bare ``raise``."""
+    body = handler.body
+    sites: list[int] = []
+    for index, statement in enumerate(body):
+        is_log = (
+            isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Call)
+            and _is_log_call(statement.value.func, _ERROR_LEVELS)
+        )
+        following = body[index + 1 : index + 3]
+        if is_log and any(isinstance(item, ast.Raise) and item.exc is None for item in following):
+            sites.append(statement.lineno)
+    return sites
 
 
 # Waivers: a noqa comment for a ratcheted ruff code silences ruff, so the ratchet counts it here instead. Without the
@@ -494,6 +549,11 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
     )
     for node in ast.walk(tree):
         violations.extend(single_site_violations(relative, node, wanted, table_names, client_names))
+        if "OBS-1/log-and-reraise" in wanted and isinstance(node, ast.ExceptHandler):
+            violations.extend(
+                Violation("OBS-1/log-and-reraise", relative, line, "logs at ERROR, then bare raise")
+                for line in log_and_reraise_sites(node)
+            )
         if "ORG-1/function-length" in wanted and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             length = (node.end_lineno or node.lineno) - node.lineno + 1
             if length > MAX_FUNCTION_LINES:

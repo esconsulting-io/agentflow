@@ -196,6 +196,43 @@ def test_http_client_construction_counts_calls_not_annotations() -> None:
         assert check_ratchet.ast_violations(owner, source, rules) == []
 
 
+def test_logging_rules_count_reraise_missing_event_and_stdlib_loggers() -> None:
+    source = textwrap.dedent(
+        """
+        import logging
+        log = logging.getLogger(__name__)
+
+        try:
+            work()
+        except ValueError:
+            logger.error("failed")
+            raise
+        except KeyError as exc:
+            self.logger.exception("failed", event="x.failed")
+            cleanup()
+            raise
+        except OSError as exc:
+            logger.error("failed", event="x.failed")
+            raise Wrapped() from exc
+        except TypeError:
+            logger.warning("slow", event="x.slow")
+            logger.info("fine")
+            logger.debug("fine")
+        """
+    )
+    rules = _rules("OBS-1/log-and-reraise", "OBS-2/warning-event", "OBS-2/stdlib-logger")
+
+    found = sorted((v.rule, v.line) for v in check_ratchet.ast_violations("framework/x.py", source, rules))
+    assert found == [
+        ("OBS-1/log-and-reraise", 8),
+        ("OBS-1/log-and-reraise", 11),
+        ("OBS-2/stdlib-logger", 3),
+        ("OBS-2/warning-event", 8),
+    ]
+    owned = check_ratchet.ast_violations("framework/logging/setup.py", source, rules)
+    assert "OBS-2/stdlib-logger" not in {v.rule for v in owned}
+
+
 def test_function_length_and_module_size_limits() -> None:
     body = "\n".join(f"    x{i} = {i}" for i in range(check_ratchet.MAX_FUNCTION_LINES))
     long_function = f"def long():\n{body}\n"
