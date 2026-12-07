@@ -24,12 +24,11 @@ from typing import Any
 import uuid
 
 from framework.database.connection import resolved_tenant_name
+from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnLease
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_root_turn_service import (
     ROOT_TURN_LEASE_SECONDS,
     ROOT_TURN_RENEWAL_SECONDS,
-    RootTurnAuthorityLost,
-    RootTurnLease,
     acquire_root_turn,
     release_root_turn,
     renew_root_turn,

@@ -21,9 +21,9 @@ from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent, Conversation, ConversationPart
+from framework.execution.root_turn_authority import current_root_turn
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.agent_chat_runtime import settle_conversation_run
-from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer

@@ -18,11 +18,13 @@ from sqlalchemy.engine import make_url
 
 from framework.database.connection import _tenant_database_registry, get_async_session, tenant_context
 from framework.database.migration_models import ConversationRootTurnLease
-from framework.services.conversation_root_turn_service import (
+from framework.execution.root_turn_authority import (
     RootTurnAuthorityLost,
     RootTurnAuthorityUnavailable,
-    acquire_root_turn,
     fence_root_turn_transaction,
+)
+from framework.services.conversation_root_turn_service import (
+    acquire_root_turn,
     guard_root_turn_transaction,
     release_root_turn,
     renew_root_turn,

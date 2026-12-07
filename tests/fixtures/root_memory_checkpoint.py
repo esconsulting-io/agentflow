@@ -13,7 +13,7 @@ def install_root_checkpoint_boundary(
     mock_agent_writer_fence: bool = False,
 ) -> None:
     """Replace PostgreSQL source capture/CAS while retaining live root admission."""
-    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.execution.root_turn_authority import current_root_turn
     from framework.services.response_write_fences import WriterIssuer
 
     class _Result:
@@ -38,7 +38,7 @@ def install_root_checkpoint_boundary(
     async def _capture(_session, target):  # noqa: ANN001
         lease = current_root_turn()
         if lease is None:
-            from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
+            from framework.execution.root_turn_authority import RootTurnAuthorityLost
 
             raise RootTurnAuthorityLost("Test source capture requires admitted root-turn ownership")
         lease.check()

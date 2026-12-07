@@ -22,11 +22,11 @@ from framework.artifacts.json_contract import json_values_equal
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
+from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.security.redaction import redact_text
 from framework.services.conversation_root_turn_service import (
-    RootTurnAuthorityLost,
     WriterIssuer,
     capture_current_writer_in_session,
     guard_saved_writer_in_session,

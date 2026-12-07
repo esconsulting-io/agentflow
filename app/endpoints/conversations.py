@@ -139,6 +139,7 @@ from framework.execution.request_lock import (
     try_acquire_request_lock,
 )
 from framework.execution.root_turn import RootTurnBusy
+from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnAuthorityUnavailable
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
@@ -181,7 +182,6 @@ from framework.services.artifact_draft_projection import (
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
-from framework.services.conversation_root_turn_service import RootTurnAuthorityLost, RootTurnAuthorityUnavailable
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_tail_projection import incremental_tail_parts, tail_scope

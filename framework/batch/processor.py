@@ -172,6 +172,7 @@ from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
@@ -216,7 +217,6 @@ from framework.services import (
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
-from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
 from framework.services.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait

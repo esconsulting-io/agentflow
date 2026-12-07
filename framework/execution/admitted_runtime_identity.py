@@ -9,11 +9,11 @@ from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_va
 
 from framework.batch import job_store
 from framework.context import tool_context
+from framework.execution import root_turn_authority
 from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import parse_canonical_principal_id
 from framework.plugins.contracts import ScopeRef
-from framework.services import conversation_root_turn_service
 
 
 class AdmittedRuntimeIdentity(BaseModel):
@@ -92,7 +92,7 @@ def capture_admitted_runtime_identity(context: Any) -> AdmittedRuntimeIdentity |
         ):
             raise PermissionError("Parent claim does not match its admitted runtime identity")
         return inherited.model_copy(update={"admitting_call_id": context.call_id})
-    lease = conversation_root_turn_service.current_root_turn()
+    lease = root_turn_authority.current_root_turn()
     if lease is None:
         return None
     if principal.token_use == "internal_proxy":

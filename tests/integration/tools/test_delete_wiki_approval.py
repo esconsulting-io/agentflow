@@ -29,13 +29,13 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
-from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks

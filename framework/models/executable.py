@@ -28,6 +28,7 @@ from framework.exceptions import FrameworkError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
+from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.events import (
@@ -57,7 +58,6 @@ from framework.services.agent_chat_error_classifier import (
     classify_agent_chat_error,
     error_part_extra_metadata,
 )
-from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 from framework.services.execution_contract import (
     build_terminal_agent_text_part_id,
     execution_status_for_terminal_outcome,

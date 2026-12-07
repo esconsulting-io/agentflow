@@ -51,6 +51,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.database.migration_models import ConversationPart
 from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.root_turn import hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
@@ -66,7 +67,6 @@ from framework.models.executable import ExecutionContext
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.services import llm_request_snapshot_service
-from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
 from framework.services.s3_service import get_s3_service

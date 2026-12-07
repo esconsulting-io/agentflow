@@ -187,7 +187,7 @@ async def _fence_root_run(session: AsyncSession, run_id: str) -> None:
 
 def _bound_root_turn_generation(conversation_id: str) -> int | None:
     """Runs created inside a bound turn belong to its generation."""
-    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.execution.root_turn_authority import current_root_turn
 
     lease = current_root_turn()
     if lease is None or lease.authority.conversation_id != conversation_id:
@@ -1178,7 +1178,7 @@ class PostgreSQLDatabase(
         from framework.agents.history_rebuilder import rebuild_in_session
         from framework.agents.hydration_retention import replay_tool_result_evictions
         from framework.citations.egress import expand_owned_citation_messages
-        from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
+        from framework.execution.root_turn_authority import RootTurnAuthorityLost
         from framework.services.conversation_service import ConversationService
         from framework.services.response_write_fences import guard_root_memory_checkpoint_source_in_session
 

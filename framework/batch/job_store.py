@@ -41,13 +41,13 @@ from framework.database.connection import (
     require_resolved_tenant_name,
     resolved_tenant_name,
 )
+from framework.execution import root_turn_authority
 from framework.execution.completion_callback import enqueue_batch_completion
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.services import conversation_root_turn_service
-from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
@@ -684,7 +684,7 @@ async def _require_owned_conversation_input_in_session(
 async def _fence_generated_dispatch_in_session(session: Any, metadata_payload: dict[str, Any]) -> None:
     """Fence an async dispatch generated inside a root turn or claimed job to its current writer."""
     check_current_root_turn()
-    if conversation_root_turn_service.current_root_turn() is not None or current_job_claim() is not None:
+    if root_turn_authority.current_root_turn() is not None or current_job_claim() is not None:
         config = metadata_payload["config"]
         conversation_id = config.get("conversation_id")
         if not isinstance(conversation_id, str) or not conversation_id:

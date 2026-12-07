@@ -33,6 +33,13 @@ from framework.database.migration_models import (
     ForegroundContinuation,
 )
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.root_turn_authority import (
+    RootTurnAuthority,
+    RootTurnAuthorityLost,
+    bind_root_turn,
+    current_root_turn,
+    fence_root_turn_transaction,
+)
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.access_control_service import require_conversation_access
 from framework.services.execution_contract import (
@@ -202,7 +209,6 @@ _RECLAIMED_SUB_AGENT_NESTED_REQUESTS_SQL = """
 
 
 def _lost(message: str):
-    from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 
     return RootTurnAuthorityLost(message)
 
@@ -294,7 +300,6 @@ async def park_root_writer_for_approval_in_session(session: Any, job_id: str) ->
     no new writer until its approved job installs the single successor below.
     """
     from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-    from framework.services.conversation_root_turn_service import current_root_turn
 
     lease = current_root_turn()
     if lease is None or lease.run_id is None:
@@ -699,7 +704,6 @@ def _check_scope(row: Any, fence: dict[str, Any], issuer: WriterIssuer) -> None:
 
 
 async def _lock_live_root(session: Any, authority: Any) -> None:
-    from framework.services.conversation_root_turn_service import fence_root_turn_transaction
 
     transaction = session.sync_session.get_nested_transaction() or session.sync_session.get_transaction()
     if session.info.get("root_turn_fence") != (transaction, authority):
@@ -709,7 +713,6 @@ async def _lock_live_root(session: Any, authority: Any) -> None:
 
 
 async def _live_root(session: Any, issuer: WriterIssuer) -> None:
-    from framework.services.conversation_root_turn_service import RootTurnAuthority
 
     await _lock_live_root(
         session,
@@ -722,7 +725,6 @@ async def _live_root(session: Any, issuer: WriterIssuer) -> None:
 async def capture_current_writer_in_session(session: Any, target: WriterIntentTarget) -> WriterIssuer:
     """Validate the actual producer before inserting a protected intent; retain locks through commit."""
     from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
-    from framework.services.conversation_root_turn_service import current_root_turn
 
     if _replayed_writer.get() is not None:
         raise _lost("Replaying an admitted intent cannot issue a new protected intent")
@@ -1021,8 +1023,6 @@ async def guard_saved_writer_in_session(
         )
         hinted_fence = hint.get(RUN_WRITER_KEY) if isinstance(hint, dict) else None
         if not isinstance(hinted_fence, dict) or hinted_fence.get("sealed") is not True:
-            from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
-
             try:
                 await _live_root(session, issuer)
             except RootTurnAuthorityLost as exc:
@@ -1725,7 +1725,6 @@ async def fence_generated_writer_in_session(
 ) -> bool:
     """Fence generated persistence; independent authorized input/system mutations are not issuers."""
     from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
-    from framework.services.conversation_root_turn_service import current_root_turn
 
     replay = _replayed_writer.get()
     if replay is not None:
@@ -1786,8 +1785,6 @@ async def register_response_roots_in_session(
     session: Any, run_id: str, roots: list[str], *, cancellation_handles: dict[str, str]
 ) -> None:
     """Only the actual server-created compare slots extend the bounded response set."""
-    from framework.services.conversation_root_turn_service import current_root_turn, fence_root_turn_transaction
-
     lease = current_root_turn()
     if lease is None or lease.run_id != run_id:
         raise _lost("Response slots require their actual admitted root owner")
@@ -1822,7 +1819,6 @@ async def register_response_roots_in_session(
 async def seal_root_writer_in_session(
     session: Any, run_id: str, *, outcome: str, error_info: dict[str, Any] | None = None
 ) -> tuple[str, dict[str, Any] | None]:
-    from framework.services.conversation_root_turn_service import current_root_turn, fence_root_turn_transaction
 
     lease = current_root_turn()
     if lease is None or lease.run_id != run_id:
@@ -2179,8 +2175,6 @@ async def fence_part_writer_in_session(session: Any, part: Any) -> None:
     }
     replay = _replayed_writer.get()
     if part.part_type == "user" and replay is None:
-        from framework.services.conversation_root_turn_service import current_root_turn
-
         lease = current_root_turn()
         if lease is not None:
             response_root = _response_root.get() or lease.root_call_id
@@ -2274,7 +2268,6 @@ async def standalone_conversation_writer(
     from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
     from framework.execution.root_turn import hold_root_turn  # noqa: PLC0415  # LAYER-1: cycle with execution.root_turn
     from framework.services.agent_chat_runtime import error_payload_from_exception, settle_conversation_run
-    from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn
     from framework.services.conversation_service import ConversationService
 
     if conversation_id is None:
@@ -2345,7 +2338,6 @@ def require_non_replay_writer() -> None:
 async def fence_run_admission_in_session(session: Any, conversation_id: str) -> None:
     """Lifecycle admission precedes response ownership; retain genuine current producer locks if present."""
     from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
-    from framework.services.conversation_root_turn_service import current_root_turn, fence_root_turn_transaction
 
     claim = current_job_claim()
     if claim is not None:
@@ -2359,7 +2351,6 @@ async def fence_run_admission_in_session(session: Any, conversation_id: str) -> 
 async def fence_run_owner_in_session(session: Any, run_id: str) -> None:
     """The whole-turn owner may finalize a selected winner even when its primary response was discarded."""
     from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
-    from framework.services.conversation_root_turn_service import current_root_turn
 
     require_non_replay_writer()
     lease = current_root_turn()

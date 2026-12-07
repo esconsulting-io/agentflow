@@ -44,11 +44,11 @@ from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED
 from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_database, tenant_context
+from framework.execution.root_turn_authority import current_root_turn
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import replay_turn_content
 from framework.security.redaction import redact_value
-from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.llm_parameter_receipts import retain_parameters
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox

@@ -15,14 +15,10 @@ from app.agent_start_service import _register_completion_callback
 from app.endpoints.shared import BaseAgentRequest
 from framework.database import postgresql
 from framework.database.connection import get_async_session, get_database
+from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn
 from framework.execution.run_callback_registry import read_callback_delivery, read_run_callback, register_run_callback
 from framework.services import run_callback_delivery as delivery
-from framework.services.conversation_root_turn_service import (
-    RootTurnLease,
-    acquire_root_turn,
-    bind_root_turn,
-    release_root_turn,
-)
+from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
 from framework.utils.encryption import get_encryption_service

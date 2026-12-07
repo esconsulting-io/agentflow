@@ -220,8 +220,8 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
 
 async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
+    from framework.execution.root_turn_authority import RootTurnAuthorityLost
     from framework.llm import litellm_service
-    from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 
     captured = False
 

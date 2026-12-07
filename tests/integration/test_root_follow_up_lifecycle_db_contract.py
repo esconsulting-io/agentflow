@@ -53,7 +53,7 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
     actual_runs = []
 
     async def hold_generation() -> None:
-        from framework.services.conversation_root_turn_service import current_root_turn
+        from framework.execution.root_turn_authority import current_root_turn
 
         lease = current_root_turn()
         assert lease is not None and lease.run_id is not None

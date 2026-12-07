@@ -18,6 +18,7 @@ from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ConversationPart, active_parts_filter, visible_root_message_part_filter
 from framework.evals.context import eval_guardrails_enabled as active_eval_guardrails_enabled
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_model_policy_overlay,
@@ -51,7 +52,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
-from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service

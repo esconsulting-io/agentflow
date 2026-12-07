@@ -13,8 +13,8 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import ConversationPart, visible_root_message_part_filter
+from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
-from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn, detached_root_turn
 from framework.services.conversation_title_store import (
     DEFAULT_TITLE,
     TITLE_STATE_KEY,

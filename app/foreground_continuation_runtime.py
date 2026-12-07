@@ -24,12 +24,12 @@ from framework.execution.model_policy_snapshot import (
     runtime_model_policy_overlay_scope,
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
-from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import execution_status_for_terminal_outcome
 from framework.services.foreground_continuations import ForegroundContinuationData

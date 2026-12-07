@@ -23,11 +23,11 @@ from config.settings import settings
 from framework.cancellation import cancel_call, is_call_active
 from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
+from framework.execution.root_turn_authority import current_root_turn
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.budget_warning_service import BudgetWarningPreflight, project_completed_turn
-from framework.services.conversation_root_turn_service import current_root_turn
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.response import create_sse_response

@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from framework.batch import async_job_recovery, job_store
 from framework.database.connection import get_async_session
 from framework.execution.root_turn import hold_root_turn
-from framework.services.conversation_root_turn_service import bind_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.operation_receipts import operation_key

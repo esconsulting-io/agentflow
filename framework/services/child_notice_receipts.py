@@ -10,7 +10,7 @@ compaction, so delivery never depends on the summarizer.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,9 @@ from framework.database.base import ConversationPartData
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.utils.datetime_utils import utc_now_naive
+
+if TYPE_CHECKING:
+    from framework.execution.root_turn_authority import RootTurnLease
 
 CHILD_NOTICE_RECEIPT_KEY = "child_notice_receipt"
 UNCONSUMED_RECEIPT_SEQS_KEY = "unconsumed_receipt_seqs"
@@ -54,6 +57,15 @@ REGISTER_RECEIPT_SQL = (
     + UNCONSUMED_RECEIPT_SEQS_KEY
     + "', '[]'::jsonb) || to_jsonb(CAST(:receipt_seq AS int)))"
 )
+
+
+def _bound_root_turn() -> RootTurnLease | None:
+    """The bound root-turn lease, looked up at call time."""
+    from framework.execution.root_turn_authority import (  # noqa: PLC0415  # LAYER-1: cycle, database.connection reaches this module
+        current_root_turn,
+    )
+
+    return current_root_turn()
 
 
 def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Mapping[str, Any]) -> dict[str, Any]:
@@ -293,9 +305,9 @@ async def pending_root_child_notices(
         get_async_session,  # noqa: PLC0415  # LAYER-1: cycle with connection
         resolved_tenant_name,  # noqa: PLC0415  # LAYER-1: cycle with connection
     )
-    from framework.services.conversation_root_turn_service import current_root_turn, fence_current_root_turn
+    from framework.services.conversation_root_turn_service import fence_current_root_turn
 
-    lease = current_root_turn()
+    lease = _bound_root_turn()
     if lease is None or lease.authority.conversation_id != conversation_id:
         return []
     child_message = aliased(ConversationPart)
@@ -429,17 +441,13 @@ def input_receipt_seqs(history: Iterable[dict[str, Any]], unconsumed: frozenset[
 
 def turn_input_receipts() -> frozenset[int]:
     """The receipts the bound root turn's input history included."""
-    from framework.services.conversation_root_turn_service import current_root_turn
-
-    lease = current_root_turn()
+    lease = _bound_root_turn()
     return frozenset(lease.input_receipt_seqs) if lease is not None else frozenset()
 
 
 def note_turn_receipts_consumed(seqs: frozenset[int]) -> None:
     """Record on the bound lease that ``seqs`` were consumed by a committed settlement."""
-    from framework.services.conversation_root_turn_service import current_root_turn
-
-    lease = current_root_turn()
+    lease = _bound_root_turn()
     if lease is None or not seqs:
         return
     lease.unconsumed_receipt_seqs -= seqs
@@ -449,9 +457,9 @@ def note_turn_receipts_consumed(seqs: frozenset[int]) -> None:
 async def consume_turn_receipts() -> None:
     """Consume the bound turn's input receipts when it has no run row to finalize; call only on success."""
     from framework.database.connection import get_async_session  # noqa: PLC0415  # LAYER-1: cycle with connection
-    from framework.services.conversation_root_turn_service import current_root_turn, fence_current_root_turn
+    from framework.services.conversation_root_turn_service import fence_current_root_turn
 
-    lease = current_root_turn()
+    lease = _bound_root_turn()
     seqs = turn_input_receipts()
     if lease is None or not seqs:
         return
@@ -464,9 +472,7 @@ async def consume_turn_receipts() -> None:
 
 def record_input_receipts(conversation_id: str | None, history: Iterable[dict[str, Any]]) -> None:
     """Note which unconsumed receipts reach the bound root turn's model input."""
-    from framework.services.conversation_root_turn_service import current_root_turn
-
-    lease = current_root_turn()
+    lease = _bound_root_turn()
     if lease is None or conversation_id != lease.authority.conversation_id or not lease.unconsumed_receipt_seqs:
         return
     lease.input_receipt_seqs |= input_receipt_seqs(history, frozenset(lease.unconsumed_receipt_seqs))
@@ -474,9 +480,7 @@ def record_input_receipts(conversation_id: str | None, history: Iterable[dict[st
 
 def pinned_receipt_seqs(conversation_id: str | None) -> frozenset[int]:
     """Receipts the bound root turn must keep verbatim through compaction."""
-    from framework.services.conversation_root_turn_service import current_root_turn
-
-    lease = current_root_turn()
+    lease = _bound_root_turn()
     if lease is None or conversation_id != lease.authority.conversation_id:
         return frozenset()
     return frozenset(lease.unconsumed_receipt_seqs)

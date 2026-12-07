@@ -33,6 +33,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session, get_database
 from framework.execution.root_turn import hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalRequest
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
@@ -48,7 +49,6 @@ from framework.services.artifact_service import (
     ArtifactPresentationContractError,
     ArtifactService,
 )
-from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService

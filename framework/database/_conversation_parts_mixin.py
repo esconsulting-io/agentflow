@@ -2055,10 +2055,7 @@ class _ConversationPartsMixin:
                         )
                     ).scalars()
                 )
-                from framework.services.conversation_root_turn_service import (
-                    current_root_turn,
-                    fence_root_turn_transaction,
-                )
+                from framework.execution.root_turn_authority import current_root_turn, fence_root_turn_transaction
 
                 lease = current_root_turn()
                 if lease is not None:

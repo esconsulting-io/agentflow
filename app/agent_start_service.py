@@ -168,6 +168,13 @@ from framework.execution.request_preparation import (
     load_run_memory_enabled,
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
+from framework.execution.root_turn_authority import (
+    RootTurnLease,
+    bind_root_turn,
+    check_current_root_turn,
+    current_root_turn,
+    detached_root_turn,
+)
 from framework.execution.run_callback_registry import register_run_callback
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
@@ -219,13 +226,6 @@ from framework.services.client_request_cancellation import (
     admit_client_request_root,
     begin_client_request_execution,
     record_client_request_producer_drained,
-)
-from framework.services.conversation_root_turn_service import (
-    RootTurnLease,
-    bind_root_turn,
-    check_current_root_turn,
-    current_root_turn,
-    detached_root_turn,
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_generation import (
@@ -1916,7 +1916,7 @@ async def _allocate_compare_variant_slots(
         )
         resources.push_async_callback(slots[-1].release_unstarted_registration)
     from framework.database.connection import get_async_session
-    from framework.services.conversation_root_turn_service import RootTurnAuthorityLost, current_root_turn
+    from framework.execution.root_turn_authority import RootTurnAuthorityLost, current_root_turn
     from framework.services.response_write_fences import register_response_roots_in_session
 
     lease = current_root_turn()
@@ -1977,7 +1977,7 @@ def _build_compare_variant_streams(
 
 
 async def _owned_compare_response_stream(slot: _CompareVariantSlot, events: AsyncIterator[Any]) -> AsyncIterator[Any]:
-    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.execution.root_turn_authority import current_root_turn
 
     lease = current_root_turn()
     if lease is None or slot.root_call_id not in lease.response_root_call_ids:
@@ -2078,7 +2078,7 @@ async def _compare_variant_fan_out(
         async with contextlib.aclosing(merged) as guarded:
             async for event in guarded:
                 yield event
-        from framework.services.conversation_root_turn_service import current_root_turn
+        from framework.execution.root_turn_authority import current_root_turn
 
         lease = current_root_turn()
         if lease is not None:

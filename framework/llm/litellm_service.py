@@ -141,6 +141,7 @@ from framework.context.tool_context import (
     get_tenant_id,
 )
 from framework.database.connection import require_matching_tenant_identity
+from framework.execution.root_turn_authority import check_current_root_turn
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
@@ -253,7 +254,6 @@ from framework.observability.usage_context import (
     llm_metrics_context,
 )
 from framework.security.redaction import redact_text
-from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.llm_parameter_receipts import dispatched_generation_parameters
 from framework.services.llm_request_snapshot_service import record_llm_request_snapshot
 from framework.services.service_registry import ServiceRegistry

@@ -103,6 +103,12 @@ from framework.evals.reference import eval_environment_now
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
+from framework.execution.root_turn_authority import (
+    RootTurnAuthorityLost,
+    RootTurnAuthorityUnavailable,
+    check_current_root_turn,
+    detached_root_turn,
+)
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.constants import GuardrailEvaluationStatus
@@ -204,12 +210,6 @@ from framework.services.child_notice_receipts import (
     is_root_receipt,
     pending_root_child_notices,
     record_input_receipts,
-)
-from framework.services.conversation_root_turn_service import (
-    RootTurnAuthorityLost,
-    RootTurnAuthorityUnavailable,
-    check_current_root_turn,
-    detached_root_turn,
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (

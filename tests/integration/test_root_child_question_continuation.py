@@ -16,11 +16,11 @@ import sqlalchemy as sa
 
 from framework.batch import job_store
 from framework.database.connection import get_database
+from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
-from framework.services.conversation_root_turn_service import current_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import standalone_conversation_writer
@@ -214,7 +214,7 @@ async def test_question_preempted_by_a_human_turn_is_read_by_that_turn_once(comp
 
 async def test_active_root_prioritizes_a_child_question_over_a_peer_completion(completion_intent):
     """A question arriving during inference precedes peer evidence at the next decision, without another root turn."""
-    from framework.services.conversation_root_turn_service import detached_root_turn
+    from framework.execution.root_turn_authority import detached_root_turn
 
     state = completion_intent
     await assign_calculator(state.agent_id)

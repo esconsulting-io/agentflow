@@ -30,12 +30,12 @@ from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.execution.root_turn import hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers import litellm_transport
 from framework.services.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
-from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
@@ -443,7 +443,7 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                 "duration_seconds": 60,
             }
             from framework.batch.job_store import job_claim_scope
-            from framework.services.conversation_root_turn_service import detached_root_turn
+            from framework.execution.root_turn_authority import detached_root_turn
 
             with job_claim_scope(private_ownership), detached_root_turn():
                 seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)

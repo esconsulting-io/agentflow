@@ -35,6 +35,7 @@ from framework.execution.model_policy_snapshot import (
     runtime_model_policy_overlay_scope,
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
@@ -45,7 +46,6 @@ from framework.services.agent_chat_runtime import consume_agent_chat_stream, set
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.services.approval_manager import ensure_dispatch_approval_card
-from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import execution_status_for_terminal_outcome
 from framework.services.execution_guard import execution_guard

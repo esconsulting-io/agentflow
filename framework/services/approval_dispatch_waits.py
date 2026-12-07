@@ -16,6 +16,7 @@ from framework.database.migration_models import (
     ConversationRun,
     ForegroundApprovalCheckpoint,
 )
+from framework.execution.root_turn_authority import current_root_turn
 from framework.models.approval_models import ApprovalConfig, ApprovalRequest
 from framework.models.executable import ExecutionContext
 from framework.services.approval_manager import (
@@ -24,7 +25,6 @@ from framework.services.approval_manager import (
     ensure_dispatch_approval_card,
     queue_resolved_dispatch_waits,
 )
-from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.foreground_approvals import foreground_successor_query, prepare_foreground_approval
 from framework.services.response_write_fences import seal_job_writer_in_session
 

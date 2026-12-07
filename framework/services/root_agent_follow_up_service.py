@@ -17,6 +17,7 @@ from framework.database.connection import resolved_tenant_name
 from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
+from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn, check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.logging.enhanced_logger import get_logger
@@ -29,11 +30,6 @@ from framework.services.agent_chat_runtime import (
     settle_conversation_run,
 )
 from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY, child_notice_metadata
-from framework.services.conversation_root_turn_service import (
-    RootTurnLease,
-    bind_root_turn,
-    check_current_root_turn,
-)
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort

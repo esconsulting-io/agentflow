@@ -65,6 +65,7 @@ from framework.evals.tool_behavior import EvaluationToolMock
 from framework.exceptions import ToolExecutionError, ToolNotFoundError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.delegation_events import DelegationParked
+from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions.registry import extension_registry
 from framework.llm.model_registry import normalize_supported_model_id
@@ -105,7 +106,6 @@ from framework.services.agent_relationship_authority_service import (
     require_active_sub_agent_relationships,
 )
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
-from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,

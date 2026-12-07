@@ -115,7 +115,7 @@ async def run_human_turn(state: CompletionIntent, run_id: str):
 
 async def test_active_root_reads_completed_peer_evidence_and_a_completion_seam_result(completion_intent):
     """A running root reads actual newly completed peer results before its decisions and final answer."""
-    from framework.services.conversation_root_turn_service import detached_root_turn
+    from framework.execution.root_turn_authority import detached_root_turn
 
     state = completion_intent
     await assign_calculator(state.agent_id)
@@ -294,8 +294,8 @@ async def test_failed_root_run_does_not_consume_its_receipt(completion_intent):
 
 async def test_one_successful_turn_consumes_every_receipt_in_its_input(completion_intent, monkeypatch):
     """Each receipt reaches provider input once, including one saved after lease acquisition."""
+    from framework.execution.root_turn_authority import detached_root_turn
     from framework.services import root_agent_follow_up_service as follow_up
-    from framework.services.conversation_root_turn_service import detached_root_turn
 
     state = completion_intent
     await assign_calculator(state.agent_id)

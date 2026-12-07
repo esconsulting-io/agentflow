@@ -79,6 +79,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, s
 from framework.database.connection import get_database
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
+from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     merge_runtime_effective_settings,
@@ -95,7 +96,6 @@ from framework.services.agent_relationship_authority_service import (
     require_active_sub_agent_relationships,
 )
 from framework.services.client_request_cancellation import begin_client_request_execution
-from framework.services.conversation_root_turn_service import RootTurnLease, bind_root_turn
 from framework.services.execution_guard import execution_start_guard
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.streaming.agent_events import AgentDelivery

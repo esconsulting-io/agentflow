@@ -23,6 +23,7 @@ from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
 from framework.execution.request_lock import RequestLockLease
+from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.events import is_nonblocking_question_content
@@ -42,7 +43,6 @@ from framework.services.child_notice_receipts import (
     note_turn_receipts_consumed,
     turn_input_receipts,
 )
-from framework.services.conversation_root_turn_service import current_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,

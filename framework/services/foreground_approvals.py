@@ -32,6 +32,7 @@ from framework.database.migration_models import (
 )
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
+from framework.execution.root_turn_authority import RootTurnLease, current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
@@ -45,7 +46,6 @@ from framework.services.approval_manager import (
     queue_resolved_dispatch_waits,
 )
 from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
-from framework.services.conversation_root_turn_service import RootTurnLease, current_root_turn
 from framework.services.foreground_steps import ForegroundStepRecovery
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,

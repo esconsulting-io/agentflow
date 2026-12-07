@@ -33,11 +33,11 @@ from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, set_current_tenant, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_canonical_principal_id
 from framework.services import agent_message_service, retained_run_cancellation
-from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.execution_service import ExecutionService

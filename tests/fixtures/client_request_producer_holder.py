@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from framework import cancellation
 from framework.database.connection import set_current_tenant
-from framework.execution import root_turn
+from framework.execution import root_turn, root_turn_authority
 from framework.services import client_request_cancellation, conversation_root_turn_service
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import set_full_context_fixture
@@ -41,7 +41,7 @@ async def hold(tenant: str, owner: str, conversation_id: str, agent_id: str) -> 
         lease = await resources.enter_async_context(
             root_turn.hold_root_turn(tenant_id=tenant, conversation_id=conversation_id, run_id=run.id)
         )
-        with conversation_root_turn_service.bind_root_turn(lease):
+        with root_turn_authority.bind_root_turn(lease):
             await client_request_cancellation.begin_client_request_execution(admission)
             await ConversationService.finalize_run(run.id, status="completed")
             print(

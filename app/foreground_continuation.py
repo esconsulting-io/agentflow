@@ -30,7 +30,7 @@ class _JournalSink:
             await self.journal.publish(event, include_trace_phases=self.trace)
 
     async def finish(self) -> None:
-        from framework.services.conversation_root_turn_service import current_root_turn
+        from framework.execution.root_turn_authority import current_root_turn
 
         lease = current_root_turn()
         if lease is not None and lease.preserved_for_recovery:

@@ -16,19 +16,18 @@ from app.agent_start_service import _schedule_auto_title_if_needed
 from framework.database.connection import get_async_session, get_database
 from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
+from framework.execution.root_turn_authority import (
+    RootTurnAuthorityLost,
+    RootTurnAuthorityUnavailable,
+    RootTurnLease,
+    bind_root_turn,
+)
 from framework.execution.run_callback_registry import read_run_callback, register_run_callback
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
 from framework.services import conversation_title_generation, root_agent_follow_up_service
 from framework.services.agent_chat_runtime import start_conversation_run
-from framework.services.conversation_root_turn_service import (
-    RootTurnAuthorityLost,
-    RootTurnAuthorityUnavailable,
-    RootTurnLease,
-    acquire_root_turn,
-    bind_root_turn,
-    release_root_turn,
-)
+from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
@@ -608,7 +607,7 @@ async def test_follow_up_settles_its_run_before_releasing_the_turn(conversation,
     observed = status_at_release(run_id)
 
     async def turn(seed: str) -> AgentFollowUpResult:
-        from framework.services.conversation_root_turn_service import current_root_turn
+        from framework.execution.root_turn_authority import current_root_turn
         from framework.services.execution_service import ExecutionService
 
         assert await _run_status(run_id) == "running"
@@ -874,7 +873,7 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
 @pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
 async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner(conversation, monkeypatch, background):
     from framework.database.migration_models import EXECUTION_KIND_KEY
-    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.execution.root_turn_authority import current_root_turn
     from framework.services.execution_service import ExecutionService
 
     observed = []

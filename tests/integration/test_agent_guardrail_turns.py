@@ -24,6 +24,7 @@ from framework.artifacts.defaults import artifact_id_for
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.connection import get_database
 from framework.execution.root_turn import hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog import assign_agent_guardrail, create_guardrail
 from framework.guardrails.constants import (
@@ -32,7 +33,6 @@ from framework.guardrails.constants import (
 from framework.llm.response_formats import strict_json_schema
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant

@@ -3105,7 +3105,7 @@ async def test_streaming_slot_released_when_open_cancelled(service):
 @pytest.mark.parametrize("authority_end", ["released", "revoked"])
 async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admission(service, api, stream, authority_end):
     """A copied producer cannot start paid work after its original owner ends while admission waits."""
-    from framework.services.conversation_root_turn_service import (
+    from framework.execution.root_turn_authority import (
         RootTurnAuthority,
         RootTurnAuthorityLost,
         RootTurnLease,

@@ -69,7 +69,7 @@ async def main() -> None:
     park = foreground_approvals.park_foreground_approval
 
     async def crash_after_park(job_id):
-        from framework.services.conversation_root_turn_service import current_root_turn
+        from framework.execution.root_turn_authority import current_root_turn
         from framework.services.conversation_service import ConversationService
         from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_REASONING_SEGMENT
         from framework.services.response_write_fences import bind_response_root

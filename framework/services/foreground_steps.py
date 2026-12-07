@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ForegroundApprovalCheckpoint
-from framework.services.conversation_root_turn_service import current_root_turn
+from framework.execution.root_turn_authority import current_root_turn
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 
 StepPhase = Literal["prepared", "tool_dispatching", "tool_complete", "model_dispatching"]

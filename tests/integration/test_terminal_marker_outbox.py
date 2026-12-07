@@ -6,15 +6,10 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
+from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnLease, bind_root_turn
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable, ExecutionContext, reserve_owned_seq_block
-from framework.services.conversation_root_turn_service import (
-    RootTurnAuthorityLost,
-    RootTurnLease,
-    acquire_root_turn,
-    bind_root_turn,
-    release_root_turn,
-)
+from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.services.response_write_fences import bind_response_root, revoke_response_writers_in_session

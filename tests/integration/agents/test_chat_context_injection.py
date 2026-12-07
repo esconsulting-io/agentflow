@@ -1119,7 +1119,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
     from framework.attachments import ingestion
     from framework.database.base import AttachmentData
     from framework.database.connection import get_database
-    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.execution.root_turn_authority import current_root_turn
     from framework.services.conversation_service import ConversationService
     from framework.utils.datetime_utils import utc_now_naive
     from tests.utils.unified_test_utils import TestServiceFactory

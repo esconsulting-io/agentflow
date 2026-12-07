@@ -32,6 +32,7 @@ from framework.batch.job_store import current_job_claim, job_claim_scope
 from framework.cancellation import is_call_active
 from framework.context.tool_context import get_agent_id, get_auth_principal
 from framework.database.connection import get_database, tenant_context
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.extensions import bind_current_delegation_event_target
 from framework.models.agent_models import AgentConfig
@@ -47,7 +48,6 @@ from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import plugin_registry
 from framework.registry import tool_registry
 from framework.security.redaction import redact_value
-from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.delegation_events import inspect_delegation_event_target
 from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope

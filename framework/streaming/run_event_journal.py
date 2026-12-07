@@ -8,8 +8,8 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from framework.execution import root_turn_authority
 from framework.models.executable import Event
-from framework.services import conversation_root_turn_service
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event
 from framework.utils.serialization import safe_json_serialize
@@ -106,7 +106,7 @@ class RunEventJournal:
 
     def _capture_generation(self) -> None:
 
-        lease = conversation_root_turn_service.current_root_turn()
+        lease = root_turn_authority.current_root_turn()
         if lease is not None:
             lease.check()
             if lease.authority.conversation_id != self.conversation_id or lease.root_call_id != self.root_call_id:
@@ -172,7 +172,7 @@ class RunEventJournal:
         durable work and clients use the conversation snapshot recovery path.
         """
 
-        if conversation_root_turn_service.current_root_turn() is None:
+        if root_turn_authority.current_root_turn() is None:
             raise ValueError("Run journal resume requires the bound root successor")
         if type(previous_generation) is not int or previous_generation < 1:
             raise ValueError("Run journal resume requires its original producer generation")
@@ -185,7 +185,7 @@ class RunEventJournal:
         arbitrary earlier producers and terminal streams cannot be taken over.
         """
 
-        if conversation_root_turn_service.current_root_turn() is None:
+        if root_turn_authority.current_root_turn() is None:
             raise ValueError("Run journal recovery requires the bound root successor")
         if (
             not previous_generations

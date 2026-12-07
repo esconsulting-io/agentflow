@@ -53,13 +53,13 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.connection import close_database, get_database
 from framework.execution.root_turn import hold_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import (
     verify_conversation_access,
 )
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root

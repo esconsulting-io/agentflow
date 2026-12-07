@@ -12,11 +12,11 @@ from framework.cancellation import owned_call_cancellation_outcome
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_async_session, resolved_tenant_name
 from framework.database.migration_models import ConversationPart, ForegroundContinuation
+from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.models.executable import ExecutionContext
-from framework.services.conversation_root_turn_service import current_root_turn
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session

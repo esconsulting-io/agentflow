@@ -1032,7 +1032,7 @@ class ConversationMemoryManager:
         ):
             return front + [conversation_summary_message(existing_checkpoint)] + pinned_before + current_turn
 
-        from framework.services.conversation_root_turn_service import current_root_turn
+        from framework.execution.root_turn_authority import current_root_turn
 
         root_source = None
         covered_prefix = copy.deepcopy(old_msgs)

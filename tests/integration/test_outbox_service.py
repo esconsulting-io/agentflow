@@ -493,7 +493,7 @@ class TestHandlerRegistry:
 def protected_writer():
     """The actual nullable-message execution run; never seed private authority JSON."""
     from framework.execution.root_turn import hold_root_turn
-    from framework.services.conversation_root_turn_service import bind_root_turn
+    from framework.execution.root_turn_authority import bind_root_turn
     from framework.services.conversation_service import ConversationService
 
     @asynccontextmanager
@@ -649,8 +649,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         )
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import register_call, wait_for_call_inactive
+        from framework.execution.root_turn_authority import current_root_turn
         from framework.models.executable import Event, EventType
-        from framework.services.conversation_root_turn_service import current_root_turn
         from framework.services.execution_service import ExecutionService
         from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
@@ -997,7 +997,7 @@ async def test_sealed_intent_cannot_restore_a_discarded_response(protected_write
 
 @pytest.mark.asyncio
 async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_successor(protected_writer, monkeypatch):
-    from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
+    from framework.execution.root_turn_authority import RootTurnAuthorityLost
 
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, "text", monkeypatch)
@@ -1013,7 +1013,7 @@ async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_succes
         await enqueue_outbox("record_text_segment", payload, apply_inline=False)
     # A new run on that same conversation cannot make the old envelope valid.
     from framework.execution.root_turn import hold_root_turn
-    from framework.services.conversation_root_turn_service import bind_root_turn
+    from framework.execution.root_turn_authority import bind_root_turn
     from framework.services.conversation_service import ConversationService
 
     successor = await ConversationService.create_run(
