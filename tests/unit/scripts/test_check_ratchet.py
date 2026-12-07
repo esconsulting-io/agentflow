@@ -488,10 +488,14 @@ def test_moving_code_into_a_new_file_passes_and_update_records_it(
     branch = check_ratchet.BranchFiles(new=frozenset({"framework/b.py"}), other=frozenset({"framework/a.py"}))
     monkeypatch.setattr(check_ratchet, "branch_files", lambda: branch)
 
-    assert check_ratchet.main([]) == 0
-    assert check_ratchet.main(["--paths", "framework/b.py"]) == 0  # pre-commit/hook: a.py measured for the credit
+    # The move passes on credit, but main has no diff to credit after the merge: the baseline must record it first.
+    assert check_ratchet.main([]) == 1
+    assert "[CFG-1/env-access] framework/b.py: 1 violation(s), baseline records 0." in capsys.readouterr().out
+    assert check_ratchet.main(["--paths", "framework/b.py"]) == 1  # pre-commit: a.py measured for the credit
     assert check_ratchet.main(["--update"]) == 0
     assert check_ratchet.load_baseline()["CFG-1/env-access"] == {"framework/a.py": 1, "framework/b.py": 1}
+    assert check_ratchet.main([]) == 0
+    assert check_ratchet.main(["--paths", "framework/b.py"]) == 0
 
     _write(repo, "framework/b.py", "import os\nB = os.getenv('B')\nC = os.getenv('C')\n")
     assert check_ratchet.main([]) == 1

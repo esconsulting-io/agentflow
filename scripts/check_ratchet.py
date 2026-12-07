@@ -814,6 +814,23 @@ def allowed(
     return value + waiver_credit(rule.id, baseline, current or {}, path) + extra
 
 
+def unrecorded_moves(
+    current: dict[str, dict[str, int]],
+    baseline: dict[str, dict[str, int]],
+    rules: list[Rule],
+    moved: dict[str, dict[str, int]],
+) -> list[tuple[Rule, str, int, int]]:
+    """New files whose count passes only on move credit: the baseline must record it before the branch merges."""
+    found = []
+    for rule in rules:
+        for path in sorted(moved.get(rule.id, {})):
+            value = current.get(rule.id, {}).get(path, 0)
+            recorded = baseline.get(rule.id, {}).get(path, 0)
+            if value > recorded:
+                found.append((rule, path, value, recorded))
+    return found
+
+
 # ------------------------------------------------------------------------------------------- git aid
 
 
@@ -1062,6 +1079,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(_render(regressions, violations, github=bool(os.environ.get("GITHUB_ACTIONS"))), file=stream)
         return 2 if args.hook else 1
+
+    # Move credit is computed from this branch's diff, which main no longer has after the merge: a file that relies
+    # on it passes here but fails on main unless --update has written the moved count into the baseline.
+    unrecorded = unrecorded_moves(current, baseline, rules, moved)
+    if unrecorded and not args.hook:
+        print(
+            "Code-quality ratchet: these new files hold violations moved from elsewhere in this diff, but the "
+            "baseline does not record them yet, so main would fail after the merge. Run "
+            "`python scripts/check_ratchet.py --update` and commit verification/ratchet_baseline.json.\n"
+        )
+        for rule, path, value, recorded in unrecorded:
+            print(f"[{rule.id}] {path}: {value} violation(s), baseline records {recorded}.")
+        return 1
 
     if full_tree:
         shrinkable = sum(
