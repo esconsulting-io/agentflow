@@ -8,14 +8,17 @@ from contextlib import contextmanager
 import contextvars
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from framework.database.base import json_object_arg
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.events import Event, EventMetadata, EventType
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import fire_and_forget
+
+if TYPE_CHECKING:
+    from framework.models.executable import ExecutionContext
 
 TRACE_PHASE_ROLE = "phase"
 TRACE_PHASE_EXCEPTION_EVENTS_ATTR = "_agentflow_trace_phase_events"

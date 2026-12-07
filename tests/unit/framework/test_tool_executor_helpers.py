@@ -57,9 +57,11 @@ from framework.context.tool_context import (
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
-from framework.models.executable import (
+from framework.models.events import (
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
+)
+from framework.models.executable import (
     Event,
     EventMetadata,
     EventType,

@@ -25,11 +25,11 @@ from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KI
 from framework.execution.request_lock import RequestLockLease
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
+from framework.models.events import is_nonblocking_question_content
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
     Event,
     EventType,
-    is_nonblocking_question_content,
 )
 from framework.models.question_models import QuestionPermissionError
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics

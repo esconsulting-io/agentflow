@@ -78,9 +78,9 @@ from framework.memory.recall import (
     build_archival_recall_metadata,
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
+from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
-    USER_INTERACTION_WAIT_TERMINAL_EVENTS,
     Event,
     EventMetadata,
     EventType,
