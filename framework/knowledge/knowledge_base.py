@@ -156,6 +156,21 @@ class _Setting(Generic[_T]):
         setattr(instance.settings, self._field, value)
 
 
+def _stamp_source_identity(
+    chunks: list[Document], indexed_source_file: str, source_record: SourceFileRecord | None
+) -> None:
+    """Give every chunk its indexed source file and the admitted source's recorded file facts."""
+    for chunk in chunks:
+        chunk.metadata["source_file"] = indexed_source_file
+        if source_record is not None:
+            if source_record.original_filename is not None:
+                chunk.metadata["original_filename"] = source_record.original_filename
+            if source_record.size_bytes is not None:
+                chunk.metadata["metadata_file_size"] = source_record.size_bytes
+            if source_record.media_type is not None:
+                chunk.metadata["media_type"] = source_record.media_type
+
+
 class KnowledgeBase:
     """Universal knowledge base — document storage + retrieval + search.
 
@@ -1140,6 +1155,65 @@ class KnowledgeBase:
         # Exact object cleanup was queued atomically with the chunk deletion.
         # The durable receipt survives SDK failures, cancellation and process loss.
 
+    def _claimed_source_skip(
+        self, source_record: SourceFileRecord, *, s3_key: str, source_file: str | None
+    ) -> dict[str, Any] | None:
+        """Check a claimed source against this KB; the skip result when it is already indexed or empty."""
+        if (
+            str(source_record.kb_id) != self.id
+            or source_record.object_key != s3_key
+            or source_record.processing_fingerprint != build_kb_cache_fingerprint(self)
+        ):
+            raise SourceGenerationConflict("Source does not match this knowledge base and its processing settings")
+        if source_record.state in {"indexed", "empty"}:
+            return {
+                "status": "skipped" if source_record.state == "indexed" else "skipped_empty",
+                "document_id": source_record.document_id,
+                "file_hash": source_record.checksum_sha256,
+                "chunk_count": source_record.chunk_count,
+                "s3_key": source_record.object_key,
+            }
+        if source_record.state != "processing":
+            raise SourceGenerationConflict("Source must be claimed before it can be processed")
+        if source_file is not None and source_file != source_record.source_file:
+            raise SourceGenerationConflict("Source identity differs from the admitted file")
+        return None
+
+    async def _publish_empty_source(
+        self,
+        source_version: SourceVersion | None,
+        *,
+        document_id: str,
+        s3_key: str,
+        source_file: str,
+        file_hash: str,
+        job_ownership: BatchJobOwnership | None,
+    ) -> dict[str, Any]:
+        """Record a file that extracted to zero chunks and return its ``skipped_empty`` result."""
+        if source_version is not None:
+            await self.vector_db.publish_empty_source(
+                version=source_version,
+                s3_key=s3_key,
+                source_file=source_file,
+                file_hash=file_hash,
+                job_ownership=job_ownership,
+            )
+        else:
+            await self.vector_db.delete_document_chunks(document_id)
+        # Zero extractable chunks (image-only PDF, empty sheet) is a
+        # permanent property of the stored file, not a processing
+        # error. Build and ingest already tolerate it as a skip; the
+        # durable reindex must be able to as well, or the job re-fails
+        # at this file forever and ``needs_reindex`` never clears.
+        return {
+            "status": "skipped_empty",
+            "message": "No chunks extracted from file",
+            "document_id": document_id,
+            "file_hash": file_hash,
+            "chunk_count": 0,
+            "s3_key": s3_key,
+        }
+
     async def process_file_incrementally(
         self,
         s3_key: str,
@@ -1150,24 +1224,9 @@ class KnowledgeBase:
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
         if source_record is not None:
-            if (
-                str(source_record.kb_id) != self.id
-                or source_record.object_key != s3_key
-                or source_record.processing_fingerprint != build_kb_cache_fingerprint(self)
-            ):
-                raise SourceGenerationConflict("Source does not match this knowledge base and its processing settings")
-            if source_record.state in {"indexed", "empty"}:
-                return {
-                    "status": "skipped" if source_record.state == "indexed" else "skipped_empty",
-                    "document_id": source_record.document_id,
-                    "file_hash": source_record.checksum_sha256,
-                    "chunk_count": source_record.chunk_count,
-                    "s3_key": source_record.object_key,
-                }
-            if source_record.state != "processing":
-                raise SourceGenerationConflict("Source must be claimed before it can be processed")
-            if source_file is not None and source_file != source_record.source_file:
-                raise SourceGenerationConflict("Source identity differs from the admitted file")
+            claimed_skip = self._claimed_source_skip(source_record, s3_key=s3_key, source_file=source_file)
+            if claimed_skip is not None:
+                return claimed_skip
         s3_service = get_s3_service(self._tenant)
         document_id = source_record.document_id if source_record else document_id_for_source_identity(s3_key)
         indexed_source_file = source_record.source_file if source_record else (source_file or s3_key)
@@ -1212,39 +1271,16 @@ class KnowledgeBase:
                 raise IndexingError(source.extraction_errors[indexed_source_file], document_path=local_path)
             if not chunks:
                 os.remove(local_path)
-                if source_version is not None:
-                    await self.vector_db.publish_empty_source(
-                        version=source_version,
-                        s3_key=s3_key,
-                        source_file=indexed_source_file,
-                        file_hash=file_hash,
-                        job_ownership=job_ownership,
-                    )
-                else:
-                    await self.vector_db.delete_document_chunks(document_id)
-                # Zero extractable chunks (image-only PDF, empty sheet) is a
-                # permanent property of the stored file, not a processing
-                # error. Build and ingest already tolerate it as a skip; the
-                # durable reindex must be able to as well, or the job re-fails
-                # at this file forever and ``needs_reindex`` never clears.
-                return {
-                    "status": "skipped_empty",
-                    "message": "No chunks extracted from file",
-                    "document_id": document_id,
-                    "file_hash": file_hash,
-                    "chunk_count": 0,
-                    "s3_key": s3_key,
-                }
+                return await self._publish_empty_source(
+                    source_version,
+                    document_id=document_id,
+                    s3_key=s3_key,
+                    source_file=indexed_source_file,
+                    file_hash=file_hash,
+                    job_ownership=job_ownership,
+                )
 
-            for chunk in chunks:
-                chunk.metadata["source_file"] = indexed_source_file
-                if source_record is not None:
-                    if source_record.original_filename is not None:
-                        chunk.metadata["original_filename"] = source_record.original_filename
-                    if source_record.size_bytes is not None:
-                        chunk.metadata["metadata_file_size"] = source_record.size_bytes
-                    if source_record.media_type is not None:
-                        chunk.metadata["media_type"] = source_record.media_type
+            _stamp_source_identity(chunks, indexed_source_file, source_record)
 
             # Every chunk here carries ``indexed_source_file``. The loader keyed its document by the admitted source
             # identity, or by the downloaded path for files processed without an admitted source record.
