@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass, field
 import time
 from typing import Annotated, Any, Literal, get_args
 import uuid
@@ -430,6 +431,120 @@ def _render_matches(
     return rendered
 
 
+async def _text_search_candidates(
+    file_id: str, attachment_conversation_id: str, *, tenant_id: str, tool_name: str
+) -> tuple[list[dict[str, Any]], int]:
+    """Return the attachments a text search reads and how many older ones it leaves unlisted."""
+    unlisted = 0
+    if file_id:
+        candidates = [await _authorized_metadata(file_id, tenant_id=tenant_id, tool_name=tool_name)]
+    else:
+        conversation_id = attachment_conversation_id or get_conversation_id()
+        if not conversation_id:
+            raise _error(
+                tool_name,
+                "VALIDATION_ERROR",
+                "There is no current conversation; pass file_id or attachment_conversation_id.",
+            )
+        is_tenant_admin = has_attachment_admin_access()
+        viewer_user_id = None if is_tenant_admin else get_user_id()
+        if not is_tenant_admin and viewer_user_id is None:
+            raise _error(tool_name, "ACCESS_DENIED", "Searching attachments requires a user context")
+        try:
+            candidates, total_files = await search_attachment_page(
+                query="",
+                file_type="",
+                conversation_id=conversation_id,
+                generated=None,
+                viewer_user_id=viewer_user_id,
+                limit=MAX_TEXT_SEARCH_FILES,
+                offset=0,
+                tenant=tenant_id,
+            )
+        except SQLAlchemyError as error:
+            raise _metadata_unavailable(tool_name, error) from error
+        if not candidates:
+            return [], 0
+        unlisted = total_files - len(candidates)
+    return candidates, unlisted
+
+
+@dataclass(slots=True)
+class _TextSearchCorpus:
+    searched: list[dict[str, Any]] = field(default_factory=list)
+    file_lines: list[list[str]] = field(default_factory=list)
+    searchable_lines: list[list[tuple[int, str]]] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    not_searched: list[str] = field(default_factory=list)
+
+
+async def _load_text_search_corpus(
+    candidates: list[dict[str, Any]], *, tenant_id: str, tool_name: str
+) -> _TextSearchCorpus:
+    """Load each candidate's text within the per-call character budget, recording skipped and unreached files."""
+    corpus = _TextSearchCorpus()
+    searched, file_lines, searchable_lines = corpus.searched, corpus.file_lines, corpus.searchable_lines
+    skipped, not_searched = corpus.skipped, corpus.not_searched
+    budget = MAX_TEXT_SEARCH_CHARS
+    for metadata in candidates:
+        name = metadata["original_name"]
+        if metadata["file_type"].lower() in _TEXTLESS_FILE_TYPES:
+            skipped.append(f"{name} (image, audio or video)")
+            continue
+        if budget == 0:
+            not_searched.append(name)
+            continue
+        try:
+            text = await load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name)
+        except ToolError as exc:
+            if exc.error_type not in _TEXT_SEARCH_SKIP_REASONS:
+                raise
+            skipped.append(f"{name} ({_TEXT_SEARCH_SKIP_REASONS[exc.error_type]})")
+            continue
+        lines = split_page_lines(text)
+        if not lines:
+            skipped.append(f"{name} (no extracted text)")
+            continue
+        kept = 0
+        logical_lines: list[tuple[int, str]] = []
+        for line in text.splitlines():
+            # Do not invent an end-of-line at the search budget boundary (notably for regex $ anchors).
+            if len(line) > budget:
+                break
+            logical_lines.append((kept, line))
+            budget -= len(line)
+            kept += max(1, (len(line) + MAX_PAGE_LINE_CHARS - 1) // MAX_PAGE_LINE_CHARS)
+        if kept < len(lines):
+            budget = 0
+            not_searched.append(
+                f"{name} after line {kept} of {len(lines)} (read on with read_attachment(file_id="
+                f"'{metadata['file_id']}', start_line={kept + 1}))"
+            )
+            if not kept:
+                continue
+        searched.append(metadata)
+        file_lines.append(lines[:kept])
+        searchable_lines.append(logical_lines)
+    return corpus
+
+
+def _text_search_notes(skipped: list[str], not_searched: list[str], unlisted: int) -> list[str]:
+    notes = [content_trust_header(UNTRUSTED_DOCUMENT)]
+    if skipped:
+        notes.append(f"Skipped: {'; '.join(skipped)}.")
+    if not_searched:
+        notes.append(
+            f"Not searched (the {MAX_TEXT_SEARCH_CHARS:,}-character limit per call): {'; '.join(not_searched)}. "
+            "Search a file that was not reached on its own with file_id."
+        )
+    if unlisted:
+        notes.append(
+            f"Not searched: {unlisted} older attachment(s) beyond the newest {MAX_TEXT_SEARCH_FILES}. Find them "
+            "with search_attachments and search each with file_id."
+        )
+    return notes
+
+
 @tool(
     name="search_attachment_text",
     label="Search Attachment Text",
@@ -514,83 +629,14 @@ async def search_attachment_text(
         raise _error(tool_name, "VALIDATION_ERROR", "file_id cannot be combined with attachment_conversation_id")
     compiled = _compile_pattern(pattern, case_sensitive=case_sensitive, tool_name=tool_name) if regex else None
     tenant_id = _require_tenant(tool_name)
-    unlisted = 0
-    if file_id:
-        candidates = [await _authorized_metadata(file_id, tenant_id=tenant_id, tool_name=tool_name)]
-    else:
-        conversation_id = attachment_conversation_id or get_conversation_id()
-        if not conversation_id:
-            raise _error(
-                tool_name,
-                "VALIDATION_ERROR",
-                "There is no current conversation; pass file_id or attachment_conversation_id.",
-            )
-        is_tenant_admin = has_attachment_admin_access()
-        viewer_user_id = None if is_tenant_admin else get_user_id()
-        if not is_tenant_admin and viewer_user_id is None:
-            raise _error(tool_name, "ACCESS_DENIED", "Searching attachments requires a user context")
-        try:
-            candidates, total_files = await search_attachment_page(
-                query="",
-                file_type="",
-                conversation_id=conversation_id,
-                generated=None,
-                viewer_user_id=viewer_user_id,
-                limit=MAX_TEXT_SEARCH_FILES,
-                offset=0,
-                tenant=tenant_id,
-            )
-        except SQLAlchemyError as error:
-            raise _metadata_unavailable(tool_name, error) from error
-        if not candidates:
-            return "No attachments to search in this conversation."
-        unlisted = total_files - len(candidates)
+    candidates, unlisted = await _text_search_candidates(
+        file_id, attachment_conversation_id, tenant_id=tenant_id, tool_name=tool_name
+    )
+    if not candidates:
+        return "No attachments to search in this conversation."
 
-    searched: list[dict[str, Any]] = []
-    file_lines: list[list[str]] = []
-    searchable_lines: list[list[tuple[int, str]]] = []
-    skipped: list[str] = []
-    not_searched: list[str] = []
-    budget = MAX_TEXT_SEARCH_CHARS
-    for metadata in candidates:
-        name = metadata["original_name"]
-        if metadata["file_type"].lower() in _TEXTLESS_FILE_TYPES:
-            skipped.append(f"{name} (image, audio or video)")
-            continue
-        if budget == 0:
-            not_searched.append(name)
-            continue
-        try:
-            text = await load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name)
-        except ToolError as exc:
-            if exc.error_type not in _TEXT_SEARCH_SKIP_REASONS:
-                raise
-            skipped.append(f"{name} ({_TEXT_SEARCH_SKIP_REASONS[exc.error_type]})")
-            continue
-        lines = split_page_lines(text)
-        if not lines:
-            skipped.append(f"{name} (no extracted text)")
-            continue
-        kept = 0
-        logical_lines: list[tuple[int, str]] = []
-        for line in text.splitlines():
-            # Do not invent an end-of-line at the search budget boundary (notably for regex $ anchors).
-            if len(line) > budget:
-                break
-            logical_lines.append((kept, line))
-            budget -= len(line)
-            kept += max(1, (len(line) + MAX_PAGE_LINE_CHARS - 1) // MAX_PAGE_LINE_CHARS)
-        if kept < len(lines):
-            budget = 0
-            not_searched.append(
-                f"{name} after line {kept} of {len(lines)} (read on with read_attachment(file_id="
-                f"'{metadata['file_id']}', start_line={kept + 1}))"
-            )
-            if not kept:
-                continue
-        searched.append(metadata)
-        file_lines.append(lines[:kept])
-        searchable_lines.append(logical_lines)
+    corpus = await _load_text_search_corpus(candidates, tenant_id=tenant_id, tool_name=tool_name)
+    searched, file_lines, searchable_lines = corpus.searched, corpus.file_lines, corpus.searchable_lines
 
     match_span = _line_matcher(pattern, compiled, case_sensitive=case_sensitive)
     try:
@@ -605,19 +651,7 @@ async def search_attachment_text(
             "nested repeats such as (a+)+ or (a|aa)+), or set regex=false to search literal text.",
         ) from None
 
-    notes = [content_trust_header(UNTRUSTED_DOCUMENT)]
-    if skipped:
-        notes.append(f"Skipped: {'; '.join(skipped)}.")
-    if not_searched:
-        notes.append(
-            f"Not searched (the {MAX_TEXT_SEARCH_CHARS:,}-character limit per call): {'; '.join(not_searched)}. "
-            "Search a file that was not reached on its own with file_id."
-        )
-    if unlisted:
-        notes.append(
-            f"Not searched: {unlisted} older attachment(s) beyond the newest {MAX_TEXT_SEARCH_FILES}. Find them "
-            "with search_attachments and search each with file_id."
-        )
+    notes = _text_search_notes(corpus.skipped, corpus.not_searched, unlisted)
     if not total:
         return "\n".join([f"No matches for {pattern!r} in {len(searched)} file(s) searched.", *notes])
     if not page:

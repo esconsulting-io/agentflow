@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from copy import deepcopy
 import json
 from typing import Any
@@ -64,6 +64,72 @@ def _blocks(content: Any) -> list[dict[str, Any]]:
     return blocks
 
 
+def _anthropic_messages(raw_messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Map chat messages to Anthropic system blocks and alternating-role messages."""
+    system: list[dict[str, Any]] = []
+    messages: list[dict[str, Any]] = []
+    for message in raw_messages:
+        role = message["role"]
+        if role in {"system", "developer"}:
+            system.extend(_blocks(message.get("content")))
+            continue
+        if role == "tool":
+            role = "user"
+            content = [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": message["tool_call_id"],
+                    "content": _blocks(message.get("content")),
+                }
+            ]
+        elif role in {"assistant", "user"}:
+            content = [dict(block) for block in message.get("thinking_blocks", [])]
+            content.extend(_blocks(message.get("content")))
+            for call in message.get("tool_calls") or []:
+                arguments = json.loads(call["function"]["arguments"])
+                if not isinstance(arguments, dict):
+                    raise ProviderRequestError("Anthropic tool arguments must be a JSON object")
+                content.append(
+                    {"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": arguments}
+                )
+        else:
+            raise ProviderRequestError(f"Unsupported Anthropic message role: {role}")
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"].extend(content)
+        else:
+            messages.append({"role": role, "content": content})
+    return system, messages
+
+
+def _apply_anthropic_tools(params: Mapping[str, Any], body: dict[str, Any]) -> None:
+    body["tools"] = []
+    for tool in params["tools"]:
+        function = tool["function"]
+        native = {key: value for key, value in function.items() if key != "parameters"}
+        native["input_schema"] = function.get(
+            "parameters", {"type": "object", "properties": {}, "additionalProperties": False}
+        )
+        if "cache_control" in tool:
+            native["cache_control"] = tool["cache_control"]
+        body["tools"].append(native)
+    choice = params.get("tool_choice", "auto")
+    if isinstance(choice, str):
+        body["tool_choice"] = {"type": "any" if choice == "required" else choice}
+    else:
+        body["tool_choice"] = {"type": "tool", "name": choice["function"]["name"]}
+
+
+def _apply_anthropic_reasoning_effort(model: str, effort: str, body: dict[str, Any]) -> None:
+    spec = get_model_spec(model)
+    if effort == "none":
+        body["thinking"] = {"type": "disabled"}
+    elif spec is not None and spec.thinking_mechanism == "adaptive":
+        body["thinking"] = {"type": "adaptive"}
+        body.setdefault("output_config", {})["effort"] = effort
+    else:
+        body["thinking"] = {"type": "enabled", "budget_tokens": REASONING_BUDGET_TOKENS[effort]}
+
+
 def anthropic_request_body(request: ChatRequest, *, stream: bool | None) -> dict[str, Any]:
     params = request.parameters
     allowed = {
@@ -98,38 +164,7 @@ def anthropic_request_body(request: ChatRequest, *, stream: bool | None) -> dict
     body: dict[str, Any] = {"model": request.model.removeprefix("anthropic/")}
     if stream is not None:
         body["stream"] = stream
-    system: list[dict[str, Any]] = []
-    messages: list[dict[str, Any]] = []
-    for message in params["messages"]:
-        role = message["role"]
-        if role in {"system", "developer"}:
-            system.extend(_blocks(message.get("content")))
-            continue
-        if role == "tool":
-            role = "user"
-            content = [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": message["tool_call_id"],
-                    "content": _blocks(message.get("content")),
-                }
-            ]
-        elif role in {"assistant", "user"}:
-            content = [dict(block) for block in message.get("thinking_blocks", [])]
-            content.extend(_blocks(message.get("content")))
-            for call in message.get("tool_calls") or []:
-                arguments = json.loads(call["function"]["arguments"])
-                if not isinstance(arguments, dict):
-                    raise ProviderRequestError("Anthropic tool arguments must be a JSON object")
-                content.append(
-                    {"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": arguments}
-                )
-        else:
-            raise ProviderRequestError(f"Unsupported Anthropic message role: {role}")
-        if messages and messages[-1]["role"] == role:
-            messages[-1]["content"].extend(content)
-        else:
-            messages.append({"role": role, "content": content})
+    system, messages = _anthropic_messages(params["messages"])
     body["messages"] = messages
     if system:
         body["system"] = system
@@ -139,31 +174,10 @@ def anthropic_request_body(request: ChatRequest, *, stream: bool | None) -> dict
     if params.get("stop") is not None:
         body["stop_sequences"] = [params["stop"]] if isinstance(params["stop"], str) else params["stop"]
     if params.get("tools"):
-        body["tools"] = []
-        for tool in params["tools"]:
-            function = tool["function"]
-            native = {key: value for key, value in function.items() if key != "parameters"}
-            native["input_schema"] = function.get(
-                "parameters", {"type": "object", "properties": {}, "additionalProperties": False}
-            )
-            if "cache_control" in tool:
-                native["cache_control"] = tool["cache_control"]
-            body["tools"].append(native)
-        choice = params.get("tool_choice", "auto")
-        if isinstance(choice, str):
-            body["tool_choice"] = {"type": "any" if choice == "required" else choice}
-        else:
-            body["tool_choice"] = {"type": "tool", "name": choice["function"]["name"]}
+        _apply_anthropic_tools(params, body)
     effort = params.get("reasoning_effort")
     if effort is not None and "thinking" not in body:
-        spec = get_model_spec(request.model)
-        if effort == "none":
-            body["thinking"] = {"type": "disabled"}
-        elif spec is not None and spec.thinking_mechanism == "adaptive":
-            body["thinking"] = {"type": "adaptive"}
-            body.setdefault("output_config", {})["effort"] = effort
-        else:
-            body["thinking"] = {"type": "enabled", "budget_tokens": REASONING_BUDGET_TOKENS[effort]}
+        _apply_anthropic_reasoning_effort(request.model, effort, body)
     response_format = params.get("response_format")
     if response_format and response_format["type"] == "json_schema":
         body.setdefault("output_config", {})["format"] = {

@@ -133,6 +133,119 @@ def _parts(content: Any) -> list[dict[str, Any]]:
     return result
 
 
+def _converse_messages(raw_messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Map chat messages to Converse system blocks and alternating-role messages."""
+    system: list[dict[str, Any]] = []
+    messages: list[dict[str, Any]] = []
+    for message in raw_messages:
+        role = message["role"]
+        blocks = _parts(message.get("content"))
+        if role in {"system", "developer"}:
+            if any(not (set(block) <= {"text", "cachePoint"}) for block in blocks):
+                raise ProviderRequestError("Bedrock system instructions must contain text and cache markers")
+            system.extend(blocks)
+            if "cache_control" in message:
+                system.append(_cache_point(message["cache_control"]))
+            continue
+        if role == "tool":
+            markers = [block for block in blocks if "cachePoint" in block]
+            result_content = [block for block in blocks if "cachePoint" not in block]
+            blocks = [{"toolResult": {"toolUseId": message["tool_call_id"], "content": result_content}}, *markers]
+            role = "user"
+        elif role == "assistant":
+            signed = _parts(message.get("thinking_blocks"))
+            blocks = signed + blocks
+            for call in message.get("tool_calls", []):
+                function = call["function"]
+                arguments = json.loads(function["arguments"])
+                if not isinstance(arguments, dict):
+                    raise ProviderRequestError("Bedrock tool arguments must be a JSON object")
+                blocks.append({"toolUse": {"toolUseId": call["id"], "name": function["name"], "input": arguments}})
+        elif role != "user":
+            raise ProviderRequestError(f"Unsupported Bedrock message role: {role!r}")
+        if "cache_control" in message:
+            blocks.append(_cache_point(message["cache_control"]))
+        if not blocks:
+            raise ProviderRequestError("Bedrock conversation messages cannot be empty")
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"].extend(blocks)
+        else:
+            messages.append({"role": role, "content": blocks})
+    return system, messages
+
+
+def _converse_tool_config(parameters: Mapping[str, Any]) -> dict[str, Any] | None:
+    tools = []
+    for tool in parameters.get("tools", []):
+        function = tool["function"]
+        spec = {
+            "name": function["name"],
+            "inputSchema": {
+                "json": function.get("parameters", {"type": "object", "properties": {}, "additionalProperties": False})
+            },
+        }
+        for key in ("description", "strict"):
+            if key in function:
+                spec[key] = function[key]
+        tools.append({"toolSpec": spec})
+        if "cache_control" in tool:
+            tools.append(_cache_point(tool["cache_control"]))
+    choice = parameters.get("tool_choice", "auto")
+    if tools and choice != "none":
+        tool_choice = (
+            {"auto": {}}
+            if choice == "auto"
+            else {"any": {}}
+            if choice == "required"
+            else {"tool": {"name": choice["function"]["name"]}}
+        )
+        return {"tools": tools, "toolChoice": tool_choice}
+    return None
+
+
+def _apply_converse_model_fields(request: ChatRequest, parameters: Mapping[str, Any], payload: dict[str, Any]) -> None:
+    """Set native model request fields, including the thinking configuration for ``reasoning_effort``."""
+    additional = deepcopy(parameters.get("additionalModelRequestFields", {}))
+    for key in ("thinking", "output_config", "top_k"):
+        if parameters.get(key) is not None:
+            additional[key] = parameters[key]
+    effort = parameters.get("reasoning_effort")
+    if effort == "none":
+        additional.pop("thinking", None)
+    elif effort is not None:
+        if effort not in REASONING_BUDGET_TOKENS:
+            raise ProviderRequestError("Unsupported Bedrock reasoning effort")
+        spec = get_model_spec(request.model)
+        if spec is None or spec.thinking_mechanism not in {"budget", "adaptive"}:
+            raise ProviderRequestError("Bedrock reasoning requires registered native thinking capabilities")
+        if spec.thinking_mechanism == "adaptive":
+            additional["thinking"] = {"type": "adaptive"}
+            payload["outputConfig"] = {"effort": effort}
+        else:
+            additional["thinking"] = {"type": "enabled", "budget_tokens": REASONING_BUDGET_TOKENS[effort]}
+    if additional:
+        payload["additionalModelRequestFields"] = additional
+
+
+def _apply_converse_response_format(payload: dict[str, Any], response_format: dict[str, Any]) -> None:
+    if response_format["type"] == "json_schema":
+        schema = response_format["json_schema"]
+        payload.setdefault("outputConfig", {})["textFormat"] = {
+            "type": "json_schema",
+            "structure": {
+                "jsonSchema": {
+                    "name": schema["name"],
+                    "schema": json.dumps(schema["schema"]),
+                    **({"description": schema["description"]} if "description" in schema else {}),
+                }
+            },
+        }
+    elif response_format["type"] == "json_object":
+        payload.setdefault("system", []).append({"text": "Return exactly one JSON object."})
+    else:
+        raise ProviderRequestError("Unsupported Bedrock response format")
+
+
 def _converse_payload(request: ChatRequest) -> dict[str, Any]:
     request.require_supported_parameters(
         "Bedrock",
@@ -168,42 +281,7 @@ def _converse_payload(request: ChatRequest) -> dict[str, Any]:
         },
     )
     parameters = request.parameters
-    system: list[dict[str, Any]] = []
-    messages: list[dict[str, Any]] = []
-    for message in parameters["messages"]:
-        role = message["role"]
-        blocks = _parts(message.get("content"))
-        if role in {"system", "developer"}:
-            if any(not (set(block) <= {"text", "cachePoint"}) for block in blocks):
-                raise ProviderRequestError("Bedrock system instructions must contain text and cache markers")
-            system.extend(blocks)
-            if "cache_control" in message:
-                system.append(_cache_point(message["cache_control"]))
-            continue
-        if role == "tool":
-            markers = [block for block in blocks if "cachePoint" in block]
-            result_content = [block for block in blocks if "cachePoint" not in block]
-            blocks = [{"toolResult": {"toolUseId": message["tool_call_id"], "content": result_content}}, *markers]
-            role = "user"
-        elif role == "assistant":
-            signed = _parts(message.get("thinking_blocks"))
-            blocks = signed + blocks
-            for call in message.get("tool_calls", []):
-                function = call["function"]
-                arguments = json.loads(function["arguments"])
-                if not isinstance(arguments, dict):
-                    raise ProviderRequestError("Bedrock tool arguments must be a JSON object")
-                blocks.append({"toolUse": {"toolUseId": call["id"], "name": function["name"], "input": arguments}})
-        elif role != "user":
-            raise ProviderRequestError(f"Unsupported Bedrock message role: {role!r}")
-        if "cache_control" in message:
-            blocks.append(_cache_point(message["cache_control"]))
-        if not blocks:
-            raise ProviderRequestError("Bedrock conversation messages cannot be empty")
-        if messages and messages[-1]["role"] == role:
-            messages[-1]["content"].extend(blocks)
-        else:
-            messages.append({"role": role, "content": blocks})
+    system, messages = _converse_messages(parameters["messages"])
     payload: dict[str, Any] = {"messages": messages}
     if system:
         payload["system"] = system
@@ -221,69 +299,13 @@ def _converse_payload(request: ChatRequest) -> dict[str, Any]:
         inference["stopSequences"] = [inference["stopSequences"]]
     if inference:
         payload["inferenceConfig"] = inference
-    tools = []
-    for tool in parameters.get("tools", []):
-        function = tool["function"]
-        spec = {
-            "name": function["name"],
-            "inputSchema": {
-                "json": function.get("parameters", {"type": "object", "properties": {}, "additionalProperties": False})
-            },
-        }
-        for key in ("description", "strict"):
-            if key in function:
-                spec[key] = function[key]
-        tools.append({"toolSpec": spec})
-        if "cache_control" in tool:
-            tools.append(_cache_point(tool["cache_control"]))
-    choice = parameters.get("tool_choice", "auto")
-    if tools and choice != "none":
-        tool_choice = (
-            {"auto": {}}
-            if choice == "auto"
-            else {"any": {}}
-            if choice == "required"
-            else {"tool": {"name": choice["function"]["name"]}}
-        )
-        payload["toolConfig"] = {"tools": tools, "toolChoice": tool_choice}
-    additional = deepcopy(parameters.get("additionalModelRequestFields", {}))
-    for key in ("thinking", "output_config", "top_k"):
-        if parameters.get(key) is not None:
-            additional[key] = parameters[key]
-    effort = parameters.get("reasoning_effort")
-    if effort == "none":
-        additional.pop("thinking", None)
-    elif effort is not None:
-        if effort not in REASONING_BUDGET_TOKENS:
-            raise ProviderRequestError("Unsupported Bedrock reasoning effort")
-        spec = get_model_spec(request.model)
-        if spec is None or spec.thinking_mechanism not in {"budget", "adaptive"}:
-            raise ProviderRequestError("Bedrock reasoning requires registered native thinking capabilities")
-        if spec.thinking_mechanism == "adaptive":
-            additional["thinking"] = {"type": "adaptive"}
-            payload["outputConfig"] = {"effort": effort}
-        else:
-            additional["thinking"] = {"type": "enabled", "budget_tokens": REASONING_BUDGET_TOKENS[effort]}
-    if additional:
-        payload["additionalModelRequestFields"] = additional
+    tool_config = _converse_tool_config(parameters)
+    if tool_config is not None:
+        payload["toolConfig"] = tool_config
+    _apply_converse_model_fields(request, parameters, payload)
     response_format = parameters.get("response_format")
     if response_format is not None:
-        if response_format["type"] == "json_schema":
-            schema = response_format["json_schema"]
-            payload.setdefault("outputConfig", {})["textFormat"] = {
-                "type": "json_schema",
-                "structure": {
-                    "jsonSchema": {
-                        "name": schema["name"],
-                        "schema": json.dumps(schema["schema"]),
-                        **({"description": schema["description"]} if "description" in schema else {}),
-                    }
-                },
-            }
-        elif response_format["type"] == "json_object":
-            payload.setdefault("system", []).append({"text": "Return exactly one JSON object."})
-        else:
-            raise ProviderRequestError("Unsupported Bedrock response format")
+        _apply_converse_response_format(payload, response_format)
     if parameters.get("service_tier") is not None:
         payload["serviceTier"] = {"type": parameters["service_tier"]}
     for key in (
