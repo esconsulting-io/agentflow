@@ -7,10 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
-import hashlib
-import json
 from typing import Any, Literal, NamedTuple, cast
-import uuid
 
 from sqlalchemy import (
     DateTime,
@@ -61,6 +58,13 @@ from framework.database.migration_models import (
 )
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import EvaluationJudgeContract
+from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
+from framework.evals.question_set_persistence import (
+    EvaluationQuestionSetInput as EvaluationQuestionSetInput,
+    create_question_set,
+    create_question_sets,
+    replay_question_set_create,
+)
 from framework.evals.question_sets import find_packaged_question_set
 from framework.evals.run_builder import (
     build_candidate_attempts,
@@ -126,15 +130,6 @@ class EvaluationBulkActivity:
     kind: EvaluationBulkKind
     enqueued: int
     done: int
-
-
-@dataclass(frozen=True)
-class EvaluationQuestionSetInput:
-    """Question-set content supplied by the API boundary."""
-
-    name: str
-    questions: Sequence[EvaluationQuestionInput]
-    eval_environment: str | None = None
 
 
 @dataclass(frozen=True)
@@ -937,9 +932,11 @@ def _next_question_set_revision(previous: datetime) -> datetime:
 class EvaluationRunService:
     """Own evaluation-run persistence without owning agent execution."""
 
-    @staticmethod
-    def _new_id(prefix: str) -> str:
-        return f"{prefix}_{uuid.uuid4().hex[:24]}"
+    _new_id = staticmethod(new_evaluation_id)
+    _fingerprint = staticmethod(evaluation_fingerprint)
+    create_question_set = staticmethod(create_question_set)
+    create_question_sets = staticmethod(create_question_sets)
+    replay_question_set_create = staticmethod(replay_question_set_create)
 
     @staticmethod
     def _principal_snapshot(principal: AuthenticatedPrincipal) -> dict[str, object]:
@@ -948,11 +945,6 @@ class EvaluationRunService:
             exclude_computed_fields=True,
             exclude={"admin_tenant_name", "runtime_budget_context"},
         )
-
-    @staticmethod
-    def _fingerprint(value: dict[str, Any]) -> str:
-        encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
 
     @staticmethod
     async def get_request_receipt(
@@ -1474,51 +1466,6 @@ class EvaluationRunService:
                 raise error
             raise error from cause
         return existing_run_id
-
-    @staticmethod
-    async def create_question_set(*, owner_user_id: str, question_set: EvaluationQuestionSetInput) -> str:
-        """Persist one reusable question set and its ordered contents."""
-        return (
-            await EvaluationRunService.create_question_sets(owner_user_id=owner_user_id, question_sets=[question_set])
-        )[0]
-
-    @staticmethod
-    async def create_question_sets(
-        *, owner_user_id: str, question_sets: Sequence[EvaluationQuestionSetInput]
-    ) -> list[str]:
-        """Persist multiple reusable question sets in one transaction."""
-        if not question_sets or any(
-            not question_set.name or not question_set.questions for question_set in question_sets
-        ):
-            raise ValueError("Evaluation question sets must contain a name and at least one question")
-
-        now = utc_now_naive()
-        question_set_ids = [EvaluationRunService._new_id("question_set") for _ in question_sets]
-        async with (await get_database()).async_session_factory() as session, session.begin():
-            session.add_all(
-                EvaluationQuestionSet(
-                    id=question_set_id,
-                    owner_user_id=owner_user_id,
-                    name=question_set.name,
-                    eval_environment=question_set.eval_environment,
-                    created_at=now,
-                    updated_at=now,
-                    questions=[
-                        EvaluationQuestionSetItem(
-                            id=EvaluationRunService._new_id("question_set_item"),
-                            position=position,
-                            turns=turn_rows(item.turns),
-                            scenario_id=item.scenario_id,
-                            eval_environment=item.eval_environment,
-                            tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
-                            tool_effects_mode=item.tool_effects_mode,
-                        )
-                        for position, item in enumerate(question_set.questions)
-                    ],
-                )
-                for question_set_id, question_set in zip(question_set_ids, question_sets, strict=True)
-            )
-        return question_set_ids
 
     @staticmethod
     async def get_question_set(*, question_set_id: str) -> EvaluationQuestionSet | None:

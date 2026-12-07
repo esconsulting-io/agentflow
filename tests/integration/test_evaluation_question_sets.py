@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
 from uuid import uuid4
 
+from fastapi import FastAPI, Request
+from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.endpoints.evals import list_evaluation_question_sets
+from app.api_errors import ApiError, api_error_handler
+from app.endpoints.evals import list_evaluation_question_sets, router
+from app.middleware.auth0_middleware import get_current_principal
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import QuestionTurn
@@ -355,3 +360,96 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
+
+
+async def test_question_set_create_key_serializes_devices_and_survives_deletion(
+    processing_tenant: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two requests with one key create one set, while changed input and deleted sets cannot reuse the key."""
+    owner = canonical_test_user_id(f"question-set-owner-{uuid4().hex}")
+    teammate = canonical_test_user_id(f"question-set-teammate-{uuid4().hex}")
+    barrier = asyncio.Barrier(2)
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(router, prefix="/api/v1")
+
+    async def user(request: Request):
+        if request.headers.get("X-Test-Overlap"):
+            await barrier.wait()
+        user_id = teammate if request.headers.get("X-Test-Teammate") else owner
+        return authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
+
+    app.dependency_overrides[get_current_principal] = user
+    path = "/api/v1/evals/question-sets"
+    headers = {"Idempotency-Key": uuid4().hex}
+    overlapping_headers = {**headers, "X-Test-Overlap": "yes"}
+    body = {
+        "name": "Handover",
+        "eval_environment": None,
+        "questions": [{"turns": [{"question": "Where is the checklist?", "expected_answer": "Wiki"}]}],
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        first, second = await asyncio.wait_for(
+            asyncio.gather(
+                client.post(path, json=body, headers=overlapping_headers),
+                client.post(path, json={**body, "eval_environment": None}, headers=overlapping_headers),
+            ),
+            timeout=15,
+        )
+        assert first.status_code == second.status_code == 201
+        assert first.json() == second.json()
+        set_id = first.json()["id"]
+        assert first.json()["name"] == body["name"]
+        assert len(first.json()["question_item_ids"]) == 1
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT count(*) FROM evaluation_question_sets WHERE owner_user_id = :owner"), {"owner": owner}
+                )
+                == 1
+            )
+
+        conflict = await client.post(path, json={**body, "name": "A different draft"}, headers=headers)
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "question_set_idempotency_conflict"
+        assert conflict.json()["details"] == {"question_set_id": set_id}
+        saved = await client.get(f"{path}/{set_id}")
+        assert saved.status_code == 200
+        assert saved.json()["name"] == body["name"]
+
+        environmental_body = {**body, "eval_environment": "generic"}
+        environmental_key = {"Idempotency-Key": uuid4().hex}
+        environmental_set = await client.post(path, json=environmental_body, headers=environmental_key)
+        assert environmental_set.status_code == 201
+        get_environment = eval_environment_registry.get
+        with monkeypatch.context() as scoped:
+            scoped.setattr(
+                eval_environment_registry, "get", lambda name: None if name == "generic" else get_environment(name)
+            )
+            recovered = await client.post(path, json=environmental_body, headers=environmental_key)
+            assert recovered.status_code == 201
+            assert recovered.json()["id"] == environmental_set.json()["id"]
+            rejected = await client.post(path, json=environmental_body, headers={"Idempotency-Key": uuid4().hex})
+            assert rejected.status_code == 422
+            assert rejected.json()["code"] == "invalid_eval_environment"
+        await client.delete(f"{path}/{environmental_set.json()['id']}")
+
+        unrelated = await client.post(path, json=body, headers={**headers, "X-Test-Teammate": "yes"})
+        assert unrelated.status_code == 201
+        assert unrelated.json()["owner_user_id"] == teammate
+        assert unrelated.json()["id"] != set_id
+
+        deleted = await client.delete(f"{path}/{set_id}")
+        assert deleted.status_code == 204
+        replay = await client.post(path, json=body, headers=headers)
+        assert replay.status_code == 410
+        assert replay.json()["code"] == "question_set_create_deleted"
+        async with database.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT count(*) FROM evaluation_question_sets WHERE owner_user_id = :owner"), {"owner": owner}
+                )
+                == 0
+            )

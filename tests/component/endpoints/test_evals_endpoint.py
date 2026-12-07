@@ -14,7 +14,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evals
+from app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
@@ -22,6 +24,7 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals.context import active_eval_attempt
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
+from framework.evals.question_sets import PackagedEvaluationQuestionSet
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
 from framework.extensions.eval_environment_registry import eval_environment_registry
@@ -85,6 +88,7 @@ def _use_tenant_model_policy(monkeypatch, *, disabled_models: frozenset[str] = f
 
 def _build_test_app(principal: AuthenticatedPrincipal) -> FastAPI:
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals.router, prefix="/api/v1")
     app.dependency_overrides[evals.get_current_principal] = lambda: principal
     return app
@@ -431,7 +435,7 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     expected_ids = [f"question_set_item_{index:024x}" for index in range(len(questions))]
     assert response.json()["question_item_ids"] == expected_ids
     assert [
-        evals.EvaluationQuestionCreateRequest.model_validate(item).model_dump(exclude_defaults=True)
+        EvaluationQuestionCreateRequest.model_validate(item).model_dump(exclude_defaults=True)
         for item in response.json()["questions"]
     ] == questions
     create_mock.assert_awaited_once()
@@ -521,7 +525,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     packaged = [
-        evals.PackagedEvaluationQuestionSet(
+        PackagedEvaluationQuestionSet(
             id=f"packaged:demo:set-{index}",
             name=f"Shared {index}",
             eval_environment="demo",
@@ -562,6 +566,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
     assert response.status_code == 200
     payload = response.json()
     assert payload["total"] == 3
+    assert payload["supports_idempotent_create"] is True
     assert payload["has_more"] is False
     assert [item["id"] for item in payload["question_sets"]] == ["packaged:demo:set-2", "question-set-private"]
     assert [item["source"] for item in payload["question_sets"]] == ["packaged", "user"]

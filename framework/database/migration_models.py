@@ -415,6 +415,21 @@ class EvaluationQuestionSet(Base):
     )
 
 
+class EvaluationQuestionSetCreateReceipt(Base):
+    """Reserve a create key in a tenant's database, including after the set is deleted."""
+
+    __tablename__ = "evaluation_question_set_create_receipts"
+
+    owner_user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    question_set_id: Mapped[str | None] = mapped_column(
+        String(255),
+        ForeignKey("evaluation_question_sets.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+    )
+    __table_args__ = (UniqueConstraint("question_set_id", name="uq_question_set_create_receipt_set"),)
+
+
 class EvaluationQuestionSetItem(Base):
     """One ordered question in a reusable question set: its user turns, each with the answer it is judged against."""
 

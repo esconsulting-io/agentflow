@@ -10,7 +10,6 @@ from decimal import Decimal
 from functools import partial
 import hashlib
 import json
-import re
 from typing import Annotated, Any, Literal, Self, cast
 from uuid import uuid4
 
@@ -30,9 +29,21 @@ from pydantic import (
 from starlette.requests import Request as StarletteRequest
 
 from app.agent_start_service import execute_agent_chat
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
 from app.endpoints.detached_stream import agent_turn_http_response
+from app.endpoints.eval_question_sets import (
+    EvaluationQuestionSetItemRequest,
+    EvaluationQuestionSetListResponse,
+    EvaluationQuestionSetPageResponse,
+    EvaluationQuestionSetReplaceRequest,
+    EvaluationQuestionSetRequest,
+    EvaluationQuestionSetResponse,
+    EvaluationSavedQuestionTurn,
+    evaluation_question_set_response,
+    question_set_input,
+)
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import (
@@ -84,7 +95,7 @@ from framework.database.migration_models import EvaluationQuestionSet, Evaluatio
 from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.calibration import JudgeReview
 from framework.evals.context import EvalChatContext
-from framework.evals.datasets import QuestionTurn, QuestionTurnMetadata
+from framework.evals.datasets import QuestionTurn
 from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
 from framework.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
@@ -111,8 +122,11 @@ from framework.evals.judge_reviews import (
     get_run_judge_reviews,
     record_judge_review,
 )
+from framework.evals.question_set_persistence import (
+    EvaluationQuestionSetCreateConflictError,
+    EvaluationQuestionSetCreateGoneError,
+)
 from framework.evals.question_sets import (
-    PackagedEvaluationQuestionSet,
     find_packaged_question_set,
     packaged_question_set_count,
     packaged_question_set_page,
@@ -162,7 +176,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
-from framework.services.evaluation_dataset_sources import DatasetQuestionSource, DatasetSourceChanged
+from framework.services.evaluation_dataset_sources import DatasetSourceChanged
 from framework.services.evaluation_run_service import (
     EvaluationAttemptMetrics,
     EvaluationBulkKind,
@@ -171,7 +185,6 @@ from framework.services.evaluation_run_service import (
     EvaluationModelConfig,
     EvaluationQuestionInput,
     EvaluationQuestionSetConflictError,
-    EvaluationQuestionSetInput,
     EvaluationQuestionSetNotFoundError,
     EvaluationReportMetric,
     EvaluationReportMetricStatus,
@@ -286,62 +299,6 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     )
     message = redact_text(f"Evaluation {role} chat ended with {run_status}: {error_text}", max_chars=500)
     raise _EvaluationChatFailure(message, error_category)
-
-
-class EvaluationQuestionTurn(QuestionTurn):
-    """One user turn of an evaluation question and the answer it should be judged against."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    question: StrictStr
-    expected_answer: StrictStr
-
-    @field_validator("question", "expected_answer")
-    @classmethod
-    def validate_text(cls, value: str) -> str:
-        if not value or value != value.strip():
-            raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
-        if len(value) > AGENT_REQUEST_MESSAGE_MAX_CHARS:
-            raise ValueError(f"question and expected_answer cannot exceed {AGENT_REQUEST_MESSAGE_MAX_CHARS} characters")
-        return value
-
-
-class EvaluationSavedQuestionTurn(QuestionTurnMetadata):
-    """Read stored references faithfully; historical absence is not a newly authored answer."""
-
-    question: StrictStr
-    expected_answer: StrictStr | None
-
-    @field_validator("question")
-    @classmethod
-    def validate_question(cls, value: str) -> str:
-        return EvaluationQuestionTurn.validate_text(value)
-
-    @field_validator("expected_answer")
-    @classmethod
-    def validate_expected_answer(cls, value: str | None) -> str | None:
-        if value is None or value == "":
-            return value
-        return EvaluationQuestionTurn.validate_text(value)
-
-
-class EvaluationQuestionSetQuestionResponse(EvaluationQuestionInput):
-    """Saved case data remains readable even when its environment is not registered."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    turns: list[EvaluationQuestionTurn] = Field(..., min_length=1)
-
-
-class EvaluationQuestionCreateRequest(EvaluationQuestionSetQuestionResponse):
-    """New cases may only reference registered environments."""
-
-    @field_validator("eval_environment")
-    @classmethod
-    def validate_eval_environment(cls, value: str | None) -> str | None:
-        if value is not None:
-            eval_environment_registry.require(value)
-        return value
 
 
 class EvaluationCandidateCreateRequest(BaseModel):
@@ -1083,47 +1040,6 @@ def _evaluation_run_report_response(
     )
 
 
-class EvaluationQuestionSetResponse(BaseModel):
-    id: str
-    name: str
-    source: Literal["packaged", "user"]
-    owner_user_id: str | None = Field(
-        description="Canonical principal ID of the tenant member who created the set; null for packaged sets."
-    )
-    eval_environment: str | None
-    mocked_tools: list[str] = Field(description="Exact tool names answered by eval_environment data.")
-    live_tools: list[str] | None = Field(
-        description=(
-            "Unmocked tools and sub-agents eval_environment lets execute live; every other unmocked call is refused. "
-            "Null when the set has no eval_environment or the environment declares no allowlist, in which case "
-            "every unmocked tool executes live."
-        )
-    )
-    created_at: datetime | None
-    updated_at: datetime | None
-    questions: list[EvaluationQuestionSetQuestionResponse]
-    question_item_ids: list[str] | None = Field(
-        description="Persisted item IDs in question order. Null for packaged sets."
-    )
-    excluded_scenario_count: int = Field(
-        description="Source scenarios left out because a turn of theirs has no expected answer.",
-    )
-
-
-class EvaluationQuestionSetListResponse(BaseModel):
-    question_sets: list[EvaluationQuestionSetResponse]
-    total: int
-    limit: int
-    offset: int
-    has_more: bool
-
-
-class EvaluationQuestionSetPageResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    items: list[EvaluationQuestionSetResponse]
-    next_cursor: str | None
-
-
 class EvaluationConversationListResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1150,139 +1066,6 @@ class EvaluationEnvironmentListResponse(BaseModel):
     eval_environments: list[str]
     environments: list[EvaluationEnvironmentResponse] = Field(
         description="Every environment in eval_environments, in the same order, with its reference datetime."
-    )
-
-
-class EvaluationQuestionSetRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: StrictStr
-    questions: list[EvaluationQuestionCreateRequest] = Field(..., min_length=1)
-    eval_environment: StrictStr | None = None
-
-    @field_validator("questions")
-    @classmethod
-    def validate_scenario_ids(
-        cls, questions: list[EvaluationQuestionCreateRequest]
-    ) -> list[EvaluationQuestionCreateRequest]:
-        ids = [question.scenario_id for question in questions if question.scenario_id is not None]
-        if len(set(ids)) != len(ids):
-            raise ValueError("scenario_id must be unique within a question set")
-        return questions
-
-    @field_validator("name")
-    @classmethod
-    def validate_name(cls, value: str) -> str:
-        if not value or value != value.strip():
-            raise ValueError("name must be a non-empty string without surrounding whitespace")
-        if len(value) > 255:
-            raise ValueError("name cannot exceed 255 characters")
-        return value
-
-    @field_validator("eval_environment")
-    @classmethod
-    def validate_eval_environment(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if eval_environment_registry.get(value) is None:
-            raise ValueError(f"Unknown eval environment: {value}")
-        return value
-
-
-_QUESTION_SET_REVISION = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?"
-)
-
-
-def _question_set_revision(value: object) -> datetime | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not _QUESTION_SET_REVISION.fullmatch(value):
-        raise ValueError("expected_updated_at must be an ISO datetime")
-    try:
-        parsed = datetime.fromisoformat(value)
-        return parsed if parsed.tzinfo is None else parsed.astimezone(timezone.utc).replace(tzinfo=None)
-    except (ValueError, OverflowError) as exc:
-        raise ValueError("expected_updated_at must be a representable ISO datetime") from exc
-
-
-class EvaluationQuestionSetReplaceRequest(EvaluationQuestionSetRequest):
-    expected_updated_at: datetime | None = None
-
-    _parse_revision = field_validator("expected_updated_at", mode="before")(_question_set_revision)
-
-
-class EvaluationQuestionSetItemRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    expected_updated_at: datetime
-    create: StrictBool
-    question: EvaluationQuestionSetQuestionResponse
-    source: DatasetQuestionSource | None = None
-
-    _parse_revision = field_validator("expected_updated_at", mode="before")(_question_set_revision)
-
-
-def _evaluation_question_set_response(
-    question_set: EvaluationQuestionSet | PackagedEvaluationQuestionSet,
-) -> EvaluationQuestionSetResponse:
-    environment = cast(str | None, question_set.eval_environment)
-    mocked_tools = []
-    live_tools = None
-    if environment is not None:
-        if eval_environment_registry.get(environment) is None:
-            live_tools = []
-        else:
-            mocked_tools = eval_environment_mocked_tools(environment)
-            live_tools = eval_environment_live_tools(environment)
-    if isinstance(question_set, PackagedEvaluationQuestionSet):
-        return EvaluationQuestionSetResponse(
-            id=question_set.id,
-            name=question_set.name,
-            source="packaged",
-            owner_user_id=None,
-            eval_environment=question_set.eval_environment,
-            mocked_tools=mocked_tools,
-            live_tools=live_tools,
-            created_at=None,
-            updated_at=None,
-            question_item_ids=None,
-            questions=[EvaluationQuestionSetQuestionResponse(**item.model_dump()) for item in question_set.questions],
-            excluded_scenario_count=question_set.excluded_scenario_count,
-        )
-    mocked_tools = sorted(
-        set(mocked_tools) | {mock["tool_name"] for item in question_set.questions for mock in item.tool_mocks}
-    )
-    return EvaluationQuestionSetResponse(
-        id=question_set.id,
-        name=question_set.name,
-        source="user",
-        owner_user_id=question_set.owner_user_id,
-        eval_environment=question_set.eval_environment,
-        mocked_tools=mocked_tools,
-        live_tools=live_tools,
-        created_at=question_set.created_at,
-        updated_at=question_set.updated_at,
-        question_item_ids=[item.id for item in question_set.questions],
-        questions=[
-            EvaluationQuestionSetQuestionResponse(
-                turns=item.turns,
-                scenario_id=item.scenario_id,
-                eval_environment=item.eval_environment,
-                tool_mocks=item.tool_mocks,
-                tool_effects_mode=item.tool_effects_mode,
-            )
-            for item in question_set.questions
-        ],
-        excluded_scenario_count=0,
-    )
-
-
-def _question_set_input(request: EvaluationQuestionSetRequest) -> EvaluationQuestionSetInput:
-    return EvaluationQuestionSetInput(
-        name=request.name,
-        questions=[EvaluationQuestionInput(**item.model_dump()) for item in request.questions],
-        eval_environment=request.eval_environment,
     )
 
 
@@ -2383,20 +2166,61 @@ async def process_evaluation_run_job(
         clear_context()
 
 
-@router.post("/question-sets", response_model=EvaluationQuestionSetResponse, status_code=201)
+@router.post(
+    "/question-sets",
+    response_model=EvaluationQuestionSetResponse,
+    status_code=201,
+    responses=api_error_responses(400, 409, 410),
+)
 async def create_evaluation_question_set(
     request: EvaluationQuestionSetRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            min_length=1,
+            max_length=128,
+            description="An optional create key scoped to the caller. Reuse it to recover the same saved set.",
+        ),
+    ] = None,
 ) -> EvaluationQuestionSetResponse:
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
-    await validate_question_tool_mocks(request.questions)
-    question_set_id = await EvaluationRunService.create_question_set(
-        owner_user_id=current_user.user_id, question_set=_question_set_input(request)
-    )
+    if idempotency_key is not None and idempotency_key != idempotency_key.strip():
+        raise ApiError(400, "invalid_idempotency_key", "Idempotency-Key must not include surrounding whitespace.")
+    input_data = question_set_input(request)
+    try:
+        question_set_id = None
+        if idempotency_key is not None:
+            question_set_id = await EvaluationRunService.replay_question_set_create(
+                owner_user_id=current_user.user_id, question_set=input_data, idempotency_key=idempotency_key
+            )
+        if question_set_id is None:
+            environment_names = {
+                request.eval_environment,
+                *(question.eval_environment for question in request.questions),
+            }
+            for environment in sorted(name for name in environment_names if name is not None):
+                if eval_environment_registry.get(environment) is None:
+                    raise ApiError(422, "invalid_eval_environment", f"Unknown eval environment: {environment}")
+            await validate_question_tool_mocks(request.questions)
+            question_set_id = await EvaluationRunService.create_question_set(
+                owner_user_id=current_user.user_id, question_set=input_data, idempotency_key=idempotency_key
+            )
+    except EvaluationQuestionSetCreateConflictError as exc:
+        raise ApiError(
+            409, "question_set_idempotency_conflict", str(exc), details={"question_set_id": exc.question_set_id}
+        ) from exc
+    except EvaluationQuestionSetCreateGoneError as exc:
+        raise ApiError(
+            410, "question_set_create_deleted", "The question set created with this key was deleted."
+        ) from exc
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
+        if idempotency_key is not None:
+            raise ApiError(410, "question_set_create_deleted", "The question set created with this key was deleted.")
         raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after creation")
-    return _evaluation_question_set_response(question_set)
+    return evaluation_question_set_response(question_set)
 
 
 @router.get("/question-sets", response_model=EvaluationQuestionSetListResponse)
@@ -2422,7 +2246,7 @@ async def list_evaluation_question_sets(
     ]
     total = packaged_count + user_total
     return EvaluationQuestionSetListResponse(
-        question_sets=[_evaluation_question_set_response(question_set) for question_set in question_sets],
+        question_sets=[evaluation_question_set_response(question_set) for question_set in question_sets],
         total=total,
         limit=limit,
         offset=offset,
@@ -2472,7 +2296,7 @@ async def page_saved_evaluation_question_sets(
             cast(datetime, anchor.created_at), cast(str, anchor.id), context=context, field="created_at"
         )
     return EvaluationQuestionSetPageResponse(
-        items=[_evaluation_question_set_response(item) for item in items[:limit]], next_cursor=next_cursor
+        items=[evaluation_question_set_response(item) for item in items[:limit]], next_cursor=next_cursor
     )
 
 
@@ -2484,11 +2308,11 @@ async def get_evaluation_question_set(
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
     packaged_question_set = find_packaged_question_set(question_set_id)
     if packaged_question_set is not None:
-        return _evaluation_question_set_response(packaged_question_set)
+        return evaluation_question_set_response(packaged_question_set)
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
-    return _evaluation_question_set_response(question_set)
+    return evaluation_question_set_response(question_set)
 
 
 @router.put("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
@@ -2502,14 +2326,14 @@ async def replace_evaluation_question_set(
     try:
         replaced = await EvaluationRunService.replace_question_set(
             question_set_id=question_set_id,
-            question_set=_question_set_input(request),
+            question_set=question_set_input(request),
             expected_updated_at=request.expected_updated_at,
         )
     except EvaluationQuestionSetConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if replaced is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
-    return _evaluation_question_set_response(replaced)
+    return evaluation_question_set_response(replaced)
 
 
 @router.put("/question-sets/{question_set_id}/questions/{item_id}", response_model=EvaluationQuestionSetResponse)
@@ -2557,7 +2381,7 @@ async def save_evaluation_question_set_item(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
-    return _evaluation_question_set_response(result)
+    return evaluation_question_set_response(result)
 
 
 @router.delete("/question-sets/{question_set_id}", status_code=204)

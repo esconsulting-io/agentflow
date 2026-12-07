@@ -385,12 +385,6 @@
   },
   {
     "message": "Argument of type \"Column[datetime]\" cannot be assigned to parameter \"created_at\" of type \"datetime | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[datetime]\" is not assignable to type \"datetime | None\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"datetime\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"None\"",
-    "path": "app/endpoints/evals.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Column[datetime]\" cannot be assigned to parameter \"created_at\" of type \"datetime | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[datetime]\" is not assignable to type \"datetime | None\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"datetime\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"None\"",
     "path": "framework/database/agent_mapping.py",
     "rule": "reportArgumentType",
     "count": 1
@@ -416,12 +410,6 @@
   {
     "message": "Argument of type \"Column[datetime]\" cannot be assigned to parameter \"last_tested_at\" of type \"datetime | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[datetime]\" is not assignable to type \"datetime | None\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"datetime\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"None\"",
     "path": "framework/services/slack_integration_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Column[datetime]\" cannot be assigned to parameter \"updated_at\" of type \"datetime | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[datetime]\" is not assignable to type \"datetime | None\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"datetime\"\n\u00a0\u00a0\u00a0\u00a0\"Column[datetime]\" is not assignable to \"None\"",
-    "path": "app/endpoints/evals.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -528,26 +516,8 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"Column[str] | str | None\" cannot be assigned to parameter \"eval_environment\" of type \"str | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[str] | str | None\" is not assignable to type \"str | None\"\n\u00a0\u00a0\u00a0\u00a0Type \"Column[str]\" is not assignable to type \"str | None\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"None\"",
-    "path": "app/endpoints/evals.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"Column[str] | str\" cannot be assigned to parameter \"current_user_id\" of type \"str | None\" in function \"validate_async_job_access\"\n\u00a0\u00a0Type \"Column[str] | str\" is not assignable to type \"str | None\"\n\u00a0\u00a0\u00a0\u00a0Type \"Column[str]\" is not assignable to type \"str | None\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"None\"",
     "path": "framework/services/_delegation_event_access.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Column[str] | str\" cannot be assigned to parameter \"id\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[str] | str\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
-    "path": "app/endpoints/evals.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Column[str] | str\" cannot be assigned to parameter \"name\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[str] | str\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
-    "path": "app/endpoints/evals.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -708,12 +678,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"eval_environment\" of type \"str | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[str]\" is not assignable to type \"str | None\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"None\"",
-    "path": "app/endpoints/evals.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"external_scope_id\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
     "path": "framework/services/tenant_mapping_service.py",
     "rule": "reportArgumentType",
@@ -734,12 +698,6 @@
   {
     "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"id\" of type \"str | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[str]\" is not assignable to type \"str | None\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"None\"",
     "path": "framework/database/agent_mapping.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"id\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
-    "path": "app/endpoints/evals.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -793,19 +751,7 @@
   },
   {
     "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"name\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
-    "path": "app/endpoints/evals.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"name\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"",
     "path": "framework/database/agent_mapping.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Column[str]\" cannot be assigned to parameter \"owner_user_id\" of type \"str | None\" in function \"__init__\"\n\u00a0\u00a0Type \"Column[str]\" is not assignable to type \"str | None\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\"Column[str]\" is not assignable to \"None\"",
-    "path": "app/endpoints/evals.py",
     "rule": "reportArgumentType",
     "count": 1
   },
