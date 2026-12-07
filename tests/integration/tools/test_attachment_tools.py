@@ -894,13 +894,13 @@ async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
         assert (error["error_type"], error["retryable"], error["error_message"]) == expected, operation
         assert "SELECT" not in str(error) and world.s3.reads() == reads, operation
         if operation == "search":
+            # The database layer re-raises without logging; the tool boundary logs the failure exactly once.
             failures = [
                 record
                 for record in caplog.records
-                if getattr(record, "event", None) in {"tool.search_attachments.failed", "attachments.search.failed"}
-                or record.getMessage().startswith("Failed to search attachments:")
+                if getattr(record, "event", None) == "tool.search_attachments.failed"
             ]
-            assert len(failures) == 2
+            assert len(failures) == 1
             assert all(not record.exc_info for record in failures)
             assert all("private-planning-notes" not in str(record.__dict__) for record in failures)
 

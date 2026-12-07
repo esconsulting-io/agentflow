@@ -292,7 +292,7 @@ class PostgreSQLDatabase(
                 await engine.dispose()
                 self.engine = None
                 self._async_session_factory = None
-            logger.error(f"Failed to initialize PostgreSQL database: {e}")
+            e.add_note("Failed to initialize PostgreSQL database")
             raise
 
     async def close(self) -> None:
@@ -310,7 +310,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(text("SELECT 1"))
                 return result.scalar() == 1
         except (ConnectionError, RuntimeError, OSError, SQLAlchemyError) as e:
-            logger.warning(f"Database health check failed: {e}")
+            logger.warning("Database health check failed", event="database.health_check.failed", data={"error": str(e)})
             return False
 
     # SQLAlchemy reserves ``metadata`` for the MetaData registry, so ORM
@@ -703,7 +703,7 @@ class PostgreSQLDatabase(
                 return self._conversation_to_data(db_conversation)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create conversation {conversation.id}: {e}")
+            e.add_note(f"Failed to create conversation {conversation.id}")
             raise
 
     async def get_conversation_history_cursor(
@@ -760,7 +760,7 @@ class PostgreSQLDatabase(
                 )
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to get conversation {conversation_id}")
             raise
 
     async def find_conversation_by_origin(
@@ -806,9 +806,9 @@ class PostgreSQLDatabase(
                     has_active_generation=has_busy,
                 )
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to find conversation by origin "
-                f"owner_user_id={owner_user_id} origin_type={origin_type} origin_id={origin_id}: {e}"
+            e.add_note(
+                f"Failed to find conversation by origin owner_user_id={owner_user_id} origin_type={origin_type} "
+                f"origin_id={origin_id}"
             )
             raise
 
@@ -848,7 +848,7 @@ class PostgreSQLDatabase(
                 )
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update conversation {conversation_id}: {e}", exc_info=True)
+            e.add_note(f"Failed to update conversation {conversation_id}")
             raise
 
     async def merge_conversation_metadata(
@@ -886,7 +886,7 @@ class PostgreSQLDatabase(
                 if (result.rowcount or 0) > 0:
                     await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to merge conversation metadata for {conversation_id}: {e}", exc_info=True)
+            e.add_note(f"Failed to merge conversation metadata for {conversation_id}")
             raise
 
     async def update_agent_lab_auto_if_current(
@@ -931,7 +931,7 @@ class PostgreSQLDatabase(
             await notify_conversation_stream_changed(conversation_id)
             return await self.get_conversation(conversation_id)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to compare-and-set Agent Lab auto state for {conversation_id}: {e}", exc_info=True)
+            e.add_note(f"Failed to compare-and-set Agent Lab auto state for {conversation_id}")
             raise
 
     async def commit_agent_lab_recommendation_approval(
@@ -1156,7 +1156,7 @@ class PostgreSQLDatabase(
                     await notify_conversation_stream_changed(conversation_id)
                 return row is not None
         except SQLAlchemyError as e:
-            logger.error(f"Failed CAS update for memory checkpoint conversation_id={conversation_id}: {e}")
+            e.add_note(f"Failed CAS update for memory checkpoint conversation_id={conversation_id}")
             raise
 
     async def compare_and_set_root_memory_checkpoint_source(
@@ -1340,7 +1340,7 @@ class PostgreSQLDatabase(
             await notify_conversation_stream_changed(conversation_id)
             return "checkpoint_written"
         except SQLAlchemyError as e:
-            logger.error(f"Failed source-bound memory checkpoint conversation_id={conversation_id}: {e}")
+            e.add_note(f"Failed source-bound memory checkpoint conversation_id={conversation_id}")
             raise
         except RootTurnAuthorityLost:
             return "source_unverifiable"
@@ -1436,7 +1436,7 @@ class PostgreSQLDatabase(
                     await notify_conversation_stream_changed(conversation_id)
                 return row is not None
         except SQLAlchemyError as e:
-            logger.error(f"Failed CAS update for scoped memory checkpoint conversation_id={conversation_id}: {e}")
+            e.add_note(f"Failed CAS update for scoped memory checkpoint conversation_id={conversation_id}")
             raise
 
     async def advance_tool_result_eviction_watermark(
@@ -1510,7 +1510,7 @@ class PostgreSQLDatabase(
                     raise LookupError(f"Conversation {conversation_id} does not exist")
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to advance tool-result eviction watermark conversation_id={conversation_id}: {e}")
+            e.add_note(f"Failed to advance tool-result eviction watermark conversation_id={conversation_id}")
             raise
 
     async def seconds_since_last_model_dispatch(self, conversation_id: str, model_name: str) -> float | None:
@@ -1654,22 +1654,11 @@ class PostgreSQLDatabase(
                 )
                 return int((await scoped_session.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to count conversations",
-                event="conversation.count.failed",
-                data={
-                    "user_id": user_id,
-                    "agent_id": agent_id,
-                    "origin_type": origin_type,
-                    "context_ref_filter": context_ref_filter,
-                    "exclude_origin_type": exclude_origin_type,
-                    "attention_status": attention_status,
-                    "attention_user_id": attention_user_id,
-                    "access_level": access_level,
-                    "unread": unread,
-                    "viewer_user_id": viewer_user_id,
-                    "error": str(e),
-                },
+            e.add_note(
+                f"Failed to count conversations (user_id={user_id}, agent_id={agent_id}, origin_type={origin_type}, "
+                f"context_ref_filter={context_ref_filter}, exclude_origin_type={exclude_origin_type}, "
+                f"attention_status={attention_status}, attention_user_id={attention_user_id}, "
+                f"access_level={access_level}, unread={unread}, viewer_user_id={viewer_user_id})"
             )
             raise
 
@@ -1752,20 +1741,11 @@ class PostgreSQLDatabase(
                 if row is None:
                     raise InvalidRequestError("conversation inbox count query returned no row")
             except SQLAlchemyError as e:
-                logger.error(
-                    "Failed to count conversation inbox",
-                    event="conversation.count_inbox.failed",
-                    data={
-                        "user_id": user_id,
-                        "agent_id": agent_id,
-                        "origin_type": origin_type,
-                        "context_ref_filter": context_ref_filter,
-                        "exclude_origin_type": exclude_origin_type,
-                        "attention_user_id": attention_user_id,
-                        "access_level": access_level,
-                        "viewer_user_id": viewer_user_id,
-                        "error": str(e),
-                    },
+                e.add_note(
+                    f"Failed to count conversation inbox (user_id={user_id}, agent_id={agent_id}, "
+                    f"origin_type={origin_type}, context_ref_filter={context_ref_filter}, "
+                    f"exclude_origin_type={exclude_origin_type}, attention_user_id={attention_user_id}, "
+                    f"access_level={access_level}, viewer_user_id={viewer_user_id})"
                 )
                 raise
 
@@ -1808,7 +1788,7 @@ class PostgreSQLDatabase(
                 return True
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to delete conversation {conversation_id}")
             raise
 
     async def replace_conversation_context_refs(
@@ -1874,7 +1854,7 @@ class PostgreSQLDatabase(
                 await session.commit()
                 return [self._conversation_context_ref_to_data(db_ref) for db_ref in persisted_refs]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to replace conversation context refs for {conversation_id}: {e}")
+            e.add_note(f"Failed to replace conversation context refs for {conversation_id}")
             raise
 
     async def reserve_conversation_part_seq_block(
@@ -1903,7 +1883,7 @@ class PostgreSQLDatabase(
             async with self.async_session_factory() as session:
                 return await _reserve(session, commit=True)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to reserve seq block for conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to reserve seq block for conversation {conversation_id}")
             raise
 
     async def repair_conversation_part_seq_counter(
@@ -1936,7 +1916,7 @@ class PostgreSQLDatabase(
                 await session.commit()
                 return int(row.next_conversation_part_seq)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to repair seq counter for conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to repair seq counter for conversation {conversation_id}")
             raise
 
     # Conversation run operations
@@ -1967,7 +1947,7 @@ class PostgreSQLDatabase(
                 await notify_conversation_stream_changed(run.conversation_id)
                 return self._conversation_run_to_data(db_run)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create conversation run {run.id}: {e}")
+            e.add_note(f"Failed to create conversation run {run.id}")
             raise
 
     @staticmethod
@@ -1994,7 +1974,7 @@ class PostgreSQLDatabase(
                 db_run = await session.get(ConversationRun, run_id)
                 return self._conversation_run_to_data(db_run) if db_run else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation run {run_id}: {e}")
+            e.add_note(f"Failed to get conversation run {run_id}")
             raise
 
     async def has_active_foreground_conversation_run(self, conversation_id: str) -> bool:
@@ -2300,7 +2280,7 @@ class PostgreSQLDatabase(
                 await notify_conversation_stream_changed(updated.conversation_id)
             return updated
         except SQLAlchemyError as e:
-            logger.error(f"Failed to compare-and-set guardrail evaluation for run {run_id}: {e}")
+            e.add_note(f"Failed to compare-and-set guardrail evaluation for run {run_id}")
             raise
 
     async def record_conversation_run_guardrail_evaluation(
@@ -2352,7 +2332,7 @@ class PostgreSQLDatabase(
                 if conversation_id is not None:
                     await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to record guardrail evaluation for run {run_id}: {e}")
+            e.add_note(f"Failed to record guardrail evaluation for run {run_id}")
             raise
 
     @staticmethod
@@ -2432,7 +2412,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list conversation runs for {conversation_id}: {e}")
+            e.add_note(f"Failed to list conversation runs for {conversation_id}")
             raise
 
     async def get_conversation_run_by_root_call_id(self, root_call_id: str) -> ConversationRunData | None:
@@ -2449,7 +2429,7 @@ class PostgreSQLDatabase(
                 db_run = result.scalar_one_or_none()
                 return self._conversation_run_to_data(db_run) if db_run else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation run for root_call_id {root_call_id}: {e}")
+            e.add_note(f"Failed to get conversation run for root_call_id {root_call_id}")
             raise
 
     async def count_conversation_runs(
@@ -2474,7 +2454,7 @@ class PostgreSQLDatabase(
                     stmt = stmt.where(ConversationRun.status == status)
                 return int((await session.execute(stmt)).scalar_one())
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count conversation runs for {conversation_id}: {e}")
+            e.add_note(f"Failed to count conversation runs for {conversation_id}")
             raise
 
     async def count_goal_background_turns(
@@ -2516,12 +2496,7 @@ class PostgreSQLDatabase(
                     total_count=int(row.total_count),
                 )
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to count goal background turns",
-                event="goal_background_turn_count_failed",
-                data={"conversation_id": conversation_id, "error_type": type(e).__name__},
-                exc_info=True,
-            )
+            e.add_note(f"Failed to count goal background turns (conversation_id={conversation_id})")
             raise
 
     async def list_all_conversation_runs(
@@ -2580,7 +2555,7 @@ class PostgreSQLDatabase(
                 await notify_conversation_stream_changed(marker.conversation_id)
                 return self._conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create conversation marker {marker.id}: {e}")
+            e.add_note(f"Failed to create conversation marker {marker.id}")
             raise
 
     async def get_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
@@ -2590,7 +2565,7 @@ class PostgreSQLDatabase(
                 db_marker = await session.get(ConversationMarker, marker_id)
                 return self._conversation_marker_to_data(db_marker) if db_marker else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation marker {marker_id}: {e}")
+            e.add_note(f"Failed to get conversation marker {marker_id}")
             raise
 
     async def update_conversation_marker(
@@ -2616,7 +2591,7 @@ class PostgreSQLDatabase(
                 await notify_conversation_stream_changed(db_marker.conversation_id)
                 return self._conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update conversation marker {marker_id}: {e}")
+            e.add_note(f"Failed to update conversation marker {marker_id}")
             raise
 
     async def resolve_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
@@ -2909,7 +2884,7 @@ class PostgreSQLDatabase(
                     return None
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact {artifact_id!r} with review projection: {e}")
+            e.add_note(f"Failed to update artifact {artifact_id!r} with review projection")
             raise
 
         await notify_conversation_streams_changed(changed_conversations)
@@ -2938,7 +2913,7 @@ class PostgreSQLDatabase(
                 )
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to archive artifact {artifact_id!r}: {e}")
+            e.add_note(f"Failed to archive artifact {artifact_id!r}")
             raise
 
         if archived:
@@ -3034,7 +3009,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list conversation markers for {conversation_id}: {e}")
+            e.add_note(f"Failed to list conversation markers for {conversation_id}")
             raise
 
     async def list_conversation_markers_for_conversations(
@@ -3090,7 +3065,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list conversation markers for {len(conversation_scope)} conversations: {e}")
+            e.add_note(f"Failed to list conversation markers for {len(conversation_scope)} conversations")
             raise
 
     async def count_conversation_markers(
@@ -3113,7 +3088,7 @@ class PostgreSQLDatabase(
                 stmt = select(func.count()).select_from(ConversationMarker).where(*clauses)
                 return int((await session.execute(stmt)).scalar_one())
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count conversation markers for {conversation_id}: {e}")
+            e.add_note(f"Failed to count conversation markers for {conversation_id}")
             raise
 
     # Execution metrics operations
@@ -3144,7 +3119,7 @@ class PostgreSQLDatabase(
                 return self._execution_metric_to_data(db_metric)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create execution metric {metric.id}: {e}")
+            e.add_note(f"Failed to create execution metric {metric.id}")
             raise
 
     async def get_execution_metrics(self, call_id: str) -> list[ExecutionMetricData]:
@@ -3163,7 +3138,7 @@ class PostgreSQLDatabase(
                 return [self._execution_metric_to_data(m) for m in metrics]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get execution metrics for call {call_id}: {e}")
+            e.add_note(f"Failed to get execution metrics for call {call_id}")
             raise
 
     @staticmethod
@@ -3191,7 +3166,7 @@ class PostgreSQLDatabase(
                 return [self._execution_metric_to_data(m) for m in metrics]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation metrics for {conversation_id}: {e}")
+            e.add_note(f"Failed to get conversation metrics for {conversation_id}")
             raise
 
     async def get_metrics_summary(self, conversation_id: str) -> dict[str, Any]:
@@ -3227,7 +3202,7 @@ class PostgreSQLDatabase(
                 }
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get metrics summary for conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to get metrics summary for conversation {conversation_id}")
             raise
 
     # Attachment operations
@@ -3265,7 +3240,7 @@ class PostgreSQLDatabase(
                 return self._attachment_to_data(db_attachment)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create attachment {attachment.id}: {e}")
+            e.add_note(f"Failed to create attachment {attachment.id}")
             raise
 
     async def get_attachment(self, attachment_id: str) -> AttachmentData | None:
@@ -3276,7 +3251,7 @@ class PostgreSQLDatabase(
                 return self._attachment_to_data(db_attachment) if db_attachment else None
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get attachment {attachment_id}: {e}")
+            e.add_note(f"Failed to get attachment {attachment_id}")
             raise
 
     async def get_attachments_by_ids(
@@ -3294,13 +3269,17 @@ class PostgreSQLDatabase(
             async with self.async_session_factory() as session:
                 db_attachment = await session.get(Attachment, attachment_id)
                 if not db_attachment:
-                    logger.error(f"update_attachment_metadata: row not found id={attachment_id}")
+                    logger.error(
+                        "update_attachment_metadata: row not found",
+                        event="attachment.update_metadata.not_found",
+                        data={"attachment_id": attachment_id},
+                    )
                     return False
                 db_attachment.extra_metadata = metadata
                 await session.commit()
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update attachment {attachment_id} metadata: {e}")
+            e.add_note(f"Failed to update attachment {attachment_id} metadata")
             raise
 
     async def merge_attachment_metadata(self, attachment_id: str, patch: dict[str, Any]) -> bool:
@@ -3320,7 +3299,7 @@ class PostgreSQLDatabase(
                 await session.commit()
                 return (result.rowcount or 0) > 0
         except SQLAlchemyError as e:
-            logger.error(f"Failed to merge attachment {attachment_id} metadata: {e}")
+            e.add_note(f"Failed to merge attachment {attachment_id} metadata")
             raise
 
     async def delete_attachment(self, attachment_id: str) -> bool:
@@ -3353,7 +3332,7 @@ class PostgreSQLDatabase(
                 return [self._attachment_to_data(att) for att in attachments]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get attachments for conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to get attachments for conversation {conversation_id}")
             raise
 
     async def search_attachments(
@@ -3402,7 +3381,7 @@ class PostgreSQLDatabase(
                 return [self._attachment_to_data(att) for att in attachments]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to search attachments: {e}")
+            e.add_note("Failed to search attachments")
             raise
 
     async def search_attachments_page(
@@ -3448,12 +3427,7 @@ class PostgreSQLDatabase(
                 total = int(rows[0].total) if rows else 0
                 return [self._attachment_to_data(row.Attachment) for row in rows], total
         except SQLAlchemyError as e:
-            logger.error(
-                "Attachment search failed",
-                event="attachments.search.failed",
-                data={"error_class": type(e).__name__},
-                exc_info=False,
-            )
+            e.add_note("Attachment search failed")
             raise
 
     async def count_attachments(
@@ -3557,14 +3531,16 @@ class PostgreSQLDatabase(
                 db_attachment = await session.get(Attachment, attachment_id)
                 if not db_attachment:
                     logger.error(
-                        f"update_attachment_part: row not found id={attachment_id} "
-                        f"part={part_id} conv={conversation_id}"
+                        "update_attachment_part: row not found",
+                        event="attachment.update_part.not_found",
+                        data={"attachment_id": attachment_id, "part_id": part_id, "conversation_id": conversation_id},
                     )
                     return False
                 if _attachment_link_conflicts(db_attachment, part_id=part_id, conversation_id=conversation_id):
                     logger.error(
-                        f"update_attachment_part: attachment already linked to another target id={attachment_id} "
-                        f"part={part_id} conv={conversation_id}"
+                        "update_attachment_part: attachment already linked to another target",
+                        event="attachment.update_part.link_conflict",
+                        data={"attachment_id": attachment_id, "part_id": part_id, "conversation_id": conversation_id},
                     )
                     return False
 
@@ -3575,7 +3551,7 @@ class PostgreSQLDatabase(
                 return True
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update attachment {attachment_id} part: {e}")
+            e.add_note(f"Failed to update attachment {attachment_id} part")
             raise
 
     # ArtifactInstance operations
@@ -3849,7 +3825,7 @@ class PostgreSQLDatabase(
                 return created
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create artifact and system events {artifact.id}: {e}")
+            e.add_note(f"Failed to create artifact and system events {artifact.id}")
             raise
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
@@ -3860,7 +3836,7 @@ class PostgreSQLDatabase(
                 return self._artifact_to_data(db_artifact) if db_artifact else None
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get artifact {artifact_id}: {e}")
+            e.add_note(f"Failed to get artifact {artifact_id}")
             raise
 
     async def get_artifacts_by_conversation(self, conversation_id: str) -> list[ArtifactData]:
@@ -3881,7 +3857,7 @@ class PostgreSQLDatabase(
                 return [self._artifact_to_data(a) for a in artifacts]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get artifacts for conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to get artifacts for conversation {conversation_id}")
             raise
 
     async def get_artifacts_by_ids(
@@ -3901,7 +3877,7 @@ class PostgreSQLDatabase(
                 return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get artifacts by ID for conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to get artifacts by ID for conversation {conversation_id}")
             raise
 
     async def get_artifacts_by_type(
@@ -3928,7 +3904,7 @@ class PostgreSQLDatabase(
                 return [self._artifact_to_data(a) for a in artifacts]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}: {e}")
+            e.add_note(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}")
             raise
 
     def _artifact_list_filters(
@@ -3989,7 +3965,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list artifacts for user {user_id}: {e}")
+            e.add_note(f"Failed to list artifacts for user {user_id}")
             raise
 
     async def count_artifacts_for_user(
@@ -4020,7 +3996,7 @@ class PostgreSQLDatabase(
                 )
                 return int((await session.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count artifacts for user {user_id}: {e}")
+            e.add_note(f"Failed to count artifacts for user {user_id}")
             raise
 
     async def delete_artifact(self, artifact_id: str) -> bool:
@@ -4046,7 +4022,7 @@ class PostgreSQLDatabase(
             await notify_conversation_stream_changed(conversation_id)
             return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete artifact {artifact_id}: {e}")
+            e.add_note(f"Failed to delete artifact {artifact_id}")
             raise
 
     async def update_artifact_state(
@@ -4066,7 +4042,7 @@ class PostgreSQLDatabase(
             return artifact
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact state {artifact_id}: {e}")
+            e.add_note(f"Failed to update artifact state {artifact_id}")
             raise
 
     async def update_artifact_state_if_matches(
@@ -4161,7 +4137,7 @@ class PostgreSQLDatabase(
                 return updated_artifact, previous_state, True
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to conditionally update artifact state {artifact_id}: {e}")
+            e.add_note(f"Failed to conditionally update artifact state {artifact_id}")
             raise
 
     async def _update_artifact_state_locked(
@@ -4277,7 +4253,7 @@ class PostgreSQLDatabase(
                 return updated_artifact, previous_state
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact state and system events {artifact_id}: {e}")
+            e.add_note(f"Failed to update artifact state and system events {artifact_id}")
             raise
 
     async def update_artifact_state_and_system_events_if_matches(
@@ -4359,7 +4335,7 @@ class PostgreSQLDatabase(
                 return updated_artifact, previous_state, True
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to conditionally update artifact state and system events {artifact_id}: {e}")
+            e.add_note(f"Failed to conditionally update artifact state and system events {artifact_id}")
             raise
 
     @staticmethod
@@ -4427,7 +4403,7 @@ class PostgreSQLDatabase(
                 return updated_artifact
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact content {artifact_id}: {e}")
+            e.add_note(f"Failed to update artifact content {artifact_id}")
             raise
 
     async def update_artifact_content_with_system_events(
@@ -4508,7 +4484,7 @@ class PostgreSQLDatabase(
                 return updated_artifact
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact content and system events {artifact_id}: {e}")
+            e.add_note(f"Failed to update artifact content and system events {artifact_id}")
             raise
 
     @staticmethod
@@ -4659,7 +4635,7 @@ class PostgreSQLDatabase(
                 return updated_artifact
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact content/state and system events {artifact_id}: {e}")
+            e.add_note(f"Failed to update artifact content/state and system events {artifact_id}")
             raise
 
     async def get_artifact_draft_revision(self, artifact_id: str, owner_call_id: str) -> ArtifactData | None:
@@ -5049,7 +5025,7 @@ class PostgreSQLDatabase(
                 db_settings = result.scalar_one_or_none()
                 return self._user_settings_to_data(db_settings) if db_settings else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get user settings for {user_id}: {e}")
+            e.add_note(f"Failed to get user settings for {user_id}")
             raise
 
     async def upsert_user_settings(
@@ -5090,7 +5066,7 @@ class PostgreSQLDatabase(
                     db_settings.updated_at = now
                 return self._user_settings_to_data(db_settings)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert user settings for {user_id}: {e}")
+            e.add_note(f"Failed to upsert user settings for {user_id}")
             raise
 
     async def replace_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
@@ -5118,7 +5094,7 @@ class PostgreSQLDatabase(
                     db_settings.updated_at = now
                 return self._user_settings_to_data(db_settings)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to replace user settings for {user_id}: {e}")
+            e.add_note(f"Failed to replace user settings for {user_id}")
             raise
 
     # Prompt config operations
@@ -5137,7 +5113,7 @@ class PostgreSQLDatabase(
                 db_config = result.scalar_one_or_none()
                 return self._prompt_config_to_data(db_config) if db_config else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get prompt config for agent_id={agent_id} user_id={user_id}: {e}")
+            e.add_note(f"Failed to get prompt config for agent_id={agent_id} user_id={user_id}")
             raise
 
     async def list_prompt_configs_with_defaults(self, user_id: str | None) -> list[PromptConfigData]:
@@ -5153,7 +5129,7 @@ class PostgreSQLDatabase(
                 result = await session.execute(stmt)
                 return [self._prompt_config_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list prompt configs with defaults for user_id={user_id}: {e}")
+            e.add_note(f"Failed to list prompt configs with defaults for user_id={user_id}")
             raise
 
     async def seed_agent_prompt_snapshot_in_session(
@@ -5620,7 +5596,7 @@ class PostgreSQLDatabase(
         except PromptRevisionConflict:
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to atomically publish prompt config for agent_id={agent_id}: {exc}")
+            exc.add_note(f"Failed to atomically publish prompt config for agent_id={agent_id}")
             raise
 
     # Prompt block operations
@@ -5717,7 +5693,7 @@ class PostgreSQLDatabase(
                     await session.commit()
                 return self._prompt_block_to_data(db_block)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create prompt block {name!r}: {e}")
+            e.add_note(f"Failed to create prompt block {name!r}")
             raise
 
     async def get_prompt_block(
@@ -5741,7 +5717,7 @@ class PostgreSQLDatabase(
                 db_block = result.scalar_one_or_none()
                 return self._prompt_block_to_data(db_block) if db_block else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get prompt block {name!r}: {e}")
+            e.add_note(f"Failed to get prompt block {name!r}")
             raise
 
     async def list_prompt_blocks(
@@ -5789,7 +5765,7 @@ class PostgreSQLDatabase(
                     for row in result.scalars().all()
                 ]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
+            e.add_note(f"Failed to list prompt blocks for agent_name={agent_name!r}")
             raise
 
     async def update_prompt_block(
@@ -5856,7 +5832,7 @@ class PostgreSQLDatabase(
         except PromptRevisionConflict:
             raise
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update prompt block {name!r}: {e}")
+            e.add_note(f"Failed to update prompt block {name!r}")
             raise
 
     async def delete_prompt_block(
@@ -5913,7 +5889,7 @@ class PostgreSQLDatabase(
         except (PromptRevisionConflict, PromptBlockReferenced):
             raise
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete prompt block {name!r}: {e}")
+            e.add_note(f"Failed to delete prompt block {name!r}")
             raise
 
     # Access control operations

@@ -531,7 +531,7 @@ async def test_count_conversation_inbox_applies_unread_filter_to_base_scope() ->
 
 
 @pytest.mark.asyncio
-async def test_count_conversation_inbox_logs_when_aggregate_query_returns_no_row(monkeypatch) -> None:
+async def test_count_conversation_inbox_annotates_when_aggregate_query_returns_no_row(monkeypatch) -> None:
     class NoAggregateRowSession(_CapturingSession):
         async def execute(self, statement, params: Any | None = None):
             self.statement = statement
@@ -544,14 +544,14 @@ async def test_count_conversation_inbox_logs_when_aggregate_query_returns_no_row
     log_error = Mock()
     monkeypatch.setattr(postgresql_module.logger, "error", log_error)
 
-    with pytest.raises(InvalidRequestError, match="conversation inbox count query returned no row"):
+    with pytest.raises(InvalidRequestError, match="conversation inbox count query returned no row") as excinfo:
         await db.count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
 
-    log_error.assert_called_once()
-    _, kwargs = log_error.call_args
-    assert kwargs["event"] == "conversation.count_inbox.failed"
-    assert kwargs["data"]["user_id"] == "auth0|alice"
-    assert kwargs["data"]["error"] == "conversation inbox count query returned no row"
+    # OBS-1: the failure is re-raised for the caller to log once; the scope travels as an exception note.
+    log_error.assert_not_called()
+    (note,) = excinfo.value.__notes__
+    assert note.startswith("Failed to count conversation inbox")
+    assert "user_id=auth0|alice" in note
 
 
 @pytest.mark.asyncio
@@ -582,7 +582,7 @@ async def test_count_conversation_inbox_requires_user_scope_or_explicit_tenant_s
 
 
 @pytest.mark.asyncio
-async def test_count_conversation_inbox_logs_sqlalchemy_errors(monkeypatch) -> None:
+async def test_count_conversation_inbox_annotates_sqlalchemy_errors(monkeypatch) -> None:
     class FailingSession(_CapturingSession):
         async def execute(self, statement, params: Any | None = None):
             self.statement = statement
@@ -595,15 +595,13 @@ async def test_count_conversation_inbox_logs_sqlalchemy_errors(monkeypatch) -> N
     log_error = Mock()
     monkeypatch.setattr(postgresql_module.logger, "error", log_error)
 
-    with pytest.raises(SQLAlchemyError):
+    with pytest.raises(SQLAlchemyError, match="boom") as excinfo:
         await db.count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
 
-    log_error.assert_called_once()
-    _, kwargs = log_error.call_args
-    assert kwargs["event"] == "conversation.count_inbox.failed"
-    assert kwargs["data"]["user_id"] == "auth0|alice"
-    assert kwargs["data"]["viewer_user_id"] == "auth0|alice"
-    assert kwargs["data"]["error"] == "boom"
+    log_error.assert_not_called()
+    (note,) = excinfo.value.__notes__
+    assert "user_id=auth0|alice" in note
+    assert "viewer_user_id=auth0|alice" in note
 
 
 @pytest.mark.asyncio
