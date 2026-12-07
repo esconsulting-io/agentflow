@@ -707,9 +707,7 @@
     },
     "ERR-5/broad-catch-4xx": {
       "app/endpoints/files.py": 1,
-      "app/endpoints/mcp_server_oauth.py": 1,
-      "app/endpoints/runtime_auth.py": 1,
-      "app/middleware/auth0_middleware.py": 3
+      "app/endpoints/mcp_server_oauth.py": 1
     },
     "ERR-5/broad-catch-no-traceback": {
       "app/agent_lab_lane_runtime.py": 2,

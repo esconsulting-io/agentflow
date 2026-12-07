@@ -12,6 +12,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 
+from app.auth_failures import auth_rejection
 from app.endpoints.principal_guards import (
     AGENT_IDENTITY_WRITE_SCOPE,
     BRANDING_WRITE_SCOPE,
@@ -183,13 +184,15 @@ async def _authenticate_runtime_principal(
         if _looks_like_provider_configuration_error(exc):
             raise _http_unavailable_from_provider_error(exc) from exc
         logger.warning(f"Runtime authentication failed: {exc}", exc_info=True)
-        raise HTTPException(
+        raise auth_rejection(
+            exc,
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Runtime authentication failed.",
         ) from exc
     except Exception as exc:
         logger.warning(f"Runtime authentication failed: {exc}", exc_info=True)
-        raise HTTPException(
+        raise auth_rejection(
+            exc,
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Runtime authentication failed.",
         ) from exc

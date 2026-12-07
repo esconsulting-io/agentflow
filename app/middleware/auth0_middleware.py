@@ -18,6 +18,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
 
+from app.auth_failures import auth_rejection
 from app.scope_headers import (
     IncompleteSelectedScopeHeaders,
     InvalidSelectedScopeHeaders,
@@ -607,7 +608,7 @@ async def _resolve_admin_provider_tenant(request: Request | None, principal: Aut
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(403, "Admin tenant mapping could not be verified.") from exc
+        raise auth_rejection(exc, status_code=403, detail="Admin tenant mapping could not be verified.") from exc
     if mapping is None or mapping.provider != provider_id or (scope is not None and mapping.scope != scope):
         raise HTTPException(403, "Admin tenant mapping is not authorized.")
     try:
@@ -1509,7 +1510,7 @@ async def _tenant_mapping_scope(
     except PluginProviderNotFoundError as exc:
         raise HTTPException(503, "Scope resolver is unavailable.") from exc
     except Exception as exc:
-        raise HTTPException(403, "Selected scope ancestry could not be verified.") from exc
+        raise auth_rejection(exc, status_code=403, detail="Selected scope ancestry could not be verified.") from exc
     return path[0]
 
 
@@ -1604,10 +1605,7 @@ async def _resolve_verified_user_tenant_override(
         ) from exc
     except Exception as exc:
         logger.warning(f"Scoped user tenant override verification failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Requested tenant override could not be verified.",
-        ) from exc
+        raise auth_rejection(exc, status_code=403, detail="Requested tenant override could not be verified.") from exc
 
     if mapping is None or mapping.tenant_name != requested_tenant:
         raise HTTPException(

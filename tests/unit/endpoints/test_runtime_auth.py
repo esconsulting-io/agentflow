@@ -1856,3 +1856,31 @@ async def test_scoped_snapshot_cannot_lose_policy_and_become_unscoped(configured
             "/api/v1/probe", headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"}
         )
     assert denied.status_code == 401, denied.text
+
+
+@pytest.mark.parametrize(
+    "failure,status",
+    [
+        (ConnectionError("identity provider unreachable"), 503),
+        (PluginProviderUnavailableError("identity provider offline"), 503),
+        (RuntimeError("assertion was revoked"), 401),
+        (ValueError("assertion signature mismatch"), 401),
+    ],
+    ids=["outage", "provider-unavailable", "runtime-rejection", "rejection"],
+)
+async def test_runtime_exchange_outage_is_retryable_and_rejection_is_unauthorized(
+    configured_runtime, monkeypatch, failure, status
+):
+    async def failing_authenticate(**_kwargs):
+        raise failure
+
+    monkeypatch.setattr(configured_runtime, "authenticate", failing_authenticate)
+    app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange", headers={"Authorization": "Bearer external-runtime-token"}
+        )
+
+    assert response.status_code == status, response.text
+    assert response.json()["detail"] == "Runtime authentication failed."

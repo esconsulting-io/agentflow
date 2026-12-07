@@ -494,3 +494,76 @@ async def test_descendant_tenant_mapping_rejects_unverified_ancestry(configured,
     assert error.value.detail == expected
     if failure != "wrong_tenant":
         mapper.resolve_tenant_mapping.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure,status",
+    [(ConnectionError("tenant database unreachable"), 503), (ValueError("mapping refused"), 403)],
+    ids=["outage", "rejection"],
+)
+async def test_admin_tenant_mapping_outage_is_retryable_and_rejection_is_forbidden(
+    configured, mapped_admin, failure, status
+):
+    mapper, req = mapped_admin
+    mapper.resolve_tenant_mapping.side_effect = failure
+    with pytest.raises(HTTPException) as error:
+        await auth.verify_token_for_request(req, "opaque")
+    assert (error.value.status_code, error.value.detail) == (status, "Admin tenant mapping could not be verified.")
+
+
+def _scoped_override(monkeypatch):
+    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
+
+    monkeypatch.setattr(auth, "_configured_tenant_mapping_provider_id", lambda: "example")
+    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
+    path = [
+        {"provider": "example", "scopeType": "product", "scopeId": "one"},
+        {"provider": "example", "scopeType": "hq", "scopeId": "headquarters"},
+    ]
+    refs = tuple(ScopeRef(provider=p["provider"], scope_type=p["scopeType"], scope_id=p["scopeId"]) for p in path)
+    resolver = AsyncMock()
+    resolver.resolve_validated_scope_path.return_value = ScopePath(
+        segments=tuple(ScopeOption(ref=ref, display_name=ref.scope_id) for ref in refs)
+    )
+    mapper = AsyncMock()
+    mapper.resolve_tenant_mapping.return_value = TenantMapping(provider="example", tenant_name="product", scope=refs[0])
+    monkeypatch.setattr(plugin_registry, "get_scope_resolver", lambda _name: resolver)
+    monkeypatch.setattr(plugin_registry, "get_tenant_mapping_provider", lambda _name: mapper)
+    headers = [
+        (b"snc-tenant", b"product"),
+        (b"x-agentflow-scope-provider", b"example"),
+        (b"x-agentflow-scope-type", b"hq"),
+        (b"x-agentflow-scope-id", b"headquarters"),
+        (b"x-agentflow-scope-path", json.dumps(path).encode()),
+    ]
+    return resolver, mapper, Request({"type": "http", "headers": headers})
+
+
+@pytest.mark.parametrize(
+    "failure,status",
+    [(TimeoutError("scope service timed out"), 503), (ValueError("HQ does not belong to product"), 403)],
+    ids=["outage", "rejection"],
+)
+async def test_scope_ancestry_outage_is_retryable_and_rejection_is_forbidden(configured, monkeypatch, failure, status):
+    resolver, mapper, req = _scoped_override(monkeypatch)
+    resolver.resolve_validated_scope_path.side_effect = failure
+    with pytest.raises(HTTPException) as error:
+        await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+    assert (error.value.status_code, error.value.detail) == (status, "Selected scope ancestry could not be verified.")
+    mapper.resolve_tenant_mapping.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure,status",
+    [(ConnectionError("tenant database unreachable"), 503), (ValueError("mapping refused"), 403)],
+    ids=["outage", "rejection"],
+)
+async def test_tenant_override_outage_is_retryable_and_rejection_is_forbidden(configured, monkeypatch, failure, status):
+    _resolver, mapper, req = _scoped_override(monkeypatch)
+    mapper.resolve_tenant_mapping.side_effect = failure
+    with pytest.raises(HTTPException) as error:
+        await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
+    assert (error.value.status_code, error.value.detail) == (
+        status,
+        "Requested tenant override could not be verified.",
+    )
