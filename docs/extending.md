@@ -912,6 +912,8 @@ register_api_router(
 
 Startup also fails on a listed route the router no longer serves, or one that already verifies a principal. Each
 public route is logged at startup (`extension_api_router.public_route`). `/internal/*` is reserved for Core.
+Extension routers carry FastAPI HTTP routes only: a WebSocket route, a mounted sub-application or a raw Starlette
+route fails at startup, because Core cannot check its authentication.
 
 ### Shared chat preferences
 
