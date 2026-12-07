@@ -130,9 +130,9 @@ from framework.batch.provider_batches import (
 )
 from framework.batch.subtree_cancellation import (
     SUBTREE_CANCELLATION_OPERATION,
-    process_subtree_cancellation_job,
     schedule_subtree_cancellation,
 )
+from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
 from framework.billing import usage_recording
 from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
 from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan

@@ -10,7 +10,7 @@ next attempt fences, signals and waits again.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -1031,13 +1031,10 @@ async def subtree_stopped_since(
         return stopped.first() is not None
 
 
-async def process_subtree_cancellation_job(
+def subtree_cancellation_work(
     *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str
-) -> None:
-    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-        run_internal_wake_job,
-    )
-
+) -> Callable[[BatchJobOwnership], Awaitable[str]]:
+    """Validate a stop job's payload and return the work its internal-wake lifecycle runs."""
     conversation_id = require_non_empty_str(request_payload.get("conversation_id"), "conversation_id")
     parent_call_id = require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
     raw_scope = request_payload.get("root_scope")
@@ -1075,9 +1072,7 @@ async def process_subtree_cancellation_job(
         )
         return "completed"
 
-    await run_internal_wake_job(
-        job_id=job_id, tenant_id=tenant_id, user_id=user_id, role="Subtree cancellation", work=work
-    )
+    return work
 
 
 async def _background_stop_started_at(
@@ -1464,7 +1459,7 @@ __all__ = [
     "schedule_subtree_cancellation",
     "enqueue_subtree_cancellation_job_in_session",
     "enqueue_retained_root_stops_in_session",
-    "process_subtree_cancellation_job",
+    "subtree_cancellation_work",
     "require_background_source_not_stopped",
     "subtree_cancellation_started_at",
     "read_subtree_cancellation_results",
