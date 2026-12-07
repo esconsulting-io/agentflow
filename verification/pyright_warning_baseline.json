@@ -2100,12 +2100,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"type[Agent] | type[SubAgent]\" cannot be assigned to parameter \"implementation\" of type \"type[SubAgent]\" in function \"sub_agent_tool_definition\"\n\u00a0\u00a0Type \"type[Agent] | type[SubAgent]\" is not assignable to type \"type[SubAgent]\"\n\u00a0\u00a0\u00a0\u00a0\"type[Agent]\" is not assignable to \"type[SubAgent]\"\n\u00a0\u00a0\u00a0\u00a0Type \"type[Agent]\" is not assignable to type \"type[SubAgent]\"",
-    "path": "framework/services/agent_catalog_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Arguments missing for parameters \"chunk_index\", \"parent_doc_id\", \"chunk_type\"",
     "path": "framework/knowledge/mixins/context_expansion.py",
     "rule": "reportCallIssue",

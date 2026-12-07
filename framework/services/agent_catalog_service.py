@@ -1,12 +1,12 @@
 """Read-only agent metadata; executable graphs belong to execution loading."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
@@ -161,22 +161,7 @@ def _skip_reason(exc: Exception) -> str:
     return type(exc).__name__
 
 
-async def list_agent_catalog(
-    registry: "DatabaseBackedRegistry", *, detail_agent_id: str | None = None
-) -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
-    """Two projected metadata reads on one short lease, then enrich.
-
-    Each payload carries ``parent_ids``: the active parents the agent is assigned to as a sub-agent.
-    """
-    await registry.ensure_tenant_ready()
-    try:
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            rows = (
-                (
-                    await session.execute(
-                        text("""
+_AGENT_CATALOG_SQL = """
                 SELECT a.id, a.revision, a.name, a.description, a.icon, a.is_system_agent,
                        a.llm_config, a.memory_policy, a.prompt_chips,
                        a.retrieval_mode, a.kb_retrieval_options, a.max_turns, a.voice, a.style, a.verbosity,
@@ -240,12 +225,17 @@ async def list_agent_catalog(
                     WHERE rel.is_active = true GROUP BY rel.child_id
                 ) p ON p.child_id = a.id
                 WHERE a.is_active = true ORDER BY a.updated_at DESC
-            """),
-                        {"detail_agent_id": detail_agent_id},
-                    )
-                )
-                .mappings()
-                .all()
+            """
+
+
+async def _read_catalog_rows(detail_agent_id: str | None) -> tuple[Sequence[RowMapping], dict[str, str]]:
+    """Run the projected catalog read and the display-name overrides read on one short lease."""
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            rows = (
+                (await session.execute(text(_AGENT_CATALOG_SQL), {"detail_agent_id": detail_agent_id})).mappings().all()
             )
             if not any(row["name"] == MAIN_AGENT_NAME for row in rows):
                 raise AgentRegistryUnavailable(
@@ -260,146 +250,195 @@ async def list_agent_catalog(
             "Agent registry could not list active agents.",
             operation="list_active_agents",
         ) from exc
+    return rows, overrides
+
+
+def _catalog_row_config(row: Any) -> AgentConfig:
+    """Validate a projected row with the same scalar/config fields as the full row mapper."""
+    # Same coercion as agent_model_to_config: a falsy stored value is an empty object.
+    metadata = row["metadata"] or {}
+    return AgentConfig(
+        revision=row["revision"],
+        id=row["id"],
+        name=row["name"],
+        description=row["description"],
+        icon=row["icon"],
+        is_system_agent=row["is_system_agent"],
+        llm_config=row["llm_config"],
+        memory_policy=row["memory_policy"],
+        prompt_chips=row["prompt_chips"],
+        retrieval_mode=row["retrieval_mode"],
+        kb_retrieval_options=row["kb_retrieval_options"],
+        max_turns=row["max_turns"],
+        voice=row["voice"] or DEFAULT_VOICE,
+        style=row["style"] or DEFAULT_STYLE,
+        verbosity=row["verbosity"] or DEFAULT_VERBOSITY,
+        keep_messages=row["keep_messages"],
+        created_by_user_id=row["created_by_user_id"],
+        sub_agent_count=row["sub_agent_count"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        is_active=row["is_active"],
+        available=row["available"],
+        additional_context=row["additional_context"],
+        metadata=metadata,
+        label=metadata.get("label") if isinstance(metadata, dict) else None,
+        icon_color=metadata.get("icon_color") if isinstance(metadata, dict) else None,
+    )
+
+
+def _catalog_row_tool_names(row: Any) -> list[str]:
+    """Active tool names of a row; raise on authority metadata the full reads would reject."""
+    # The authority reads this projection replaces rejected a non-object
+    # tools.configuration or child extra_metadata; keep leaving that agent out.
+    if row["child_malformed"]:
+        raise ValueError("malformed tool or sub-agent authority metadata")
+    tool_names = []
+    for tool in row["tool_rows"]:
+        if tool["source"] == "mcp_server" and parse_mcp_tool_configuration(tool["mcp"]).catalog_status != "active":
+            continue
+        if not tool["assignment_valid"] or not tool["catalog_valid"]:
+            raise ValueError("malformed tool authority metadata")
+        tool_names.append(tool["name"])
+    return tool_names
+
+
+async def _catalog_child_count(row: Any, parent_agent_name: str) -> int:
+    children = [name for name in row["child_names"] if agent_is_accessible(name, get_auth_principal())]
+    if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
+        return len(children)
+    child_count = 0
+    for child in children:
+        if await agent_available_for_integrations(child, parent_agent_name=parent_agent_name):
+            child_count += 1
+    return child_count
+
+
+def _catalog_payload(
+    registry: "DatabaseBackedRegistry",
+    row: Any,
+    entry: AgentCatalogEntry,
+    *,
+    overrides: dict[str, str],
+    tool_names: list[str],
+    child_count: int,
+) -> dict[str, Any]:
+    cfg = entry.config
+    assert cfg.id is not None
+    icon = get_icon_metadata(cfg.icon or getattr(entry.implementation, "_default_icon", None))
+    cached = registry.cached_performance_stats(cfg.id)
+    return {
+        "id": cfg.id,
+        "name": cfg.name,
+        "label": cfg.label,
+        "display_name": resolve_agent_display_name(
+            name=cfg.name, decorator_label=cfg.label, tenant_override=overrides.get(cfg.name)
+        ),
+        "default_display_name": resolve_agent_display_name(
+            name=cfg.name, decorator_label=cfg.label, tenant_override=None
+        ),
+        "display_name_override": overrides.get(cfg.name),
+        "description": cfg.description or f"Executable: {cfg.name}",
+        "source": "system" if cfg.is_system_agent else "custom",
+        "available": cfg.available,
+        "created_by_user_id": cfg.created_by_user_id,
+        "created_at": cfg.created_at,
+        "updated_at": cfg.updated_at,
+        "icon": icon.get("icon"),
+        "icon_url": icon.get("url"),
+        "icon_display": icon.get("display"),
+        "icon_color": cfg.icon_color,
+        "role": entry.role.value,
+        "can_be_chat_root": not AgentFactory.inherits_parent_tools(cfg.name),
+        "performance_stats": cached
+        or {
+            "name": cfg.name,
+            "total_requests": 0,
+            "success_count": 0,
+            "error_count": 0,
+            "success_rate": 0.0,
+            "total_duration": 0.0,
+            "avg_duration": 0.0,
+        },
+        "sub_agent_count": child_count,
+        "parent_ids": list(row["parent_ids"]),
+        "knowledge_base_count": row["kb_count"],
+        "tool_count": len(exposed_tool_names(tool_names)),
+        "skill_count": row["skill_count"],
+        "llm_config": cfg.llm_config,
+        "memory_policy": cfg.memory_policy.model_dump(),
+        "retrieval_mode": cfg.retrieval_mode,
+        "kb_retrieval_options": cfg.kb_retrieval_options.model_dump(),
+        "prompt_chips": [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)],
+        "prompt_chips_source": prompt_chip_source(cfg.prompt_chips),
+        "default_prompt_chips": [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS],
+        "tool_definition": sub_agent_tool_definition(entry.implementation, name=cfg.name, description=cfg.description)
+        if issubclass(entry.implementation, SubAgent)
+        else None,
+    }
+
+
+async def _catalog_row_entry(
+    registry: "DatabaseBackedRegistry", row: Any, config: AgentConfig, overrides: dict[str, str]
+) -> tuple[AgentCatalogEntry, dict[str, Any]] | None:
+    """Enrich one validated row; None for a system sub-agent with no parents."""
+    entry = agent_catalog_entry(config)
+    if (
+        config.is_system_agent
+        and issubclass(entry.implementation, SubAgent)
+        and not entry.implementation._sub_agent_definition.parents
+    ):
+        return None
+    cfg = entry.config
+    assert cfg.id is not None
+    tool_names = _catalog_row_tool_names(row)
+    child_count = await _catalog_child_count(row, cfg.name)
+    payload = _catalog_payload(
+        registry, row, entry, overrides=overrides, tool_names=tool_names, child_count=child_count
+    )
+    return entry, payload
+
+
+def _record_skipped_catalog_row(row: Any, exc: Exception) -> None:
+    if row["name"] == MAIN_AGENT_NAME:
+        raise AgentRegistryUnavailable(
+            "Required main agent could not be listed.",
+            operation="list_agents",
+            agent_id=row["id"],
+            agent_name=row["name"],
+        ) from exc
+    # A row main's whole-row validation would have failed the request on
+    # is left out instead, so say so where it can be alerted on.
+    # No traceback: it ends in the exception's own message, which for a
+    # validation error quotes the stored value the summary leaves out.
+    logger.error(
+        redact_text(f"Skipping agent '{row['id']}' in /agents listing: {_skip_reason(exc)}"),
+        exc_info=False,
+    )
+    safe_increment("agent_catalog.listing.row_skipped", tags=[f"reason:{type(exc).__name__}"])
+
+
+async def list_agent_catalog(
+    registry: "DatabaseBackedRegistry", *, detail_agent_id: str | None = None
+) -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
+    """Two projected metadata reads on one short lease, then enrich.
+
+    Each payload carries ``parent_ids``: the active parents the agent is assigned to as a sub-agent.
+    """
+    await registry.ensure_tenant_ready()
+    rows, overrides = await _read_catalog_rows(detail_agent_id)
 
     # Validate the same scalar/config fields as the full row mapper before per-agent
     # enrichment. A corrupt stored configuration must not silently become a default.
-    configs = []
-    for row in rows:
-        # Same coercion as agent_model_to_config: a falsy stored value is an empty object.
-        metadata = row["metadata"] or {}
-        config = AgentConfig(
-            revision=row["revision"],
-            id=row["id"],
-            name=row["name"],
-            description=row["description"],
-            icon=row["icon"],
-            is_system_agent=row["is_system_agent"],
-            llm_config=row["llm_config"],
-            memory_policy=row["memory_policy"],
-            prompt_chips=row["prompt_chips"],
-            retrieval_mode=row["retrieval_mode"],
-            kb_retrieval_options=row["kb_retrieval_options"],
-            max_turns=row["max_turns"],
-            voice=row["voice"] or DEFAULT_VOICE,
-            style=row["style"] or DEFAULT_STYLE,
-            verbosity=row["verbosity"] or DEFAULT_VERBOSITY,
-            keep_messages=row["keep_messages"],
-            created_by_user_id=row["created_by_user_id"],
-            sub_agent_count=row["sub_agent_count"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-            is_active=row["is_active"],
-            available=row["available"],
-            additional_context=row["additional_context"],
-            metadata=metadata,
-            label=metadata.get("label") if isinstance(metadata, dict) else None,
-            icon_color=metadata.get("icon_color") if isinstance(metadata, dict) else None,
-        )
-        configs.append(config)
+    configs = [_catalog_row_config(row) for row in rows]
 
     result = []
     for row, config in zip(rows, configs, strict=True):
         try:
-            entry = agent_catalog_entry(config)
-            if (
-                config.is_system_agent
-                and issubclass(entry.implementation, SubAgent)
-                and not entry.implementation._sub_agent_definition.parents
-            ):
-                continue
-            cfg = entry.config
-            assert cfg.id is not None
-            # The authority reads this projection replaces rejected a non-object
-            # tools.configuration or child extra_metadata; keep leaving that agent out.
-            if row["child_malformed"]:
-                raise ValueError("malformed tool or sub-agent authority metadata")
-            tool_names = []
-            for tool in row["tool_rows"]:
-                if (
-                    tool["source"] == "mcp_server"
-                    and parse_mcp_tool_configuration(tool["mcp"]).catalog_status != "active"
-                ):
-                    continue
-                if not tool["assignment_valid"] or not tool["catalog_valid"]:
-                    raise ValueError("malformed tool authority metadata")
-                tool_names.append(tool["name"])
-            children = [name for name in row["child_names"] if agent_is_accessible(name, get_auth_principal())]
-            if AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
-                child_count = 0
-                for child in children:
-                    if await agent_available_for_integrations(child, parent_agent_name=cfg.name):
-                        child_count += 1
-            else:
-                child_count = len(children)
-            icon = get_icon_metadata(cfg.icon or getattr(entry.implementation, "_default_icon", None))
-            cached = registry.cached_performance_stats(cfg.id)
-            payload = {
-                "id": cfg.id,
-                "name": cfg.name,
-                "label": cfg.label,
-                "display_name": resolve_agent_display_name(
-                    name=cfg.name, decorator_label=cfg.label, tenant_override=overrides.get(cfg.name)
-                ),
-                "default_display_name": resolve_agent_display_name(
-                    name=cfg.name, decorator_label=cfg.label, tenant_override=None
-                ),
-                "display_name_override": overrides.get(cfg.name),
-                "description": cfg.description or f"Executable: {cfg.name}",
-                "source": "system" if cfg.is_system_agent else "custom",
-                "available": cfg.available,
-                "created_by_user_id": cfg.created_by_user_id,
-                "created_at": cfg.created_at,
-                "updated_at": cfg.updated_at,
-                "icon": icon.get("icon"),
-                "icon_url": icon.get("url"),
-                "icon_display": icon.get("display"),
-                "icon_color": cfg.icon_color,
-                "role": entry.role.value,
-                "can_be_chat_root": not AgentFactory.inherits_parent_tools(cfg.name),
-                "performance_stats": cached
-                or {
-                    "name": cfg.name,
-                    "total_requests": 0,
-                    "success_count": 0,
-                    "error_count": 0,
-                    "success_rate": 0.0,
-                    "total_duration": 0.0,
-                    "avg_duration": 0.0,
-                },
-                "sub_agent_count": child_count,
-                "parent_ids": list(row["parent_ids"]),
-                "knowledge_base_count": row["kb_count"],
-                "tool_count": len(exposed_tool_names(tool_names)),
-                "skill_count": row["skill_count"],
-                "llm_config": cfg.llm_config,
-                "memory_policy": cfg.memory_policy.model_dump(),
-                "retrieval_mode": cfg.retrieval_mode,
-                "kb_retrieval_options": cfg.kb_retrieval_options.model_dump(),
-                "prompt_chips": [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)],
-                "prompt_chips_source": prompt_chip_source(cfg.prompt_chips),
-                "default_prompt_chips": [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS],
-                "tool_definition": sub_agent_tool_definition(
-                    entry.implementation, name=cfg.name, description=cfg.description
-                )
-                if entry.role == ExecutionType.SUB_AGENT
-                else None,
-            }
-            result.append((entry, payload))
+            listed = await _catalog_row_entry(registry, row, config, overrides)
         except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
-            if row["name"] == MAIN_AGENT_NAME:
-                raise AgentRegistryUnavailable(
-                    "Required main agent could not be listed.",
-                    operation="list_agents",
-                    agent_id=row["id"],
-                    agent_name=row["name"],
-                ) from exc
-            # A row main's whole-row validation would have failed the request on
-            # is left out instead, so say so where it can be alerted on.
-            # No traceback: it ends in the exception's own message, which for a
-            # validation error quotes the stored value the summary leaves out.
-            logger.error(
-                redact_text(f"Skipping agent '{row['id']}' in /agents listing: {_skip_reason(exc)}"),
-                exc_info=False,
-            )
-            safe_increment("agent_catalog.listing.row_skipped", tags=[f"reason:{type(exc).__name__}"])
+            _record_skipped_catalog_row(row, exc)
+            continue
+        if listed is not None:
+            result.append(listed)
     return result
