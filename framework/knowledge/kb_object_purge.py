@@ -23,6 +23,7 @@ from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
 from framework.services.response_write_fences import fence_active_job_claim_in_session
+from framework.services.s3_service import get_s3_service
 
 KB_OBJECT_PURGE_OPERATION = "kb_object_purge"
 
@@ -156,10 +157,6 @@ async def _prepare_object_purge(deletion_id: UUID, ownership):
 
 
 async def _run_object_purge(deletion_id: UUID, ownership) -> None:
-
-    from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
-        get_s3_service,
-    )
 
     state = await _prepare_object_purge(deletion_id, ownership)
     if state is None:

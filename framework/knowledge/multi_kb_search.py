@@ -38,7 +38,12 @@ from framework.knowledge.query_processing import search_queries
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker as Reranker
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams, SearchType
-from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget, fetch_chunk_embeddings, search_chunks
+from framework.knowledge.vectordb.pgvector_db import (
+    ChunkSearchTarget,
+    fetch_chunk_embeddings,
+    fetch_neighbor_chunks_across_kbs,
+    search_chunks,
+)
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, require_storable_dimension
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import (
@@ -530,9 +535,6 @@ async def _expand_final_documents(
     winners only. The windows of all KBs are read in a single round trip, then
     each KB's winners are expanded from that prefetched set, in fused order.
     """
-    from framework.knowledge.vectordb.pgvector_db import (  # noqa: PLC0415  # LAYER-1: tests patch framework.knowledge.vectordb.pgvector_db.fetch_neighbor_chunks_across_kbs at its source; a module-level binding would bypass the patch
-        fetch_neighbor_chunks_across_kbs,
-    )
 
     kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
     grouped: dict[str, list[Document]] = {}

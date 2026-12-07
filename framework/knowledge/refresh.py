@@ -57,6 +57,7 @@ from framework.knowledge.source_files import (
 from framework.knowledge.source_jobs import admit_reindex_sources_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.s3_service import get_s3_service
 
 logger = get_logger()
 
@@ -608,9 +609,6 @@ async def _reindex_files(
     ownership: BatchJobOwnership,
     creation: bool,
 ) -> dict[str, int]:
-    from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
-        get_s3_service,
-    )
 
     terminal = [record for record in records if record.state in {"indexed", "empty"}]
     if terminal:

@@ -25,7 +25,7 @@ from framework.batch.job_store import (
 )
 from framework.database.connection import get_database
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.knowledge.system_kbs import SystemKBCatalogBusy
+from framework.knowledge.system_kbs import SystemKBCatalogBusy, load_tenant_system_kb_specs, reindex_system_kb_sources
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -131,10 +131,6 @@ async def enqueue_system_kb_reindex(
 
 
 async def _run_reindex(*, tenant_id: str, force_rebuild: bool) -> dict[str, int]:
-    from framework.knowledge.system_kbs import (  # noqa: PLC0415  # LAYER-1: tests patch framework.knowledge.system_kbs.reindex_system_kb_sources at its source; a module-level binding would bypass the patch
-        load_tenant_system_kb_specs,
-        reindex_system_kb_sources,
-    )
 
     db = await get_database()
     if db is None:

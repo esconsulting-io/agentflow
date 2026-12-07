@@ -166,6 +166,8 @@ def pipeline(monkeypatch):
         download_kb_file=download_kb_file,
     )
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.knowledge.kb_purge.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("app.endpoints.knowledge_bases.create_from_files.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.source_text.get_s3_service", lambda _tenant: storage)

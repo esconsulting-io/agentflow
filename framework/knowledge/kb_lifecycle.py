@@ -9,6 +9,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, ScopedResourceBindingModel
+from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.knowledge import kb_registry
 from framework.knowledge.kb_purge import lock_kb_identity, process_kb_purge_job, request_purge_in_session
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -99,9 +100,6 @@ async def _delete_kb_database_state(
             )
             for row in binding_rows
         }
-        from framework.execution.runtime_sessions import (  # noqa: PLC0415  # LAYER-1: tests patch framework.execution.runtime_sessions.revoke_runtime_snapshots_for_scope_in_session at its source; a module-level binding would bypass the patch
-            revoke_runtime_snapshots_for_scope_in_session,
-        )
 
         for scope in affected_scopes.values():
             await revoke_runtime_snapshots_for_scope_in_session(

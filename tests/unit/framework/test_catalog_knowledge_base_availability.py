@@ -90,7 +90,7 @@ async def test_set_knowledge_base_availability_commits_and_reports_change_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     revoke = AsyncMock()
-    monkeypatch.setattr("framework.execution.runtime_sessions.revoke_runtime_snapshots_for_scope_in_session", revoke)
+    monkeypatch.setattr("framework.database._catalog_mixin.revoke_runtime_snapshots_for_scope_in_session", revoke)
     session = _Session(row)
 
     result = await _Database(session).set_db_knowledge_base_available("kb-1", False)

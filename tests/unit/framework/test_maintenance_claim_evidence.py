@@ -263,10 +263,10 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     monkeypatch.setattr("framework.memory.sleep_time.list_core_memories", AsyncMock(return_value=[]))
     monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
     monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
-    monkeypatch.setattr("framework.context.tool_context.build_internal_proxy_principal", lambda **_kwargs: object())
-    monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)
-    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=fake_db))
+    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
+    monkeypatch.setattr("framework.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
+    monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr("framework.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
         lambda *_args, **_kwargs: SimpleNamespace(create_chat_completion=_create_chat_completion),
@@ -379,10 +379,10 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", _embed_memory_query)
     monkeypatch.setattr("framework.memory.sleep_time.list_core_memories", _list_core_memories)
     monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
-    monkeypatch.setattr("framework.context.tool_context.build_internal_proxy_principal", lambda **_kwargs: object())
-    monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)
-    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=fake_db))
+    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
+    monkeypatch.setattr("framework.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
+    monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr("framework.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
         lambda *_args, **_kwargs: SimpleNamespace(create_chat_completion=_create_chat_completion),

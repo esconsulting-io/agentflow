@@ -249,9 +249,9 @@ async def test_new_tenant_default_image_model_is_the_first_image_model_the_catal
     provisioner, (tenant, _) = provisioning_databases
     catalog_defaults = get_default_enabled_model_ids()
     gemini_image, *openai_images = model_registry.get_image_generation_model_ids()
-    monkeypatch.setattr(
-        model_registry, "get_default_enabled_model_ids", lambda: (*catalog_defaults, *openai_images, gemini_image)
-    )
+    enabled = (*catalog_defaults, *openai_images, gemini_image)
+    monkeypatch.setattr(model_registry, "get_default_enabled_model_ids", lambda: enabled)
+    monkeypatch.setattr("framework.database.tenant_provisioning.get_default_enabled_model_ids", lambda: enabled)
 
     await provisioner.provision_tenant(tenant, seed_data=False, provision_s3_bucket=False)
 

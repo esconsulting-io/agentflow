@@ -1061,9 +1061,9 @@ async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.M
     )
     update_description = AsyncMock()
     invalidations: list[str] = []
-    monkeypatch.setattr("framework.knowledge.kb_persistence.update_kb_description", update_description)
+    monkeypatch.setattr("framework.knowledge.creation_runtime.update_kb_description", update_description)
     monkeypatch.setattr(
-        "framework.prompts.block_registry.invalidate_tenant_prompt_block_cache",
+        "framework.knowledge.creation_runtime.invalidate_tenant_prompt_block_cache",
         lambda tenant_name: invalidations.append(tenant_name),
     )
 

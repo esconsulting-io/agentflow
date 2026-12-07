@@ -21,6 +21,7 @@ from config.settings import (
 )
 from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_task_model
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.attachment_images import attachment_image_part, resolve_attachment_images
 from framework.vision.message_formatter import is_ready_vision_file
@@ -40,10 +41,6 @@ async def _resolve_caption_model(model: str | None) -> str | None:
     """The turn's model when it has vision, else the tenant model waterfall's vision model; None if none."""
     if model and supports_vision(model):
         return model
-    from framework.services.tenant_llm_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.tenant_llm_service.resolve_task_model at its source; a module-level binding would bypass the patch
-        TenantModelPolicyError,
-        resolve_task_model,
-    )
 
     try:
         return (await resolve_task_model("image captioning for retrieval", require_vision=True)).model

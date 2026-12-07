@@ -541,6 +541,7 @@ def kb_catalog(monkeypatch):
 
     monkeypatch.setattr(list_get_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+    monkeypatch.setattr("framework.knowledge.kb_lookup.get_database", _fake_get_database)
 
     catalog = {
         "public": public_kb,

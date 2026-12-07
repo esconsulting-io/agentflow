@@ -64,6 +64,8 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
         "app.endpoints.knowledge_bases.documents",
         "framework.services.s3_service",
         "framework.knowledge.knowledge_base",
+        "framework.knowledge.refresh",
+        "framework.knowledge.kb_object_purge",
     ):
         monkeypatch.setattr(module + ".get_s3_service", lambda _tenant: store)
 

@@ -24,6 +24,7 @@ from framework.database.migration_models import KnowledgeBaseDeletion, Knowledge
 from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
 from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
 from framework.services.response_write_fences import fence_active_job_claim_in_session
+from framework.services.s3_service import get_s3_service
 
 KB_PURGE_OPERATION = "kb_purge"
 
@@ -154,9 +155,6 @@ async def _record_failure(deletion_id: UUID, code: str, ownership: BatchJobOwner
 
 
 async def _run_purge(deletion_id: UUID, ownership: BatchJobOwnership) -> None:
-    from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
-        get_s3_service,
-    )
 
     storage = get_s3_service(require_resolved_tenant_name())
     state = await _prepare_purge(deletion_id, ownership)

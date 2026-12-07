@@ -149,7 +149,7 @@ class BaseKnowledgeSource(ABC):
 
         context_builder = build_context or _default_context
 
-        from framework.knowledge.enrichment import (  # noqa: PLC0415  # LAYER-1: tests patch framework.knowledge.enrichment.EnrichmentProcessor at its source; a module-level binding would bypass the patch
+        from framework.knowledge.enrichment import (  # noqa: PLC0415  # LAYER-1: framework.knowledge.base is on the parser-worker import path; a module-level enrichment import loads the LLM/services stack (378 -> 2450 modules) in every worker
             EnrichmentProcessor,
         )
 

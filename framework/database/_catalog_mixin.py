@@ -17,6 +17,7 @@ from framework.artifacts.history import (
     archive_artifact_definition,
 )
 from framework.database.errors import AgentsNotFoundError
+from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.guardrails.definition import GuardrailDefinition
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
@@ -319,10 +320,6 @@ class _ContentCatalogMixin:
                     )
                     await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 if row and row["changed"]:
-                    from framework.execution.runtime_sessions import (  # noqa: PLC0415  # LAYER-1: tests patch framework.execution.runtime_sessions.revoke_runtime_snapshots_for_scope_in_session at its source; a module-level binding would bypass the patch
-                        revoke_runtime_snapshots_for_scope_in_session,
-                    )
-
                     owner = owner_scope_from_columns(
                         row["owner_provider"],
                         row["owner_scope_type"],

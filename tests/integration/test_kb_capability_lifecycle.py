@@ -299,6 +299,14 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
             "framework.services.s3_service.get_s3_service",
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
+        monkeypatch.setattr(
+            "framework.knowledge.kb_purge.get_s3_service",
+            lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
+        )
+        monkeypatch.setattr(
+            "framework.knowledge.kb_object_purge.get_s3_service",
+            lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
+        )
         monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_kb_data", AsyncMock())
         if inactive:
             await db.update_agent(state.agent_id, {"is_active": False})

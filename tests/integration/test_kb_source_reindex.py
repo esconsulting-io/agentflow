@@ -174,6 +174,7 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
         raise AssertionError("PowerPoint rebuild must not call an image or enrichment model")
 
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(source_text, "get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
@@ -304,6 +305,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
             return str(path)
 
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: Store())
     job_id = None
 
     async def embed(_self, texts, batch_size=256):
@@ -570,6 +572,7 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
         return [[0.1] * 1536 for _ in texts]
 
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     complete = refresh._complete_index_job
     interrupted_claims = []

@@ -136,7 +136,8 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
     monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_task_model",
+        sleep_time,
+        "resolve_task_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(

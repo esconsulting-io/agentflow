@@ -272,7 +272,7 @@ class TestRemovedFieldsRejected:
     async def test_auto_recall_archival_memory_uses_auto_policy(self, monkeypatch):
         match = _archival_match("Acme deadline is May 12.")
         recall_archival_mock = AsyncMock(return_value=ArchivalRecall(matches=[match], search="hybrid"))
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
+        monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival_mock)
 
         result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=3, min_score=0.25),
@@ -295,7 +295,7 @@ class TestRemovedFieldsRejected:
     async def test_auto_recall_archival_memory_empty_query_recalls_nothing(self, monkeypatch):
         """Whitespace turns must not trigger archival recall's view-all empty-query mode."""
         recall_archival_mock = AsyncMock(return_value=[_archival_match("unrelated stored memory")])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
+        monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival_mock)
 
         result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True),

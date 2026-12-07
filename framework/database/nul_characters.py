@@ -14,6 +14,8 @@ from typing import Any
 from sqlalchemy import inspect
 from sqlalchemy.orm import Mapper
 
+from framework.logging.enhanced_logger import get_logger
+
 NUL = "\x00"
 REPLACEMENT_CHARACTER = "\ufffd"
 
@@ -42,9 +44,6 @@ def replace_nul_characters(value: Any) -> tuple[Any, int]:
 
 
 def log_nul_characters_replaced(*, table: str, identity: str, count: int) -> None:
-    from framework.logging.enhanced_logger import (  # noqa: PLC0415  # LAYER-1: tests patch framework.logging.enhanced_logger.get_logger at its source; a module-level binding would bypass the patch
-        get_logger,
-    )
 
     get_logger().warning(
         f"Replaced {count} NUL character(s) with U+FFFD before writing {table} ({identity})",

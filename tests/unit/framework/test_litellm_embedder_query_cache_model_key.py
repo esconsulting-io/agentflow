@@ -45,7 +45,9 @@ async def test_query_reuse_tracks_effective_identity_and_credential_rotation(
     monkeypatch.setattr(module, "resolve_tenant_litellm_credentials", resolver)
     monkeypatch.setattr(module, "admit_llm_request", admission)
     monkeypatch.setattr(module, "capture_provider_charge_plan", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt", provider)
+    monkeypatch.setattr(
+        "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider
+    )
     monkeypatch.setattr(module.LiteLLMEmbedder, "_safe_record_embedding_usage", AsyncMock())
     embedder = module.LiteLLMEmbedder(enforce_tenant_model_policy=False)
 
@@ -105,7 +107,9 @@ async def test_unidentified_credential_context_does_not_cache(monkeypatch, admit
     monkeypatch.setattr(module, "admit_llm_request", AsyncMock())
     monkeypatch.setattr(module.LiteLLMEmbedder, "_safe_record_embedding_usage", AsyncMock())
     provider = AsyncMock(return_value=SimpleNamespace(data=[{"embedding": [0.1, 0.2]}]))
-    monkeypatch.setattr("framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt", provider)
+    monkeypatch.setattr(
+        "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider
+    )
     embedder = module.LiteLLMEmbedder(enforce_tenant_model_policy=False)
     assert await embedder.embed_queries(["", "  "]) == [None, None]
     resolver.assert_not_awaited()

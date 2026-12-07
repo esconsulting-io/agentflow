@@ -19,6 +19,7 @@ from framework.llm.provider_model_access import resolve_scope_provider_access
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.services import ServiceRegistry
+from framework.services.tenant_llm_service import TenantModelPolicyError, chat_model_waterfall, get_tenant_llm_service
 from framework.vision.message_formatter import create_image_content
 
 _IMAGE_TEXT_CONFIG = TypeAdapter(ImageTextConfig)
@@ -111,11 +112,6 @@ async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextCo
     The model is the first vision-capable model of the tenant model waterfall whose
     provider access is verified.
     """
-    from framework.services.tenant_llm_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.tenant_llm_service.get_tenant_llm_service at its source; a module-level binding would bypass the patch
-        TenantModelPolicyError,
-        chat_model_waterfall,
-        get_tenant_llm_service,
-    )
 
     service = get_tenant_llm_service()
     policy = await service.get_model_policy(tenant_id)

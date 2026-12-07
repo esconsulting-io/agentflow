@@ -30,6 +30,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 def physical_store(monkeypatch):
     store = SimpleNamespace(purge_kb_files=AsyncMock())
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("framework.knowledge.kb_purge.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_kb_data", AsyncMock())
     monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_legacy_kb_source_paths", lambda **_kwargs: True)
     return store

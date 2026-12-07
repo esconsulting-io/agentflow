@@ -101,7 +101,7 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
             arm_dispatch,
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             side_effect=provider_call,
         ),
@@ -145,7 +145,7 @@ async def test_embed_documents_sends_its_own_model_after_the_tenant_policy_check
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ) as embedding_call,
@@ -212,7 +212,7 @@ async def test_embed_documents_omits_dimensions_for_ada_embedding_model():
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ) as embedding_call,
@@ -240,7 +240,7 @@ async def test_embed_documents_ignores_split_tool_context_user_id():
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
@@ -261,7 +261,7 @@ async def test_embed_documents_empty_input_skips_budget_and_provider_call():
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
     ):
@@ -291,7 +291,7 @@ async def test_embed_documents_uses_one_rpm_admission_per_logical_request():
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             side_effect=_fake_aembedding,
         ) as aembedding,
@@ -335,7 +335,7 @@ async def test_embed_documents_waits_for_every_started_batch_before_raising_firs
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
@@ -379,7 +379,7 @@ async def test_embed_documents_stops_admitting_queued_batches_after_first_failur
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
@@ -418,7 +418,7 @@ async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
@@ -462,7 +462,7 @@ async def test_embed_query_cancellation_after_provider_success_waits_for_exact_a
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(return_value=response),
         ),
         patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new=_record),
@@ -501,7 +501,7 @@ async def test_embed_documents_cancellation_settles_active_batches_and_never_sta
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
@@ -563,7 +563,7 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
             return_value=True,
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
         pytest.raises(ModelPricingMissingError),
@@ -612,7 +612,7 @@ async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
@@ -645,7 +645,7 @@ async def test_query_credential_resolution_failure_does_not_admit_or_record_prov
             side_effect=RuntimeError("tenant key missing"),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
         patch(
@@ -674,7 +674,7 @@ async def test_embed_query_budget_rejection_does_not_report_provider_dispatch():
             new=AsyncMock(side_effect=RuntimeError("tenant budget exceeded")),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
         pytest.raises(RuntimeError, match="tenant budget exceeded"),
@@ -702,7 +702,7 @@ async def test_embed_documents_fails_closed_when_successful_usage_cannot_be_reco
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
@@ -734,7 +734,7 @@ async def test_embed_query_fails_closed_when_successful_usage_cannot_be_recorded
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
@@ -767,7 +767,7 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
             arm_dispatch,
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=TimeoutError("provider timed out")),
         ),
         patch(
@@ -811,7 +811,7 @@ async def test_receipt_settled_document_embeddings_preserve_requested_batch_size
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_response),
         ) as provider_call,
         patch(
@@ -894,7 +894,7 @@ async def test_production_embedding_rejects_tenantless_dispatch_before_provider(
     provider_call = AsyncMock()
 
     with (
-        patch("framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt", provider_call),
+        patch("framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider_call),
         pytest.raises(litellm_service.LLMUsageAccountingError, match="requires a tenant_id"),
     ):
         await LiteLLMEmbedder(model="openai/text-embedding-3-small").embed_query("hello")

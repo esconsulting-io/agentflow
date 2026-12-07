@@ -41,8 +41,12 @@ from framework.database.tenant_provisioning_state import (
     write_receipt,
 )
 from framework.database_endpoint import DatabaseEndpoint
+from framework.extensions.loader import load_configured_extensions
+from framework.extensions.migrations import build_migration_plan
+from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.s3_service import get_s3_service
 from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -165,9 +169,6 @@ class TenantProvisioner:
 
     async def provisioning_status(self, tenant: str) -> tuple[bool, bool]:
         """Distinguish an allocated database from a completed, migrated tenant."""
-        from framework.extensions.migrations import (  # noqa: PLC0415  # LAYER-1: tests patch framework.extensions.migrations.build_migration_plan at its source; a module-level binding would bypass the patch
-            build_migration_plan,
-        )
 
         tenant = validate_tenant_name(tenant)
         connection = await self._connect_admin_database()
@@ -310,13 +311,6 @@ class TenantProvisioner:
         only after migrating a newly created database. The defaults and clearing
         the pending intent commit together so retries preserve later saved choices.
         """
-        from framework.extensions.loader import (  # noqa: PLC0415  # LAYER-1: tests patch framework.extensions.loader.load_configured_extensions at its source; a module-level binding would bypass the patch
-            load_configured_extensions,
-        )
-        from framework.llm.model_registry import (  # noqa: PLC0415  # LAYER-1: tests patch framework.llm.model_registry.get_default_enabled_model_ids at its source; a module-level binding would bypass the patch
-            get_default_enabled_model_ids,
-            get_image_generation_model_ids,
-        )
 
         tenant = validate_tenant_name(tenant)
         load_configured_extensions()
@@ -359,10 +353,6 @@ class TenantProvisioner:
         """Provision the tenant-scoped S3 bucket used by AgentFlow file storage."""
         tenant = validate_tenant_name(tenant)
 
-        from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
-            get_s3_service,
-        )
-
         s3_service = get_s3_service(tenant)
         bucket_created = await s3_service.ensure_bucket_provisioned()
         return s3_service.bucket_name, bucket_created
@@ -370,10 +360,6 @@ class TenantProvisioner:
     async def deprovision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
         """Permanently delete the tenant-scoped S3 bucket and its contents."""
         tenant = validate_tenant_name(tenant)
-
-        from framework.services.s3_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.services.s3_service.get_s3_service at its source; a module-level binding would bypass the patch
-            get_s3_service,
-        )
 
         s3_service = get_s3_service(tenant)
         bucket_deleted = await s3_service.delete_bucket_and_all_objects()

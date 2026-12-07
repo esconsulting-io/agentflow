@@ -14,6 +14,7 @@ from typing import Generic, Literal, TypeVar
 from framework.cancellation import OperationCancelled
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.memory_service import recall_archival_matches
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy
@@ -93,10 +94,6 @@ async def auto_recall_archival_memory(
 ) -> AutoRecallOutcome[MemoryRecallMatch]:
     if not message or not message.strip():
         return AutoRecallOutcome(())
-
-    from framework.memory.memory_service import (  # noqa: PLC0415  # LAYER-1: tests patch framework.memory.memory_service.recall_archival_matches at its source; a module-level binding would bypass the patch
-        recall_archival_matches,
-    )
 
     async def _recall() -> list[MemoryRecallMatch]:
         recall = await recall_archival_matches(

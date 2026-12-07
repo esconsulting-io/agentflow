@@ -213,7 +213,7 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
 
 
 def test_count_transcript_tokens_surfaces_unavailable_counter(monkeypatch):
-    monkeypatch.setattr("framework.llm.usage_helpers.count_local_tokens", lambda **_kwargs: 0)
+    monkeypatch.setattr("framework.memory.sleep_time.count_local_tokens", lambda **_kwargs: 0)
 
     with pytest.raises(RuntimeError, match="token counting is unavailable"):
         sleep_time._count_transcript_tokens("important transcript")
@@ -708,11 +708,11 @@ def _patch_sleep_time_runtime(
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", AsyncMock())
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
     monkeypatch.setattr(
-        "framework.context.tool_context.build_internal_proxy_principal",
+        "framework.memory.sleep_time.build_internal_proxy_principal",
         lambda **_kwargs: object(),
     )
-    monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
-    monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
+    monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
 
 
 @pytest.mark.asyncio
@@ -722,7 +722,7 @@ async def test_containment_stops_event_and_queued_work_without_consuming_progres
     _last_creation_seq["conv-paused"] = 3
     schedule_memory_creation("conv-paused", "u1", "tenant-1")
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", False)
-    with patch("framework.database.connection.get_database", new_callable=AsyncMock) as get_db:
+    with patch("framework.memory.sleep_time.get_database", new_callable=AsyncMock) as get_db:
         await captured.pop()
         schedule_memory_creation("conv-paused", "u1", "tenant-1")
         assert captured == []
@@ -735,7 +735,7 @@ async def test_containment_stops_event_and_queued_work_without_consuming_progres
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2, start_seq=4)))
     memory = AsyncMock()
     monkeypatch.setattr(sleep_time, "_review_memory", memory)
-    with patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)):
+    with patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)):
         schedule_memory_creation("conv-paused", "u1", "tenant-1")
         assert len(captured) == 1
         await captured.pop()
@@ -758,7 +758,7 @@ async def test_missing_pricing_blocks_tenant_without_paid_wiki_or_continuation(m
     failing_call.side_effect = sleep_time.ModelPricingMissingError("openai/text-embedding-3-small")
 
     with (
-        patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)),
+        patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
         patch.object(sleep_time.logger, "error") as log_error,
     ):
         schedule_memory_creation("conv-pricing", "u1", "tenant-1")
@@ -791,7 +791,7 @@ async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call
     llm.create_chat_completion.side_effect = completed_provider_call
     monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
     with (
-        patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)),
+        patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         patch("framework.services.service_registry.ServiceRegistry.get", return_value=llm),
     ):
@@ -825,16 +825,16 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
     def _capture_context(**kwargs):
         bound_context.update(kwargs)
 
-    monkeypatch.setattr("framework.context.tool_context.set_full_context", _capture_context)
+    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", _capture_context)
     monkeypatch.setattr(
-        "framework.context.tool_context.build_internal_proxy_principal",
+        "framework.memory.sleep_time.build_internal_proxy_principal",
         build_internal_proxy_principal,
     )
 
     async def _fake_get_db():
         return SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         sleep_time.schedule_maintenance_recovery(
             "tenant-1",
             [
@@ -892,7 +892,7 @@ async def test_sleep_time_reenrolls_legacy_progress_only_from_fresh_owner_activi
     )
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured, reenrollment_flags=flags)
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
-    monkeypatch.setattr("framework.context.tool_context.get_auth_principal", lambda: principal)
+    monkeypatch.setattr("framework.memory.sleep_time.get_auth_principal", lambda: principal)
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
     if explicit_snapshot:
         sleep_time.schedule_maintenance_recovery(
@@ -908,7 +908,7 @@ async def test_sleep_time_reenrolls_legacy_progress_only_from_fresh_owner_activi
         )
     else:
         schedule_memory_creation("conv-legacy", actor.user_id, "tenant-1")
-    with patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)):
+    with patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)):
         await captured.pop()
 
     assert flags == [expected_reenrollment, expected_reenrollment]
@@ -950,7 +950,7 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
     )
 
     with (
-        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
@@ -1013,7 +1013,7 @@ async def _drive_user_consolidation(
         return fake_db
 
     with (
-        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
@@ -1079,7 +1079,7 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
     apply_mock = AsyncMock()
     llm_mock = AsyncMock(return_value=_llm_response({"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)}))
     with (
-        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
@@ -1154,7 +1154,7 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
 
     candidates_mock = AsyncMock(side_effect=_candidates)
     with (
-        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         patch.object(sleep_time, "_select_archival_candidates", new=candidates_mock),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
@@ -1228,7 +1228,7 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
     list_mock = AsyncMock(return_value=[])
 
     with (
-        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         patch.object(sleep_time, "_select_archival_candidates", new=_candidates),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
@@ -1321,7 +1321,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
     async def _fake_get_db():
         return fake_db
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-suppressed-wiki", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1368,7 +1368,7 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
     async def _fake_get_db():
         return fake_db
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-disabled", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1395,7 +1395,7 @@ async def test_schedule_memory_creation_reports_error_for_any_exception(monkeypa
 
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-error", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1424,7 +1424,7 @@ async def test_memory_failure_still_runs_wiki_with_separate_outcomes(monkeypatch
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_success)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-memory-failure", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1460,7 +1460,7 @@ async def test_wiki_failure_does_not_change_successful_memory_outcome(monkeypatc
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_failure)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-wiki-failure", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1496,7 +1496,7 @@ async def test_memory_preparation_failure_does_not_block_wiki(monkeypatch):
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_success)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-memory-preparation-failure", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1529,7 +1529,7 @@ async def test_memory_preparation_failure_is_not_masked_by_min_parts_gate(monkey
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation(conversation_id, "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1552,7 +1552,7 @@ async def test_memory_cancellation_propagates_without_starting_wiki(monkeypatch)
     monkeypatch.setattr(sleep_time, "_review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
 
-    with patch("framework.database.connection.get_database", new=_fake_get_db):
+    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-memory-cancelled", "u1", "tenant-1", agent_id=None)
         with pytest.raises(asyncio.CancelledError):
             await captured[0]

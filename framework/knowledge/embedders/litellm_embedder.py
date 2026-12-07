@@ -32,9 +32,11 @@ from framework.llm.litellm_service import (
     attach_provider_request_correlation,
     require_provider_execution_accounting,
 )
+from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
 from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.llm.usage_helpers import embedding_input_cost_per_token
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
@@ -133,9 +135,6 @@ class LiteLLMEmbedder:
 
     def _emit_cache_metric(self, *, hit: bool) -> None:
         """Record query-cache outcomes without coupling embeddings to DogStatsD."""
-        from framework.observability.metrics import (  # noqa: PLC0415  # LAYER-1: tests patch framework.observability.metrics.safe_increment at its source; a module-level binding would bypass the patch
-            safe_increment,
-        )
 
         outcome = "hit" if hit else "miss"
         safe_increment("embedder.query_cache", tags=[f"model:{self.model}", f"outcome:{outcome}"])
@@ -390,9 +389,6 @@ class LiteLLMEmbedder:
         failed, or outcome-uncertain before returning or re-raising. The caller
         builds ``kwargs`` and consumes the logical request's RPM slot.
         """
-        from framework.llm.providers.embeddings import (  # noqa: PLC0415  # LAYER-1: tests patch framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt at its source; a module-level binding would bypass the patch
-            aembedding_with_exact_provider_receipt,
-        )
 
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         request_start = time.perf_counter()

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.chunking import (
     ChunkingOverrides,
@@ -289,9 +289,6 @@ async def update_kb_description(kb_id: str, description: str) -> None:
     critical path; the detached task uses this to write the result back when
     the LLM call eventually returns. It updates only the description column.
     """
-    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.connection.get_database at its source; a module-level binding would bypass the patch
-        get_database,
-    )
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -307,9 +304,6 @@ async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:
     Used after ``build_or_load`` ran chunk enrichment. It updates only that
     column, so concurrent writers of other columns and config keys keep theirs.
     """
-    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.connection.get_database at its source; a module-level binding would bypass the patch
-        get_database,
-    )
 
     db = await get_database()
     async with db.async_session_factory() as session:

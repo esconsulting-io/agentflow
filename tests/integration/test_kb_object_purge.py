@@ -86,6 +86,7 @@ async def test_retirement_keeps_retry_receipt_fences_only_pending_keys_and_relea
         )
     )
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(removal.deletion_id, processing_tenant)
     assert (await _receipt(removal.deletion_id)).completed_at is None
     assert (await _receipt(removal.deletion_id)).last_error_code == "object_purge_unavailable:ClientError"
@@ -155,15 +156,14 @@ async def test_crashed_object_purge_retains_intent_until_exact_operator_reconcil
     script = """
 import asyncio, os, sys
 from framework.database.connection import tenant_context
-from framework.knowledge.kb_object_purge import process_kb_object_purge_job
-import framework.services.s3_service as storage
+import framework.knowledge.kb_object_purge as purge
 class StoppedStorage:
     async def purge_kb_object_keys(self, *args):
         os._exit(0)
 async def run():
-    storage.get_s3_service = lambda tenant: StoppedStorage()
+    purge.get_s3_service = lambda tenant: StoppedStorage()
     async with tenant_context(sys.argv[1]):
-        await process_kb_object_purge_job(
+        await purge.process_kb_object_purge_job(
             job_id=sys.argv[2], request_payload={"deletion_id":sys.argv[3]}, tenant_id=sys.argv[1])
 asyncio.run(run())
 """
@@ -189,6 +189,7 @@ asyncio.run(run())
     await recover_stale_batch_jobs()
     storage = SimpleNamespace(purge_kb_object_keys=AsyncMock())
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(receipt.id, processing_tenant)
     storage.purge_kb_object_keys.assert_not_awaited()
     inventory = await inventory_kb_purge(receipt.id, kind="objects")

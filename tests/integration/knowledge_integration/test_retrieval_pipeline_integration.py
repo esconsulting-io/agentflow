@@ -513,7 +513,7 @@ async def test_live_neighbor_failure_is_not_replaced_with_unexpanded_results(
     async def unavailable_neighbors(_requests):
         raise RuntimeError("neighbor storage unavailable")
 
-    monkeypatch.setattr(pgvector_db, "fetch_neighbor_chunks_across_kbs", unavailable_neighbors)
+    monkeypatch.setattr(multi_kb_search, "fetch_neighbor_chunks_across_kbs", unavailable_neighbors)
 
     with pytest.raises(RuntimeError, match="neighbor storage unavailable"):
         await _search(
@@ -648,7 +648,7 @@ async def test_live_multi_kb_neighbors_attach_only_to_fused_winners(
         fetched_windows.append(requests)
         return await fetch(requests)
 
-    monkeypatch.setattr(pgvector_db, "fetch_neighbor_chunks_across_kbs", counted_fetch)
+    monkeypatch.setattr(multi_kb_search, "fetch_neighbor_chunks_across_kbs", counted_fetch)
     expanded = await search_multiple_kbs(
         knowledge_bases=knowledge_bases, params=replace(params, neighboring_chunks_count=1), limit=3
     )

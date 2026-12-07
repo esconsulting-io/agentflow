@@ -1670,7 +1670,7 @@ class TestBudgetGating:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+                "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
                 new_callable=AsyncMock,
                 return_value=mock_embedding_response,
             ),
@@ -1707,7 +1707,7 @@ class TestBudgetGating:
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.llm.providers.embeddings.aembedding_with_exact_provider_receipt",
+                "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
                 new_callable=AsyncMock,
                 return_value=mock_embedding_response,
             ),

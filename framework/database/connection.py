@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
 from config.settings import settings
+from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database.base import (
     DB_MAX_OVERFLOW_DEFAULT,
     DB_POOL_SIZE_DEFAULT,
@@ -27,6 +28,11 @@ from framework.database.base import (
     parse_env_int,
 )
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.schema_readiness import (
+    database_migrations_current,
+    fleet_migrations_current,
+    uses_fleet_readiness,
+)
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
@@ -233,10 +239,6 @@ def require_matching_tenant_identity(tenant_name: str) -> str:
     task_tenant = get_current_tenant()
     if task_tenant is None and settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
         raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Bind tenant_context before business cache access.")
-    from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: tests patch framework.context.tool_context.get_auth_principal at its source; a module-level binding would bypass the patch
-        get_auth_principal,
-        get_tenant_id,
-    )
 
     principal = get_auth_principal()
     principal_tenant = principal.tenant_name if principal is not None else None
@@ -430,11 +432,6 @@ async def check_migrations_current() -> bool:
     """
     try:
         plan = build_migration_plan()
-        from framework.database.schema_readiness import (  # noqa: PLC0415  # LAYER-1: tests patch framework.database.schema_readiness.uses_fleet_readiness at its source; a module-level binding would bypass the patch
-            database_migrations_current,
-            fleet_migrations_current,
-            uses_fleet_readiness,
-        )
 
         db = await _readiness_database()
         async with db.async_session_factory() as session:
