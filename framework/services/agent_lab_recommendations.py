@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Mapping, Sequence
+import copy
 import hashlib
 import json
 import sys
@@ -24,6 +25,7 @@ from framework.llm.llm_config import (
 )
 from framework.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
+    ModelSpec,
     get_model_spec,
 )
 from framework.llm.reasoning import (
@@ -132,128 +134,133 @@ async def update_agent_lab_auto_state(
     return updated
 
 
-def recommendation_response_format(
-    snapshot: AgentLabEvidenceSnapshot | None = None, *, analyst_model: str | None = None
+_RUNTIME_OVERRIDES_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "model": {"type": ["string", "null"]},
+        "temperature": {"type": ["number", "null"]},
+        "max_tokens": {"type": ["integer", "null"]},
+        "top_p": {"type": ["number", "null"]},
+        "frequency_penalty": {"type": ["number", "null"]},
+        "presence_penalty": {"type": ["number", "null"]},
+        "reasoning": {"type": ["string", "null"]},
+        "response_format": {
+            "anyOf": [
+                {"type": "null"},
+                {
+                    "type": "object",
+                    "properties": {"type": {"type": "string", "const": "json_object"}},
+                    "required": ["type"],
+                    "additionalProperties": False,
+                },
+            ]
+        },
+    },
+    "required": [
+        "model",
+        "temperature",
+        "max_tokens",
+        "top_p",
+        "frequency_penalty",
+        "presence_penalty",
+        "reasoning",
+        "response_format",
+    ],
+    "additionalProperties": False,
+}
+
+_INLINE_PROMPT_BLOCK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "description": {"type": ["string", "null"]},
+        "message": {"type": "string", "const": "system"},
+        "type": {"type": "string", "enum": ["static"]},
+        "mode": {"type": ["string", "null"], "enum": ["cached", "real_time", None]},
+        "scope": {"type": "string", "const": "conversation"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "order": {"type": ["integer", "null"]},
+        "ttl": {"type": ["integer", "null"]},
+        "body": {"type": "string"},
+        "enabled": {"type": "boolean"},
+    },
+    "required": [
+        "name",
+        "description",
+        "message",
+        "type",
+        "mode",
+        "scope",
+        "tags",
+        "order",
+        "ttl",
+        "body",
+        "enabled",
+    ],
+    "additionalProperties": False,
+}
+
+
+def _model_runtime_properties(
+    base_properties: dict[str, Any], model: str | None, spec: ModelSpec | None, efforts: list[str] | None
 ) -> dict[str, Any]:
-    analyst_spec = get_model_spec(analyst_model) if analyst_model is not None else None
-    anthropic_schema = analyst_spec is not None and analyst_spec.provider == "anthropic"
-    runtime_overrides = {
-        "type": "object",
-        "properties": {
-            "model": {"type": ["string", "null"]},
-            "temperature": {"type": ["number", "null"]},
-            "max_tokens": {"type": ["integer", "null"]},
-            "top_p": {"type": ["number", "null"]},
-            "frequency_penalty": {"type": ["number", "null"]},
-            "presence_penalty": {"type": ["number", "null"]},
-            "reasoning": {"type": ["string", "null"]},
-            "response_format": {
-                "anyOf": [
-                    {"type": "null"},
-                    {
-                        "type": "object",
-                        "properties": {"type": {"type": "string", "const": "json_object"}},
-                        "required": ["type"],
-                        "additionalProperties": False,
-                    },
-                ]
-            },
-        },
-        "required": [
-            "model",
-            "temperature",
-            "max_tokens",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "reasoning",
-            "response_format",
-        ],
-        "additionalProperties": False,
-    }
-    if snapshot is not None and anthropic_schema:
-        runtime_overrides["properties"]["model"]["enum"] = [None, *snapshot.available_options["models"]]
-    elif snapshot is not None:
-        # Couple sampling to the exact model in structured generation, using the
-        # same capability owner as execution validation. Null means inherit.
-        baseline_model = snapshot.current_agent_config.get("llm_config", {}).get("model")
-        variants: dict[tuple[Any, ...], dict[str, Any]] = {}
-        for model in [None, *snapshot.available_options["models"]]:
-            spec = get_model_spec(model or baseline_model)
-            efforts = supported_reasoning_efforts_payload(spec.reasoning) if spec else None
-            key = (
-                (
-                    spec.min_temperature,
-                    spec.max_temperature,
-                    spec.supported_sampling_params,
-                    tuple(efforts or []),
-                    spec.reasoning.state,
-                    spec.max_tokens,
-                    spec.supports_json_object_response_format,
-                )
-                if spec
-                else (None, None, None, (), None, None, None)
+    """Runtime-override properties bounded by one model's sampling, reasoning and output capabilities."""
+    properties = {**base_properties, "model": {"type": ["string", "null"], "enum": [model]}}
+    if spec is None:
+        return properties
+    temperature: dict[str, Any] = {"type": ["number", "null"]}
+    if spec.min_temperature is not None:
+        temperature["minimum"] = spec.min_temperature
+    if spec.max_temperature is not None:
+        temperature["maximum"] = spec.max_temperature
+    properties["temperature"] = temperature
+    for parameter in SAMPLING_PARAMETER_NAMES:
+        if parameter not in spec.supported_sampling_params:
+            properties[parameter] = {"type": "null"}
+    if efforts is not None:
+        properties["reasoning"] = {"type": ["string", "null"], "enum": [None, *efforts]}
+    elif spec.reasoning.state == "unsupported":
+        properties["reasoning"] = {"type": "null"}
+    if spec.max_tokens is not None:
+        properties["max_tokens"] = {"type": ["integer", "null"], "minimum": 1, "maximum": spec.max_tokens}
+    if not spec.supports_json_object_response_format:
+        properties["response_format"] = {"type": "null"}
+    return properties
+
+
+def _model_coupled_runtime_overrides(
+    runtime_overrides: dict[str, Any], snapshot: AgentLabEvidenceSnapshot
+) -> dict[str, Any]:
+    """One runtime-override variant per distinct model capability set; null model means inherit."""
+    # Couple sampling to the exact model in structured generation, using the
+    # same capability owner as execution validation. Null means inherit.
+    baseline_model = snapshot.current_agent_config.get("llm_config", {}).get("model")
+    variants: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for model in [None, *snapshot.available_options["models"]]:
+        spec = get_model_spec(model or baseline_model)
+        efforts = supported_reasoning_efforts_payload(spec.reasoning) if spec else None
+        key = (
+            (
+                spec.min_temperature,
+                spec.max_temperature,
+                spec.supported_sampling_params,
+                tuple(efforts or []),
+                spec.reasoning.state,
+                spec.max_tokens,
+                spec.supports_json_object_response_format,
             )
-            if key in variants:
-                variants[key]["properties"]["model"]["enum"].append(model)
-                continue
-            properties = {**runtime_overrides["properties"], "model": {"type": ["string", "null"], "enum": [model]}}
-            if spec is not None:
-                temperature: dict[str, Any] = {"type": ["number", "null"]}
-                if spec.min_temperature is not None:
-                    temperature["minimum"] = spec.min_temperature
-                if spec.max_temperature is not None:
-                    temperature["maximum"] = spec.max_temperature
-                properties["temperature"] = temperature
-                for parameter in SAMPLING_PARAMETER_NAMES:
-                    if parameter not in spec.supported_sampling_params:
-                        properties[parameter] = {"type": "null"}
-                if efforts is not None:
-                    properties["reasoning"] = {"type": ["string", "null"], "enum": [None, *efforts]}
-                elif spec.reasoning.state == "unsupported":
-                    properties["reasoning"] = {"type": "null"}
-                if spec.max_tokens is not None:
-                    properties["max_tokens"] = {"type": ["integer", "null"], "minimum": 1, "maximum": spec.max_tokens}
-                if not spec.supports_json_object_response_format:
-                    properties["response_format"] = {"type": "null"}
-            variants[key] = {**runtime_overrides, "properties": properties}
-        runtime_overrides = {"anyOf": list(variants.values())}
-    inline_prompt_block = {
-        "type": "object",
-        "properties": {
-            "name": {"type": "string"},
-            "description": {"type": ["string", "null"]},
-            "message": {"type": "string", "const": "system"},
-            "type": {"type": "string", "enum": ["static"]},
-            "mode": {"type": ["string", "null"], "enum": ["cached", "real_time", None]},
-            "scope": {"type": "string", "const": "conversation"},
-            "tags": {"type": "array", "items": {"type": "string"}},
-            "order": {"type": ["integer", "null"]},
-            "ttl": {"type": ["integer", "null"]},
-            "body": {"type": "string"},
-            "enabled": {"type": "boolean"},
-        },
-        "required": [
-            "name",
-            "description",
-            "message",
-            "type",
-            "mode",
-            "scope",
-            "tags",
-            "order",
-            "ttl",
-            "body",
-            "enabled",
-        ],
-        "additionalProperties": False,
-    }
-    if anthropic_schema:
-        # Anthropic limits schemas to 16 union fields. These authoring fields
-        # have defaults, and execution validation still checks every proposal.
-        for field in ("description", "tags", "order", "ttl"):
-            del inline_prompt_block["properties"][field]
-            inline_prompt_block["required"].remove(field)
+            if spec
+            else (None, None, None, (), None, None, None)
+        )
+        if key in variants:
+            variants[key]["properties"]["model"]["enum"].append(model)
+            continue
+        properties = _model_runtime_properties(runtime_overrides["properties"], model, spec, efforts)
+        variants[key] = {**runtime_overrides, "properties": properties}
+    return {"anyOf": list(variants.values())}
+
+
+def _proposal_schema(runtime_overrides: dict[str, Any], inline_prompt_block: dict[str, Any]) -> dict[str, Any]:
     change = {
         "type": "object",
         "properties": {
@@ -264,7 +271,7 @@ def recommendation_response_format(
         "required": ["path", "operation", "rationale"],
         "additionalProperties": False,
     }
-    proposal = {
+    return {
         "type": "object",
         "properties": {
             "id": {"type": "string"},
@@ -295,6 +302,26 @@ def recommendation_response_format(
         "required": ["id", "hypothesis", "changes", "effective_config", "expected_tradeoffs"],
         "additionalProperties": False,
     }
+
+
+def recommendation_response_format(
+    snapshot: AgentLabEvidenceSnapshot | None = None, *, analyst_model: str | None = None
+) -> dict[str, Any]:
+    analyst_spec = get_model_spec(analyst_model) if analyst_model is not None else None
+    anthropic_schema = analyst_spec is not None and analyst_spec.provider == "anthropic"
+    runtime_overrides = copy.deepcopy(_RUNTIME_OVERRIDES_SCHEMA)
+    if snapshot is not None and anthropic_schema:
+        runtime_overrides["properties"]["model"]["enum"] = [None, *snapshot.available_options["models"]]
+    elif snapshot is not None:
+        runtime_overrides = _model_coupled_runtime_overrides(runtime_overrides, snapshot)
+    inline_prompt_block = copy.deepcopy(_INLINE_PROMPT_BLOCK_SCHEMA)
+    if anthropic_schema:
+        # Anthropic limits schemas to 16 union fields. These authoring fields
+        # have defaults, and execution validation still checks every proposal.
+        for field in ("description", "tags", "order", "ttl"):
+            del inline_prompt_block["properties"][field]
+            inline_prompt_block["required"].remove(field)
+    proposal = _proposal_schema(runtime_overrides, inline_prompt_block)
     proposals = {"type": "array", "items": proposal, "maxItems": 2}
     if anthropic_schema:
         # Anthropic does not support maxItems. The proposal DTOs enforce both limits.

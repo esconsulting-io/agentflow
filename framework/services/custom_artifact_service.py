@@ -9,6 +9,7 @@ import uuid
 
 from pydantic import ValidationError
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.a2mdx_components import MAP_COUNTRY_IDS
 from framework.artifacts.a2mdx_diagram import DiagramGraph
@@ -58,91 +59,58 @@ class CustomArtifactDraftAuthoringDetailsError(CustomArtifactDraftInvalidError):
         }
 
 
-def build_custom_artifact_mdx_teaching_prompt(
-    *,
-    name: str,
-    label: str,
-    description: str,
-    example_data: dict,
-    mdx_source: str,
-) -> str:
-    """Teach the LLM to emit runtime data while the catalog owns presentation."""
-    validate_custom_artifact_runtime_data(example_data, example_data, mdx_source=mdx_source)
-    example = {"title": label, **example_data}
-    # Compact independently so one component constraint does not retain unrelated large datasets.
-    for key, value in example_data.items():
-        if not isinstance(value, list) or len(value) < 2:
-            continue
-        candidate = {**example, key: value[:1]}
-        try:
-            validate_custom_artifact_runtime_data(example_data, candidate, mdx_source=mdx_source)
-        except ValueError:
-            continue
-        example = candidate
-    example_json = json.dumps(example, indent=2, ensure_ascii=False)
-    constrained = enum_bound_data_keys(mdx_source)
-    constraints = ""
-    if constrained:
-        allowed = "\n".join(
-            f"- `{key}` must be exactly one of: {', '.join(values)}" for key, values in sorted(constrained.items())
-        )
-        constraints = (
-            "\nThese keys drive how the renderer presents the artifact and accept only a fixed set of values:\n\n"
-            f"{allowed}\n\n"
-            "Choose each of them to match the meaning of the value it accompanies in the data you are emitting.\n"
-            "Never copy the example's choice when your content means something else.\n"
-        )
-    contracts = component_data_contracts(mdx_source)
-    asset_contract = (
-        "Image, Audio, Video and caption file references must use real attachments uploaded or generated in the "
-        "current conversation, with a compatible file type. Example file IDs do not grant access in another chat. "
-        "The server rejects unavailable or incompatible references before saving. Correct the reported file fields "
-        "and retry; do not present rejected content or claim a save.\n"
-        if a2mdx_asset_references(mdx_source, example_data)
-        else ""
-    )
-    calendar_keys = contracts.get("Calendar", set())
-    row_contract = ""
-    if calendar_keys:
-        row_contract = f"""
+_ASSET_CONTRACT = (
+    "Image, Audio, Video and caption file references must use real attachments uploaded or generated in the "
+    "current conversation, with a compatible file type. Example file IDs do not grant access in another chat. "
+    "The server rejects unavailable or incompatible references before saving. Correct the reported file fields "
+    "and retry; do not present rejected content or claim a save.\n"
+)
+_ENUM_CONSTRAINTS_TEMPLATE = (
+    "\nThese keys drive how the renderer presents the artifact and accept only a fixed set of values:\n\n"
+    "{allowed}\n\n"
+    "Choose each of them to match the meaning of the value it accompanies in the data you are emitting.\n"
+    "Never copy the example's choice when your content means something else.\n"
+)
+
+_CALENDAR_ROW_CONTRACT = """
 Calendar row contract overrides the representative row shape for root data keys:
-{json.dumps(sorted(calendar_keys))}.
+{keys}.
 Each event requires unique nonempty string id/title/start/end. Optional fields: boolean all_day, nonempty string
 description/location. Timed start/end require valid ISO timestamps with seconds and an explicit Z or numeric
 timezone offset, at most millisecond precision. all_day=true requires YYYY-MM-DD civil dates with exclusive end.
 End must be after start. Maximum 200 events. Optional fields may differ across events; timed and all-day records
 may share one array. Do not invent or add other event fields. Root keys and unrelated data retain their example shape.
 """
-    if table_keys := contracts.get("Table"):
-        row_contract += f"""
-Table row contract overrides representative row shapes for root data keys: {json.dumps(sorted(table_keys))}.
+
+_TABLE_ROW_CONTRACT = """
+Table row contract overrides representative row shapes for root data keys: {keys}.
 Rows are read-only flat objects of scalar/null values; every declared column key must exist. Rows do not require
 an invented id. If the declared row-key field is supplied, it must be a unique nonempty string. Column formats own
 the cell types and units. Preserve natural supplied data; do not inject row identifiers or fabricate cells.
 """
-    if column_keys := contracts.get("Table.columns"):
-        row_contract += f"""
-Table column contract overrides representative metadata shapes for root keys: {json.dumps(sorted(column_keys))}.
+
+_TABLE_COLUMN_CONTRACT = """
+Table column contract overrides representative metadata shapes for root keys: {keys}.
 Supply an actual array of 1–20 objects, each with unique nonempty key and nonempty label, optional format and currency.
 Allowed formats are text, number, currency and percent; no other fields. JSON strings are not bound column arrays.
 """
-    if timeline_keys := contracts.get("Timeline"):
-        row_contract += f"""
-Timeline row contract overrides the representative row shape for root data keys: {json.dumps(sorted(timeline_keys))}.
+
+_TIMELINE_ROW_CONTRACT = """
+Timeline row contract overrides the representative row shape for root data keys: {keys}.
 Each row requires unique nonempty string id and nonempty string title. Optional nonempty strings: date, description,
 status. Optional tone requires status and must be neutral, positive, warning, critical, or info. Maximum 100 rows.
 Optional fields may differ across rows; no other fields. Preserve array order and date text exactly as supplied.
 """
-    if kanban_keys := contracts.get("Kanban"):
-        row_contract += f"""
-Kanban card contract overrides the representative row shape for root data keys: {json.dumps(sorted(kanban_keys))}.
+
+_KANBAN_CARD_CONTRACT = """
+Kanban card contract overrides the representative row shape for root data keys: {keys}.
 Each card requires unique nonempty string id, nonempty string title, and column matching an exact declared column id.
 Optional nonempty strings: description, owner, priority, due. Maximum 200 cards. Optional fields may differ across
 cards; no other fields. Preserve supplied order and wording; do not infer priority or parse due text into dates.
 """
-    if map_keys := contracts.get("Map"):
-        row_contract += f"""
-Map marker contract overrides the representative row shape for root data keys: {json.dumps(sorted(map_keys))}.
+
+_MAP_MARKER_CONTRACT = """
+Map marker contract overrides the representative row shape for root data keys: {keys}.
 Each marker requires finite numeric lat (-90..90) and lng (-180..180). Optional nonempty string label and id;
 provided ids must be unique. Maximum 200 locations. Optional category is a nonempty string (at most 8 categories);
 optional value is finite numeric and nonnegative. color_by="category" requires category on every marker;
@@ -157,25 +125,37 @@ Map supports literal basemap="overview"|"light"|"streets" (default overview). Ov
 Light/Streets use free OpenFreeMap for detailed zoomable maps. No geocoding, routing, API key or paid fallback.
 Polar coordinates remain exact and require World overview; detailed maps need network/WebGL.
 """
-    if region_keys := contracts.get("Map.regions"):
-        row_contract += f"""
-Map country-data contract overrides representative row shapes for root keys: {json.dumps(sorted(region_keys))}.
+
+_MAP_REGION_CONTRACT = """
+Map country-data contract overrides representative row shapes for root keys: {keys}.
 Each row has exactly country and value. Country IDs are unique, uppercase and must use these supported bundled
-outline IDs: {json.dumps(sorted(MAP_COUNTRY_IDS))}.
+outline IDs: {country_ids}.
 Value is a finite number or null. Numeric zero is real data; null and unsupplied countries mean No data.
 The native map owns shading, legend, hover details and exact-data downloads. Preserve supplied values;
 do not geocode names, invent measurements, substitute zero for missing data, or add fields.
 """
-    if diagram_keys := contracts.get("Diagram"):
-        row_contract += f"""
+
+_DIAGRAM_GRAPH_CONTRACT = """
 Diagram graph contract overrides the representative example shape for root data keys:
-{json.dumps(sorted(diagram_keys))}. Graphs may have different node/edge counts and optional fields from the example,
+{keys}. Graphs may have different node/edge counts and optional fields from the example,
 including an empty graph. Node ids must be unique; edge ids must be unique. Every edge source/target must reference
 a supplied node id. Preserve supplied ids, labels, descriptions, tones, direction and order; do not invent connections.
 Each graph must satisfy this JSON Schema (topology references are additionally validated):
-{json.dumps(DiagramGraph.model_json_schema(), ensure_ascii=False)}
+{schema}
 """
-    return f"""# {label}
+
+_ROW_CONTRACT_TEMPLATES: tuple[tuple[str, str], ...] = (
+    ("Calendar", _CALENDAR_ROW_CONTRACT),
+    ("Table", _TABLE_ROW_CONTRACT),
+    ("Table.columns", _TABLE_COLUMN_CONTRACT),
+    ("Timeline", _TIMELINE_ROW_CONTRACT),
+    ("Kanban", _KANBAN_CARD_CONTRACT),
+    ("Map", _MAP_MARKER_CONTRACT),
+    ("Map.regions", _MAP_REGION_CONTRACT),
+    ("Diagram", _DIAGRAM_GRAPH_CONTRACT),
+)
+
+_TEACHING_PROMPT_TEMPLATE = """# {label}
 
 {description}
 
@@ -222,8 +202,227 @@ JSON object. Claim a save only after it returns saved=true. An artifact referenc
 Preserve every field the user did not ask to change.
 A self-closing `<artifact ref="art_existing_id" />` only presents saved content; it does not save a revision.
 
-{CUSTOM_ARTIFACT_TITLE_GUIDANCE}
+{title_guidance}
 """
+
+
+def _compact_teaching_example(example_data: dict, *, label: str, mdx_source: str) -> dict:
+    """Shorten each list independently to one row when the shortened data still validates."""
+    example = {"title": label, **example_data}
+    # Compact independently so one component constraint does not retain unrelated large datasets.
+    for key, value in example_data.items():
+        if not isinstance(value, list) or len(value) < 2:
+            continue
+        candidate = {**example, key: value[:1]}
+        try:
+            validate_custom_artifact_runtime_data(example_data, candidate, mdx_source=mdx_source)
+        except ValueError:
+            continue
+        example = candidate
+    return example
+
+
+def _enum_constraints(mdx_source: str) -> str:
+    constrained = enum_bound_data_keys(mdx_source)
+    if not constrained:
+        return ""
+    allowed = "\n".join(
+        f"- `{key}` must be exactly one of: {', '.join(values)}" for key, values in sorted(constrained.items())
+    )
+    return _ENUM_CONSTRAINTS_TEMPLATE.format(allowed=allowed)
+
+
+def _row_contracts(contracts: dict[str, set[str]]) -> str:
+    """Concatenate the component-owned row contracts for every component the source binds."""
+    row_contract = ""
+    for component, template in _ROW_CONTRACT_TEMPLATES:
+        keys = contracts.get(component)
+        if not keys:
+            continue
+        extra: dict[str, str] = {}
+        if component == "Map.regions":
+            extra["country_ids"] = json.dumps(sorted(MAP_COUNTRY_IDS))
+        elif component == "Diagram":
+            extra["schema"] = json.dumps(DiagramGraph.model_json_schema(), ensure_ascii=False)
+        row_contract += template.format(keys=json.dumps(sorted(keys)), **extra)
+    return row_contract
+
+
+def build_custom_artifact_mdx_teaching_prompt(
+    *,
+    name: str,
+    label: str,
+    description: str,
+    example_data: dict,
+    mdx_source: str,
+) -> str:
+    """Teach the LLM to emit runtime data while the catalog owns presentation."""
+    validate_custom_artifact_runtime_data(example_data, example_data, mdx_source=mdx_source)
+    example = _compact_teaching_example(example_data, label=label, mdx_source=mdx_source)
+    example_json = json.dumps(example, indent=2, ensure_ascii=False)
+    constraints = _enum_constraints(mdx_source)
+    contracts = component_data_contracts(mdx_source)
+    asset_contract = _ASSET_CONTRACT if a2mdx_asset_references(mdx_source, example_data) else ""
+    return _TEACHING_PROMPT_TEMPLATE.format(
+        name=name,
+        label=label,
+        description=description,
+        example_json=example_json,
+        constraints=constraints,
+        row_contract=_row_contracts(contracts),
+        asset_contract=asset_contract,
+        title_guidance=CUSTOM_ARTIFACT_TITLE_GUIDANCE,
+    )
+
+
+async def _lock_draft(session: AsyncSession, draft_id: str) -> tuple[ArtifactInstance, CustomArtifactDraftState]:
+    draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
+    if draft is None or cast(str, draft.artifact_type) != CUSTOM_ARTIFACT_DRAFT_TYPE:
+        raise CustomArtifactDraftNotFoundError
+    try:
+        state = CustomArtifactDraftState.model_validate(draft.state)
+    except ValidationError as exc:
+        raise CustomArtifactDraftInvalidError("Artifact draft state is invalid.") from exc
+    return draft, state
+
+
+async def _already_saved_catalog_id(session: AsyncSession, state: CustomArtifactDraftState) -> uuid.UUID:
+    if state.saved_artifact_id is None:
+        raise CustomArtifactDraftInvalidError("Saved artifact draft is missing its catalog id.")
+    saved = await session.get(ArtifactModel, state.saved_artifact_id)
+    if saved is None:
+        raise CustomArtifactDraftInvalidError("Saved artifact draft references a missing catalog row.")
+    return state.saved_artifact_id
+
+
+async def _lock_authoring_conversation(
+    session: AsyncSession, draft: ArtifactInstance, creation_scope_path: tuple[ScopeRef, ...]
+) -> tuple[Conversation, dict]:
+    """Lock the draft's conversation and require it to be an Artifacts-settings draft in the selected scope."""
+    conversation = await session.scalar(
+        select(Conversation).where(Conversation.id == draft.conversation_id).with_for_update()
+    )
+    if conversation is None:
+        raise CustomArtifactDraftInvalidError("Artifact draft conversation is missing.")
+
+    authoring_partition = cast(str | None, conversation.scope_partition_key)
+    if authoring_partition is not None:
+        tenant = get_current_tenant()
+        if tenant is None or not creation_scope_path:
+            raise CustomArtifactDraftInvalidError("Select the artifact draft's authoring scope before saving.")
+        selected_partition = canonical_scope_partition(
+            tenant,
+            [
+                {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
+                for ref in creation_scope_path
+            ],
+        )
+        if authoring_partition != selected_partition:
+            raise CustomArtifactDraftInvalidError("Artifact draft must be saved in its authoring scope.")
+
+    metadata = conversation.origin_metadata
+    if not isinstance(metadata, dict) or metadata.get("surface") != _AUTHORING_SURFACE:
+        raise CustomArtifactDraftInvalidError("Artifact draft was not created from Artifacts settings.")
+    return conversation, metadata
+
+
+async def _validated_draft_inputs(
+    session: AsyncSession,
+    draft: ArtifactInstance,
+    metadata: dict,
+    authoring_context: CustomArtifactAuthoringContext | None,
+) -> tuple[CustomArtifactAuthoringContext, CustomArtifactDefinition]:
+    context_value = (
+        authoring_context.model_dump(mode="json")
+        if authoring_context is not None
+        else metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY)
+    )
+    try:
+        context = CustomArtifactAuthoringContext.model_validate(context_value)
+    except ValidationError as exc:
+        raise CustomArtifactDraftAuthoringDetailsError(context_value) from exc
+    try:
+        definition = CustomArtifactDefinition.model_validate(draft.content)
+    except ValidationError as exc:
+        raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
+
+    try:
+        await validate_a2mdx_assets(
+            session,
+            a2mdx_asset_references(definition.mdx.source, dict(definition.example_data)),
+            artifact_type=CUSTOM_ARTIFACT_DRAFT_TYPE,
+            conversation_id=None,
+            path_prefix="example_data",
+        )
+    except ArtifactContentValidationError as exc:
+        raise CustomArtifactDraftInvalidError(exc.feedback) from exc
+    return context, definition
+
+
+def _new_catalog_artifact(
+    *,
+    catalog_id: uuid.UUID,
+    artifact_name: str,
+    context: CustomArtifactAuthoringContext,
+    definition: CustomArtifactDefinition,
+    body: str,
+    user_id: str,
+    catalog_scope_path: Sequence[ScopeRef],
+) -> ArtifactModel:
+    return ArtifactModel(
+        id=catalog_id,
+        name=artifact_name,
+        label=context.label,
+        description=context.description,
+        body=body,
+        icon="ui-card",
+        default_status="Ready",
+        in_progress_status="Composing",
+        actions={},
+        requires_review=False,
+        review_resolves_on=[],
+        supports_streaming=False,
+        display_mode="panel",
+        mdx_source=definition.mdx.source,
+        example_data=dict(definition.example_data),
+        created_by_user_id=user_id,
+        owner_scope=catalog_scope_path[-1].model_dump() if catalog_scope_path else None,
+        available=True,
+        is_active=True,
+    )
+
+
+async def _bind_to_creation_scope(
+    session: AsyncSession, catalog_scope_path: Sequence[ScopeRef], catalog_id: uuid.UUID
+) -> None:
+    """Enable the new type at the creating scope only; a deeper creation disables it at the root."""
+    root, leaf = catalog_scope_path[0], catalog_scope_path[-1]
+    creation = {
+        "scoped_creation": True,
+        "scoped_creation_scope_type": leaf.scope_type,
+        "scoped_creation_scope_id": leaf.scope_id,
+    }
+    if root != leaf:
+        await upsert_scoped_resource_binding_in_session(
+            session,
+            provider=root.provider,
+            scope_type=root.scope_type,
+            scope_id=root.scope_id,
+            resource_type="artifact_type",
+            resource_id=str(catalog_id),
+            binding_action="remove",
+            binding_document={**creation, "enabled": False},
+        )
+    await upsert_scoped_resource_binding_in_session(
+        session,
+        provider=leaf.provider,
+        scope_type=leaf.scope_type,
+        scope_id=leaf.scope_id,
+        resource_type="artifact_type",
+        resource_id=str(catalog_id),
+        binding_action="add",
+        binding_document={**creation, "enabled": True},
+    )
 
 
 async def finalize_custom_artifact_draft(
@@ -242,72 +441,11 @@ async def finalize_custom_artifact_draft(
     if principal is not None and principal.user_id != user_id:
         raise ValueError("Artifact author principal does not match the creator")
     async with get_async_session() as session, session.begin():
-        draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
-        if draft is None or cast(str, draft.artifact_type) != CUSTOM_ARTIFACT_DRAFT_TYPE:
-            raise CustomArtifactDraftNotFoundError
-
-        try:
-            state = CustomArtifactDraftState.model_validate(draft.state)
-        except ValidationError as exc:
-            raise CustomArtifactDraftInvalidError("Artifact draft state is invalid.") from exc
-
+        draft, state = await _lock_draft(session, draft_id)
         if state.saved:
-            if state.saved_artifact_id is None:
-                raise CustomArtifactDraftInvalidError("Saved artifact draft is missing its catalog id.")
-            saved = await session.get(ArtifactModel, state.saved_artifact_id)
-            if saved is None:
-                raise CustomArtifactDraftInvalidError("Saved artifact draft references a missing catalog row.")
-            return state.saved_artifact_id
-
-        conversation = await session.scalar(
-            select(Conversation).where(Conversation.id == draft.conversation_id).with_for_update()
-        )
-        if conversation is None:
-            raise CustomArtifactDraftInvalidError("Artifact draft conversation is missing.")
-
-        authoring_partition = cast(str | None, conversation.scope_partition_key)
-        if authoring_partition is not None:
-            tenant = get_current_tenant()
-            if tenant is None or not creation_scope_path:
-                raise CustomArtifactDraftInvalidError("Select the artifact draft's authoring scope before saving.")
-            selected_partition = canonical_scope_partition(
-                tenant,
-                [
-                    {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
-                    for ref in creation_scope_path
-                ],
-            )
-            if authoring_partition != selected_partition:
-                raise CustomArtifactDraftInvalidError("Artifact draft must be saved in its authoring scope.")
-
-        metadata = conversation.origin_metadata
-        if not isinstance(metadata, dict) or metadata.get("surface") != _AUTHORING_SURFACE:
-            raise CustomArtifactDraftInvalidError("Artifact draft was not created from Artifacts settings.")
-
-        context_value = (
-            authoring_context.model_dump(mode="json")
-            if authoring_context is not None
-            else metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY)
-        )
-        try:
-            context = CustomArtifactAuthoringContext.model_validate(context_value)
-        except ValidationError as exc:
-            raise CustomArtifactDraftAuthoringDetailsError(context_value) from exc
-        try:
-            definition = CustomArtifactDefinition.model_validate(draft.content)
-        except ValidationError as exc:
-            raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
-
-        try:
-            await validate_a2mdx_assets(
-                session,
-                a2mdx_asset_references(definition.mdx.source, dict(definition.example_data)),
-                artifact_type=CUSTOM_ARTIFACT_DRAFT_TYPE,
-                conversation_id=None,
-                path_prefix="example_data",
-            )
-        except ArtifactContentValidationError as exc:
-            raise CustomArtifactDraftInvalidError(exc.feedback) from exc
+            return await _already_saved_catalog_id(session, state)
+        conversation, metadata = await _lock_authoring_conversation(session, draft, creation_scope_path)
+        context, definition = await _validated_draft_inputs(session, draft, metadata, authoring_context)
 
         # The full selection above verifies the draft partition; only the owner path decides catalog ownership.
         catalog_scope_path = catalog_owner_path(creation_scope_path)
@@ -323,57 +461,18 @@ async def finalize_custom_artifact_draft(
             mdx_source=definition.mdx.source,
         )
         session.add(
-            ArtifactModel(
-                id=catalog_id,
-                name=artifact_name,
-                label=context.label,
-                description=context.description,
+            _new_catalog_artifact(
+                catalog_id=catalog_id,
+                artifact_name=artifact_name,
+                context=context,
+                definition=definition,
                 body=body,
-                icon="ui-card",
-                default_status="Ready",
-                in_progress_status="Composing",
-                actions={},
-                requires_review=False,
-                review_resolves_on=[],
-                supports_streaming=False,
-                display_mode="panel",
-                mdx_source=definition.mdx.source,
-                example_data=dict(definition.example_data),
-                created_by_user_id=user_id,
-                owner_scope=catalog_scope_path[-1].model_dump() if catalog_scope_path else None,
-                available=True,
-                is_active=True,
+                user_id=user_id,
+                catalog_scope_path=catalog_scope_path,
             )
         )
-
         if catalog_scope_path:
-            root, leaf = catalog_scope_path[0], catalog_scope_path[-1]
-            creation = {
-                "scoped_creation": True,
-                "scoped_creation_scope_type": leaf.scope_type,
-                "scoped_creation_scope_id": leaf.scope_id,
-            }
-            if root != leaf:
-                await upsert_scoped_resource_binding_in_session(
-                    session,
-                    provider=root.provider,
-                    scope_type=root.scope_type,
-                    scope_id=root.scope_id,
-                    resource_type="artifact_type",
-                    resource_id=str(catalog_id),
-                    binding_action="remove",
-                    binding_document={**creation, "enabled": False},
-                )
-            await upsert_scoped_resource_binding_in_session(
-                session,
-                provider=leaf.provider,
-                scope_type=leaf.scope_type,
-                scope_id=leaf.scope_id,
-                resource_type="artifact_type",
-                resource_id=str(catalog_id),
-                binding_action="add",
-                binding_document={**creation, "enabled": True},
-            )
+            await _bind_to_creation_scope(session, catalog_scope_path, catalog_id)
 
         if agent_ids:
             await session.flush()

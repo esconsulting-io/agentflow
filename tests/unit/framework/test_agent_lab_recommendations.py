@@ -1,5 +1,6 @@
 """Regression coverage for the Agent Lab Auto recommendation boundary."""
 
+import hashlib
 import json
 import re
 from types import SimpleNamespace
@@ -593,3 +594,16 @@ async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch
     assert result.provenance.evidence_bytes == len(snapshot.model_dump_json().encode())
     assert result.provenance.prompt_sha256 == hashlib.sha256(analyst_prompt().encode()).hexdigest()
     assert calls[0]["allow_model_policy_fallback"] is False
+
+
+@pytest.mark.parametrize(
+    ("analyst_model", "expected_sha256"),
+    [
+        (None, "fb2ce0afc774da8c29c3e029aeac8f865ee33c6fd8e47df8d3ab6fdb3e948ae1"),
+        ("anthropic/claude-opus-5", "ef9610e2324a09f07babb21b0b52c3dc382186adf1eb3a2b2f05c62084958bf6"),
+    ],
+)
+def test_recommendation_response_format_is_pinned(analyst_model, expected_sha256) -> None:
+    """Pin the exact schema so moving its literals into constants stays byte-identical."""
+    schema = recommendation_response_format(analyst_model=analyst_model)
+    assert hashlib.sha256(json.dumps(schema).encode()).hexdigest() == expected_sha256

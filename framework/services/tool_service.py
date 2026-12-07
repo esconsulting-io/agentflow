@@ -461,6 +461,62 @@ def _validate_tool_runtime_contract(
     raise ValueError("Tools with function_code require JavaScript source and sandbox_mode='deno'")
 
 
+_REPLACE_ARCHIVED_TOOL_SQL = """
+                    UPDATE tools
+                    SET
+                        created_by_user_id = :user_id,
+                        description = :description,
+                        function_code = :function_code,
+                        configuration = CAST(:configuration AS jsonb),
+                        source = :source,
+                        extra_metadata = CAST(:metadata AS jsonb),
+                        available = true,
+                        archived_at = NULL,
+                        updated_at = :updated_at
+                    WHERE id = :tool_id
+                      AND source = 'custom'
+                      AND archived_at IS NOT NULL
+                      AND COALESCE((extra_metadata->>'version')::int,1) = :expected_version
+                      AND updated_at = :expected_updated_at
+                    """
+
+
+async def _replaceable_archived_tool(
+    tool_id: str, *, name: str, source: ToolSource, session: AsyncSession | None
+) -> "ToolData":
+    """The archived authored custom tool row ``tool_id``; anything else cannot be registered again."""
+    existing = await ToolService.get_tool(tool_id, session=session)
+    if existing is None:
+        raise ToolRevisionConflict("The archived tool no longer exists")
+    if existing.name != name:
+        raise ValueError(f"Tool {tool_id!r} name mismatch: expected {name!r}, found {existing.name!r}")
+    if existing.archived_at is None:
+        raise ToolRevisionConflict("The tool is no longer archived")
+    if (
+        source != CUSTOM_TOOL_SOURCE
+        or existing.source != CUSTOM_TOOL_SOURCE
+        or existing.metadata.get("created_via") == "custom_api_integration"
+    ):
+        raise PermissionError("Only archived authored custom tools can be registered again here")
+    return existing
+
+
+async def _replace_archived_tool_row(
+    write_session: AsyncSession, existing: "ToolData", *, params: dict[str, Any]
+) -> None:
+    """Revive the archived row in place under the tool-name lock, guarded by its expected revision."""
+    await acquire_locks(write_session, [tool_lock_key(existing.name)])
+    result = await write_session.execute(sa.text(_REPLACE_ARCHIVED_TOOL_SQL), params)
+    if cast(sa.engine.CursorResult[Any], result).rowcount != 1:
+        raise ToolRevisionConflict("The archived tool changed before registration completed")
+    await archive_tool_definition(write_session, existing, params["user_id"])
+    # Explicit re-registration is a new tool capability, even when the retained row ID is reused.
+    await write_session.execute(
+        sa.text("DELETE FROM sandbox_legacy_credential_grants WHERE tool_id=CAST(:id AS uuid)"),
+        {"id": params["tool_id"]},
+    )
+
+
 class ToolService:
     """Service for managing tools (database-per-tenant provides isolation)."""
 
@@ -624,19 +680,7 @@ class ToolService:
         if source == MCP_SERVER_TOOL_SOURCE:
             raise ValueError("Use ToolService.create_mcp_tool() to create MCP tools")
 
-        existing = await ToolService.get_tool(tool_id, session=session)
-        if existing is None:
-            raise ToolRevisionConflict("The archived tool no longer exists")
-        if existing.name != name:
-            raise ValueError(f"Tool {tool_id!r} name mismatch: expected {name!r}, found {existing.name!r}")
-        if existing.archived_at is None:
-            raise ToolRevisionConflict("The tool is no longer archived")
-        if (
-            source != CUSTOM_TOOL_SOURCE
-            or existing.source != CUSTOM_TOOL_SOURCE
-            or existing.metadata.get("created_via") == "custom_api_integration"
-        ):
-            raise PermissionError("Only archived authored custom tools can be registered again here")
+        existing = await _replaceable_archived_tool(tool_id, name=name, source=source, session=session)
 
         tool_auth = validate_tool_execution_policy(
             tool_name=name,
@@ -705,46 +749,13 @@ class ToolService:
             "expected_updated_at": existing.updated_at,
         }
 
-        async def execute_replace(write_session: AsyncSession) -> None:
-            await acquire_locks(write_session, [tool_lock_key(name)])
-            result = await write_session.execute(
-                sa.text(
-                    """
-                    UPDATE tools
-                    SET
-                        created_by_user_id = :user_id,
-                        description = :description,
-                        function_code = :function_code,
-                        configuration = CAST(:configuration AS jsonb),
-                        source = :source,
-                        extra_metadata = CAST(:metadata AS jsonb),
-                        available = true,
-                        archived_at = NULL,
-                        updated_at = :updated_at
-                    WHERE id = :tool_id
-                      AND source = 'custom'
-                      AND archived_at IS NOT NULL
-                      AND COALESCE((extra_metadata->>'version')::int,1) = :expected_version
-                      AND updated_at = :expected_updated_at
-                    """
-                ),
-                {**params, "source": source},
-            )
-            if cast(sa.engine.CursorResult[Any], result).rowcount != 1:
-                raise ToolRevisionConflict("The archived tool changed before registration completed")
-            await archive_tool_definition(write_session, existing, user_id)
-            # Explicit re-registration is a new tool capability, even when the retained row ID is reused.
-            await write_session.execute(
-                sa.text("DELETE FROM sandbox_legacy_credential_grants WHERE tool_id=CAST(:id AS uuid)"),
-                {"id": tool_id},
-            )
-
+        params["source"] = source
         if session is not None:
-            await execute_replace(session)
+            await _replace_archived_tool_row(session, existing, params=params)
         else:
             async with (await get_database()).async_session_factory() as raw_session:
                 db_session = cast(AsyncSession, raw_session)
-                await execute_replace(db_session)
+                await _replace_archived_tool_row(db_session, existing, params=params)
                 await db_session.commit()
 
         revived = await ToolService.get_tool(tool_id, session=session)
