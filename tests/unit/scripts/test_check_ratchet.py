@@ -13,6 +13,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(check_ratchet, "_ROOT", tmp_path)
     monkeypatch.setattr(check_ratchet, "BASELINE_PATH", tmp_path / "verification" / "ratchet_baseline.json")
     monkeypatch.setattr(check_ratchet, "_changed_lines", dict)
+    monkeypatch.setattr(check_ratchet, "branch_files", check_ratchet.BranchFiles)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     (tmp_path / "verification").mkdir()
     return tmp_path
@@ -300,3 +301,77 @@ def test_multi_code_noqa_with_the_rule_reason_is_a_reasoned_waiver() -> None:
     )
 
     assert found == [("LAYER-1/PLC0415", 4), ("LAYER-1/PLC0415-waived", 2), ("LAYER-1/PLC0415-waived", 3)]
+
+
+def test_new_file_may_take_over_violations_that_left_the_rest_of_the_diff() -> None:
+    rule = check_ratchet.RULES["ERR-1/HTTPException"]
+    baseline = {"ERR-1/HTTPException": {"app/old.py": 3, "app/stale.py": 2}}
+    branch = check_ratchet.BranchFiles(new=frozenset({"app/new.py"}), other=frozenset({"app/old.py"}))
+
+    # Two guards moved from old.py into a new sibling: the repo total is unchanged, so it passes.
+    split = {"ERR-1/HTTPException": {"app/old.py": 1, "app/new.py": 2, "app/stale.py": 2}}
+    moved = check_ratchet.move_credit([rule], baseline, split, branch)
+    assert moved == {"ERR-1/HTTPException": {"app/new.py": 2}}
+    assert not check_ratchet._regressions(split, baseline, [rule], ["app/old.py", "app/new.py"], moved)
+    assert sum(split[rule.id].values()) <= sum(baseline[rule.id].values())
+
+    # Adding one more than moved fails for the excess only.
+    grown = {"ERR-1/HTTPException": {"app/old.py": 1, "app/new.py": 3, "app/stale.py": 2}}
+    moved = check_ratchet.move_credit([rule], baseline, grown, branch)
+    assert check_ratchet._regressions(grown, baseline, [rule], ["app/new.py"], moved) == [(rule, "app/new.py", 3, 2)]
+
+    # Headroom in a file the branch does not touch (stale.py, already fixed but not --update'd) is no credit.
+    untouched = {"ERR-1/HTTPException": {"app/old.py": 3, "app/new.py": 1, "app/stale.py": 0}}
+    assert check_ratchet.move_credit([rule], baseline, untouched, branch) == {}
+
+    # Credit only goes to new files; a modified file cannot absorb another file's drop.
+    sideways = check_ratchet.BranchFiles(other=frozenset({"app/old.py", "app/stale.py"}))
+    shifted = {"ERR-1/HTTPException": {"app/old.py": 2, "app/stale.py": 3}}
+    assert check_ratchet.move_credit([rule], baseline, shifted, sideways) == {}
+
+
+def test_a_drop_spent_on_a_waiver_is_not_also_move_credit() -> None:
+    rule = check_ratchet.RULES["QRY-5/S608"]
+    baseline = {"QRY-5/S608": {"framework/old.py": 2}}
+    branch = check_ratchet.BranchFiles(new=frozenset({"framework/new.py"}), other=frozenset({"framework/old.py"}))
+    current = {
+        "QRY-5/S608": {"framework/old.py": 0, "framework/new.py": 2},
+        "QRY-5/S608-waived": {"framework/old.py": 1},
+    }
+    assert check_ratchet.move_credit([rule], baseline, current, branch) == {"QRY-5/S608": {"framework/new.py": 1}}
+
+
+def test_moving_code_into_a_new_file_passes_and_update_records_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(repo, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
+    assert check_ratchet.main(["--regenerate"]) == 0
+
+    _write(repo, "framework/a.py", "import os\nA = os.getenv('A')\n")
+    _write(repo, "framework/b.py", "import os\nB = os.getenv('B')\n")
+    branch = check_ratchet.BranchFiles(new=frozenset({"framework/b.py"}), other=frozenset({"framework/a.py"}))
+    monkeypatch.setattr(check_ratchet, "branch_files", lambda: branch)
+
+    assert check_ratchet.main([]) == 0
+    assert check_ratchet.main(["--paths", "framework/b.py"]) == 0  # pre-commit/hook: a.py measured for the credit
+    assert check_ratchet.main(["--update"]) == 0
+    assert check_ratchet.load_baseline()["CFG-1/env-access"] == {"framework/a.py": 1, "framework/b.py": 1}
+
+    _write(repo, "framework/b.py", "import os\nB = os.getenv('B')\nC = os.getenv('C')\n")
+    assert check_ratchet.main([]) == 1
+    assert "[CFG-1/env-access] framework/b.py: 2 violation(s), baseline allows 1" in capsys.readouterr().out
+
+
+def test_branch_files_classifies_added_renamed_and_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    outputs = {
+        "merge-base": "base\n",
+        "diff": (
+            "A\tapp/added.py\nR087\tapp/before.py\tapp/after.py\nM\tapp/changed.py\nD\tapp/gone.py\nM\ttests/t.py\n"
+        ),
+        "ls-files": "framework/untracked.py\n",
+    }
+    monkeypatch.setattr(check_ratchet, "_git", lambda *args: outputs[args[0]])
+    assert check_ratchet.branch_files() == check_ratchet.BranchFiles(
+        new=frozenset({"app/added.py", "app/after.py", "framework/untracked.py"}),
+        other=frozenset({"app/before.py", "app/changed.py", "app/gone.py"}),
+    )

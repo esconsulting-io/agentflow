@@ -4,8 +4,14 @@ Each rule counts violations per file in production code. ``verification/ratchet_
 records today's counts. A file may stay at or below its count; a file without an entry may have
 none. Fixing violations never fails the check; ``--update`` then lowers the baseline to lock the
 gain in. Nothing but ``--regenerate`` (owner-only, run just before merging a baseline change) can
-raise a count, with one exception: a ``<rule>-waived`` count may rise by as much as its base rule fell in the
-same file, so turning a counted violation into a reasoned waiver passes and ``--update`` records it.
+raise a count, with two exceptions that move a violation without adding one, and ``--update`` records both:
+
+- a ``<rule>-waived`` count may rise by as much as its base rule fell in the same file, so turning a counted
+  violation into a reasoned waiver passes;
+- a file this branch adds (or renames into place) may hold a rule's violations up to the amount that rule fell in the
+  other files this branch changes, so moving existing code into a new sibling module (a split or a cycle break)
+  passes. The new file draws only on drops in this diff, never on stale baseline headroom, so the repo total cannot
+  rise.
 
     python scripts/check_ratchet.py                      # check the whole tree (CI, pre-commit)
     python scripts/check_ratchet.py --report             # current counts per rule and directory
@@ -560,28 +566,100 @@ def waiver_credit(
     return max(0, baseline.get(base_id, {}).get(path, 0) - current.get(base_id, {}).get(path, 0))
 
 
+@dataclass(frozen=True)
+class BranchFiles:
+    """In-scope files this branch changes against its merge base: ``new`` ones it adds or renames into place, and
+    ``other`` ones it modifies, deletes or renames away."""
+
+    new: frozenset[str] = frozenset()
+    other: frozenset[str] = frozenset()
+
+
+def _drop(rule_id: str, baseline: dict[str, dict[str, int]], current: dict[str, dict[str, int]], path: str) -> int:
+    """How far ``rule_id`` fell below its baseline in ``path``, less what that file spent on its own waivers."""
+    drop = max(0, baseline.get(rule_id, {}).get(path, 0) - current.get(rule_id, {}).get(path, 0))
+    waived_id = rule_id + WAIVED_SUFFIX
+    if waived_id in RULES:
+        waived_rise = current.get(waived_id, {}).get(path, 0) - baseline.get(waived_id, {}).get(path, 0)
+        drop -= min(drop, max(0, waived_rise))
+    return drop
+
+
+def move_credit(
+    rules: list[Rule], baseline: dict[str, dict[str, int]], current: dict[str, dict[str, int]], branch: BranchFiles
+) -> dict[str, dict[str, int]]:
+    """Per rule, the extra count each new file may hold: the rule's drop in the branch's other files, handed to the
+    new files in path order. Their combined credit never exceeds that drop, so the repo total for the rule cannot
+    rise."""
+    credit: dict[str, dict[str, int]] = {}
+    for rule in rules:
+        if rule.metric:
+            continue
+        pool = sum(_drop(rule.id, baseline, current, path) for path in branch.other)
+        for path in sorted(branch.new):
+            if pool <= 0:
+                break
+            excess = current.get(rule.id, {}).get(path, 0) - baseline.get(rule.id, {}).get(path, 0)
+            granted = min(pool, max(0, excess))
+            if granted:
+                credit.setdefault(rule.id, {})[path] = granted
+                pool -= granted
+    return credit
+
+
 def allowed(
-    rule: Rule, baseline: dict[str, dict[str, int]], path: str, current: dict[str, dict[str, int]] | None = None
+    rule: Rule,
+    baseline: dict[str, dict[str, int]],
+    path: str,
+    current: dict[str, dict[str, int]] | None = None,
+    moved: dict[str, dict[str, int]] | None = None,
 ) -> int:
     value = baseline.get(rule.id, {}).get(path, 0)
     if rule.metric:
         return max(value, MAX_MODULE_LINES)
-    return value + waiver_credit(rule.id, baseline, current or {}, path)
+    extra = (moved or {}).get(rule.id, {}).get(path, 0)
+    return value + waiver_credit(rule.id, baseline, current or {}, path) + extra
 
 
 # ------------------------------------------------------------------------------------------- git aid
 
 
+def _git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=_ROOT, capture_output=True, text=True, check=True).stdout
+
+
+def _merge_base() -> str:
+    return _git("merge-base", "HEAD", os.environ.get("RATCHET_BASE_REF", "origin/main")).strip()
+
+
+def branch_files() -> BranchFiles:
+    """Which in-scope files this branch adds or renames into place (``new``), and which it otherwise changes."""
+    try:
+        status = _git("diff", "--name-status", "-M", "--no-color", _merge_base(), "--", *SCOPE)
+        untracked = _git("ls-files", "--others", "--exclude-standard", "--", *SCOPE)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return BranchFiles()
+    new: set[str] = set(untracked.split())
+    other: set[str] = set()
+    for line in status.splitlines():
+        kind, *paths = line.split("\t")
+        if kind[:1] in {"A", "C"}:
+            new.add(paths[-1])
+        elif kind[:1] == "R":
+            other.add(paths[0])
+            new.add(paths[1])
+        else:
+            other.update(paths)
+    return BranchFiles(
+        new=frozenset(path for path in new if _in_scope(path)),
+        other=frozenset(path for path in other - new if _in_scope(path)),
+    )
+
+
 def _changed_lines() -> dict[str, set[int]]:
     """Lines added since the merge base with origin/main, so new violations can be pointed at."""
     try:
-        base = subprocess.run(
-            ["git", "merge-base", "HEAD", os.environ.get("RATCHET_BASE_REF", "origin/main")],
-            cwd=_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
+        base = _merge_base()
         diff = subprocess.run(
             ["git", "diff", "-U0", "--no-color", base, "--", *SCOPE],
             cwd=_ROOT,
@@ -608,13 +686,17 @@ def _changed_lines() -> dict[str, set[int]]:
 
 
 def _regressions(
-    current: dict[str, dict[str, int]], baseline: dict[str, dict[str, int]], rules: list[Rule], files: list[str]
+    current: dict[str, dict[str, int]],
+    baseline: dict[str, dict[str, int]],
+    rules: list[Rule],
+    files: list[str],
+    moved: dict[str, dict[str, int]] | None = None,
 ) -> list[tuple[Rule, str, int, int]]:
     found = []
     for rule in rules:
         for path in files:
             value = current.get(rule.id, {}).get(path, 0)
-            limit = allowed(rule, baseline, path, current)
+            limit = allowed(rule, baseline, path, current, moved)
             if value > limit:
                 found.append((rule, path, value, limit))
     return found
@@ -726,7 +808,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     baseline = load_baseline()
-    regressions = _regressions(current, baseline, rules, files)
+    branch = branch_files()
+    moved: dict[str, dict[str, int]] = {}
+    if branch.new & set(files):
+        # A new file's credit comes from drops elsewhere in the diff, so those files must be measured too.
+        unmeasured = sorted(branch.other - set(files))
+        others = measure(collect([path for path in unmeasured if (_ROOT / path).is_file()], rules))
+        merged = {rule_id: {**others.get(rule_id, {}), **current.get(rule_id, {})} for rule_id in RULES}
+        moved = move_credit(rules, baseline, merged, branch)
+    regressions = _regressions(current, baseline, rules, files, moved)
 
     if args.update:
         if not full_tree or args.rule:
@@ -750,6 +840,14 @@ def main(argv: list[str] | None = None) -> int:
             for path, now in current.get(rule_id, {}).items():
                 old = baseline.get(rule_id, {}).get(path, 0)
                 kept = min(now, old + waiver_credit(rule_id, baseline, current, path))
+                if kept > old:
+                    updated.setdefault(rule_id, {})[path] = kept
+                    lowered += 1
+        # A new file records the violations it took over from the rest of the diff.
+        for rule_id, entries in moved.items():
+            for path, extra in entries.items():
+                old = updated.get(rule_id, {}).get(path, 0)
+                kept = min(current.get(rule_id, {}).get(path, 0), baseline.get(rule_id, {}).get(path, 0) + extra)
                 if kept > old:
                     updated.setdefault(rule_id, {})[path] = kept
                     lowered += 1
