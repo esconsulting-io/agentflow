@@ -6,7 +6,7 @@ import threading
 import time
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from config import environment as envvars
 from config.settings import settings
@@ -30,7 +30,18 @@ _NEGATIVE_CACHE_TTL = 60  # seconds — avoid hammering AWS on known-missing sec
 
 
 class PlatformSecretUnavailable(RuntimeError):
-    """Configured platform credential authority is unavailable; never select another payer implicitly."""
+    """Configured platform credential authority is unavailable; never select another payer implicitly.
+
+    ``no_aws_credentials`` is True only when boto3 resolved no credential source at all (``NoCredentialsError``):
+    Secrets Manager was never reached, so ``secrets_manager_then_environment`` may treat it as absence.
+    """
+
+    def __init__(self, message: str, *, no_aws_credentials: bool = False) -> None:
+        super().__init__(message)
+        self.no_aws_credentials = no_aws_credentials
+
+
+_no_aws_credentials_warned = False
 
 
 class SecretsManagerService:
@@ -187,6 +198,11 @@ class SecretsManagerService:
                 data={"error_type": type(error).__name__},
             )
             raise PlatformSecretUnavailable("Platform credential authority is unavailable") from error
+        except NoCredentialsError as error:
+            # Logged by the caller: it is absence under secrets_manager_then_environment, an outage otherwise.
+            raise PlatformSecretUnavailable(
+                "Platform credential authority is unavailable", no_aws_credentials=True
+            ) from error
         except (BotoCoreError, KeyError, ValueError, TypeError, RuntimeError) as error:
             logger.error(
                 "Configured platform secret unavailable",
@@ -220,11 +236,43 @@ async def resolve_platform_provider_api_key(
         raise ValueError("Unsupported platform credential provider")
     source = settings.PLATFORM_LLM_API_KEY_SOURCE
     if source != "environment":
-        api_key = await secrets_manager.get_api_key(provider)
+        try:
+            api_key = await secrets_manager.get_api_key(provider)
+        except PlatformSecretUnavailable as error:
+            if not error.no_aws_credentials:
+                raise
+            # No AWS credential source exists, so Secrets Manager was skipped rather than failing. Only the
+            # environment fallback may use that; strict sources and an empty environment stay unavailable.
+            environment_value = _platform_environment_key(provider) if source != "secrets_manager" else None
+            if environment_value is None:
+                logger.error(
+                    "Configured platform secret unavailable",
+                    event="secrets_manager.fetch_failed",
+                    exc_info=False,
+                    data={"error_type": "NoCredentialsError"},
+                )
+                raise
+            _warn_secrets_manager_skipped()
+            return environment_value
         if api_key is not None:
             return api_key
         if source == "secrets_manager":
             return None
+    return _platform_environment_key(provider)
+
+
+def _platform_environment_key(provider: str) -> str | None:
     environment_name = _PLATFORM_PROVIDER_API_KEY_ENV_NAMES.get(provider)
     environment_value = envvars.read_env(environment_name, "").strip() if environment_name else ""
     return environment_value or None
+
+
+def _warn_secrets_manager_skipped() -> None:
+    global _no_aws_credentials_warned
+    if _no_aws_credentials_warned:
+        return
+    _no_aws_credentials_warned = True
+    logger.warning(
+        "No AWS credentials exist; skipped Secrets Manager and used the environment platform key",
+        event="secrets_manager.skipped_no_aws_credentials",
+    )

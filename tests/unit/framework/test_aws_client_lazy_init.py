@@ -649,10 +649,11 @@ async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch
 
 
 @pytest.mark.parametrize(
-    "failure", ["denied", "transport", "invalid_json", "missing_key", "wrong_key_type", "binary_only"]
+    "failure",
+    ["denied", "transport", "partial_credentials", "invalid_json", "missing_key", "wrong_key_type", "binary_only"],
 )
 async def test_platform_secret_failure_never_selects_env_payer_or_caches_failure(monkeypatch, caplog, failure):
-    from botocore.exceptions import ClientError, EndpointConnectionError
+    from botocore.exceptions import ClientError, EndpointConnectionError, PartialCredentialsError
 
     from framework.services import secrets_manager as module
 
@@ -671,6 +672,8 @@ async def test_platform_secret_failure_never_selects_env_payer_or_caches_failure
                 )
             if failure == "transport":
                 raise EndpointConnectionError(endpoint_url="https://private-secret-marker.invalid")
+            if failure == "partial_credentials":
+                raise PartialCredentialsError(provider="env", cred_var="private-secret-marker")
             return {
                 "invalid_json": {"SecretString": "private-secret-marker"},
                 "missing_key": {"SecretString": '{"private-secret-marker":"value"}'},
@@ -717,3 +720,65 @@ async def test_platform_secret_source_selection_and_true_absence_cache(monkeypat
     for _ in range(2):
         assert await module.resolve_platform_provider_api_key("openai", secrets_manager=service) == expected
     assert len(fetched) == calls
+
+
+class _NoCredentialsClient:
+    def __init__(self):
+        self.calls = 0
+
+    def get_secret_value(self, *, SecretId):
+        from botocore.exceptions import NoCredentialsError
+
+        self.calls += 1
+        raise NoCredentialsError()
+
+
+def _events(caplog, name):
+    return [record for record in caplog.records if getattr(record, "event", None) == name]
+
+
+async def test_no_aws_credentials_skips_secrets_manager_for_the_environment_key(monkeypatch, caplog):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
+    monkeypatch.setattr(module, "_no_aws_credentials_warned", False)
+    service = module.SecretsManagerService()
+    service.client = _NoCredentialsClient()
+
+    assert await module.resolve_platform_provider_api_key("openai", secrets_manager=service) == "environment-payer-key"
+    assert await module.resolve_platform_provider_api_key("openai", secrets_manager=service) == "environment-payer-key"
+
+    [warning] = _events(caplog, "secrets_manager.skipped_no_aws_credentials")
+    assert warning.levelname == "WARNING"
+    assert _events(caplog, "secrets_manager.fetch_failed") == []
+    assert service._cache == {}
+
+
+@pytest.mark.parametrize(
+    ("source", "environment_key"),
+    [("secrets_manager_then_environment", None), ("secrets_manager", "environment-payer-key")],
+)
+async def test_no_aws_credentials_stays_unavailable_without_an_allowed_environment_key(
+    monkeypatch, caplog, source, environment_key
+):
+    from framework.services import secrets_manager as module
+
+    if environment_key is None:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", environment_key)
+    monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", source)
+    monkeypatch.setattr(module, "_no_aws_credentials_warned", False)
+    service = module.SecretsManagerService()
+    service.client = _NoCredentialsClient()
+
+    with pytest.raises(module.PlatformSecretUnavailable) as error:
+        await module.resolve_platform_provider_api_key("openai", secrets_manager=service)
+
+    # Same exception type and message as any other outage, so the 503 platform_credential_unavailable body,
+    # its event and its alerting do not change.
+    assert type(error.value) is module.PlatformSecretUnavailable
+    assert str(error.value) == "Platform credential authority is unavailable"
+    [failure] = _events(caplog, "secrets_manager.fetch_failed")
+    assert failure.levelname == "ERROR"
+    assert _events(caplog, "secrets_manager.skipped_no_aws_credentials") == []
