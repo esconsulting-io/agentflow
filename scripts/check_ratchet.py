@@ -240,6 +240,14 @@ RULES: dict[str, Rule] = {
             "framework/agents/database_registry.py:50",
         ),
         Rule(
+            "CFG-1/settings-module-import",
+            "`from config import settings` imports the settings module",
+            "Import the validated object: `from config.settings import settings`, then read `settings.NAME`. The "
+            "module also holds import-time constants that bypass validation and test overrides. "
+            "`from config import environment as envvars` stays the accessor for EnvVar reads.",
+            "framework/cancellation.py:29",
+        ),
+        Rule(
             "ERR-1/HTTPException",
             "new HTTPException (gate only; converting existing sites is deferred)",
             "Do not add HTTPException. Raise `ApiError(status_code, code, message, details)` from "
@@ -553,6 +561,16 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
             violations.extend(
                 Violation("OBS-1/log-and-reraise", relative, line, "logs at ERROR, then bare raise")
                 for line in log_and_reraise_sites(node)
+            )
+        if (
+            "CFG-1/settings-module-import" in wanted
+            and isinstance(node, ast.ImportFrom)
+            and node.module == "config"
+            and node.level == 0
+            and any(alias.name == "settings" for alias in node.names)
+        ):
+            violations.append(
+                Violation("CFG-1/settings-module-import", relative, node.lineno, "from config import settings")
             )
         if "ORG-1/function-length" in wanted and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             length = (node.end_lineno or node.lineno) - node.lineno + 1

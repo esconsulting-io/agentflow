@@ -233,6 +233,21 @@ def test_logging_rules_count_reraise_missing_event_and_stdlib_loggers() -> None:
     assert "OBS-2/stdlib-logger" not in {v.rule for v in owned}
 
 
+def test_settings_module_import_counts_only_the_module_form() -> None:
+    source = textwrap.dedent(
+        """
+        from config import settings
+        from config import environment as envvars, settings as config_settings
+        from config import environment as envvars
+        from config.settings import settings
+        """
+    )
+    rules = _rules("CFG-1/settings-module-import")
+
+    found = [v.line for v in check_ratchet.ast_violations("framework/x.py", source, rules)]
+    assert found == [2, 3]
+
+
 def test_function_length_and_module_size_limits() -> None:
     body = "\n".join(f"    x{i} = {i}" for i in range(check_ratchet.MAX_FUNCTION_LINES))
     long_function = f"def long():\n{body}\n"
