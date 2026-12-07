@@ -13,7 +13,7 @@ import copy
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
 import pytest
@@ -89,15 +89,6 @@ def _non_stream_dispatch():
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.llm.litellm_service.start_span"),
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         yield mock_litellm, usage_event
 
@@ -166,7 +157,6 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
 
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for _ in service._wrap_stream_with_metrics(
             stream_generator=provider_stream(),

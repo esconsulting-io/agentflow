@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -75,12 +75,7 @@ async def _native_service_io(*, stream_frames=None):
                     )
                 ),
             ),
-            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-            patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
-            patch("framework.observability.tracing.start_span"),
-            patch("framework.observability.metrics.MetricsClient.get"),
         ):
             yield captured
 

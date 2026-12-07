@@ -18,7 +18,7 @@ from collections.abc import Iterator
 import contextlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -252,14 +252,6 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm_any,
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
@@ -313,14 +305,6 @@ def _patched_chat_completion(
         ),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params=credential_params or {})),
@@ -364,15 +348,6 @@ def _patched_service_dependencies(handler, *, model: str):
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_recorder,
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.llm.litellm_service.start_span"),
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
-        patch("framework.observability.metrics.MetricsClient.get"),
     ):
         yield usage_recorder
 
@@ -406,7 +381,9 @@ async def test_create_response_forwards_service_tier_and_never_stores():
         ("openai/gpt-5.4-mini", None, None),
     ],
 )
-async def test_create_response_forwards_openai_prompt_cache_key(monkeypatch, model, retention, expected):
+async def test_create_response_forwards_openai_prompt_cache_key(
+    monkeypatch, model, retention, expected, fake_tenant_llm
+):
     reset_process_settings(monkeypatch, "OPENAI_PROMPT_CACHE_RETENTION")
     if retention is not None:
         configure_process_settings(monkeypatch, OPENAI_PROMPT_CACHE_RETENTION=retention)
@@ -417,11 +394,8 @@ async def test_create_response_forwards_openai_prompt_cache_key(monkeypatch, mod
 
     try:
         set_agent_name("MainAgent")
+        fake_tenant_llm.model = model
         with (
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-            ),
             _patched_response_call(captured_params),
         ):
             await svc.create_response(
@@ -446,19 +420,14 @@ async def test_create_response_forwards_openai_prompt_cache_key(monkeypatch, mod
         assert captured_params["prompt_cache_retention"] == expected
 
 
-async def test_create_response_uses_contextvar_conversation_for_xai_cache_key():
+async def test_create_response_uses_contextvar_conversation_for_xai_cache_key(fake_tenant_llm):
     svc = _make_service()
 
     captured_params: dict = {}
     try:
         set_conversation_id("conversation-from-contextvar")
+        fake_tenant_llm.model = "xai/grok-4"
         with (
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(
-                    return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))
-                ),
-            ),
             _patched_response_call(captured_params),
         ):
             await svc.create_response(
@@ -703,7 +672,9 @@ async def test_create_chat_completion_forwards_service_tier():
         ("openai/gpt-5.4-mini", None, None),
     ],
 )
-async def test_create_chat_completion_forwards_openai_prompt_cache_key(monkeypatch, model, retention, expected):
+async def test_create_chat_completion_forwards_openai_prompt_cache_key(
+    monkeypatch, model, retention, expected, fake_tenant_llm
+):
     reset_process_settings(monkeypatch, "OPENAI_PROMPT_CACHE_RETENTION")
     if retention is not None:
         configure_process_settings(monkeypatch, OPENAI_PROMPT_CACHE_RETENTION=retention)
@@ -713,11 +684,8 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key(monkeypat
 
     try:
         set_agent_name("MainAgent")
+        fake_tenant_llm.model = model
         with (
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-            ),
             _patched_chat_completion(captured_kwargs),
         ):
             await svc.create_chat_completion(
@@ -741,7 +709,7 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key(monkeypat
         assert captured_kwargs["prompt_cache_retention"] == expected
 
 
-async def test_openai_cache_affinity_reaches_expected_wire_contract():
+async def test_openai_cache_affinity_reaches_expected_wire_contract(fake_tenant_llm):
     model = "openai/gpt-5.4"
     conversation_id = "conv-1"
     svc = _make_service()
@@ -751,11 +719,8 @@ async def test_openai_cache_affinity_reaches_expected_wire_contract():
 
     try:
         set_agent_name("MainAgent")
+        fake_tenant_llm.model = model
         with (
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-            ),
             _patched_chat_completion(captured_kwargs),
         ):
             await svc.create_chat_completion(
@@ -880,17 +845,14 @@ async def test_xai_chat_cache_header_and_exact_ticks_reach_native_http_adapter(s
     [("", "conversation-a"), ("tenant-a", None)],
     ids=["blank-tenant", "absent-conversation"],
 )
-async def test_xai_chat_omits_cache_header_without_complete_scope(tenant_id, conversation_id):
+async def test_xai_chat_omits_cache_header_without_complete_scope(tenant_id, conversation_id, fake_tenant_llm):
     """Incomplete scope never pins unrelated xAI chat requests together."""
     captured_kwargs: dict = {}
     svc = _make_service()
     context = ExecutionContext(call_id="c1", conversation_id=conversation_id)
+    fake_tenant_llm.model = "xai/grok-4"
 
     with (
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))),
-        ),
         _patched_chat_completion(
             captured_kwargs,
             credential_params={"extra_headers": {"x-existing-header": "keep-me"}},
@@ -908,19 +870,14 @@ async def test_xai_chat_omits_cache_header_without_complete_scope(tenant_id, con
     assert captured_kwargs["extra_headers"] == {"x-existing-header": "keep-me"}
 
 
-async def test_xai_chat_uses_contextvar_conversation_for_cache_header():
+async def test_xai_chat_uses_contextvar_conversation_for_cache_header(fake_tenant_llm):
     """Chat requests retain affinity when conversation scope comes from context."""
     captured_kwargs: dict = {}
     svc = _make_service()
     try:
         set_conversation_id("conversation-from-contextvar")
+        fake_tenant_llm.model = "xai/grok-4"
         with (
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(
-                    return_value=SimpleNamespace(model="xai/grok-4", policy=SimpleNamespace(mode="platform"))
-                ),
-            ),
             _patched_chat_completion(captured_kwargs),
         ):
             await svc.create_chat_completion(

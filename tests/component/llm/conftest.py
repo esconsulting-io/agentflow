@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.fixtures.fake_llm import fake_tenant_llm  # noqa: F401  # shared TEST-3 seam
+
 
 @pytest.fixture(autouse=True)
 def isolate_canonical_budget_gate(monkeypatch):

@@ -7,7 +7,7 @@ parsing that feeds per-turn cache-hit metrics.
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -496,7 +496,7 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch):
     assert context.custom_metrics["primary_output_tokens"] == 40
 
 
-async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
+async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit(fake_tenant_llm):
     """Non-stream OpenAI completion with no cache hit records zero cache-read
     tokens (cache miss is still a valid signal to graph).
     """
@@ -517,36 +517,17 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
     )
 
     context = ExecutionContext(call_id="call_no_cache", conversation_id="conv_no_cache")
+    fake_tenant_llm.model = "openai/gpt-5.4"
+    fake_tenant_llm.credentials = SimpleNamespace(
+        params={},
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        billing_scope_kind="platform",
+        pricing_authorization="standard_list",
+    )
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(
-                return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
-            ),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(
-                return_value=SimpleNamespace(
-                    params={},
-                    billing_scope_id="billing-scope-test",
-                    credential_version_id="credential-version-test",
-                    billing_scope_kind="platform",
-                    pricing_authorization="standard_list",
-                )
-            ),
-        ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),

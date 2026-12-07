@@ -18,7 +18,7 @@ reads first when folding signatures back into Gemini ``functionCall`` parts.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -194,15 +194,6 @@ async def _run_chat_completion(service: LiteLLMService, messages: list[dict], mo
     )
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-        patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llmobs_span"),
-        patch("framework.llm.litellm_service.annotation_context"),
-        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-        patch("framework.observability.tracing.start_span"),
-        patch("framework.observability.metrics.MetricsClient.get"),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)

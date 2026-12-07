@@ -29,7 +29,6 @@ async def _collect_wrapped_chunks(
     reasoning_text = ""
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for chunk in service._wrap_stream_with_metrics(
             fake_stream(),
@@ -120,15 +119,6 @@ async def _run_non_stream_completion_message(message: SimpleNamespace):
                 new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
-            patch("framework.llm.litellm_service.finish_llm_span"),
-            patch("framework.llm.litellm_service.annotate_llmobs_span"),
-            patch("framework.llm.litellm_service.annotation_context"),
-            patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
-            patch("framework.llm.litellm_service.build_input_data", return_value=[]),
-            patch("framework.llm.litellm_service.start_span"),
-            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
-            patch("framework.observability.metrics.MetricsClient.get"),
         ):
             result = await service.create_chat_completion(
                 messages=[{"role": "user", "content": "What classes can I book?"}],
@@ -238,7 +228,6 @@ async def test_bedrock_streaming_reasoning_tags_are_annotated_to_llmobs() -> Non
 
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
         patch("framework.llm.litellm_service.annotate_llmobs_span", side_effect=capture_llmobs_output),
         patch("framework.observability.llmobs.llmobs_capture_content_enabled", return_value=True),
     ):
@@ -395,7 +384,6 @@ async def test_bedrock_partial_tag_buffering_does_not_emit_empty_chunks() -> Non
     visible_text = ""
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         async for chunk in service._wrap_stream_with_metrics(
             fake_stream(),
