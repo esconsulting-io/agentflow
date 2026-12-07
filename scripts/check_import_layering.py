@@ -10,16 +10,6 @@ _ROOT = Path(__file__).resolve().parents[1]
 _LOWER_LAYERS = ("framework", "tools")
 _APP_LAYER = "app"
 _CONTENT_LAYERS = frozenset({"agents", "tools", "artifacts", "prompts", "migrations"})
-# These modules compose the distribution or bridge its migration history; they are not reusable engine leaves.
-_CONTENT_ADAPTERS = frozenset(
-    {
-        "framework.extensions.alembic.env",
-        "framework.extensions.migrations",
-        "framework.first_party.brand.website",
-        "framework.first_party.model_council",
-        "framework.first_party.model_council.tool",
-    }
-)
 
 
 def _first_party_modules(root: Path) -> dict[str, Path]:
@@ -93,8 +83,6 @@ def _content_layer_edges(root: Path) -> set[tuple[str, str]]:
     edges = set()
     for module, path in known.items():
         if not module.startswith("framework."):
-            continue
-        if module in _CONTENT_ADAPTERS:
             continue
         targets = {
             target for target in _imported_modules(module, path, known) if target.split(".")[0] in _CONTENT_LAYERS

@@ -84,6 +84,13 @@ repos:
         pass_filenames: false
         types: [python]
 
+      - id: check-import-contracts
+        name: Import contracts (LAYER-1, LAYER-2, OBS-3; edge baseline only shrinks)
+        entry: python scripts/check_import_contracts.py
+        language: python
+        pass_filenames: false
+        types: [python]
+
       - id: check-icon-contract
         name: Keep bundled icons on the UI icon contract
         entry: python scripts/check_icon_contract.py

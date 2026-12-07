@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "source": "framework.first_party.brand.website",
+    "target": "tools.research.search_web",
+    "reason": "first-party module loaded only when AGENTFLOW_FIRST_PARTY_MODULES names it; reuses the bundled web-search tool"
+  },
+  {
+    "source": "framework.first_party.model_council.tool",
+    "target": "tools.internal._model_panel_artifacts",
+    "reason": "first-party module loaded only when AGENTFLOW_FIRST_PARTY_MODULES names framework.first_party.model_council"
+  }
+]

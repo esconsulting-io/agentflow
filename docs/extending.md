@@ -1446,8 +1446,11 @@ reuse the completed composition. Bundled `agents.register_agent_implementations(
 entrypoint using the same generic discovery.
 
 The import-layer gate rejects reusable framework imports of bundled content. Its exact edge baseline
-lives in `verification/import_layering_baseline.json` (currently empty); first-party composition adapters and
-migration bridges remain explicit exceptions. This ratchet does not claim that every framework package is cycle-free.
+lives in `verification/import_layering_baseline.json`: each exception is one `source -> target` edge with a reason
+(two first-party composition adapters today), never a whole-module exemption. This ratchet does not claim that every
+framework package is cycle-free. `scripts/check_import_contracts.py` adds the other layer contracts (config is a
+leaf, foundation packages never reach the database, endpoints never import SQLAlchemy, only
+`framework.observability` imports the Datadog SDKs), each with its own shrink-only edge baseline.
 
 
 `AGENTFLOW_TOOL_PACKAGES` selects optional installation tool modules/packages (comma-separated, default `tools`).

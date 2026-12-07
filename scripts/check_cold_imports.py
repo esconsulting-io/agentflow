@@ -260,10 +260,10 @@ LAYER_CONTRACTS = (
         exceptions={
             "framework.extensions.alembic.env": (
                 "Alembic's env script for the bundled migration history; runs only under alembic, never in the app "
-                "(check_import_layering._CONTENT_ADAPTERS)"
+                "(verification/import_layering_baseline.json lists no edge for it)"
             ),
             "framework.first_party.model_council.tool": (
-                "first-party content adapter (check_import_layering._CONTENT_ADAPTERS); imported only when "
+                "first-party content adapter (edge in verification/import_layering_baseline.json); imported only when "
                 "AGENTFLOW_FIRST_PARTY_MODULES names framework.first_party.model_council"
             ),
         },
