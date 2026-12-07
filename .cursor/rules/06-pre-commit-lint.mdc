@@ -17,20 +17,20 @@ If `ruff check` reports errors, fix them. If `ruff format --check` reports files
 
 Do not commit until both commands exit cleanly.
 
-## Code-quality ratchet
+## Code rules (`make rules`)
 
-`python scripts/check_ratchet.py` (CI lint, pre-commit, and a Claude Code PostToolUse hook) keeps per-file counts for
-SQL interpolation (QRY-5), complexity over 25 / functions over 150 lines / modules over 2,000 lines (ORG-1),
-function-level imports (LAYER-1), blocking calls in async code (ASYNC-1), unowned tasks (ASYNC-3), env reads outside
-`config/` (CFG-1) and new `HTTPException` (ERR-1). Single-site rules confine construction to its owner:
-`StreamingResponse` to `framework/streaming/response.py` (STRM-1), `sa.Table` to the model files (DATA-6),
-`{"type": "error"}` frames to `framework/streaming/event_json.py` (ERR-2), Redis clients to `redis_pool.py` and
-`framework/budget/`, `INCR` to pipelines and Lua to `register_script` (CONN-2), and `asyncio.run` to process
-entrypoints (ASYNC-1). A file may only shrink. A `# noqa` for S608, C901, PLC0415 or ASYNC must carry
-the rule-ID reason (`# noqa: S608  # QRY-5: <why this site is safe>`; `ORG-1`, `LAYER-1`, `ASYNC-1`); without it the
-line counts as a violation. Reasoned waivers have their own count (`<rule>-waived`), which may rise only by the base rule's drop in the same file, so converting a counted violation into a reasoned waiver passes and a new waiver on new code fails. A file the branch adds or renames into place may hold a rule's violations up to that rule's drop in the other files of the same diff, so moving code into a new sibling module (a split or a cycle break) passes; untouched files' headroom is no credit, so the repo total cannot rise. `--update` records both. Each message names the fix and a good
-example. Measure an area with `--report --paths <dir>`; lower the baseline after fixes with `--update`. Never raise
-`verification/ratchet_baseline.json` by hand.
+Every enforced code rule is one file in `rules/` (with bad/good examples in `rules/fixtures/`), run by
+`python scripts/af_rules.py` (`make rules`: CI, pre-commit, and a Claude Code PostToolUse hook). Output is
+`file:line RULE-ID message`, then the fix and a good example. `python scripts/af_rules.py --explain <ID>` explains a
+rule; `docs/engineering/rules.md` lists them all; `docs/engineering/adding-a-rule.md` shows how to add one
+(`make new-rule ID=...`).
+
+Ratchet rules keep per-file counts in `verification/rules_baseline.json`; a count may only shrink. Waivers carry the
+rule's reason: `# noqa: S608  # QRY-5: <why this site is safe>` for ruff-backed rules, `# allow[RULE-ID]: <why>` for
+the others. A reasoned waiver goes into the rule's `-waived` count, which rises only by the base rule's drop in the same
+file. A file the branch adds or renames into place may hold violations moved from the other files of the same diff
+(a split or a cycle break). After fixes, run `make rules-update` (lowers counts, records moves, seeds a newly added
+rule). Never raise `verification/rules_baseline.json` by hand. `scripts/check_ratchet.py` is a deprecated wrapper.
 
 ## Customer-name gate
 

@@ -230,6 +230,8 @@ dev = [
 ]
 lint = [
     "ruff>=0.6.0",
+    # Structural patterns for the rules engine (scripts/af_rules.py, rules/).
+    "ast-grep-py>=0.51.3",
 ]
 security = [
     "bandit>=1.7.0",
@@ -277,6 +279,8 @@ exclude = [
     "dist",
     "node_modules",
     "venv",
+    # Rule examples (rules engine fixtures) contain violations on purpose.
+    "rules/fixtures",
 ]
 
 [tool.ruff.lint]

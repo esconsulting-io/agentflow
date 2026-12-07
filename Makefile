@@ -4,7 +4,7 @@ UNIT_SHARD_TARGETS := test-unit-shard-0 test-unit-shard-1 test-unit-shard-2
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel $(UNIT_SHARD_TARGETS) test-ci test-ci-local test-skip-policy test-verbose test-budget-integration coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel $(UNIT_SHARD_TARGETS) test-ci test-ci-local test-skip-policy test-verbose test-budget-integration coverage format lint rules rules-update rules-test rules-explain new-rule type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -154,6 +154,22 @@ format: ## Format code with ruff (local)
 lint: ## Run linter (local)
 	@echo -e "$(BLUE)Running linter...$(NC)"
 	@$(UV_RUN) ruff check . --fix
+
+rules: ## Run every enforced code rule (rules/; extra flags via ARGS="--paths app")
+	@$(PYTHON_BIN) scripts/af_rules.py $(ARGS)
+
+rules-update: ## Lower rule baseline counts after fixes, and seed newly added ratchet rules
+	@$(PYTHON_BIN) scripts/af_rules.py --update
+
+rules-test: ## Test the rules engine and every rule's bad/good fixtures
+	@$(UV_RUN) pytest tests/unit/rules -q --no-cov
+
+rules-explain: ## Explain a rule (usage: make rules-explain ID=ERR-4)
+	@$(PYTHON_BIN) scripts/af_rules.py --explain "$(ID)"
+
+new-rule: ## Scaffold a rule file and fixtures (usage: make new-rule ID=ERR-9/short-name)
+	@test -n "$(ID)" || (echo "usage: make new-rule ID=ERR-9/short-name" && exit 2)
+	@$(PYTHON_BIN) scripts/af_rules.py --new-rule "$(ID)"
 
 type-check: ## Run type checker (local)
 	@echo -e "$(BLUE)Running type checker...$(NC)"

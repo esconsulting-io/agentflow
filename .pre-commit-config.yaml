@@ -106,13 +106,12 @@ repos:
         pass_filenames: false
         types: [python]
 
-      - id: check-code-quality-ratchet
-        name: Code-quality ratchet (violation counts only shrink)
-        entry: python scripts/check_ratchet.py
-        language: python
-        additional_dependencies: [ruff==0.16.3]
+      - id: af-rules
+        name: Code rules (rules/; counts in verification/rules_baseline.json only shrink)
+        entry: uv run --locked python scripts/af_rules.py
+        language: system
         pass_filenames: false
-        files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools)/.*\.py|main\.py|scripts/check_ratchet\.py|verification/ratchet_baseline\.json)$
+        files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools|rules)/.*\.py|main\.py|scripts/af_rules\.py|verification/rules_baseline\.json)$
 
       - id: check-schema-conventions
         name: Schema conventions over Base.metadata (DATA-1 to DATA-6; baseline only shrinks)

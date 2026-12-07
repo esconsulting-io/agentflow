@@ -1,0 +1,471 @@
+"""Load rule files, run their detectors, apply waivers, and judge the counts against the baseline."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
+import importlib
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from rules.engine.api import (
+    WAIVED_SUFFIX,
+    AstGrep,
+    External,
+    Finding,
+    Ruff,
+    Rule,
+    Script,
+    SourceFile,
+    Visitor,
+    waived_companion,
+)
+from rules.engine.repo import ROOT, BranchFiles, Repo
+
+RULES_DIR = ROOT / "rules"
+_RULE_ID = re.compile(r"^[A-Z]+-\d+/[A-Za-z0-9][A-Za-z0-9-]*$")
+
+Counts = dict[str, dict[str, int]]
+
+
+# ----------------------------------------------------------------------------------------------- loading
+
+
+def rule_modules(rules_dir: Path = RULES_DIR) -> list[str]:
+    return sorted(path.stem for path in rules_dir.glob("*.py") if not path.stem.startswith("_"))
+
+
+def load_rules(rules_dir: Path = RULES_DIR) -> dict[str, Rule]:
+    """Every rule declared in ``rules/*.py`` (``RULE`` or ``RULES``), plus each counted rule's ``-waived`` twin."""
+    loaded: dict[str, Rule] = {}
+    for name in rule_modules(rules_dir):
+        module = importlib.import_module(f"rules.{name}")
+        declared = list(getattr(module, "RULES", ())) + ([module.RULE] if hasattr(module, "RULE") else [])
+        if not declared:
+            raise ValueError(f"rules/{name}.py declares neither RULE nor RULES")
+        for rule in declared:
+            rule = replace(rule, source=f"rules/{name}.py", fixtures=rule.fixtures or name)
+            if not _RULE_ID.match(rule.id) and rule.id != "syntax":
+                raise ValueError(f"rules/{name}.py: rule id {rule.id!r} is not <RULEBOOK-ID>/<slug>")
+            if rule.id in loaded:
+                raise ValueError(f"rule {rule.id} is declared twice ({loaded[rule.id].source}, {rule.source})")
+            loaded[rule.id] = rule
+            if rule.counts_waivers:
+                loaded[rule.waived_id] = waived_companion(rule)
+    return loaded
+
+
+def base_rule(rules: dict[str, Rule], rule_id: str) -> Rule | None:
+    """For a ``-waived`` twin, the rule it waives."""
+    return rules.get(rule_id.removesuffix(WAIVED_SUFFIX)) if rule_id.endswith(WAIVED_SUFFIX) else None
+
+
+# -------------------------------------------------------------------------------------------- waivers
+
+_NOQA = re.compile(r"#\s*noqa:\s*(?P<codes>[A-Z]+[0-9]*(?:\s*,\s*[A-Z]+[0-9]*)*)(?P<rest>.*)$")
+_ALLOW = re.compile(
+    r"#\s*(?:allow\[(?P<id>[^\]]+)\]:?|migration-lint:\s*allow\s+(?P<legacy>[A-Z]+-\d+/[A-Za-z0-9-]+))(?P<reason>.*)$"
+)
+
+
+def _reasoned(text: str) -> bool:
+    return bool(re.search(r"\w", text.strip(" :-—#")))
+
+
+def ruff_waivers(file: SourceFile, rule: Rule) -> list[Finding]:
+    """``# noqa: CODE`` comments for a ruff-backed rule. Ruff silences the site, so the engine counts it: with the
+    rule's reason tag it is a waiver, without it the site is still a violation of the rule."""
+    assert isinstance(rule.detector, Ruff)
+    prefix, tag = rule.detector.code, rule.tag
+    found: list[Finding] = []
+    for number, line in enumerate(file.lines, start=1):
+        match = _NOQA.search(line)
+        if match is None:
+            continue
+        waived = [code.strip() for code in match.group("codes").split(",") if code.strip().startswith(prefix)]
+        if not waived:
+            continue
+        reasoned = re.search(rf"#\s*{re.escape(tag)}:\s*\S", match.group("rest")) is not None
+        if reasoned and rule.waivers != "none":
+            if rule.counts_waivers:
+                found.append(Finding(rule.waived_id, file.path, number, "waived with reason"))
+        else:
+            found.append(Finding(rule.id, file.path, number, f"noqa {', '.join(waived)} without a `{tag}:` reason"))
+    return found
+
+
+def allow_comment(file: SourceFile, line: int, rule_id: str) -> tuple[bool, bool]:
+    """(has an allow comment for ``rule_id`` on ``line`` or a comment line above it, that comment gives a reason)."""
+    candidates = []
+    if 0 < line <= len(file.lines):
+        candidates.append(file.lines[line - 1])
+    index = line - 2
+    while index >= 0 and file.lines[index].strip().startswith("#"):
+        candidates.append(file.lines[index])
+        index -= 1
+    for text in candidates:
+        for match in _ALLOW.finditer(text):
+            named = match.group("id") or match.group("legacy")
+            if named and named.strip() == rule_id:
+                return True, _reasoned(match.group("reason"))
+    return False, False
+
+
+def apply_allow_comments(findings: list[Finding], rule: Rule, file: SourceFile | None) -> list[Finding]:
+    if file is None or rule.waivers == "none" or isinstance(rule.detector, Ruff):
+        return findings
+    kept: list[Finding] = []
+    for finding in findings:
+        allowed, reasoned = allow_comment(file, finding.line, rule.id)
+        if not allowed:
+            kept.append(finding)
+        elif not reasoned:
+            kept.append(replace(finding, message=f"{finding.message} (allow[{rule.id}] needs a reason)"))
+        elif rule.counts_waivers:
+            kept.append(Finding(rule.waived_id, finding.path, finding.line, "waived with reason", finding.key))
+    return kept
+
+
+# -------------------------------------------------------------------------------------------- detectors
+
+
+def _as_findings(rule: Rule, path: str, hits: Iterable[Finding | tuple[int, str]]) -> list[Finding]:
+    out = []
+    for hit in hits:
+        if isinstance(hit, Finding):
+            out.append(hit if hit.rule == rule.id else replace(hit, rule=rule.id))
+        else:
+            line, message = hit
+            out.append(Finding(rule.id, path, line, message))
+    return out
+
+
+def ruff_command() -> list[str] | None:
+    explicit = os.environ.get("RUFF")
+    if explicit:
+        return [explicit]
+    venv_ruff = ROOT / ".venv" / "bin" / "ruff"
+    if venv_ruff.exists():
+        return [str(venv_ruff)]
+    found = shutil.which("ruff")
+    if found:
+        return [found]
+    return [sys.executable, "-m", "ruff"]
+
+
+def run_ruff(repo: Repo, rules: list[Rule], files_by_rule: dict[str, list[str]]) -> list[Finding]:
+    ruff_rules = [rule for rule in rules if isinstance(rule.detector, Ruff) and files_by_rule.get(rule.id)]
+    if not ruff_rules:
+        return []
+    files = sorted({path for rule in ruff_rules for path in files_by_rule[rule.id]})
+    configs = sorted({option for rule in ruff_rules for option in rule.detector.config})  # type: ignore[union-attr]
+    codes = sorted({rule.detector.code for rule in ruff_rules})  # type: ignore[union-attr]
+    command = ruff_command()
+    assert command is not None
+    args = [*command, "check", "--no-fix", "--exit-zero", "--output-format=json", "--select", ",".join(codes)]
+    for option in configs:
+        args += ["--config", option]
+    result = subprocess.run([*args, *files], cwd=repo.root, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise SystemExit(f"ruff failed ({result.returncode}):\n{result.stderr}")
+    wanted = {rule.id: set(files_by_rule[rule.id]) for rule in ruff_rules}
+    found: list[Finding] = []
+    for item in json.loads(result.stdout or "[]"):
+        code = item["code"] or ""
+        relative = Path(item["filename"]).resolve().relative_to(repo.root).as_posix()
+        for rule in ruff_rules:
+            if code.startswith(rule.detector.code) and relative in wanted[rule.id]:  # type: ignore[union-attr]
+                found.append(Finding(rule.id, relative, item["location"]["row"], f"{code} {item['message']}"))
+    return found
+
+
+def run_ast_grep(rule: Rule, file: SourceFile) -> list[Finding]:
+    detector = rule.detector
+    assert isinstance(detector, AstGrep)
+    try:
+        from ast_grep_py import SgRoot  # noqa: PLC0415  # LAYER-1: optional engine dependency, loaded on first use
+    except ImportError as exc:  # pragma: no cover - environment problem
+        raise SystemExit("ast-grep-py is not installed; run `uv sync`") from exc
+    config: dict = {"rule": detector.rule}
+    if detector.constraints:
+        config["constraints"] = detector.constraints
+    found = []
+    for match in SgRoot(file.source, "python").root().find_all(config):  # pyright: ignore[reportArgumentType]
+        message = detector.message or rule.title
+
+        def substitute(m: re.Match[str], match=match) -> str:
+            node = match.get_match(m.group(1))
+            return node.text() if node is not None else m.group(0)
+
+        message = re.sub(r"\$([A-Z_][A-Z0-9_]*)", substitute, message)
+        found.append(Finding(rule.id, file.path, match.range().start.line + 1, " ".join(message.split())[:200]))
+    return found
+
+
+def check_file(rule: Rule, file: SourceFile) -> list[Finding]:
+    """Run one per-file rule over one parsed file, waivers applied."""
+    detector = rule.detector
+    if isinstance(detector, Visitor):
+        findings = _as_findings(rule, file.path, detector.check(file))
+    elif isinstance(detector, AstGrep):
+        findings = run_ast_grep(rule, file)
+    elif isinstance(detector, Ruff):
+        return ruff_waivers(file, rule)  # ruff itself runs once, batched, in collect()
+    else:
+        return []
+    return apply_allow_comments(findings, rule, file)
+
+
+def _check_one(repo: Repo, path: str, rules: list[Rule]) -> list[Finding]:
+    file = repo.source(path)
+    try:
+        file.tree  # noqa: B018 - parse once, here, so a syntax error is reported once
+    except SyntaxError as exc:
+        return [Finding("syntax", path, exc.lineno or 1, f"cannot parse: {exc.msg}")]
+    found: list[Finding] = []
+    for rule in rules:
+        found.extend(check_file(rule, file))
+    return found
+
+
+_FORK_STATE: tuple[Repo, dict[str, list[Rule]]] | None = None
+
+
+def _check_chunk(paths: list[str]) -> list[Finding]:
+    assert _FORK_STATE is not None
+    repo, by_file = _FORK_STATE
+    return [finding for path in paths for finding in _check_one(repo, path, by_file[path])]
+
+
+def _check_files(repo: Repo, paths: list[str], by_file: dict[str, list[Rule]]) -> list[Finding]:
+    """Parse each file once and run its rules. Large runs fan out to forked workers (parsing dominates)."""
+    global _FORK_STATE
+    workers = min(os.cpu_count() or 1, 8)
+    if len(paths) < 200 or workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
+        repo.preload(paths)
+        return [finding for path in paths for finding in _check_one(repo, path, by_file[path])]
+    chunks = [paths[index :: workers * 4] for index in range(workers * 4)]
+    _FORK_STATE = (repo, by_file)
+    try:
+        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
+            return [finding for chunk in pool.map(_check_chunk, chunks) for finding in chunk]
+    finally:
+        _FORK_STATE = None
+
+
+def collect(repo: Repo, rules: list[Rule], paths: set[str] | None = None, *, scripts: bool = True) -> list[Finding]:
+    """Every finding of ``rules`` (base rules only; ``-waived`` twins come from their base), limited to ``paths``."""
+    base = [rule for rule in rules if not rule.id.endswith(WAIVED_SUFFIX) and not isinstance(rule.detector, External)]
+    files_by_rule: dict[str, list[str]] = {}
+    for rule in base:
+        if rule.per_file:
+            listed = repo.files(rule.scope)
+            files_by_rule[rule.id] = [p for p in listed if p in paths] if paths is not None else listed
+    findings: list[Finding] = run_ruff(repo, base, files_by_rule)
+    all_files = sorted({path for files in files_by_rule.values() for path in files})
+    by_file: dict[str, list[Rule]] = defaultdict(list)
+    for rule in base:
+        for path in files_by_rule.get(rule.id, ()):
+            by_file[path].append(rule)
+    findings.extend(_check_files(repo, all_files, by_file))
+    if scripts:
+        for rule in base:
+            if not isinstance(rule.detector, Script):
+                continue
+            for finding in rule.detector.run(repo):
+                finding = finding if finding.rule == rule.id else replace(finding, rule=rule.id)
+                if paths is not None and finding.path not in paths:
+                    continue
+                file = None
+                if finding.path.endswith(".py") and finding.line and (repo.root / finding.path).is_file():
+                    file = repo.source(finding.path)
+                findings.extend(apply_allow_comments([finding], rule, file))
+    return findings
+
+
+def measure(findings: list[Finding], rules: dict[str, Rule]) -> Counts:
+    """Per rule, per key: the violation count, or the measured value for metric rules."""
+    counts: Counts = defaultdict(dict)
+    tallies: Counter[tuple[str, str]] = Counter()
+    for finding in findings:
+        rule = rules.get(finding.rule)
+        if rule is None:
+            continue
+        if rule.metric is not None:
+            counts[rule.id][finding.baseline_key] = int(finding.value or 0)
+        else:
+            tallies[(finding.rule, finding.baseline_key)] += 1
+    for (rule_id, key), count in tallies.items():
+        counts[rule_id][key] = count
+    return counts
+
+
+# ------------------------------------------------------------------------------------------- baseline
+
+
+def load_baseline(path: Path) -> Counts:
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))["rules"]
+
+
+def write_baseline(path: Path, counts: Counts, rules: dict[str, Rule]) -> None:
+    payload = {
+        "_comment": (
+            "Shrink-only rule baseline (scripts/af_rules.py). Per rule, per key (usually a file): today's count. "
+            "Counts only go down: run `make rules-update` after fixing violations. Never raise a count by hand."
+        ),
+        "rules": {
+            rule_id: dict(sorted(counts.get(rule_id, {}).items()))
+            for rule_id in sorted(rules)
+            if rules[rule_id].mode == "ratchet"
+        },
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+# ------------------------------------------------------------------------------------- ratchet judgement
+
+
+def waiver_credit(rule_id: str, baseline: Counts, current: Counts, key: str) -> int:
+    """How far the base rule dropped below its baseline in ``key``: the room a ``-waived`` count gains.
+
+    Turning an existing violation into a reasoned waiver keeps (base + waived) constant and passes; a new waiver on
+    new code raises the sum and fails.
+    """
+    if not rule_id.endswith(WAIVED_SUFFIX):
+        return 0
+    base_id = rule_id.removesuffix(WAIVED_SUFFIX)
+    return max(0, baseline.get(base_id, {}).get(key, 0) - current.get(base_id, {}).get(key, 0))
+
+
+def _drop(rule_id: str, rules: dict[str, Rule], baseline: Counts, current: Counts, path: str) -> int:
+    """How far ``rule_id`` fell below its baseline in ``path``, less what that file spent on its own waivers."""
+    drop = max(0, baseline.get(rule_id, {}).get(path, 0) - current.get(rule_id, {}).get(path, 0))
+    waived_id = rule_id + WAIVED_SUFFIX
+    if waived_id in rules:
+        waived_rise = current.get(waived_id, {}).get(path, 0) - baseline.get(waived_id, {}).get(path, 0)
+        drop -= min(drop, max(0, waived_rise))
+    return drop
+
+
+def move_credit(
+    rules: dict[str, Rule], selected: list[Rule], baseline: Counts, current: Counts, branch: BranchFiles
+) -> Counts:
+    """Per rule, the extra count each new file may hold: the rule's drop in the branch's other files, handed to the
+    new files in path order. Their combined credit never exceeds that drop, so the repo total for the rule cannot
+    rise. Only per-file ratchets take part."""
+    credit: Counts = {}
+    for rule in selected:
+        if rule.mode != "ratchet" or rule.metric is not None or not rule.per_file:
+            continue
+        new = sorted(path for path in branch.new if rule.scope.matches(path))
+        other = [path for path in branch.other if rule.scope.matches(path)]
+        pool = sum(_drop(rule.id, rules, baseline, current, path) for path in other)
+        for path in new:
+            if pool <= 0:
+                break
+            excess = current.get(rule.id, {}).get(path, 0) - baseline.get(rule.id, {}).get(path, 0)
+            granted = min(pool, max(0, excess))
+            if granted:
+                credit.setdefault(rule.id, {})[path] = granted
+                pool -= granted
+    return credit
+
+
+def allowed(rule: Rule, baseline: Counts, key: str, current: Counts | None = None, moved: Counts | None = None) -> int:
+    if rule.mode == "block":
+        return 0
+    value = baseline.get(rule.id, {}).get(key, 0)
+    if rule.metric is not None:
+        return max(value, rule.metric)
+    extra = (moved or {}).get(rule.id, {}).get(key, 0)
+    return value + waiver_credit(rule.id, baseline, current or {}, key) + extra
+
+
+def regressions(
+    current: Counts, baseline: Counts, selected: list[Rule], moved: Counts | None = None
+) -> list[tuple[Rule, str, int, int]]:
+    found = []
+    for rule in selected:
+        if rule.mode == "external":
+            continue
+        for key, value in sorted(current.get(rule.id, {}).items()):
+            limit = allowed(rule, baseline, key, current, moved)
+            if value > limit:
+                found.append((rule, key, value, limit))
+    return found
+
+
+def unrecorded_moves(current: Counts, baseline: Counts, selected: list[Rule], moved: Counts) -> list:
+    """New files whose count passes only on move credit: the baseline must record it before the branch merges."""
+    found = []
+    for rule in selected:
+        for path in sorted(moved.get(rule.id, {})):
+            value = current.get(rule.id, {}).get(path, 0)
+            recorded = baseline.get(rule.id, {}).get(path, 0)
+            if value > recorded:
+                found.append((rule, path, value, recorded))
+    return found
+
+
+def updated_baseline(
+    rules: dict[str, Rule], baseline: Counts, current: Counts, moved: Counts, *, seed: bool = True
+) -> tuple[Counts, int, list[str]]:
+    """Lower every count to today's; record waiver conversions and moves; seed rules the baseline has never seen.
+
+    Returns (new baseline, entries changed, rules seeded). Nothing else can raise a count.
+    """
+    changed = 0
+    updated: Counts = {}
+    for rule_id, entries in baseline.items():
+        rule = rules.get(rule_id)
+        if rule is None or rule.mode != "ratchet":
+            changed += len(entries)  # a deleted or re-moded rule leaves the baseline
+            continue
+        updated[rule_id] = {}
+        for key, value in entries.items():
+            now = current.get(rule_id, {}).get(key, 0)
+            if rule.metric is not None and now <= rule.metric:
+                now = 0
+            kept = min(value, now)
+            changed += value != kept
+            if kept:
+                updated[rule_id][key] = kept
+    for rule_id in rules:
+        if not rule_id.endswith(WAIVED_SUFFIX) or rule_id not in baseline:
+            continue
+        for key, now in current.get(rule_id, {}).items():
+            old = baseline.get(rule_id, {}).get(key, 0)
+            kept = min(now, old + waiver_credit(rule_id, baseline, current, key))
+            if kept > old:
+                updated.setdefault(rule_id, {})[key] = kept
+                changed += 1
+    for rule_id, entries in moved.items():
+        for key, extra in entries.items():
+            old = updated.get(rule_id, {}).get(key, 0)
+            kept = min(current.get(rule_id, {}).get(key, 0), baseline.get(rule_id, {}).get(key, 0) + extra)
+            if kept > old:
+                updated.setdefault(rule_id, {})[key] = kept
+                changed += 1
+    seeded = []
+    if seed:
+        for rule_id, rule in sorted(rules.items()):
+            if rule.mode == "ratchet" and rule_id not in baseline:
+                entries = {
+                    key: value
+                    for key, value in current.get(rule_id, {}).items()
+                    if rule.metric is None or value > rule.metric
+                }
+                updated[rule_id] = entries
+                seeded.append(rule_id)
+                changed += len(entries)
+    return updated, changed, seeded

@@ -18,6 +18,7 @@
     "tests",
     "tools",
     "scripts",
-    "migrations"
+    "migrations",
+    "rules/fixtures"
   ]
 }

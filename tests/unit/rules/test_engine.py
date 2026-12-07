@@ -1,0 +1,461 @@
+"""The runner itself: modes, baseline, waivers, move credit, the CLI and the legacy wrapper."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import textwrap
+
+import pytest
+
+from rules.engine import cli, core, docs
+from rules.engine.api import PRODUCTION, AstGrep, Finding, Rule, Script, SourceFile, Visitor, waived_companion
+from rules.engine.repo import BranchFiles, Repo
+from scripts import check_ratchet
+
+RULES = core.load_rules()
+
+
+class FakeRepo(Repo):
+    """A temp checkout with a scripted branch diff and no git."""
+
+    def __init__(self, root: Path, branch: BranchFiles | None = None) -> None:
+        super().__init__(root)
+        self.branch = branch or BranchFiles()
+
+    def branch_files(self) -> BranchFiles:
+        return self.branch
+
+    def changed_lines(self) -> dict[str, set[int]]:
+        return {}
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    (tmp_path / "verification").mkdir()
+    return FakeRepo(tmp_path)
+
+
+def _write(root: Path, relative: str, source: str) -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(source), encoding="utf-8")
+
+
+def _run(repo: FakeRepo, *argv: str, rules: dict[str, Rule] | None = None) -> int:
+    return cli.main(list(argv), repo=repo, rules=RULES if rules is None else rules)
+
+
+def _baseline(repo: FakeRepo) -> dict:
+    return core.load_baseline(repo.root / cli.BASELINE)
+
+
+def _family(*ids: str) -> dict[str, Rule]:
+    return {rule_id: RULES[rule_id] for rule_id in RULES if rule_id.removesuffix("-waived") in ids}
+
+
+# ------------------------------------------------------------------------------------------------ ratchet
+
+
+def test_ratchet_allows_shrinking_and_rejects_growth(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
+    rules = _family("CFG-1/env-access")
+    _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
+    assert _run(repo, "--regenerate", rules=rules) == 0
+    assert _baseline(repo)["CFG-1/env-access"] == {"framework/a.py": 2}
+
+    _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\n")
+    assert _run(repo, rules=rules) == 0
+    assert "1 baseline entries can shrink" in capsys.readouterr().out
+
+    _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\nC = os.getenv('C')\n")
+    assert _run(repo, rules=rules) == 1
+    out = capsys.readouterr().out
+    assert "[CFG-1/env-access] framework/a.py: 3 violation(s), baseline allows 2. Remove 1." in out
+    assert "framework/a.py:4 CFG-1/env-access os.getenv" in out
+    assert "Good example: config/environment.py:25" in out
+    assert "--explain CFG-1/env-access" in out
+
+    _write(repo.root, "framework/new.py", "import os\nA = os.getenv('A')\n")
+    assert _run(repo, "--paths", "framework/new.py", rules=rules) == 1
+
+
+def test_update_lowers_and_never_raises(repo: FakeRepo) -> None:
+    rules = _family("CFG-1/env-access")
+    _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
+    _write(repo.root, "framework/b.py", "import os\nA = os.getenv('A')\n")
+    assert _run(repo, "--regenerate", rules=rules) == 0
+
+    _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\n")
+    _write(repo.root, "framework/b.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
+    _write(repo.root, "framework/c.py", "import os\nA = os.getenv('A')\n")
+    assert _run(repo, "--update", rules=rules) == 1
+
+    assert _baseline(repo)["CFG-1/env-access"] == {"framework/a.py": 1, "framework/b.py": 1}
+
+
+def test_update_seeds_a_rule_the_baseline_has_never_seen(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
+    env = _family("CFG-1/env-access")
+    _write(repo.root, "framework/a.py", "import os\nfrom config import settings\nA = os.getenv('A')\n")
+    assert _run(repo, "--regenerate", rules=env) == 0
+
+    both = {**env, **_family("CFG-1/settings-module-import")}
+    assert _run(repo, rules=both) == 1
+    assert "new rule: `make rules-update` records today's count" in capsys.readouterr().out
+    assert _run(repo, "--update", rules=both) == 0
+    assert "Seeded CFG-1/settings-module-import: 1 in 1." in capsys.readouterr().out
+    assert _baseline(repo)["CFG-1/settings-module-import"] == {"framework/a.py": 1}
+    assert _run(repo, rules=both) == 0
+
+    # Once seeded, the rule is an ordinary ratchet: a second update cannot raise it.
+    _write(repo.root, "framework/b.py", "from config import settings\n")
+    assert _run(repo, "--update", rules=both) == 1
+    assert _baseline(repo)["CFG-1/settings-module-import"] == {"framework/a.py": 1}
+
+
+def test_metric_rule_allows_the_limit_or_the_baselined_value(repo: FakeRepo) -> None:
+    rules = _family("ORG-1/module-size")
+    _write(repo.root, "framework/big.py", "x = 1\n" * 2100)
+    _write(repo.root, "framework/ok.py", "x = 1\n" * 2000)
+    assert _run(repo, "--regenerate", rules=rules) == 0
+    assert _baseline(repo)["ORG-1/module-size"] == {"framework/big.py": 2100}
+
+    _write(repo.root, "framework/big.py", "x = 1\n" * 2050)
+    assert _run(repo, rules=rules) == 0
+    assert _run(repo, "--update", rules=rules) == 0
+    assert _baseline(repo)["ORG-1/module-size"] == {"framework/big.py": 2050}
+
+    _write(repo.root, "framework/ok.py", "x = 1\n" * 2001)
+    assert _run(repo, rules=rules) == 1
+    _write(repo.root, "framework/ok.py", "x = 1\n" * 10)
+    _write(repo.root, "framework/big.py", "x = 1\n" * 1990)
+    assert _run(repo, "--update", rules=rules) == 0
+    assert _baseline(repo)["ORG-1/module-size"] == {}
+
+
+def test_ruff_rules_are_ratcheted(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
+    _write(
+        repo.root,
+        "framework/q.py",
+        """
+        def query(cursor, table):
+            cursor.execute(f"SELECT * FROM {table}")
+
+        def lazy():
+            import json
+            return json
+        """,
+    )
+    rules = {**_family("QRY-5/S608"), **_family("LAYER-1/PLC0415")}
+    current = core.measure(core.collect(repo, list(rules.values())), rules)
+    assert current == {"QRY-5/S608": {"framework/q.py": 1}, "LAYER-1/PLC0415": {"framework/q.py": 1}}
+
+    core.write_baseline(repo.root / cli.BASELINE, {}, rules)
+    assert _run(repo, "--paths", "framework/q.py", "--rule", "QRY-5/S608", rules=rules) == 1
+    assert "[QRY-5/S608] framework/q.py" in capsys.readouterr().out
+
+
+def test_noqa_without_rule_reason_counts_as_a_violation_and_reasoned_waivers_are_counted() -> None:
+    source = textwrap.dedent(
+        """
+        q = f"SELECT {cols}"  # noqa: S608
+        r = f"SELECT {cols}"  # noqa: S608  # QRY-5: cols come from the fixed COLUMNS tuple
+        import heavy  # noqa: PLC0415  # LAYER-1: optional dependency loaded on demand
+        import other  # noqa: PLC0415, S608  # LAYER-1: lazy
+        def big():  # noqa: C901
+            pass
+        while not ready():  # noqa: ASYNC110  # ASYNC-1: polls shared Redis state
+            pass
+        x = 1  # noqa: E501
+        import a  # noqa: I001, PLC0415  # LAYER-1: optional dependency loaded on demand
+        import b  # noqa:I001,PLC0415 # LAYER-1: lazy
+        """
+    )
+    file = SourceFile("framework/x.py", source)
+    found = sorted(
+        (finding.rule, finding.line)
+        for rule_id in ("QRY-5/S608", "ORG-1/C901", "LAYER-1/PLC0415", "ASYNC-1/ASYNC")
+        for finding in core.ruff_waivers(file, RULES[rule_id])
+    )
+    assert found == [
+        ("ASYNC-1/ASYNC-waived", 8),
+        ("LAYER-1/PLC0415-waived", 4),
+        ("LAYER-1/PLC0415-waived", 5),
+        ("LAYER-1/PLC0415-waived", 11),
+        ("LAYER-1/PLC0415-waived", 12),
+        ("ORG-1/C901", 6),
+        ("QRY-5/S608", 2),
+        ("QRY-5/S608", 5),
+        ("QRY-5/S608-waived", 3),
+    ]
+
+
+def test_allow_comment_waives_engine_rules_and_needs_a_reason() -> None:
+    source = textwrap.dedent(
+        """
+        from fastapi import HTTPException
+        raise HTTPException(400)  # allow[ERR-1/HTTPException]: framework-level 400 kept until the registry lands
+        # allow[ERR-1/HTTPException]: the comment line above also counts
+        raise HTTPException(401)
+        raise HTTPException(402)  # allow[ERR-1/HTTPException]
+        raise HTTPException(403)  # allow[ERR-2/error-frame]: a different rule
+        raise HTTPException(404)  # migration-lint: allow ERR-1/HTTPException legacy pragma form
+        """
+    )
+    found = sorted(
+        (finding.rule, finding.line, "needs a reason" in finding.message)
+        for finding in core.check_file(RULES["ERR-1/HTTPException"], SourceFile("app/x.py", source))
+    )
+    assert found == [
+        ("ERR-1/HTTPException", 6, True),
+        ("ERR-1/HTTPException", 7, False),
+        ("ERR-1/HTTPException-waived", 3, False),
+        ("ERR-1/HTTPException-waived", 5, False),
+        ("ERR-1/HTTPException-waived", 8, False),
+    ]
+
+
+def test_waived_count_may_rise_only_by_the_base_rules_drop_in_the_same_file() -> None:
+    rule = RULES["QRY-5/S608-waived"]
+    baseline = {"QRY-5/S608": {"framework/x.py": 3}, "QRY-5/S608-waived": {"framework/x.py": 1}}
+
+    # Two violations turned into reasoned waivers: base 3 -> 1, waived 1 -> 3, sum unchanged.
+    converted = {"QRY-5/S608": {"framework/x.py": 1}, "QRY-5/S608-waived": {"framework/x.py": 3}}
+    assert not core.regressions(converted, baseline, [rule])
+
+    # A new waiver on new code raises the sum and fails.
+    added = {"QRY-5/S608": {"framework/x.py": 3}, "QRY-5/S608-waived": {"framework/x.py": 2}}
+    assert core.regressions(added, baseline, [rule]) == [(rule, "framework/x.py", 2, 1)]
+
+    # A file without a base baseline gains no credit.
+    fresh = {"QRY-5/S608-waived": {"framework/y.py": 1}}
+    assert core.regressions(fresh, baseline, [rule]) == [(rule, "framework/y.py", 1, 0)]
+
+
+# --------------------------------------------------------------------------------------------- move credit
+
+
+def test_new_file_may_take_over_violations_that_left_the_rest_of_the_diff() -> None:
+    rule = RULES["ERR-1/HTTPException"]
+    baseline = {"ERR-1/HTTPException": {"app/old.py": 3, "app/stale.py": 2}}
+    branch = BranchFiles(new=frozenset({"app/new.py"}), other=frozenset({"app/old.py"}))
+
+    # Two guards moved from old.py into a new sibling: the repo total is unchanged, so it passes.
+    split = {"ERR-1/HTTPException": {"app/old.py": 1, "app/new.py": 2, "app/stale.py": 2}}
+    moved = core.move_credit(RULES, [rule], baseline, split, branch)
+    assert moved == {"ERR-1/HTTPException": {"app/new.py": 2}}
+    assert not core.regressions(split, baseline, [rule], moved)
+
+    # Adding one more than moved fails for the excess only.
+    grown = {"ERR-1/HTTPException": {"app/old.py": 1, "app/new.py": 3, "app/stale.py": 2}}
+    moved = core.move_credit(RULES, [rule], baseline, grown, branch)
+    assert core.regressions(grown, baseline, [rule], moved) == [(rule, "app/new.py", 3, 2)]
+
+    # Headroom in a file the branch does not touch (stale.py, already fixed but not updated) is no credit.
+    untouched = {"ERR-1/HTTPException": {"app/old.py": 3, "app/new.py": 1, "app/stale.py": 0}}
+    assert core.move_credit(RULES, [rule], baseline, untouched, branch) == {}
+
+    # Credit only goes to new files; a modified file cannot absorb another file's drop.
+    sideways = BranchFiles(other=frozenset({"app/old.py", "app/stale.py"}))
+    shifted = {"ERR-1/HTTPException": {"app/old.py": 2, "app/stale.py": 3}}
+    assert core.move_credit(RULES, [rule], baseline, shifted, sideways) == {}
+
+    # Files outside the rule's scope neither give nor take credit.
+    tests_only = BranchFiles(new=frozenset({"tests/new.py"}), other=frozenset({"app/old.py"}))
+    assert core.move_credit(RULES, [rule], baseline, {"ERR-1/HTTPException": {"tests/new.py": 2}}, tests_only) == {}
+
+
+def test_a_drop_spent_on_a_waiver_is_not_also_move_credit() -> None:
+    rule = RULES["QRY-5/S608"]
+    baseline = {"QRY-5/S608": {"framework/old.py": 2}}
+    branch = BranchFiles(new=frozenset({"framework/new.py"}), other=frozenset({"framework/old.py"}))
+    current = {
+        "QRY-5/S608": {"framework/old.py": 0, "framework/new.py": 2},
+        "QRY-5/S608-waived": {"framework/old.py": 1},
+    }
+    assert core.move_credit(RULES, [rule], baseline, current, branch) == {"QRY-5/S608": {"framework/new.py": 1}}
+
+
+def test_moving_code_into_a_new_file_passes_and_update_records_it(
+    repo: FakeRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules = _family("CFG-1/env-access")
+    _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
+    assert _run(repo, "--regenerate", rules=rules) == 0
+
+    _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\n")
+    _write(repo.root, "framework/b.py", "import os\nB = os.getenv('B')\n")
+    repo.branch = BranchFiles(new=frozenset({"framework/b.py"}), other=frozenset({"framework/a.py"}))
+
+    # The move passes on credit, but main has no diff to credit after the merge: the baseline must record it first.
+    assert _run(repo, rules=rules) == 1
+    assert "[CFG-1/env-access] framework/b.py: 1 violation(s), baseline records 0." in capsys.readouterr().out
+    assert _run(repo, "--paths", "framework/b.py", rules=rules) == 1  # pre-commit: a.py is measured for the credit
+    assert _run(repo, "--update", rules=rules) == 0
+    assert _baseline(repo)["CFG-1/env-access"] == {"framework/a.py": 1, "framework/b.py": 1}
+    assert _run(repo, rules=rules) == 0
+    assert _run(repo, "--paths", "framework/b.py", rules=rules) == 0
+
+    _write(repo.root, "framework/b.py", "import os\nB = os.getenv('B')\nC = os.getenv('C')\n")
+    assert _run(repo, rules=rules) == 1
+    assert "[CFG-1/env-access] framework/b.py: 2 violation(s), baseline allows 1" in capsys.readouterr().out
+
+
+def test_branch_files_classifies_added_renamed_and_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    outputs = {
+        "merge-base": "base\n",
+        "diff": "A\tapp/added.py\nR087\tapp/before.py\tapp/after.py\nM\tapp/changed.py\nD\tapp/gone.py\n",
+        "ls-files": "framework/untracked.py\n",
+    }
+    repo = Repo(tmp_path)
+    monkeypatch.setattr(repo, "git", lambda *args: outputs[args[0]])
+    assert repo.branch_files() == BranchFiles(
+        new=frozenset({"app/added.py", "app/after.py", "framework/untracked.py"}),
+        other=frozenset({"app/before.py", "app/changed.py", "app/gone.py"}),
+    )
+
+
+# ------------------------------------------------------------------------------------------- modes, kinds
+
+
+def _toy_rules(tmp_rule: Rule) -> dict[str, Rule]:
+    rules = {tmp_rule.id: tmp_rule}
+    if tmp_rule.counts_waivers:
+        rules[tmp_rule.waived_id] = waived_companion(tmp_rule)
+    return rules
+
+
+def test_block_rule_allows_nothing_and_has_no_baseline(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
+    rule = Rule(
+        id="TEST-9/no-print",
+        title="print() in production code",
+        detector=Visitor(
+            lambda file: (
+                (n.lineno, "print(...)")
+                for n in file.of(__import__("ast").Call)
+                if getattr(n.func, "id", "") == "print"
+            )
+        ),
+        mode="block",
+        waivers="free",
+        fix="Log instead.",
+    )
+    rules = _toy_rules(rule)
+    _write(repo.root, "framework/a.py", "print(1)\nprint(2)  # allow[TEST-9/no-print]: CLI banner\n")
+    assert _run(repo, "--regenerate", rules=rules) == 0
+    assert _baseline(repo) == {}
+    assert _run(repo, rules=rules) == 1
+    out = capsys.readouterr().out
+    assert "[TEST-9/no-print] print() in production code: 1 violation(s); this rule allows none." in out
+    assert "framework/a.py:1 TEST-9/no-print print(...)" in out
+    assert "framework/a.py:2" not in out  # a free waiver with a reason
+
+
+def test_script_rules_key_on_things_that_are_not_files(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
+    offenders = ["jobs.status", "runs.kind"]
+    rule = Rule(
+        id="DATA-9/toy-columns",
+        title="toy column convention",
+        detector=Script(lambda _repo: [Finding("", "", 0, "breaks the convention", key=name) for name in offenders]),
+    )
+    rules = _toy_rules(rule)
+    assert _run(repo, "--regenerate", rules=rules) == 0
+    assert _baseline(repo)["DATA-9/toy-columns"] == {"jobs.status": 1, "runs.kind": 1}
+    offenders.append("agents.mode")
+    assert _run(repo, rules=rules) == 1
+    assert "agents.mode DATA-9/toy-columns breaks the convention" in capsys.readouterr().out
+    offenders[:] = ["jobs.status"]
+    assert _run(repo, "--update", rules=rules) == 0
+    assert _baseline(repo)["DATA-9/toy-columns"] == {"jobs.status": 1}
+    # --fast (and the hook) skip whole-repo rules.
+    offenders.append("agents.mode")
+    assert _run(repo, "--fast", rules=rules) == 0
+
+
+def test_ast_grep_rule_matches_structure_and_fills_metavariables(repo: FakeRepo) -> None:
+    rule = Rule(
+        id="ERR-9/str-detail",
+        title="raw exception text in an HTTP detail",
+        detector=AstGrep({"pattern": "HTTPException($$$, detail=str($E))"}, message="detail=str($E)"),
+    )
+    file = SourceFile(
+        "app/x.py",
+        "try:\n    pass\nexcept ValueError as exc:\n    raise HTTPException(400, detail=str(exc))\n"
+        "raise HTTPException(400, detail='safe')\n",
+    )
+    assert [(f.line, f.message) for f in core.check_file(rule, file)] == [(4, "detail=str(exc)")]
+
+
+def test_hook_mode_reports_to_claude_with_exit_2(
+    repo: FakeRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules = _family("ERR-1/HTTPException")
+    core.write_baseline(repo.root / cli.BASELINE, {}, rules)
+    _write(repo.root, "app/x.py", "from fastapi import HTTPException\n\ndef f():\n    raise HTTPException(400)\n")
+    payload = {"tool_name": "Edit", "tool_input": {"file_path": str(repo.root / "app" / "x.py")}}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+
+    assert _run(repo, "--hook", rules=rules) == 2
+    assert "[ERR-1/HTTPException] app/x.py" in capsys.readouterr().err
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_input": {"file_path": str(repo.root / "x.md")}})))
+    assert _run(repo, "--hook", rules=rules) == 0
+
+
+def test_rule_selection_by_rulebook_id_pulls_in_waiver_twins() -> None:
+    chosen = {rule.id for rule in cli.select(RULES, ["QRY-5"])}
+    assert chosen == {"QRY-5/S608", "QRY-5/S608-waived"}
+    with pytest.raises(SystemExit):
+        cli.select(RULES, ["NOPE-1"])
+
+
+def test_scope_globs() -> None:
+    assert PRODUCTION.matches("framework/services/x.py")
+    assert PRODUCTION.matches("main.py")
+    assert not PRODUCTION.matches("tests/unit/test_x.py")
+    assert not PRODUCTION.matches("framework/tests/x.py")
+    assert not PRODUCTION.matches("migrations/versions/0001_x.py")
+    assert not PRODUCTION.matches("scripts/check_ratchet.py")
+    assert not PRODUCTION.matches("framework/x.md")
+    scoped = PRODUCTION.but(exclude=["config/**", "framework/database/tenant_provisioning*"])
+    assert not scoped.matches("config/settings.py")
+    assert not scoped.matches("framework/database/tenant_provisioning_jobs.py")
+    assert scoped.matches("framework/database/connection.py")
+
+
+def test_scaffold_creates_a_rule_that_loads_and_documents_itself(tmp_path: Path) -> None:
+    (tmp_path / "rules").mkdir()
+    assert docs.scaffold(tmp_path, "ERR-9/raw-text") == 0
+    assert (tmp_path / "rules" / "err_9_raw_text.py").is_file()
+    assert (tmp_path / "rules" / "fixtures" / "err_9_raw_text" / "bad" / "example.py").is_file()
+    assert docs.scaffold(tmp_path, "ERR-9/raw-text") == 1
+    namespace: dict = {}
+    exec((tmp_path / "rules" / "err_9_raw_text.py").read_text(), namespace)  # noqa: S102 - our own template
+    assert namespace["RULE"].id == "ERR-9/raw-text"
+
+
+def test_every_rule_explains_itself() -> None:
+    from rules.engine.repo import ROOT  # noqa: PLC0415 - local to this test
+
+    text = docs.explain(ROOT, list(RULES.values()), {})
+    for rule_id, rule in RULES.items():
+        if not rule_id.endswith("-waived"):
+            assert f"{rule_id} — {rule.title}" in text
+
+
+# ------------------------------------------------------------------------------------------ legacy wrapper
+
+
+def test_check_ratchet_wrapper_translates_to_the_engine() -> None:
+    assert check_ratchet.translate(["--update"]) == ["--update"]
+    assert check_ratchet.translate(["--report", "--rule", "QRY-5/S608", "--paths", "framework"]) == [
+        "--report",
+        "--paths",
+        "framework",
+        "--rule",
+        "QRY-5/S608",
+    ]
+    bare = check_ratchet.translate([])
+    assert bare.count("--rule") == len(check_ratchet.LEGACY_RULES)
+    assert set(check_ratchet.LEGACY_RULES) <= set(RULES)
