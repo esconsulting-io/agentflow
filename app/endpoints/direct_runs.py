@@ -13,7 +13,6 @@ from fastapi.security import HTTPAuthorizationCredentials
 from app.agent_start_service import (
     _acquire_request_lock_and_slot,
     _conversation_creation_payload_from_request,
-    _ensure_runtime_call_id_available,
     _error_info,
     _execute_prepared_run,
     _ExecutionLifecycle,
@@ -48,6 +47,7 @@ from app.middleware.auth0_middleware import (
     get_current_principal,
     security,
 )
+from app.runtime_call_ids import ensure_runtime_call_id_available
 from app.sub_agent_start_service import _adopt_direct_root, start_sub_agent
 from framework.context.tool_context import (
     get_knowledge_base_scope,
@@ -550,7 +550,7 @@ async def run_tool_directly(
             persist_trace_phases = request.debug
             request_debug_capture.set(persist_trace_phases)
             lifecycle.runtime_call_id = build_call_id("tool")
-            await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+            await ensure_runtime_call_id_available(lifecycle.runtime_call_id)
 
             turn_lease = await _adopt_direct_root(
                 lifecycle,

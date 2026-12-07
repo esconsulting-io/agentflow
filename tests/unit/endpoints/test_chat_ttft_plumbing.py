@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from app.agent_start_service import BaseAgentRequest, _build_chat_variant_run
+from app.agent_start_service import BaseAgentRequest
+from app.compare_variant_turns import build_chat_variant_run
 from app.endpoints.execution import chat_with_agent
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from framework.models.executable import ExecutionContext, SeqBlockExhausted
@@ -34,7 +35,7 @@ def test_chat_variant_run_preserves_owned_sequence_end_and_request_receipt_stamp
         user_turn_started_at=None,
     )
 
-    _build_chat_variant_run(
+    build_chat_variant_run(
         agent=_FakeAgent(),
         request=SimpleNamespace(verbose=False, message="hello"),
         prepared_run=prepared_run,

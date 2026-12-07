@@ -15,12 +15,12 @@ from typing import Any
 from pydantic import ValidationError
 import pytest
 
-from app.agent_start_service import (
-    _build_runtime_kwargs,
+from app.agent_start_service import _build_runtime_kwargs
+from app.compare_variant_turns import (
     _compare_group_id,
-    _compare_variant_root_call_id,
     _merged_compare_variant_stream,
     _variant_runtime_kwargs,
+    compare_variant_root_call_id,
 )
 from app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
 from framework.database.base import compare_variant_group, compare_variant_index
@@ -242,9 +242,9 @@ async def test_abandoning_the_merged_stream_cancels_the_variant_pumps():
 
 
 def test_variant_roots_preserve_public_turn_identity():
-    assert _compare_variant_root_call_id("call_root", 0) == "call_root"
-    assert _compare_variant_root_call_id("call_root", 1) == "call_root__v1"
-    assert _compare_variant_root_call_id("call_root", 2) == "call_root__v2"
+    assert compare_variant_root_call_id("call_root", 0) == "call_root"
+    assert compare_variant_root_call_id("call_root", 1) == "call_root__v1"
+    assert compare_variant_root_call_id("call_root", 2) == "call_root__v2"
 
 
 def test_variant_overrides_win_over_the_turn_settings():

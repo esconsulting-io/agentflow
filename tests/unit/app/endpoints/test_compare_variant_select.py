@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.agent_start_service import _compare_variant_root_call_id
+from app.compare_variant_turns import compare_variant_root_call_id
 from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
@@ -39,7 +39,7 @@ def _user() -> AuthenticatedPrincipal:
 def test_variant_handles_share_one_resolvable_base():
     """The id the endpoint parses is the id the fan-out produced."""
     base = "agent_397500f5"
-    handles = [_compare_variant_root_call_id(base, index) for index in range(3)]
+    handles = [compare_variant_root_call_id(base, index) for index in range(3)]
 
     assert handles == [base, f"{base}__v1", f"{base}__v2"]
     for handle in handles:

@@ -3660,7 +3660,7 @@ async def test_chat_stream_prompt_config_timeout_settles_unbound_turn_without_ge
     from framework.services.prompt_config_service import PromptConfigReadTimeout
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    monkeypatch.setattr(exec_mod, "is_call_active", AsyncMock(return_value=False))
+    monkeypatch.setattr("app.runtime_call_ids.is_call_active", AsyncMock(return_value=False))
     captured: dict[str, Any] = {}
     scheduled: list[Any] = []
     persist_error_mock = AsyncMock(return_value=None)
@@ -3906,7 +3906,7 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
     monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", _pending_kb_scope)
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", _pending_prime_artifacts)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _resolve_conversation)
-    monkeypatch.setattr(exec_mod, "_ensure_runtime_call_id_available", AsyncMock(side_effect=RuntimeError("busy")))
+    monkeypatch.setattr(exec_mod, "ensure_runtime_call_id_available", AsyncMock(side_effect=RuntimeError("busy")))
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", Mock(return_value={"stream": True}))
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", AsyncMock(return_value=None))

@@ -275,7 +275,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from fastapi import FastAPI
         import httpx
 
-        from app import agent_start_service as execution
+        from app import agent_start_service as execution, compare_variant_turns
         from app.endpoints import conversations as conversations_endpoint
         from app.endpoints.shared import ChatResponseVariant
         from framework.batch import job_store
@@ -396,7 +396,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     )
                     with bind_root_turn(lease):
                         base_seq = await ConversationService.reserve_conversation_part_seq_block(owned_conversation.id)
-                        slots = await execution._allocate_compare_variant_slots(
+                        slots = await compare_variant_turns.allocate_compare_variant_slots(
                             response_variants=[ChatResponseVariant(), ChatResponseVariant()],
                             turn_root_call_id=turn_root,
                             conversation_id=owned_conversation.id,
@@ -632,7 +632,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
 
                         result = await asyncio.wait_for(
                             consume_agent_chat_stream(
-                                event_generator=execution._compare_variant_fan_out(
+                                event_generator=compare_variant_turns._compare_variant_fan_out(
                                     slots=slots,
                                     turn_root_call_id=turn_root,
                                     base_kwargs={},

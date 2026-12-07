@@ -16,7 +16,6 @@ from app.agent_start_service import (
     _build_runtime_kwargs,
     _complete_tool_preflight_and_origin_sync,
     _conversation_creation_payload_from_request,
-    _ensure_runtime_call_id_available,
     _error_info,
     _execute_prepared_run,
     _ExecutionLifecycle,
@@ -66,6 +65,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
 )
+from app.runtime_call_ids import ensure_runtime_call_id_available
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     set_agent_id,
@@ -348,7 +348,7 @@ async def start_sub_agent(
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
         lifecycle.runtime_call_id = build_call_id("subagent")
-        await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+        await ensure_runtime_call_id_available(lifecycle.runtime_call_id)
         direct_turn_token: asyncio.Event | None = None
         if request.durable_cancellation:
             lifecycle.execution_resources = contextlib.AsyncExitStack()
