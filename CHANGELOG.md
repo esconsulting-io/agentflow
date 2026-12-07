@@ -16,6 +16,32 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.8.0rc1] - 2026-12-07
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.4.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0446_retire_gpt_image_15`, `0453_resource_author`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.8.0rc1 -->
+
+### What's Changed
+#### Other changes
+* refactor(kb): split update_knowledge_base and create_kb_from_files (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2817
+* refactor(services): split evaluation create_run into framework/evals/run_builder (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2918
+* Describe every Settings field (CFG-3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2915
+* Fix red main: record app/auth_failures.py in the ERR-1 ratchet baseline by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2919
+* Ratchet: fail when a new file relies on unrecorded move credit by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2920
+* ERR-5: upload parse bugs are 500; MCP OAuth provider outage is 503 (behaviour change) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2922
+* test: make the durable-dispatch user-auth test wait on the approval event, not a 5 s deadline by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2923
+* mutation gate: report the fatal error and crashing thread when a suite crashes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2924
+* Release 0.7.0rc1 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/2921
+* refactor(app): hoist inline imports to module top (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2863
+* refactor(app): move compare-variant turn fan-out out of agent_start_service (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2926
+* fix(evals): keep exporting CORE_EVAL_TIMEZONE from framework.evals.reference by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2925
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.7.0rc1...v0.8.0rc1
+
 ## [0.7.0rc1] - 2026-12-07
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
