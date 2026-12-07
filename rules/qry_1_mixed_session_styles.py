@@ -1,0 +1,27 @@
+"""QRY-1/mixed-session-styles: modules that use session_scope and still open raw sessions."""
+
+from __future__ import annotations
+
+from rules import _qry
+from rules.engine.api import PRODUCTION, Rule, Visitor
+
+RULE = Rule(
+    id="QRY-1/mixed-session-styles",
+    title="module mixes session styles",
+    detector=Visitor(_qry.mixed_session_styles),
+    scope=PRODUCTION.but(
+        # The session machinery opens raw sessions by design.
+        exclude=[
+            "framework/database/connection.py",
+            "framework/database/tenant_registry.py",
+            "framework/utils/db_session.py",
+            "framework/database/bounded_transaction.py",
+        ]
+    ),
+    fix=(
+        "Finish the module: every data-access function takes `session` and opens through `session_scope`; raw opens "
+        "stay only in boundary functions."
+    ),
+    example="framework/utils/db_session.py:1",
+    rationale=("A half-converted module reads as converted while some of its functions still take their own checkout."),
+)

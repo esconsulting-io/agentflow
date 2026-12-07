@@ -27,6 +27,14 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | ratchet | ruff |
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
 | [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
+| [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | ratchet | visitor |
+| [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
+| [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | ratchet | visitor |
+| [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | ratchet | visitor |
+| [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | ratchet | visitor |
+| [QRY-4/offset](#qry_4_offset) | OFFSET pagination | ratchet | visitor |
+| [QRY-4/per-item-await](#qry_4_per_item_await) | per-item service read in a loop | ratchet | visitor |
+| [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | ratchet | ruff |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
 
@@ -1097,6 +1105,328 @@ Compliant (`framework/rules_fixture.py`):
 ```python
 """Any module of at most 2,000 lines passes; one over the limit may only shrink (a 2,000-line example would not fit
 here, so tests/unit/rules/test_engine.py covers the metric with a generated file)."""
+```
+
+<a id="qry_1_mixed_session_styles"></a>
+
+## QRY-1/mixed-session-styles: module mixes session styles
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_1_mixed_session_styles.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
+- Waiver: `# allow[QRY-1/mixed-session-styles]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: A half-converted module reads as converted while some of its functions still take their own checkout.
+- Fix: Finish the module: every data-access function takes `session` and opens through `session_scope`; raw opens stay only in boundary functions.
+- Good example in the tree: `framework/utils/db_session.py:1`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+"""A module half converted to session_scope."""
+
+
+async def scoped(db, session=None):
+    async with session_scope(db, session) as s:
+        return s
+
+
+async def raw(db, session_id):
+    async with db.async_session_factory() as s:
+        return s, session_id
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+async def boundary(db):
+    async with db.async_session_factory() as s:
+        return s
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+async def scoped(db, session=None):
+    async with session_scope(db, session) as s:
+        return s
+
+
+async def also_scoped(db, agent_id, *, session=None):
+    async with session_scope(db, session) as s:
+        return await s.get(agent_id)
+```
+
+<a id="qry_1_session_open"></a>
+
+## QRY-1/session-open: function opens its own session
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_1_session_open.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
+- Waiver: `# allow[QRY-1/session-open]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: A helper that opens its own session cannot join its caller's transaction: composing N of them costs N pool checkouts and N admission permits, and nesting them deadlocks tenant admission under load.
+- Fix: Take `session: AsyncSession | None = None` and open through `session_scope(db, session)` (reads) so callers can pass the session they already hold. Only boundary code (endpoints, workers, the turn orchestrator) opens a session for others.
+- Good example in the tree: `framework/utils/db_session.py:1`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+async def load_agent(db, agent_id):
+    async with db.async_session_factory() as session:
+        return await session.get(agent_id)
+
+
+async def load_tenant_row():
+    async with get_async_session() as session:
+        return session
+
+
+async def outer(session):
+    async def inner():
+        async with db.async_session_factory() as s:
+            return s
+
+    return inner
+```
+
+Compliant (`framework/database/tenant_registry.py`):
+
+```python
+async def session(entry):
+    async with entry.async_session_factory() as s:
+        yield s
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+async def load_agent(db, agent_id, *, session=None):
+    async with session_scope(db, session) as scoped:
+        return await scoped.get(agent_id)
+
+
+async def legacy_param_name(db, db_session):
+    async with db.async_session_factory() as session:
+        return session, db_session
+
+
+@router.get("/agents/{agent_id}")
+async def get_agent_route(agent_id: str):
+    async with get_async_session() as session:
+        return await load_agent(db, agent_id, session=session)
+```
+
+<a id="qry_3_db_timeout_literal"></a>
+
+## QRY-3/db-timeout-literal: hand-set database timeout
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_3_db_timeout_literal.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/bounded_transaction.py, config/settings.py, config/tenant_database.py
+- Waiver: `# allow[QRY-3/db-timeout-literal]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely.
+- Fix: Use `bounded_transaction(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile there if none fits.
+- Good example in the tree: `framework/budget/funder_delivery.py:34`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+async def f(session):
+    await session.execute(text("SET LOCAL statement_timeout = '5s'"))
+    await session.execute(text("SELECT set_config('lock_timeout', '2s', true)"))
+```
+
+Compliant (`framework/database/bounded_transaction.py`):
+
+```python
+_APPLY = "SELECT set_config('statement_timeout', :statement, true)"
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+"""Mentions statement_timeout in a docstring, which is fine."""
+
+LABEL = "lock_timeout"
+
+
+async def f(session):
+    async with bounded_transaction(session, TimeoutProfile.FAST_READ):
+        return await session.execute(text("SELECT 1"))
+```
+
+<a id="qry_3_hnsw_without_timeout"></a>
+
+## QRY-3/hnsw-without-timeout: hnsw search without a statement bound
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_3_hnsw_without_timeout.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-3/hnsw-without-timeout]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: Raising ef_search makes one vector query arbitrarily slow; without a bound it holds a connection indefinitely.
+- Fix: Run the search inside `bounded_transaction(session, TimeoutProfile.X)` or set statement_timeout next to the hnsw setting.
+- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+async def search(session):
+    await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+async def search(session):
+    async with bounded_transaction(session, TimeoutProfile.DIAGNOSTIC_READ):
+        await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+
+
+async def search_inline(session):
+    await session.execute(text("SET LOCAL statement_timeout = '5s'"))
+    await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+```
+
+<a id="qry_4_list_route_limit"></a>
+
+## QRY-4/list-route-limit: list route without a limit
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_4_list_route_limit.py`
+- Scope: app/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-4/list-route-limit]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: An unbounded list grows with the tenant's history until the response, the query and the client all time out.
+- Fix: Take a capped `limit` and a `cursor`, and return a page with the next cursor. Changing an existing route's response is a behaviour change: its own PR, labelled `behaviour-change`.
+- Good example in the tree: `app/endpoints/conversations.py:1`
+
+Violation (`app/endpoints/things.py`):
+
+```python
+@router.get("/things", response_model=list[Thing])
+async def list_things(user=Depends(auth)):
+    return []
+
+
+@router.get("/annotated")
+async def annotated() -> list[Thing]:
+    return []
+```
+
+Compliant (`framework/things.py`):
+
+```python
+@router.get("/things", response_model=list[Thing])
+async def list_things():
+    return []
+```
+
+Compliant (`app/endpoints/things.py`):
+
+```python
+@router.get("/paged", response_model=list[Thing])
+async def paged(limit: int = Query(50, le=200), cursor: str | None = None):
+    return []
+
+
+@router.get("/one", response_model=Thing)
+async def one():
+    return None
+```
+
+<a id="qry_4_offset"></a>
+
+## QRY-4/offset: OFFSET pagination
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_4_offset.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-4/offset]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: OFFSET makes the database read and discard every earlier row, so page N costs O(N) and grows forever.
+- Fix: Page by a keyset: filter on the last row's sort key (`WHERE (created_at, id) < (:after_ts, :after_id)`), order by the same key and `LIMIT :page_size`; return the last key as the next cursor.
+- Good example in the tree: `framework/agent_mcp/run_service.py:201`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+def page(query, offset: int, size: int):
+    return query.limit(size).offset(offset)
+
+
+SQL = "SELECT * FROM a ORDER BY id LIMIT :limit OFFSET :offset"
+
+
+def built(n: int) -> str:
+    return f"SELECT * FROM a LIMIT ${n} OFFSET ${n + 1}"
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+def first(query):
+    return query.offset(0)
+
+
+KEY = "SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY"
+SQL = "SELECT * FROM a WHERE (created_at, id) < (:at, :id) ORDER BY created_at DESC, id DESC LIMIT :n"
+```
+
+<a id="qry_4_per_item_await"></a>
+
+## QRY-4/per-item-await: per-item service read in a loop
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_4_per_item_await.py`
+- Scope: app/**, framework/streaming/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-4/per-item-await]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: N awaits are N round trips and often N checkouts; asyncio.gather does not fix an N+1.
+- Fix: Read all items with one bulk call on one session (`get_many(ids, session=...)`), then map the results.
+- Good example in the tree: `framework/utils/db_session.py:1`
+
+Violation (`app/endpoints/stream.py`):
+
+```python
+async def stream(ids, artifact_service):
+    items = [await artifact_service.get_artifact(i) for i in ids]
+    for i in ids:
+        await ArtifactService.get_artifact(i)
+    return items
+```
+
+Compliant (`app/endpoints/stream.py`):
+
+```python
+async def stream(ids, artifact_service):
+    bulk = await artifact_service.get_artifacts_by_ids(ids)
+    for item in bulk:
+        await emit(item)
+```
+
+<a id="qry_4_python_pagination"></a>
+
+## QRY-4/python-pagination: pagination in Python
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_4_python_pagination.py`
+- Scope: app/endpoints/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-4/python-pagination]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Why: Slicing after loading reads every row on every page.
+- Fix: Push the page into SQL with a keyset cursor and `LIMIT`; load only the rows you return.
+- Good example in the tree: `framework/agent_mcp/run_service.py:201`
+
+Violation (`app/endpoints/items.py`):
+
+```python
+def page(items, available, start_idx, end_idx, offset, limit):
+    page_items = items[start_idx:end_idx]
+    window = available[offset : offset + limit]
+    return page_items, window
+```
+
+Compliant (`app/endpoints/items.py`):
+
+```python
+def head(parts, prefix_end):
+    return parts[:prefix_end]
 ```
 
 <a id="qry_5_s608"></a>
