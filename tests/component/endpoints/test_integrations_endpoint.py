@@ -1521,6 +1521,10 @@ def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
         "framework.services.slack_integration_service.get_slack_integration_service",
         lambda: slack_service,
     )
+    monkeypatch.setattr(
+        "app.endpoints.integrations.get_slack_integration_service",
+        lambda: slack_service,
+    )
 
     response = client.post("/api/v1/integrations/slack_agent/test")
 
@@ -1556,6 +1560,10 @@ def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
     monkeypatch.setattr(integrations, "execute_shared_integration_action", shared_action, raising=False)
     monkeypatch.setattr(
         "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: slack_service,
+    )
+    monkeypatch.setattr(
+        "app.endpoints.integrations.get_slack_integration_service",
         lambda: slack_service,
     )
 

@@ -54,8 +54,13 @@ async def test_get_prompt_renders_with_the_callers_authority(monkeypatch, is_ten
         return {"capabilities": {"memoryEnabled": True}}
 
     monkeypatch.setattr(prompts, "_preview_system_prompt_for_agent", preview)
+    monkeypatch.setattr("app.mcp_server.tools._preview_system_prompt_for_agent", preview)
     monkeypatch.setattr(shared, "get_agent_by_id", get_agent)
+    monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", get_agent)
+    monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
+    monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", get_agent)
     monkeypatch.setattr(request_preparation, "_load_user_settings", user_settings)
+    monkeypatch.setattr("app.mcp_server.tools._load_user_settings", user_settings)
 
     result = await tools._get_prompt(_context(is_tenant_admin=is_tenant_admin), {})
 
@@ -90,7 +95,9 @@ async def test_list_skills_lists_each_skills_support_file_paths(monkeypatch) -> 
 
     monkeypatch.setattr(tools, "_available_skills", available)
     monkeypatch.setattr(skill_module, "list_skill_file_entries", file_entries)
+    monkeypatch.setattr("app.mcp_server.tools.list_skill_file_entries", file_entries)
     monkeypatch.setattr("framework.database.connection.get_database", database)
+    monkeypatch.setattr("app.mcp_server.tools.get_database", database)
 
     result = await tools._list_skills(_context(is_tenant_admin=False), {})
 

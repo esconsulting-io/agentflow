@@ -708,6 +708,14 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.prompts.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
     from framework.llm.response_formats import strict_json_schema
 
     response_format = (
@@ -784,6 +792,14 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
     )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.prompts.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
+    )
 
     class FakeDb:
         async def get_agent(self, _agent_id):
@@ -831,6 +847,14 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
 
     monkeypatch.setattr(
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
 

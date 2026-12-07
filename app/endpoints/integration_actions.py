@@ -14,9 +14,11 @@ from app.endpoints.mcp_server_contracts import _is_mcp_admin
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.integrations.action_requests import dismiss_integration_action
+from framework.integrations.request_status import load_integration_request_snapshots
 from framework.integrations.states import IntegrationActionKind, IntegrationState, resolve_integration_states
 from framework.mcp.catalog import get_mcp_catalog_manifest
 from framework.prompts.block_registry import invalidate_prompt_block_cache
+from framework.services.admin_audit_log_service import record_audit_event_in_session
 
 router = APIRouter(tags=["integration-actions"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
@@ -120,8 +122,6 @@ async def integration_action_states(
     body: IntegrationActionStatesRequest,
     current_user: CurrentUser,
 ) -> IntegrationActionStatesResponse:
-    from framework.integrations.request_status import load_integration_request_snapshots
-
     require_member(current_user)
     try:
         async with (await get_database()).async_session_factory() as session:
@@ -215,7 +215,6 @@ async def update_mcp_directory_settings(
                 "integration_topic_curated",
                 "Catalog integration topics are curated.",
             )
-        from framework.services.admin_audit_log_service import record_audit_event_in_session
 
         await record_audit_event_in_session(
             session,

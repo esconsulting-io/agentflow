@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 import jwt
+from microsoft_teams.api import MessageActivity
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
@@ -113,8 +114,6 @@ async def receive_activity(tenant_id: str, bot_id: UUID, request: Request) -> Re
         if payload.get("type") != "message":
             return Response(status_code=202)
         try:
-            from microsoft_teams.api import MessageActivity
-
             activity = MessageActivity.model_validate(payload).model_dump(mode="json", by_alias=True, exclude_none=True)
         except ValidationError as exc:
             raise HTTPException(400, "Invalid Teams message activity") from exc

@@ -7,6 +7,7 @@ from fastapi import status
 from app.api_errors import ApiError
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.database.connection import require_resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
@@ -31,7 +32,6 @@ logger = get_logger()
 def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> None:
     try:
         tool_registry.invalidate_tenant_state()
-        from framework.database.connection import require_resolved_tenant_name
 
         invalidate_prompt_block_cache("integration_directory", tenant_id=require_resolved_tenant_name())
     except Exception as exc:
@@ -149,7 +149,6 @@ async def _import_existing_mcp_catalog_after_server_save(
     credential, though, a save is enough information to repair an empty Imported
     state without overriding existing imported tools.
     """
-    from framework.database.connection import require_resolved_tenant_name
 
     invalidate_prompt_block_cache("integration_directory", tenant_id=require_resolved_tenant_name())
 

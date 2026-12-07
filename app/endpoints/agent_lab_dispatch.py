@@ -15,6 +15,7 @@ from framework.batch.job_store import current_job_claim, lock_processing_claim_i
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
 from framework.evals.tool_behavior import ToolBehavior
+from framework.models.enums import ExecutionType
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_METADATA_KEY,
@@ -24,6 +25,7 @@ from framework.services.agent_lab_conversations import (
 )
 from framework.services.agent_lab_tool_behavior import lab_tool_needs_live_credentials
 from framework.services.conversation_service import ConversationService
+from framework.tools.tool import Tool
 
 # These fields affect transport or diagnostics, rather than the compared configuration.
 _TRANSPORT_FIELDS = {
@@ -93,8 +95,6 @@ def require_agent_lab_credentials(
     """A recovered run cannot turn a request credential into durable or synthetic authority."""
     if request.origin_type != AGENT_LAB_ORIGIN_TYPE or credentials is not None:
         return
-    from framework.models.enums import ExecutionType
-    from framework.tools.tool import Tool
 
     pending = [
         (agent, None if request.selected_tools is None else agent.resolve_selected_tool_names(request.selected_tools))

@@ -1607,6 +1607,7 @@ async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(m
         side_effect=[None] * (drift_turn - 1) + [ValueError("The agent or its assigned resources changed")]
     )
     monkeypatch.setattr(evaluation_config_integrity, "require_configuration_fingerprint", guard)
+    monkeypatch.setattr("app.endpoints.evals.require_configuration_fingerprint", guard)
     await evals._execute_evaluation_run(
         run_id="eval-1",
         current_user=_user_principal(),

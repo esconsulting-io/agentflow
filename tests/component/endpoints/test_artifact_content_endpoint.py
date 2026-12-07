@@ -168,7 +168,7 @@ def test_download_report_passes_conversation_id_to_docx_export():
     with (
         patch.object(artifacts.ArtifactService, "get_artifact", new=AsyncMock(return_value=report)),
         patch.object(artifacts, "require_conversation_access", new=AsyncMock()) as access_mock,
-        patch("framework.services.docx_export.markdown_to_docx", new=AsyncMock(return_value=b"docx")) as export_mock,
+        patch("app.endpoints.artifacts.markdown_to_docx", new=AsyncMock(return_value=b"docx")) as export_mock,
     ):
         response = client.get("/artifacts/art_report/download?format=docx")
 

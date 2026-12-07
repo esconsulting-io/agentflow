@@ -106,7 +106,10 @@ async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audi
     finish = AsyncMock()
     authority = object()
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("app.foreground_approval_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("app.endpoints.budget.runtime_authority", lambda: authority)
     monkeypatch.setattr("framework.budget.funder_policy_changes.finish_context_policy_change", finish)
+    monkeypatch.setattr("app.endpoints.budget.finish_context_policy_change", finish)
     request = Request({"type": "http", "headers": [], "state": {"request_id": "request-123"}})
     assert await budget.update_budget(budget.BudgetUpdateRequest(tenant_cap_usd=25), request, principal) == "success"
     assert captured["result"].monthly_cap_usd == 25

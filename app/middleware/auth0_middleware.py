@@ -36,13 +36,18 @@ from config.settings import (
 from framework.budget import BudgetContext, tenant_budget_context
 from framework.budget.contributed_context import attach_budget_guardrail_identity
 from framework.context.tool_context import set_auth_principal, set_tenant_context
-from framework.database.connection import set_current_tenant, validate_tenant_name
+from framework.database.connection import get_database, set_current_tenant, validate_tenant_name
 from framework.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
     RuntimeSessionError,
     runtime_session_audiences as _runtime_session_audiences,
     runtime_session_issuers as _runtime_session_issuers,
     runtime_session_secret,
+)
+from framework.execution.runtime_sessions import (
+    RuntimeSessionReplayError,
+    load_runtime_snapshot_in_session,
+    runtime_principal_key,
 )
 from framework.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
 from framework.identity.display import extract_standard_profile_name
@@ -53,9 +58,23 @@ from framework.identity.principal import (
     PrincipalRef,
     local_dev_principal_ref,
 )
+from framework.llm.service_tier import set_tenant_service_tier
 from framework.logging.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal, ScopeRef, ValidatedScopePathResolver
+from framework.plugins.contracts import (
+    AuthPrincipal,
+    AuthPrincipal as PluginAuthPrincipal,
+    PluginProviderUnavailableError,
+    ScopeRef,
+    ValidatedScopePathResolver,
+)
 from framework.plugins.principal_adapter import to_plugin_auth_principal
+from framework.plugins.registry import (
+    DEFAULT_PROVIDER_ID,
+    PluginProviderNotFoundError,
+    is_builtin_provider,
+    plugin_registry,
+)
+from framework.services.tenant_config_service import get_tenant_service_tier
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -560,14 +579,10 @@ def _store_verified_token(request: Request | None, token: str, kind: TokenKind, 
 
 
 def _custom_admin_auth_enabled() -> bool:
-    from framework.plugins.registry import is_builtin_provider
-
     return not is_builtin_provider(config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER)
 
 
 async def _verify_admin_provider(request: Request | None, token: str) -> dict:
-    from framework.plugins.registry import plugin_registry
-
     try:
         provider = plugin_registry.get_admin_auth_provider(config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER)
         principal = await provider.authenticate(token=token, headers=dict(request.headers) if request else None)
@@ -588,9 +603,6 @@ async def _verify_admin_provider(request: Request | None, token: str) -> dict:
 
 
 async def _resolve_admin_provider_tenant(request: Request | None, principal: AuthPrincipal) -> AuthPrincipal:
-    from framework.plugins.contracts import PluginProviderUnavailableError
-    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-
     provider_id = _configured_tenant_mapping_provider_id()
     if not _tenant_override_mapping_enabled(provider_id):
         raise HTTPException(403, "Admin principal requires a verified tenant mapping.")
@@ -898,9 +910,6 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
 
 
 async def _apply_tenant_service_tier_context() -> None:
-    from framework.llm.service_tier import set_tenant_service_tier
-    from framework.services.tenant_config_service import get_tenant_service_tier
-
     try:
         service_tier = await get_tenant_service_tier()
     except RuntimeError as exc:
@@ -1119,9 +1128,6 @@ async def _load_runtime_snapshot(
 ):
     """Load a server-owned runtime snapshot from the selected tenant shard."""
 
-    from framework.database.connection import get_database
-    from framework.execution.runtime_sessions import load_runtime_snapshot_in_session
-
     database = await get_database()
     async with database.async_session_factory() as session:
         return await load_runtime_snapshot_in_session(
@@ -1145,15 +1151,6 @@ async def _validate_runtime_snapshot_scope(
     scope_path: list[Any],
 ) -> None:
     """Revalidate persisted hierarchy authority on every runtime request."""
-
-    from config import settings as config_settings
-    from framework.plugins.contracts import (
-        AuthPrincipal as PluginAuthPrincipal,
-        PluginProviderUnavailableError,
-        ScopeRef,
-        ValidatedScopePathResolver,
-    )
-    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
     # Tenant-level sessions have an explicit empty hierarchy ceiling. There is
     # no selected provider path to validate and no scoped access to widen.
@@ -1285,8 +1282,6 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
         tenant_name,
         invalid_detail="Runtime session token includes an invalid tenant claim.",
     )
-
-    from framework.execution.runtime_sessions import RuntimeSessionReplayError, runtime_principal_key
 
     runtime_provider_claim = str(claims.get("principal_provider") or "").strip()
     if not runtime_provider_claim:
@@ -1498,7 +1493,6 @@ async def _tenant_mapping_scope(
 
     if selected_scope.provider != config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER:
         raise HTTPException(403, "Selected scope provider is not configured for scope resolution.")
-    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
     try:
         resolver = plugin_registry.get_scope_resolver(selected_scope.provider)
@@ -1515,15 +1509,10 @@ async def _tenant_mapping_scope(
 
 
 def _configured_tenant_mapping_provider_id() -> str:
-    import config.settings as config_settings
-    from framework.plugins.registry import DEFAULT_PROVIDER_ID
-
     return config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER.strip() or DEFAULT_PROVIDER_ID
 
 
 def _tenant_override_mapping_enabled(provider_id: str) -> bool:
-    from framework.plugins.registry import is_builtin_provider
-
     return not is_builtin_provider(provider_id)
 
 
@@ -1561,9 +1550,6 @@ async def _resolve_verified_user_tenant_override(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant override requires selected scope headers.",
         )
-
-    from framework.plugins.contracts import AuthPrincipal
-    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
     if selected_scope.provider != configured_provider_id:
         raise HTTPException(

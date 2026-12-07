@@ -22,6 +22,7 @@ import httpx
 import jwt
 
 from app.mcp_server.oauth.config import OAuthServerConfig
+from app.middleware.auth0_middleware import _build_user_principal, _extract_token_scopes, verify_token_for_request
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -251,7 +252,6 @@ async def resolve_upstream_user(config: OAuthServerConfig, tokens: Auth0Tokens) 
     override headers apply. The permission snapshot is the token's permission claims (top-level ``permissions`` and
     the namespaced ``https://useagentflow.co/permissions``), read with the middleware's own extractor.
     """
-    from app.middleware.auth0_middleware import _build_user_principal, _extract_token_scopes, verify_token_for_request
 
     try:
         access_token = tokens.access_token

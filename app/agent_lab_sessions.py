@@ -6,6 +6,8 @@ from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOverrides
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabSource
@@ -100,9 +102,6 @@ def stored_message_responses(part: Any) -> list[AgentLabStoredMessageResponse]:
 
 
 def internal_system_sub_agent_names() -> set[str]:
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.sub_agent import SubAgent as SubAgentBase
-
     AgentFactory.ensure_implementations_registered()
     internal_names: set[str] = set()
     for agent_name, implementation in AgentFactory.list_implementations().items():

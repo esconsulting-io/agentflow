@@ -7,13 +7,17 @@ from pydantic import BaseModel, ConfigDict
 
 from app.api_errors import ApiError, api_error_responses
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
+    _owned_request,
+    _require_offered_entry,
     complete_integration_action,
     stop_integration_action,
 )
+from framework.integrations.retry import retry_integration_entry
 from framework.mcp.client import McpClientError
 from framework.mcp.token_refresh import McpTokenRefreshError
 from framework.services.access_control_service import ConversationAccessDenied
@@ -86,10 +90,6 @@ async def stop_action(request_id: RequestId, body: EmptyAction, current_user: Cu
 async def retry_card_action(
     request_id: RequestId, entry_id: EntryId, body: EmptyAction, current_user: CurrentUser
 ) -> CompletionResponse:
-    from framework.database.connection import get_database
-    from framework.integrations.action_completion import _owned_request, _require_offered_entry
-    from framework.integrations.retry import retry_integration_entry
-
     del body
     try:
         async with (await get_database()).async_session_factory() as session:
@@ -123,8 +123,6 @@ async def retry_card_action(
 async def retry_attention_action(
     agent_id: str, entry_id: EntryId, body: EmptyAction, current_user: CurrentUser
 ) -> dict[str, object]:
-    from framework.integrations.retry import retry_integration_entry
-
     del body
     try:
         state = await retry_integration_entry(agent_id=agent_id, entry_id=entry_id, principal=current_user)

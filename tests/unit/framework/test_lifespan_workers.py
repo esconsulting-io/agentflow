@@ -36,7 +36,9 @@ async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(mo
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-z", "tenant-a"})
     monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
+    monkeypatch.setattr("app.middleware.auth0_middleware.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
+    monkeypatch.setattr("app.lifespan.get_result_cache", lambda: FakeCache())
 
     with pytest.raises(asyncio.CancelledError):
         await lifespan_module._run_expired_cache_cleanup()
@@ -74,7 +76,9 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-c", "tenant-a", "tenant-b"})
     monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
+    monkeypatch.setattr("app.middleware.auth0_middleware.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
+    monkeypatch.setattr("app.lifespan.get_result_cache", lambda: FakeCache())
     monkeypatch.setattr(lifespan_module.logger, "error", logger_error)
 
     with pytest.raises(asyncio.CancelledError):
@@ -101,10 +105,17 @@ async def test_worker_tenant_discovery_is_cached_for_all_polling_loops(monkeypat
         return function()
 
     monkeypatch.setattr("framework.bootstrap.startup.database_configured", lambda: True)
+    monkeypatch.setattr("app.asgi.database_configured", lambda: True)
+    monkeypatch.setattr("app.lifespan.database_configured", lambda: True)
     monkeypatch.setattr("framework.tenant_discovery.resolve_business_tenants", resolve_tenants)
+    monkeypatch.setattr("app.lifespan.resolve_business_tenants", resolve_tenants)
     monkeypatch.setattr(lifespan_module.asyncio, "to_thread", to_thread)
     monkeypatch.setattr(
         "framework.database.connection.get_initialized_tenants",
+        lambda: {"tenant-from-http"},
+    )
+    monkeypatch.setattr(
+        "app.lifespan.get_initialized_tenants",
         lambda: {"tenant-from-http"},
     )
     monkeypatch.setattr(lifespan_module, "_discovered_worker_tenant_names", frozenset())
@@ -136,7 +147,10 @@ async def test_worker_tenant_discovery_times_out(monkeypatch):
         return function()
 
     monkeypatch.setattr("framework.bootstrap.startup.database_configured", lambda: True)
+    monkeypatch.setattr("app.asgi.database_configured", lambda: True)
+    monkeypatch.setattr("app.lifespan.database_configured", lambda: True)
     monkeypatch.setattr("framework.tenant_discovery.resolve_business_tenants", lambda: ["tenant-a"])
+    monkeypatch.setattr("app.lifespan.resolve_business_tenants", lambda: ["tenant-a"])
     monkeypatch.setattr(lifespan_module.asyncio, "to_thread", delayed_discovery)
     monkeypatch.setattr(lifespan_module, "_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS", 0.001)
     monkeypatch.setattr(lifespan_module, "_worker_tenant_discovery_task", None)
@@ -215,6 +229,10 @@ async def test_worker_tenant_discovery_refreshes_the_shared_cache(monkeypatch):
         "framework.database.connection.get_initialized_tenants",
         lambda: {"tenant-a", "tenant-from-http"},
     )
+    monkeypatch.setattr(
+        "app.lifespan.get_initialized_tenants",
+        lambda: {"tenant-a", "tenant-from-http"},
+    )
 
     with pytest.raises(asyncio.CancelledError):
         await lifespan_module._run_worker_tenant_discovery()
@@ -271,6 +289,7 @@ async def test_worker_tenant_discovery_reenables_a_readded_tenant(monkeypatch):
     monkeypatch.setattr(lifespan_module, "_discovered_worker_tenant_names", frozenset({"tenant-b"}))
     monkeypatch.setattr(lifespan_module, "_removed_worker_tenant_names", frozenset({"tenant-a"}))
     monkeypatch.setattr("framework.database.connection.get_initialized_tenants", lambda: {"tenant-a"})
+    monkeypatch.setattr("app.lifespan.get_initialized_tenants", lambda: {"tenant-a"})
 
     with pytest.raises(asyncio.CancelledError):
         await lifespan_module._run_worker_tenant_discovery()
@@ -310,7 +329,9 @@ async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: next(tenant_snapshots))
     monkeypatch.setattr("framework.workers.batch_worker.BatchJobWorker", FakeWorker)
+    monkeypatch.setattr("app.lifespan.BatchJobWorker", FakeWorker)
     monkeypatch.setattr("framework.workers.batch_worker.batch_worker_poll_interval_seconds", lambda: 1)
+    monkeypatch.setattr("app.lifespan.batch_worker_poll_interval_seconds", lambda: 1)
 
     with pytest.raises(asyncio.CancelledError):
         await lifespan_module._run_batch_worker()

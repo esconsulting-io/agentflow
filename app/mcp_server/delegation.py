@@ -23,6 +23,7 @@ from app.mcp_server.oauth.upstream import (
     UpstreamUser,
     refresh_auth0_tokens,
     resolve_upstream_user,
+    revoke_auth0_refresh_token,
 )
 from framework.agent_mcp.grant_service import (
     AgentMcpGrant,
@@ -156,7 +157,6 @@ async def end_upstream_session(encrypted: str | None) -> None:
     """Best effort after a grant is revoked: revoke its Auth0 refresh token too."""
     if encrypted is None:
         return
-    from app.mcp_server.oauth.upstream import revoke_auth0_refresh_token
 
     try:
         refresh_token = _decrypt_upstream_token(encrypted)

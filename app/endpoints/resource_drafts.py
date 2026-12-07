@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, Validat
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints import agents, guardrails
+from app.knowledge_base_authoring import create_knowledge_base_definition
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.identity.authorization import principal_can_administer_agent_resources
@@ -58,8 +59,6 @@ async def _create_from_draft(
                 guardrails.GuardrailCreateRequest.model_validate(definition), principal, draft_creation=creation
             )
         else:
-            from app.knowledge_base_authoring import create_knowledge_base_definition
-
             result = await create_knowledge_base_definition(
                 KnowledgeBaseCreateDefinition.model_validate(definition), request, principal, draft_creation=creation
             )

@@ -16,9 +16,15 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_async_session
-from framework.integrations.action_completion import IntegrationActionConflict, IntegrationActionNotFound
+from framework.integrations.action_completion import (
+    IntegrationActionConflict,
+    IntegrationActionNotFound,
+    complete_integration_action_in_session,
+    validate_integration_action_in_session,
+)
 from framework.integrations.directory import get_integration_directory
 from framework.integrations.manifests import CONNECTION_PROVIDERS
+from framework.integrations.states import resolve_integration_states
 from framework.mcp.client import McpClientError
 from framework.mcp.models import McpServerRecord, credential_scope_for_auth_type
 from framework.mcp.server_assignment import assign_integration_to_agent, require_agent_mcp_manager
@@ -89,8 +95,6 @@ async def add_integration_to_agent(
         completion_status = None
         async with get_async_session() as session, session.begin():
             if body is not None and body.integration_action_id is not None:
-                from framework.integrations.action_completion import validate_integration_action_in_session
-
                 await validate_integration_action_in_session(
                     session,
                     request_id=body.integration_action_id,
@@ -118,9 +122,6 @@ async def add_integration_to_agent(
                 after={"entry_id": entry_id, "server_id": server_id, "assigned_tool_names": assigned},
             )
             if body is not None and body.integration_action_id is not None:
-                from framework.integrations.action_completion import complete_integration_action_in_session
-                from framework.integrations.states import resolve_integration_states
-
                 [state] = await resolve_integration_states(
                     session, principal=current_user, agent_id=agent_id, entry_ids=[entry_id]
                 )

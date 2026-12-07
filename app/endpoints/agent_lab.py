@@ -30,6 +30,7 @@ from app.agent_lab_response_writes import write_response
 from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
 from app.api_errors import ApiError, api_error_responses
 from app.conversation_access import require_conversation_access
+from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
 from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
 from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
@@ -66,9 +67,10 @@ from framework.database.base import (
     ConversationGrantAccessLevel,
     ConversationRunStatus,
 )
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation as ConversationRow, ConversationPart
-from framework.evals.tool_behavior import ToolBehavior
+from framework.database.connection import get_async_session, get_database
+from framework.database.migration_models import Agent as AgentRow, Conversation as ConversationRow, ConversationPart
+from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
+from framework.evals.tool_behavior import ToolBehavior, tool_contract_hash, tool_output_schema
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
@@ -101,7 +103,7 @@ from framework.models.agent_lab_source_change import (
 )
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.enums import ExecutionType
-from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
+from framework.models.evaluation_lab import AgentLabPromotionEvidence, EvaluationLabRunReference, EvaluationLabSource
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.prompts.catalog import build_prompt_block_catalog
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
@@ -126,6 +128,7 @@ from framework.services.agent_lab_dispatch_jobs import (
     RequestLaneClaim,
     lane_job_metadata,
 )
+from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.agent_lab_reads import (
     get_agent_lab_run_states,
     has_agent_adoption_origin,
@@ -149,6 +152,13 @@ from framework.services.agent_lab_resource_reads import (
     get_agent_lab_available_resource_ids,
     get_agent_lab_resource_options,
 )
+from framework.services.agent_lab_source_changes import (
+    SourceChangeConflict,
+    apply_source_change,
+    load_source_change_evidence,
+    source_change_replay,
+    source_changes_for_session,
+)
 from framework.services.agent_lab_tool_behavior import stored_tool_behavior
 from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.services.agent_tool_assignment_service import (
@@ -164,9 +174,12 @@ from framework.services.conversation_title_generation import (
 )
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict, configuration_fingerprint
+from framework.services.evaluation_run_service import EvaluationRunService
+from framework.services.evaluation_tool_behavior_service import available_mock_tools, validate_saved_tool_mocks
 from framework.services.execution_service import ExecutionService
 from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
+from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     resolve_tenant_model,
@@ -1251,8 +1264,6 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
         available_agent_ids=available_agent_ids,
     )
     if result.evaluation_source is not None:
-        from framework.services.evaluation_run_service import EvaluationRunService
-
         result.evaluation_runs = await EvaluationRunService.list_lab_evaluations(session_id=conversation.id)
         if result.source_seed is not None and "source_execution_issues" not in agent_lab_sessions.agent_lab_payload(
             conversation
@@ -1264,18 +1275,12 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
                 )
             )
         result.created_agents = await _created_agents_for_session(conversation.id)
-        from framework.services.agent_lab_source_changes import source_changes_for_session
 
         result.source_changes = await source_changes_for_session(conversation.id)
     return result
 
 
 async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAgent]:
-    from sqlalchemy import select
-
-    from framework.database.connection import get_async_session
-    from framework.database.migration_models import Agent as AgentRow
-
     async with get_async_session() as session:
         agents = (
             (
@@ -1792,7 +1797,6 @@ async def _resolve_agent_lab_effective_config(
 
     # Derived playbooks/outputs and run scopes must compose under the same
     # dependency graph the run uses; an incomplete selection fails here.
-    from framework.services.runtime_resource_catalog import runtime_resource_catalog
 
     selected_tool_ids = context.tool_ids if selected_tools is None else set(selected_tools)
     try:
@@ -1935,7 +1939,6 @@ async def get_agent_lab_mock_tool_catalog(
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required to configure Lab mocks."
     )
-    from framework.services.evaluation_tool_behavior_service import available_mock_tools
 
     available = sorted(await available_mock_tools(), key=lambda tool: (tool.name, str(tool.id)))
     return AgentLabMockToolCatalog(
@@ -1945,8 +1948,6 @@ async def get_agent_lab_mock_tool_catalog(
 
 
 def _agent_lab_mock_tool(tool: Tool) -> AgentLabMockTool:
-    from framework.evals.tool_behavior import tool_contract_hash, tool_output_schema
-
     return AgentLabMockTool(
         tool_id=str(tool.id),
         tool_name=tool.name,
@@ -1973,7 +1974,6 @@ async def page_agent_lab_mock_tool_catalog(
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required to configure Lab mocks."
     )
-    from framework.services.evaluation_tool_behavior_service import available_mock_tools
 
     filters = ConversationPageFilters()
     context = conversation_cursor_context(
@@ -2454,9 +2454,6 @@ async def promote_agent_lab_response(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab candidate not found")
     source_request_sha = None
     if request.destination == "source":
-        from app.endpoints.agent_assignment_routes import load_assignment_agent
-        from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
-
         require_user_principal(current_user, detail="Source apply requires an explicit user review")
         await load_assignment_agent(candidate.agent_id, current_user)
         source_request_sha = canonical_json_hash(
@@ -2519,7 +2516,10 @@ async def _promote_selected_response(
     ):
         raise HTTPException(status_code=409, detail="This Lab session has no evaluation configuration to select")
     if "evaluation_source" in agent_lab_sessions.agent_lab_payload(conversation):
-        from app.endpoints.agent_lab_evaluations import require_evaluated_lab_winner
+        # agent_lab_evaluations imports this module at load for its route models.
+        from app.endpoints.agent_lab_evaluations import (  # noqa: PLC0415  # LAYER-1: import cycle
+            require_evaluated_lab_winner,
+        )
 
         validated_winner = await require_evaluated_lab_winner(
             conversation,
@@ -2529,9 +2529,6 @@ async def _promote_selected_response(
             candidate_position=request.candidate_position,
         )
         evaluated_runtime = validated_winner.runtime
-        from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
-        from framework.models.evaluation_lab import AgentLabPromotionEvidence
-        from framework.services.agent_lab_promotions import retain_promotion_evidence
 
         try:
             saved_run = ProductRunReceipt.model_validate(validated_winner.run, from_attributes=True)
@@ -2567,7 +2564,10 @@ async def _promote_selected_response(
             )
     effective_config = response.effective_config
     if evaluated_runtime is not None:
-        from app.endpoints.agent_lab_evaluations import _execution_config
+        # agent_lab_evaluations imports this module at load for its route models.
+        from app.endpoints.agent_lab_evaluations import (  # noqa: PLC0415  # LAYER-1: import cycle
+            _execution_config,
+        )
 
         _, _, evaluated_overrides = _execution_config(
             EvaluationLabSource.model_validate(agent_lab_sessions.agent_lab_payload(conversation)["evaluation_source"]),
@@ -2773,9 +2773,6 @@ async def _create_improved_agent(
     )
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
     if source_apply is not None:
-        from framework.models.evaluation_lab import AgentLabPromotionEvidence
-        from framework.services.agent_lab_source_changes import SourceChangeConflict, apply_source_change
-
         try:
             receipt = await apply_source_change(
                 agent_id=source_agent_id,
@@ -2877,8 +2874,6 @@ async def _create_improved_agent(
 async def _source_change_result(
     receipt: AgentLabSourceChangeReceipt, principal: AuthenticatedPrincipal
 ) -> AgentLabPromotedAgent:
-    from framework.services.agent_lab_source_changes import load_source_change_evidence
-
     db = await get_database()
     agent = await db.get_agent(receipt.agent_id)
     evidence = await load_source_change_evidence(receipt.agent_id, receipt.id, principal)
@@ -3053,8 +3048,6 @@ async def _create_agent_lab_session(
     if behavior is None and seed is not None:
         behavior = ToolBehavior(mode="isolated", tool_mocks=evaluation_source.tool_mocks if evaluation_source else [])
     if behavior is not None:
-        from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
-
         try:
             await validate_saved_tool_mocks(behavior.tool_mocks)
         except ValueError as exc:
@@ -3493,8 +3486,6 @@ async def create_agent_lab_message(
             else stored_tool_behavior(agent_lab_sessions.agent_lab_payload(conversation))
         )
         if behavior is not None:
-            from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
-
             try:
                 await validate_saved_tool_mocks(behavior.tool_mocks)
             except ValueError as exc:

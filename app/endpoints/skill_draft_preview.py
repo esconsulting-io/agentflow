@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
 from app.api_errors import ApiError, api_error_responses
-from app.endpoints import skills
+from app.endpoints import evals, skills
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -25,6 +25,7 @@ from framework.services.catalog_draft_service import CatalogDraftError, require_
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
 from framework.services.skill_draft_preview_service import latest_preview
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.skills.draft import SkillDraftContent
 
 router = APIRouter(tags=["skills"])
@@ -74,8 +75,6 @@ async def start_skill_preview(
     http_request: Request,
     current_user: CurrentUser,
 ) -> SkillPreviewState:
-    from app.endpoints import evals
-
     require_user_principal(current_user, detail="Skill previews require an explicit user action.")
     await skills._require_skill_write(current_user)
     try:
@@ -89,8 +88,6 @@ async def start_skill_preview(
         saved = await capture_configuration(body.agent_id, current_user.user_id)
         model_id = saved.model_id
         if model_id is None:
-            from framework.services.tenant_llm_service import get_tenant_llm_service
-
             model_id = (
                 await get_tenant_llm_service().resolve_model(
                     current_user.tenant_name,

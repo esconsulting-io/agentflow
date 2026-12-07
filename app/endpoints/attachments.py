@@ -49,6 +49,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.conversation_service import ConversationService
+from framework.services.s3_service import get_s3_service
 from framework.vision.types import VISION_FILE_TYPES
 
 # Module-level singleton to avoid B008 linting error
@@ -535,8 +536,6 @@ async def _attachment_download_response(file_id: str, metadata: dict, tenant_nam
     s3_key = metadata.get("s3_key")
     if not s3_key:
         raise HTTPException(status_code=404, detail=f"Attachment {file_id} has no S3 key")
-
-    from framework.services.s3_service import get_s3_service
 
     s3_service = get_s3_service(tenant_name)
 

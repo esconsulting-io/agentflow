@@ -18,9 +18,16 @@ from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from typing import Any, Final
 
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 import mcp_types as types
 
+from app.agent_start_service import execute_agent_chat
+from app.endpoints.prompts import _preview_system_prompt_for_agent
+from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest, get_agent_by_id
 from app.mcp_server.context import AgentMcpRequestContext
+from app.mcp_server.delegation import delegated_user
+from app.mcp_server.oauth.upstream import UpstreamDelegationError
 from framework.agent_mcp.contract import (
     ASK_AGENT_TOOL,
     GET_AGENT_RUN_TOOL,
@@ -39,16 +46,21 @@ from framework.agent_mcp.run_service import (
     run_request_key,
     start_or_reuse_run,
 )
+from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.execution.request_preparation import _load_user_settings
 from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventType
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
+from framework.skills import filter_skills_for_runtime, list_skills
+from framework.skills.skill import list_skill_file_entries
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context, tool_runtime_scope
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 
@@ -259,17 +271,11 @@ async def run_agent_tool(context: AgentMcpRequestContext, tool_name: str, argume
 
 
 def _jsonable(value: Any) -> Any:
-    from framework.utils.serialization import safe_json_serialize
-
     return safe_json_serialize(value)
 
 
 async def _get_prompt(context: AgentMcpRequestContext, _arguments: dict[str, Any]) -> dict[str, Any]:
     """The agent's system prompt as it renders for this caller, with the caller's own authority."""
-    from app.endpoints.prompts import _preview_system_prompt_for_agent
-    from app.endpoints.shared import SystemPromptPreviewRequest, get_agent_by_id
-    from framework.execution.request_preparation import _load_user_settings
-    from framework.execution.scoped_runtime import merge_runtime_effective_settings
 
     principal = context.principal
     preview = await _preview_system_prompt_for_agent(
@@ -290,9 +296,6 @@ async def _get_prompt(context: AgentMcpRequestContext, _arguments: dict[str, Any
 
 
 async def _available_skills(context: AgentMcpRequestContext) -> list[Any]:
-    from framework.database.connection import get_database
-    from framework.skills import filter_skills_for_runtime, list_skills
-
     if "load_skill" not in context.available_tool_names:
         return []
     db = await get_database()
@@ -308,9 +311,6 @@ async def _available_skills(context: AgentMcpRequestContext) -> list[Any]:
 
 
 async def _list_skills(context: AgentMcpRequestContext, arguments: dict[str, Any]) -> dict[str, Any]:
-    from framework.database.connection import get_database
-    from framework.skills.skill import list_skill_file_entries
-
     skills = await _available_skills(context)
     tag = arguments.get("tag")
     if tag is not None:
@@ -347,7 +347,9 @@ async def _get_skill(context: AgentMcpRequestContext, arguments: dict[str, Any])
 async def _list_knowledgebases(context: AgentMcpRequestContext, _arguments: dict[str, Any]) -> dict[str, Any]:
     if "retrieval" not in context.available_tool_names:
         return {"knowledge_bases": []}
-    from tools.internal.retrieval import available_knowledge_bases_for_agent
+    from tools.internal.retrieval import (  # noqa: PLC0415  # LAYER-1: bundled tools package; app must compose without it (test_application_composition)
+        available_knowledge_bases_for_agent,
+    )
 
     runtime = _tool_runtime(context, call_id=build_call_id("agent_mcp"))
     with tool_runtime_scope(runtime):
@@ -461,13 +463,6 @@ async def _execute_owned_run(
     conversation_id: str | None,
 ) -> dict[str, Any]:
     """Run one agent turn as the grant's user and record its outcome. Never raises."""
-    from fastapi import HTTPException
-    from fastapi.security import HTTPAuthorizationCredentials
-
-    from app.agent_start_service import execute_agent_chat
-    from app.endpoints.shared import BaseAgentRequest
-    from app.mcp_server.delegation import delegated_user
-    from app.mcp_server.oauth.upstream import UpstreamDelegationError
 
     status: str = "failed"
     result: dict[str, Any]

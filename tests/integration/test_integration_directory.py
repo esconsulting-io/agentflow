@@ -805,6 +805,7 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(w
 
     with monkeypatch.context() as failure:
         failure.setattr("framework.services.admin_audit_log_service.record_audit_event_in_session", fail_audit)
+        failure.setattr("app.endpoints.integration_actions.record_audit_event_in_session", fail_audit)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
         ) as client:

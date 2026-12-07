@@ -22,6 +22,8 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 import jwt
 from starlette.datastructures import ImmutableMultiDict
 
+from app.endpoints.request_context import resolve_request_tool_context_admin, set_resolved_request_tool_context
+from app.endpoints.shared import get_agent_by_id
 from app.mcp_server.delegation import current_grant_permissions, encrypt_upstream_token, end_upstream_session
 from app.mcp_server.oauth.clients import (
     ClientError,
@@ -290,8 +292,6 @@ async def authorize(request: Request) -> Response:
 
 async def _agent_name_if_accessible(principal: AuthenticatedPrincipal, agent_id: str) -> str | None:
     """Apply the normal API agent-access rule for this user; ``None`` when the agent is hidden from them."""
-    from app.endpoints.request_context import resolve_request_tool_context_admin, set_resolved_request_tool_context
-    from app.endpoints.shared import get_agent_by_id
 
     is_tenant_admin = await resolve_request_tool_context_admin(principal)
     set_resolved_request_tool_context(current_user=principal, credentials=None, is_tenant_admin=is_tenant_admin)

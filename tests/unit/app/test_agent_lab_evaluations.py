@@ -621,6 +621,14 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.prompts.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
         improvements.lab,
         "resolve_tenant_model",
         AsyncMock(
@@ -808,6 +816,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     from framework.services import agent_lab_promotions
 
     monkeypatch.setattr(agent_lab_promotions, "retain_promotion_evidence", retained)
+    monkeypatch.setattr("app.endpoints.agent_lab.retain_promotion_evidence", retained)
     monkeypatch.setattr(lab, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(lab, "_resolve_agent_lab_effective_config", AsyncMock(return_value=proposed.effective_config))
     monkeypatch.setattr(lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))

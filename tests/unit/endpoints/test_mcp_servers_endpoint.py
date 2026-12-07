@@ -606,6 +606,7 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
     monkeypatch.setattr(mcp_oauth_module, "_import_mcp_discovery", _import)
     monkeypatch.setattr(mcp_oauth_module, "_invalidate_mcp_catalog_caches", _invalidate)
     monkeypatch.setattr(projection_refresh, "activate_projected_oauth_grant", _activate)
+    monkeypatch.setattr("app.endpoints.mcp_server_oauth.activate_projected_oauth_grant", _activate)
 
     result = await mcp_oauth_module._complete_user_oauth_projection(
         server=server,

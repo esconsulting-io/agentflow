@@ -9,6 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
@@ -30,6 +31,9 @@ from app.endpoints.knowledge_bases import router as knowledge_bases_router
 from app.endpoints.questions import router as questions_router
 from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER
 from app.lifespan import lifespan
+from app.mcp_server.oauth.config import load_oauth_server_config
+from app.mcp_server.oauth.routes import router as agent_mcp_oauth_router
+from app.mcp_server.routes import router as agent_mcp_router
 from app.middleware.compression_middleware import SelectiveGZipMiddleware
 from app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
 from app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
@@ -118,6 +122,7 @@ from app.router_catalog import (
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled, production_like_environment, settings
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.startup import database_configured
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget.errors import (
     BudgetEnforcementUnavailable,
@@ -126,6 +131,7 @@ from framework.budget.errors import (
     UserBudgetLimitReached,
 )
 from framework.database._sqlstate import constraint_name
+from framework.database.connection import DATABASE_CONNECTIVITY_ERRORS, check_migrations_current, health_check_database
 from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
 from framework.domain_errors import DomainOperationError
 from framework.execution.request_lock import (
@@ -154,6 +160,8 @@ from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.secrets_manager import PlatformSecretUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.tools.sandbox.probe import customer_sandbox_required
+from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
@@ -923,9 +931,6 @@ def _mount_routers() -> None:
     if settings.AGENT_MCP_SERVER_ENABLED:
         # Agent MCP servers and their OAuth authorization server live at the origin root (/mcp/x/..., /oauth/...,
         # /.well-known/...) because MCP clients derive RFC 9728 / RFC 8414 metadata URLs from the resource URL.
-        from app.mcp_server.oauth.config import load_oauth_server_config
-        from app.mcp_server.oauth.routes import router as agent_mcp_oauth_router
-        from app.mcp_server.routes import router as agent_mcp_router
 
         # Fail at startup, not on the first request, when the issuer, token secret, or Auth0 login is misconfigured.
         load_oauth_server_config()
@@ -976,7 +981,6 @@ async def readiness_check():
     """200 only when the replica can actually serve chat traffic.
 
     A replica is ready when all configured runtime dependencies are usable:
-
     1. The application has finished its lazy bootstrap
        (``app.state.application.is_initialized()``). This gate keeps the
        ALB from routing the first chat request to a replica whose
@@ -1000,18 +1004,10 @@ async def readiness_check():
     if application is None or not application.is_initialized():
         return _unready({"ready": False, "reason": "application not initialized"})
 
-    from framework.bootstrap.startup import database_configured
-
     # Health/docs-only mode (``AGENTFLOW_ALLOW_NO_DATABASE``) starts without a
     # database: the replica is alive but cannot serve chat traffic.
     if not database_configured():
         return _unready({"ready": False, "reason": "database not configured"})
-
-    from framework.database.connection import (
-        DATABASE_CONNECTIVITY_ERRORS,
-        check_migrations_current,
-        health_check_database,
-    )
 
     # Only true connectivity loss is reported as "database unavailable" (retry).
     # A misconfiguration/capacity ``RuntimeError`` must propagate to the global
@@ -1029,10 +1025,6 @@ async def readiness_check():
         return _unready({"ready": False, "reason": "pending migrations"})
 
     if production_like_environment():
-        from redis.exceptions import RedisError
-
-        from framework.utils.redis_pool import get_shared_redis
-
         try:
             async with asyncio.timeout(1):
                 redis = await get_shared_redis()
@@ -1041,8 +1033,6 @@ async def readiness_check():
             redis_ready = False
         if not redis_ready:
             return _unready({"ready": False, "reason": "redis unavailable"})
-
-    from framework.tools.sandbox.probe import customer_sandbox_required
 
     sandbox_readiness = getattr(app.state, "customer_toolkit_sandbox", None)
     if customer_sandbox_required() and (

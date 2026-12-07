@@ -27,12 +27,17 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import LLM_BUDGET_PER_USER
+from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import (
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
 )
 from framework.budget.effective_policy import resolve_effective_budget_policy
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.funder_first_use import ensure_runtime_fence
+from framework.budget.funder_policy_changes import finish_context_policy_change
+from framework.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
 from framework.budget.partitions import next_month_reset_utc
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
 from framework.budget.policy_store import (
@@ -46,6 +51,7 @@ from framework.budget.policy_store import (
     merge_budget_policy_in_session,
     registered_budget_policy_default,
 )
+from framework.budget.principals import is_chat_bot_principal
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_settings import list_user_monthly_budgets, set_user_monthly_budget
 from framework.database.connection import get_current_tenant, get_database
@@ -297,8 +303,6 @@ def _enabled_guardrails(current_user: AuthenticatedPrincipal) -> set[str]:
 
 
 def _require_user_budget_capability(current_user: AuthenticatedPrincipal, user_ids: list[str] | None = None) -> None:
-    from framework.budget.principals import is_chat_bot_principal
-
     if user_ids and all(is_chat_bot_principal(user_id) for user_id in user_ids):
         if any(not is_chat_bot_principal(user_id, tenant_id=current_user.tenant_name) for user_id in user_ids):
             raise HTTPException(status_code=400, detail="Bot budgets must belong to this tenant.")
@@ -367,8 +371,6 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
         )
         await session.commit()
     cap = effective.document.monthly_cap_usd
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
 
     try:
         fence = await load_runtime_fence(
@@ -464,10 +466,6 @@ async def prepare_budget(
     this operation after a save or when opening a scope in a new month, without
     sending a paid request.
     """
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_first_use import ensure_runtime_fence
-    from framework.budget.funder_policy_changes import finish_context_policy_change
-    from framework.budget.funder_runtime import runtime_authority
 
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     if get_current_tenant() != current_user.tenant_name:
@@ -564,9 +562,6 @@ async def update_budget(
             except BudgetPolicyConflictError as exc:
                 await session.rollback()
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-        from framework.budget.funder_authority import AuthorityUnavailable
-        from framework.budget.funder_policy_changes import finish_context_policy_change
-        from framework.budget.funder_runtime import runtime_authority
 
         try:
             await finish_context_policy_change(db.async_session_factory, runtime_authority(), budget_context)
@@ -675,7 +670,6 @@ async def get_budget_usage(
     )
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     entitlement = await _reporting_entitlement(current_user, budget_context)
-    from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
 
     now = datetime.now(timezone.utc)
     before = now.date() + timedelta(days=1)

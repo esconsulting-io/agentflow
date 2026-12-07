@@ -131,7 +131,9 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     # Infrastructure connections are tested by test_funder_runtime_lifecycle;
     # this fixture tests process-role scheduling and catalog initialization.
     monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_work)
+    monkeypatch.setattr("app.lifespan.start_funder_runtime", no_async_work)
     monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_work)
+    monkeypatch.setattr("app.lifespan.close_funder_runtime", no_async_work)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: worker_mode)
     monkeypatch.setattr(lifespan_module, "_initialize_worker_tenant_names", initialize_worker_tenants)
     for name, worker_loop in zip(
@@ -153,14 +155,23 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_work)
     monkeypatch.setattr(lifespan_module, "_close_shared_http_client", no_async_work)
     monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_work)
+    monkeypatch.setattr("app.lifespan.run_extension_shutdown_hooks", no_async_work)
     monkeypatch.setattr("config.settings.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
+    monkeypatch.setattr("app.lifespan.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
+    monkeypatch.setattr("app.lifespan.get_application", get_application)
     monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", lambda: None)
+    monkeypatch.setattr("app.lifespan.load_configured_extensions", lambda: None)
     monkeypatch.setattr("framework.extensions.api_routes.mount_extension_api_routers", lambda _app, **_kwargs: None)
+    monkeypatch.setattr("app.lifespan.mount_extension_api_routers", lambda _app, **_kwargs: None)
     monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
+    monkeypatch.setattr("app.lifespan.init_tool_pools", lambda: None)
     monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_work)
+    monkeypatch.setattr("app.lifespan.shutdown_tool_pools", no_async_work)
     monkeypatch.setattr("framework.streaming.capacity.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("app.lifespan.mark_sse_shutting_down", lambda: None)
     monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
+    monkeypatch.setattr("app.lifespan.set_agent_registry", lambda _registry: None)
     return FastAPI(), initialize_worker_tenants, worker_loops
 
 

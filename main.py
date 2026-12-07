@@ -1,4 +1,6 @@
 from pathlib import Path
+import signal
+import subprocess
 
 from app.asgi import app  # noqa: F401 — uvicorn resolves "main:app" from this module
 
@@ -14,9 +16,6 @@ if __name__ == "__main__":
 
     def _kill_process_on_port(port: int):
         """Kill any process running on the specified port."""
-        import signal
-        import subprocess
-
         try:
             lsof = subprocess.run(
                 ["lsof", "-ti", f"tcp:{port}"],

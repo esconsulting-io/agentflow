@@ -102,6 +102,10 @@ async def test_embedding_model_validation_rejects_whitespace_without_policy_look
         "framework.services.tenant_llm_service.validate_tenant_embedding_model",
         validator,
     )
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_bases.processors.validate_tenant_embedding_model",
+        validator,
+    )
 
     with pytest.raises(HTTPException) as exc:
         await resolve_kb_embedding_model(" openai/text-embedding-3-large", "tenant-a")
@@ -118,6 +122,10 @@ async def test_embedding_model_validation_maps_tenant_policy_errors() -> None:
     with (
         patch(
             "framework.services.tenant_llm_service.validate_tenant_embedding_model",
+            validator,
+        ),
+        patch(
+            "app.endpoints.knowledge_bases.processors.validate_tenant_embedding_model",
             validator,
         ),
         pytest.raises(HTTPException) as exc,

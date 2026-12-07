@@ -9,6 +9,12 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
+from app import agent_lab_sessions
+from app.agent_start_service import start_agent_chat
+from app.api_errors import ApiError
+from app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint
+from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT, SubAgentCallRequest
+from app.sub_agent_start_service import start_sub_agent
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
@@ -24,16 +30,22 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.budget.context import BudgetContext
+from framework.context.tool_context import set_full_context
 from framework.database.connection import get_database, tenant_context
+from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim, lane_principal_snapshot
 from framework.services.agent_lab_tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
 from framework.services.conversation_service import ConversationService
+from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
 from framework.workers.batch_capacity import job_capacity_context
+from framework.workers.batch_worker import _request_payload_from_job
 
 
 @contextmanager
@@ -66,7 +78,6 @@ async def _run_request_owned_lanes(
                 job = await get_job(claim.ownership.job_id)
                 if job is None:
                     return
-                from framework.workers.batch_worker import _request_payload_from_job
 
                 payload = _request_payload_from_job(job, parse_job_metadata(job))
                 await process_agent_lab_lane_job(
@@ -88,8 +99,6 @@ async def _run_request_owned_lanes(
     results = await asyncio.gather(*tasks, return_exceptions=True)
     for claim, result in zip(claims, results, strict=True):
         if isinstance(result, BaseException):
-            from framework.logging.enhanced_logger import get_logger
-
             get_logger().error(
                 "Request-owned Lab dispatch interrupted",
                 data={
@@ -123,8 +132,6 @@ class RequestOwnedLabResponse(JSONResponse):
                                 job_id=claim.ownership.job_id, claim_generation=claim.ownership.generation
                             )
                 except Exception as exc:  # noqa: BLE001 - expiry remains backed by the durable lease.
-                    from framework.logging.enhanced_logger import get_logger
-
                     get_logger().warning(
                         "Could not expire undispatched Lab claims", data={"error_type": type(exc).__name__}
                     )
@@ -155,15 +162,6 @@ async def process_agent_lab_lane_job(
     credentials: HTTPAuthorizationCredentials | None = None,
     request_principal: AuthenticatedPrincipal | None = None,
 ) -> None:
-    from app import agent_lab_sessions
-    from app.agent_start_service import start_agent_chat
-    from app.api_errors import ApiError
-    from app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint
-    from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT, SubAgentCallRequest
-    from app.sub_agent_start_service import start_sub_agent
-    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-    from framework.services.access_control_service import require_conversation_access
-
     async with tenant_context(tenant_id):
         if ownership is None:
             ownership = await mark_processing(job_id)
@@ -208,7 +206,6 @@ async def process_agent_lab_lane_job(
                 or principal.user_id != request_payload["requested_by_user_id"]
             ):
                 raise ValueError("Lab lane actor does not match its tenant and job owner")
-            from framework.context.tool_context import set_full_context
 
             set_full_context(bearer_token=None, auth_principal=principal)
             parent = await ConversationService.get_conversation(request_payload["session_id"])
@@ -261,8 +258,6 @@ async def process_agent_lab_lane_job(
                     return
                 behavior = stored_tool_behavior(part.extra_metadata)
                 if behavior is not None:
-                    from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
-
                     await validate_saved_tool_mocks(behavior.tool_mocks)
                 request = build_stored_dispatch_request(
                     candidate,

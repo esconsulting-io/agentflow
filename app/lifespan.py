@@ -5,14 +5,59 @@ from contextlib import asynccontextmanager
 import sys
 
 from fastapi import FastAPI
+from psycopg import Error as PsycopgError
 
+from app.endpoints.shared import set_agent_registry
+from app.job_runtimes import register_app_job_runtimes
+from app.mcp_server.server import agent_mcp_lifespan
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from app.resource_authoring import register_resource_authoring_runtime
+from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
 from config import environment as envvars
-from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, REDIS_URL, settings
+from config.settings import (
+    LOCAL_DEVELOPMENT_ENVIRONMENTS,
+    MCP_TOKEN_REFRESH_WORKER_ENABLED,
+    MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS,
+    MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED,
+    MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS,
+    REDIS_URL,
+    settings,
+)
+from framework.agent_mcp.run_service import maintain_runs
+from framework.bootstrap.startup import database_configured, get_application
+from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from framework.database.connection import get_current_tenant, get_initialized_tenants, tenant_context
+from framework.database.tenant_provisioning_jobs import run_tenant_provisioning_worker
+from framework.extensions.api_routes import mount_extension_api_routers
+from framework.extensions.loader import load_configured_extensions
+from framework.extensions.shutdown import run_extension_shutdown_hooks
 from framework.knowledge import kb_registry
+from framework.llm.http_client import close_shared_http_client, get_shared_http_client, prewarm_provider_connections
+from framework.llm.litellm_service import close_llm_counter_redis
+from framework.llm.provider_metadata_http import close_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.session_pool import close_mcp_sessions
 from framework.services import ServiceRegistry
+from framework.services.approval_manager import get_approval_manager
+from framework.services.outbox_service import OutboxQueue
+from framework.streaming.capacity import mark_sse_shutting_down
+from framework.tenant_discovery import resolve_business_tenants
+from framework.tools.result_cache import get_result_cache
+from framework.tools.sandbox.probe import customer_sandbox_required, customer_toolkits_enabled, probe_sandbox_runner
+from framework.tools.tool_pool import init_tool_pools, shutdown_tool_pools
 from framework.utils.async_tasks import drain_background_tasks
+from framework.workers import (
+    conversation_run_reaper,
+    mcp_projection_refresh_worker,
+    mcp_token_refresh_worker,
+    outbox_worker,
+)
+from framework.workers.batch_capacity import get_batch_job_background_capacity
+from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
+from framework.workers.funder_recovery_worker import run_funder_recovery_worker
+from framework.workers.outbox_worker import run_financial_projection_worker
+from framework.workers.scheduled_job_handlers import register_all_handlers
+from framework.workers.scheduled_job_worker import POLL_TENANT_TIMEOUT_SECONDS, poll_tenant
 
 logger = get_logger()
 
@@ -67,7 +112,7 @@ def _enable_llmobs() -> None:
     if envvars.DD_LLMOBS_ENABLED.get("").strip().lower() not in {"1", "true", "yes", "on"}:
         return
     try:
-        from ddtrace.llmobs import LLMObs
+        from ddtrace.llmobs import LLMObs  # noqa: PLC0415  # LAYER-1: LLMObs loads only when DD_LLMOBS_ENABLED is set
 
         ml_app = envvars.DD_LLMOBS_ML_APP.get() or envvars.DD_SERVICE.get() or "agentflow"
         LLMObs.enable(ml_app=ml_app)
@@ -87,7 +132,6 @@ async def _agent_mcp_server_lifespan() -> AsyncIterator[None]:
     if not settings.AGENT_MCP_SERVER_ENABLED:
         yield
         return
-    from app.mcp_server.server import agent_mcp_lifespan
 
     async with agent_mcp_lifespan():
         yield
@@ -113,7 +157,6 @@ async def lifespan(app: FastAPI):
 
     # Load extension-contributed code prices before serving;
     # Application.startup repeats this idempotently for non-ASGI callers.
-    from framework.extensions.loader import load_configured_extensions
 
     load_configured_extensions()
 
@@ -121,20 +164,17 @@ async def lifespan(app: FastAPI):
     # Created before any request or background worker can dispatch a tool so
     # they never fall back to the asyncio default executor (which is shared
     # process-wide with run_with_timeout and every other run_in_executor).
-    from framework.tools.tool_pool import init_tool_pools
 
     init_tool_pools()
     _check_customer_toolkit_sandbox(app)
 
     # Initialize with new database-driven architecture
-    from framework.bootstrap.startup import get_application
 
     application = await get_application()
 
     # Application.initialize() completes the remaining extension-owned
     # discovery. Mount the validated HTTP surface before the lifespan yields
     # and this replica can serve requests or OpenAPI.
-    from framework.extensions.api_routes import mount_extension_api_routers
 
     mount_extension_api_routers(app, principal_dependencies=(get_current_principal, get_current_user))
 
@@ -147,26 +187,17 @@ async def lifespan(app: FastAPI):
     app.state.application = application
 
     # Set the database-backed registry for endpoints
-    from app.endpoints.shared import set_agent_registry
 
     set_agent_registry(application.registry)
 
-    from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
-
     register_app_slack_turn_handler_factory()
 
-    from app.job_runtimes import register_app_job_runtimes
-
     register_app_job_runtimes()
-
-    from app.resource_authoring import register_resource_authoring_runtime
 
     register_resource_authoring_runtime()
 
     app.state.worker_tasks = []
     try:
-        from framework.budget.funder_runtime import start_funder_runtime
-
         await start_funder_runtime()
         # WORKER_MODE controls which background tasks run in this process:
         #   "web"    — HTTP only, no background workers
@@ -177,8 +208,6 @@ async def lifespan(app: FastAPI):
 
         if worker_mode in ("both", "worker"):
             if settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
-                from framework.database.tenant_provisioning_jobs import run_tenant_provisioning_worker
-
                 app.state.worker_tasks.append(asyncio.create_task(run_tenant_provisioning_worker()))
             app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
             logger.info("Worker tenant discovery refresh started")
@@ -196,8 +225,6 @@ async def lifespan(app: FastAPI):
             logger.info("Scheduled job worker started")
 
             if REDIS_URL:
-                from framework.workers.funder_recovery_worker import run_funder_recovery_worker
-
                 app.state.worker_tasks.append(
                     asyncio.create_task(
                         run_funder_recovery_worker(REDIS_URL, _get_all_tenant_names, project_financial_outbox=False)
@@ -207,19 +234,12 @@ async def lifespan(app: FastAPI):
                     "Dedicated funder reconciliation lane started; saved primary budgets initialize automatically"
                 )
 
-            from framework.workers.outbox_worker import run_financial_projection_worker
-
             app.state.worker_tasks.append(asyncio.create_task(run_financial_projection_worker(_get_all_tenant_names)))
             app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
             logger.info("Persistence outbox worker started")
 
             app.state.worker_tasks.append(asyncio.create_task(_run_conversation_run_reaper()))
             logger.info("Conversation run reaper started")
-
-            from config.settings import (
-                MCP_TOKEN_REFRESH_WORKER_ENABLED,
-                MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED,
-            )
 
             if MCP_TOKEN_REFRESH_WORKER_ENABLED:
                 app.state.worker_tasks.append(asyncio.create_task(_run_mcp_token_refresh_worker()))
@@ -247,7 +267,6 @@ async def lifespan(app: FastAPI):
         # Reject new SSE streams immediately so the load balancer routes
         # them to a healthy replica. In-flight streams continue through the
         # drain window below — this flag only gates ``try_acquire_sse_slot``.
-        from framework.streaming.capacity import mark_sse_shutting_down
 
         mark_sse_shutting_down()
 
@@ -270,8 +289,6 @@ async def lifespan(app: FastAPI):
         # Blocking sync tools cannot be force-cancelled, so give running work
         # a bounded drain window without pinning the event loop forever.
         try:
-            from framework.tools.tool_pool import shutdown_tool_pools
-
             await shutdown_tool_pools(timeout=SHUTDOWN_TASK_TIMEOUT)
         except Exception as tool_pool_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
@@ -305,9 +322,6 @@ async def lifespan(app: FastAPI):
             )
 
         try:
-            from framework.budget.funder_runtime import close_funder_runtime
-            from framework.llm.litellm_service import close_llm_counter_redis
-
             await close_funder_runtime()
             await close_llm_counter_redis()
         except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise
@@ -330,8 +344,6 @@ async def lifespan(app: FastAPI):
                 exc_info=True,
             )
 
-        from framework.extensions.shutdown import run_extension_shutdown_hooks
-
         await run_extension_shutdown_hooks(timeout_seconds=SHUTDOWN_TASK_TIMEOUT)
 
         logger.info("Application shutdown cleanup complete.")
@@ -339,11 +351,6 @@ async def lifespan(app: FastAPI):
 
 def _check_customer_toolkit_sandbox(app: FastAPI) -> None:
     """Run the customer-toolkit sandbox probe once during startup."""
-    from framework.tools.sandbox.probe import (
-        customer_sandbox_required,
-        customer_toolkits_enabled,
-        probe_sandbox_runner,
-    )
 
     if not customer_toolkits_enabled():
         app.state.customer_toolkit_sandbox = {"ready": False, "mode": "javascript", "disabled": True}
@@ -386,8 +393,6 @@ async def _prewarm_llm_providers() -> None:
     timeout budget; this outer try/except is purely defensive.
     """
     try:
-        from framework.llm.http_client import get_shared_http_client, prewarm_provider_connections
-
         get_shared_http_client()
         await prewarm_provider_connections()
     except Exception:  # noqa: BLE001 — prewarm is best-effort, never fatal
@@ -396,18 +401,13 @@ async def _prewarm_llm_providers() -> None:
 
 async def _close_shared_http_client() -> None:
     """Close shared HTTP clients at shutdown."""
-    from framework.mcp.session_pool import close_mcp_sessions
 
     await close_mcp_sessions()
     try:
-        from framework.llm.provider_metadata_http import close_provider_metadata_client
-
         await close_provider_metadata_client()
     except Exception as e:  # noqa: BLE001 — attempt the other independent cleanup owners
         logger.warning(f"Error closing shared model inventory HTTP client: {e}")
     try:
-        from framework.llm.http_client import close_shared_http_client
-
         await close_shared_http_client()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared LiteLLM HTTP client: {e}")
@@ -429,7 +429,6 @@ def _get_all_tenant_names() -> set[str]:
     The cache is initialized before worker loops start and refreshed separately,
     so hot polling loops never perform PostgreSQL discovery I/O.
     """
-    from framework.database.connection import get_initialized_tenants
 
     initialized_tenant_names = set(get_initialized_tenants()).difference(_removed_worker_tenant_names)
     return set(_discovered_worker_tenant_names).union(initialized_tenant_names)
@@ -439,12 +438,8 @@ async def _discover_worker_tenant_names() -> frozenset[str]:
     """Resolve worker tenants off the event loop using the shared precedence."""
     global _worker_tenant_discovery_task
 
-    from framework.bootstrap.startup import database_configured
-
     if not _explicit_worker_tenant_configured() and not database_configured():
         return frozenset()
-
-    from framework.tenant_discovery import resolve_business_tenants
 
     if _worker_tenant_discovery_task is None:
         _worker_tenant_discovery_task = asyncio.create_task(asyncio.to_thread(resolve_business_tenants))
@@ -464,8 +459,6 @@ async def _discover_worker_tenant_names() -> frozenset[str]:
 async def _initialize_worker_tenant_names() -> None:
     """Populate the worker cache before any tenant-scoped loop starts."""
     global _discovered_worker_tenant_names, _removed_worker_tenant_names
-
-    from psycopg import Error as PsycopgError
 
     _removed_worker_tenant_names = frozenset()
 
@@ -538,9 +531,6 @@ _WORKER_CONCURRENCY = settings.WORKER_CONCURRENCY
 
 async def _run_batch_worker() -> None:
     """Poll queued background tasks across all known tenants concurrently."""
-    from framework.database.connection import tenant_context
-    from framework.workers.batch_capacity import get_batch_job_background_capacity
-    from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
 
     POLL_INTERVAL = batch_worker_poll_interval_seconds()
     workers: dict[str, BatchJobWorker] = {}
@@ -625,8 +615,6 @@ async def _run_batch_worker() -> None:
 
 async def _run_approval_cleanup() -> None:
     """Resolve expired or orphaned approvals and repair terminal approval attention."""
-    from framework.database.connection import tenant_context
-    from framework.services.approval_manager import get_approval_manager
 
     CLEANUP_INTERVAL = 60
 
@@ -654,8 +642,6 @@ async def _run_approval_cleanup() -> None:
 
 async def _run_expired_cache_cleanup() -> None:
     """Periodically delete expired entries from the result cache."""
-    from framework.database.connection import get_current_tenant, tenant_context
-    from framework.tools.result_cache import get_result_cache
 
     CLEANUP_INTERVAL = 3600  # 1 hour
     cache = get_result_cache()
@@ -687,9 +673,6 @@ async def _run_expired_cache_cleanup() -> None:
 
 async def _run_scheduled_job_worker() -> None:
     """Poll for due scheduled jobs across all known tenants concurrently."""
-    from framework.database.connection import tenant_context
-    from framework.workers.scheduled_job_handlers import register_all_handlers
-    from framework.workers.scheduled_job_worker import POLL_TENANT_TIMEOUT_SECONDS, poll_tenant
 
     register_all_handlers()
     POLL_INTERVAL = 60
@@ -728,8 +711,6 @@ async def _run_outbox_worker() -> None:
     Bound both tenant task count and per-tenant time so one slow tenant cannot
     starve other tenants or strand newly committed projections behind a timer.
     """
-    from framework.services.outbox_service import OutboxQueue
-    from framework.workers.outbox_worker import IDLE_POLL_SECONDS, poll_tenant
 
     PER_TENANT_TIMEOUT = 30
 
@@ -741,7 +722,7 @@ async def _run_outbox_worker() -> None:
             async def _poll_one(name: str) -> int:
                 try:
                     return await asyncio.wait_for(
-                        poll_tenant(name, queue=OutboxQueue.GENERAL), timeout=PER_TENANT_TIMEOUT
+                        outbox_worker.poll_tenant(name, queue=OutboxQueue.GENERAL), timeout=PER_TENANT_TIMEOUT
                     )
                 except asyncio.TimeoutError:
                     logger.warning(f"Outbox worker poll timed out for tenant {name}")
@@ -758,7 +739,7 @@ async def _run_outbox_worker() -> None:
         except Exception:
             logger.error("Outbox worker poll error", exc_info=True)
 
-        await asyncio.sleep(0 if processed else IDLE_POLL_SECONDS)
+        await asyncio.sleep(0 if processed else outbox_worker.IDLE_POLL_SECONDS)
 
 
 async def _run_conversation_run_reaper() -> None:
@@ -769,9 +750,6 @@ async def _run_conversation_run_reaper() -> None:
     it by a minute costs nothing, while a tight loop would spend queries on a
     table that is empty of stale rows on a healthy deployment.
     """
-    from framework.agent_mcp.run_service import maintain_runs
-    from framework.database.connection import tenant_context
-    from framework.workers.conversation_run_reaper import poll_tenant
 
     POLL_INTERVAL = 60
     PER_TENANT_TIMEOUT = 30
@@ -784,7 +762,7 @@ async def _run_conversation_run_reaper() -> None:
             async def _poll_one(name: str) -> None:
                 async with sem, tenant_context(name):
                     try:
-                        await asyncio.wait_for(poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
+                        await asyncio.wait_for(conversation_run_reaper.poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
                         expired, deleted = await asyncio.wait_for(maintain_runs(), timeout=PER_TENANT_TIMEOUT)
                         if expired or deleted:
                             logger.info(
@@ -815,8 +793,6 @@ async def _run_mcp_token_refresh_worker() -> None:
     bounded time budget so one slow tenant can't starve the rest. The single-
     flight refresh lock makes this safe alongside request-path refreshes.
     """
-    from config.settings import MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS
-    from framework.workers.mcp_token_refresh_worker import poll_tenant
 
     POLL_INTERVAL = MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS
     PER_TENANT_TIMEOUT = 60
@@ -829,7 +805,7 @@ async def _run_mcp_token_refresh_worker() -> None:
             async def _poll_one(name: str) -> None:
                 async with sem:
                     try:
-                        await asyncio.wait_for(poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
+                        await asyncio.wait_for(mcp_token_refresh_worker.poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
                     except asyncio.TimeoutError:
                         logger.warning(f"MCP token refresh worker poll timed out for tenant {name}")
                     except Exception:
@@ -847,8 +823,6 @@ async def _run_mcp_token_refresh_worker() -> None:
 
 async def _run_mcp_projection_refresh_worker() -> None:
     """Refresh stale per-user MCP projections across initialized tenants."""
-    from config.settings import MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS
-    from framework.workers.mcp_projection_refresh_worker import poll_tenant
 
     poll_interval = MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS
     per_tenant_timeout = 120
@@ -861,7 +835,9 @@ async def _run_mcp_projection_refresh_worker() -> None:
             async def poll_one(name: str) -> None:
                 async with semaphore:
                     try:
-                        await asyncio.wait_for(poll_tenant(name), timeout=per_tenant_timeout)
+                        await asyncio.wait_for(
+                            mcp_projection_refresh_worker.poll_tenant(name), timeout=per_tenant_timeout
+                        )
                     except asyncio.TimeoutError:
                         logger.warning(f"MCP projection refresh worker poll timed out for tenant {name}")
                     except Exception:

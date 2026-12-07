@@ -169,6 +169,7 @@ from framework.execution.request_preparation import (
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import (
+    RootTurnAuthorityLost,
     RootTurnLease,
     bind_root_turn,
     check_current_root_turn,
@@ -233,9 +234,11 @@ from framework.services.conversation_title_generation import (
     log_title_generation_error,
     refresh_title_background,
 )
+from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn, check_failed_turn_retry
 from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.services.response_write_fences import register_response_roots_in_session
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.services.tool_pre_authorization import effective_pre_authorized_tools
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
@@ -1915,9 +1918,6 @@ async def _allocate_compare_variant_slots(
             )
         )
         resources.push_async_callback(slots[-1].release_unstarted_registration)
-    from framework.database.connection import get_async_session
-    from framework.execution.root_turn_authority import RootTurnAuthorityLost, current_root_turn
-    from framework.services.response_write_fences import register_response_roots_in_session
 
     lease = current_root_turn()
     if lease is None or lease.run_id is None:
@@ -1977,8 +1977,6 @@ def _build_compare_variant_streams(
 
 
 async def _owned_compare_response_stream(slot: _CompareVariantSlot, events: AsyncIterator[Any]) -> AsyncIterator[Any]:
-    from framework.execution.root_turn_authority import current_root_turn
-
     lease = current_root_turn()
     if lease is None or slot.root_call_id not in lease.response_root_call_ids:
         raise RuntimeError("Compare response has no admitted owner")
@@ -2078,7 +2076,6 @@ async def _compare_variant_fan_out(
         async with contextlib.aclosing(merged) as guarded:
             async for event in guarded:
                 yield event
-        from framework.execution.root_turn_authority import current_root_turn
 
         lease = current_root_turn()
         if lease is not None:
@@ -2720,7 +2717,6 @@ async def _execute_prepared_run(
     each has done its own prep (auth, conversation resolve, agent input,
     ``lifecycle.run_id`` from ``start_conversation_run``). The lifecycle's
     exactly-once lock/slot release is preserved across every exit:
-
     * **Stream** — move the SSE lease into the response and hand the generator
       to the detached consumer. Request-lock ownership remains independent;
       ``hand_off()`` only governs that lock and run finalization.
@@ -3301,8 +3297,6 @@ async def execute_agent_chat(
     supported.
     """
     if evaluation.tool_mocks:
-        from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
-
         await validate_saved_tool_mocks(evaluation.tool_mocks)
     # Snapshot before any server-side enrichment mutates the request.
     accepted_request = accepted_chat_request(request)

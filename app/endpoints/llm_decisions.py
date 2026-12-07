@@ -8,6 +8,8 @@ from fastapi import APIRouter, HTTPException, Request, Security
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.batch import job_store
+from framework.cancellation import cancel_call
 from framework.context.tool_context import current_auth_principal
 from framework.decisions.jobs import (
     DecisionConflict,
@@ -64,9 +66,6 @@ async def get_decision_request(request_id: UUID, request: Request, current_user:
 
 @router.post("/{job_id}/cancel", response_model=DecisionResponse)
 async def cancel_decisions(job_id: UUID, request: Request, current_user: Principal):
-    from framework.batch import job_store
-    from framework.cancellation import cancel_call
-
     principal = await _execution_principal(request, current_user)
     try:
         operation = await decision_status(str(job_id), principal)

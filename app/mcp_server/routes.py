@@ -17,6 +17,8 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.endpoints.request_context import resolve_request_tool_context_admin, set_resolved_request_tool_context
+from app.endpoints.shared import get_agent_by_id
 from app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
 from app.mcp_server.server import agent_mcp_session_manager
 from app.middleware.auth0_middleware import _apply_tenant_context, _build_user_principal
@@ -241,9 +243,6 @@ async def agent_mcp_endpoint(request: Request, public_id: str) -> Response:
         if exc.status_code >= 500:
             return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         return _invalid_token(public_id)
-
-    from app.endpoints.request_context import resolve_request_tool_context_admin, set_resolved_request_tool_context
-    from app.endpoints.shared import get_agent_by_id
 
     is_tenant_admin = await resolve_request_tool_context_admin(principal)
     set_resolved_request_tool_context(current_user=principal, credentials=None, is_tenant_admin=is_tenant_admin)

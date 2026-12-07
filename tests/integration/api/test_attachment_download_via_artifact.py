@@ -87,6 +87,7 @@ def _forbid_s3_download(monkeypatch: pytest.MonkeyPatch) -> None:
             pytest.fail("S3 download must not run before orphaned attachment authorization succeeds")
 
     monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _UnexpectedS3())  # noqa: ARG005
+    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda tenant: _UnexpectedS3())  # noqa: ARG005
 
 
 async def _save_audio_attachment(conversation_id: str, file_id: str) -> None:
@@ -131,6 +132,7 @@ async def test_stored_episode_from_before_authoring_still_loads_and_downloads(
             return b"stored-mp3"
 
     monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _Storage())  # noqa: ARG005
+    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda tenant: _Storage())  # noqa: ARG005
     file_id = str(uuid.uuid4())
     conversation = await ConversationService.create_conversation(
         owner_user_id=canonical_test_user_id(VIEWER_ID), title="stored podcast"

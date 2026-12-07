@@ -51,6 +51,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.exceptions import ToolError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
+from framework.integrations.custom_api_connection import test_custom_api_connection
 from framework.integrations.custom_api_models import custom_api_storage_integration_id
 from framework.integrations.custom_api_service import (
     CustomApiIntegrationRecord,
@@ -74,6 +75,7 @@ from framework.integrations.shared_actions import execute_shared_integration_act
 from framework.logging.enhanced_logger import get_logger
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
+from framework.services.slack_integration_service import get_slack_integration_service
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 logger = get_logger()
@@ -689,8 +691,6 @@ async def _test_managed_oauth_integration(
             detail=f"Managed OAuth integration {spec.provider_id!r} does not support connection tests.",
         )
 
-    from framework.services.slack_integration_service import get_slack_integration_service
-
     availability = await get_integration_availability(spec.provider_id, tenant_id=tenant_id)
     if not availability.configured:
         return IntegrationTestResponse(ok=False, error=availability.reason)
@@ -1022,7 +1022,6 @@ async def test_integration(
         custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
         if custom is None:
             raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
-        from framework.integrations.custom_api_connection import test_custom_api_connection
 
         ok, error = await test_custom_api_connection(current_user.tenant_name, integration_id)
         async with _tenant_session(current_user.tenant_name) as session:

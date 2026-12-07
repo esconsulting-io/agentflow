@@ -42,6 +42,12 @@ from framework.connections.store import (
     list_user_connections_needing_attention,
 )
 from framework.database.connection import get_database, tenant_context
+from framework.integrations.action_completion import (
+    IntegrationActionConflict,
+    IntegrationActionNotFound,
+    bind_integration_action_flow,
+)
+from framework.integrations.attention import list_integration_attention
 from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -356,7 +362,6 @@ async def list_connections_needing_attention(
         for record in records
         if record.provider_id in CONNECTION_PROVIDERS
     ]
-    from framework.integrations.attention import list_integration_attention
 
     async with (await get_database()).async_session_factory() as session:
         integration_items, has_more = await list_integration_attention(
@@ -419,12 +424,6 @@ async def start_connection_oauth_flow(body: ConnectionOauthFlowStart, current_us
     except ConnectionFlowError as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "connection_oauth_failed", str(exc)) from exc
     if body.integration_action_id is not None:
-        from framework.integrations.action_completion import (
-            IntegrationActionConflict,
-            IntegrationActionNotFound,
-            bind_integration_action_flow,
-        )
-
         try:
             await bind_integration_action_flow(
                 request_id=body.integration_action_id,

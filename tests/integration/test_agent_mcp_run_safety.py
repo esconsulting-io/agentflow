@@ -305,7 +305,9 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
 
     monkeypatch.setattr(upstream, "_auth0_transport", httpx.MockTransport(auth0))
     monkeypatch.setattr(auth0_middleware, "verify_token_for_request", verify)
+    monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
     monkeypatch.setattr(auth0_middleware, "_build_user_principal", build)
+    monkeypatch.setattr("app.mcp_server.oauth.upstream._build_user_principal", build)
     request_data = {"grant_type": grant_type, "client_id": "safety-client", "resource": f"{base_url}/mcp/x/{public_id}"}
     if grant_type == "authorization_code":
         request_data.update(code=code, redirect_uri="http://localhost/callback", code_verifier=verifier)
@@ -420,7 +422,12 @@ async def test_exposure_expansion_never_widens_existing_consent(
 
     monkeypatch.setattr(routes, "_user_principal", user_principal)
     monkeypatch.setattr("app.endpoints.shared.get_agent_by_id", get_agent)
+    monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", get_agent)
+    monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
+    monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", get_agent)
     monkeypatch.setattr("app.endpoints.request_context.resolve_request_tool_context_admin", is_admin)
+    monkeypatch.setattr("app.mcp_server.routes.resolve_request_tool_context_admin", is_admin)
+    monkeypatch.setattr("app.mcp_server.oauth.routes.resolve_request_tool_context_admin", is_admin)
     resource = f"{base_url}/mcp/x/{row.public_id}"
     token, _ = mint_access_token(
         resource=resource,

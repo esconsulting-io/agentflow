@@ -1902,6 +1902,7 @@ def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_1")),
         ),
         patch("app.endpoints.chat_preparation._reserve_seq_and_persist_user_message", new=persist_mock),
+        patch("app.endpoints.conversations._reserve_seq_and_persist_user_message", new=persist_mock),
         patch.object(conversations.ConversationService, "get_conversation_part", new=get_part_mock),
     ):
         response = client.post(
@@ -2874,7 +2875,9 @@ async def test_conversation_stream_recovery_reports_shared_watchdog_attachment()
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=_attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -2914,7 +2917,9 @@ async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_atta
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
+        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -2960,7 +2965,9 @@ async def test_conversation_stream_recovery_does_not_detach_after_failed_attach(
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=_attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -3002,7 +3009,9 @@ async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=_attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -3037,7 +3046,9 @@ async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
+        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event

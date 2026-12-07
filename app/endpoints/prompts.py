@@ -144,6 +144,7 @@ from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
+from framework.services.runtime_resource_catalog import RuntimeResourceCatalog, runtime_resource_catalog
 from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model, resolve_vision_model
 from framework.services.tool_service import ToolService
@@ -550,8 +551,6 @@ async def _build_draft_preview_agent(
         missing_ids = [resource_id for resource_id in requested_ids if resource_id not in available_id_set]
         if missing_ids:
             raise _preview_invalid(f"Selected {label} ids are unavailable: {', '.join(missing_ids)}.")
-
-    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog, runtime_resource_catalog
 
     resources = await runtime_resource_catalog(
         db=db,

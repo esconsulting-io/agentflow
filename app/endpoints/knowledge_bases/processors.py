@@ -15,6 +15,8 @@ from pydantic import ValidationError
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.authorization import knowledge_base_name_exists
+from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.knowledge.chunking import parse_chunking_strategy
 from framework.knowledge.constants import (
     MAX_CONFIGURABLE_CHUNK_SIZE,
     MAX_KB_CRAWL_DEPTH,
@@ -27,6 +29,11 @@ from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
 from framework.models.enums import AnimationType
 from framework.plugins.contracts import ScopeRef
+from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
+    resolve_tenant_model,
+    validate_tenant_embedding_model,
+)
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE
@@ -84,7 +91,6 @@ def validate_kb_animation_type_request(animation_type: str | None) -> None:
 
 def validate_chunking_strategy(chunking_strategy: str | None) -> None:
     """Validate user-provided chunking strategy names before persistence."""
-    from framework.knowledge.chunking import parse_chunking_strategy
 
     try:
         parse_chunking_strategy(chunking_strategy)
@@ -179,12 +185,6 @@ async def resolve_kb_embedding_model(model: str | None, tenant_id: str) -> str:
     A requested model is validated as a KB-pinned model (422 when the tenant cannot index with it); it is never
     replaced. Without a request the tenant model waterfall resolves the platform default embedding model.
     """
-    from config.settings import DEFAULT_EMBEDDING_MODEL
-    from framework.services.tenant_llm_service import (
-        TenantModelPolicyError,
-        resolve_tenant_model,
-        validate_tenant_embedding_model,
-    )
 
     if model is not None and (not model or model != model.strip()):
         raise HTTPException(status_code=422, detail="embedding_model must be a non-empty model id.")

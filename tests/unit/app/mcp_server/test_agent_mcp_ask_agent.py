@@ -100,7 +100,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     for name in ("start_or_reuse_run", "finish_run", "get_run"):
         monkeypatch.setattr(tools, name, getattr(state.runs, name))
     monkeypatch.setattr(delegation, "delegated_user", delegated_user)
+    monkeypatch.setattr("app.mcp_server.tools.delegated_user", delegated_user)
     monkeypatch.setattr(execution, "execute_agent_chat", chat)
+    monkeypatch.setattr("app.mcp_server.tools.execute_agent_chat", chat)
     return state
 
 

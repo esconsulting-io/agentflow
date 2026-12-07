@@ -81,7 +81,7 @@ from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_co
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
-from framework.evals.attempt import prepare_eval_attempt
+from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.calibration import JudgeReview
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn, QuestionTurnMetadata
@@ -127,8 +127,13 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.eval_environments import EvalEnvironmentAttemptRequest, EvalEnvironmentError
+from framework.extensions.eval_environments import (
+    EvalEnvironmentAttemptPhase,
+    EvalEnvironmentAttemptRequest,
+    EvalEnvironmentError,
+)
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import (
@@ -152,9 +157,11 @@ from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.artifact_service import ArtifactService
+from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.evaluation_config_integrity import require_configuration_fingerprint
 from framework.services.evaluation_dataset_sources import DatasetQuestionSource, DatasetSourceChanged
 from framework.services.evaluation_run_service import (
     EvaluationAttemptMetrics,
@@ -177,6 +184,7 @@ from framework.services.evaluation_run_service import (
     rejudge_candidate_attempts,
     run_judge,
 )
+from framework.services.skill_draft_preview_service import publish_preview, require_private_preview_access
 from framework.services.skill_preview_acceptance import preview_plan
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
@@ -1326,7 +1334,6 @@ async def _evaluation_request_lookup(
         raise HTTPException(409, "The accepted evaluation was removed; its request key cannot be reused")
     if run_id is not None:
         await _require_private_preview_access(run_id, current_user)
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
     scope = RuntimeScopeSnapshot.capture(current_user)
     authority = EvaluationRunService._fingerprint(
@@ -1366,9 +1373,6 @@ async def cancel_evaluation_request(
 
 
 async def _require_private_preview_access(run_id: str, principal: AuthenticatedPrincipal) -> bool:
-    from framework.services.catalog_draft_service import CatalogDraftError
-    from framework.services.skill_draft_preview_service import require_private_preview_access
-
     try:
         return await require_private_preview_access(run_id, principal.user_id)
     except (ConversationAccessDenied, CatalogDraftError) as exc:
@@ -1825,7 +1829,6 @@ async def _execute_evaluation_run(
 
     judge_request_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=run_id)
     lab_dispatch, saved_configuration = await EvaluationRunService.get_dispatch_configuration(run_id=run_id)
-    from framework.services.skill_draft_preview_service import require_private_preview_access
 
     skill_preview = preview_plan(saved_configuration)
 
@@ -2078,10 +2081,6 @@ async def _execute_evaluation_run(
                             if skill_preview is not None:
                                 await require_private_preview_access(run_id, current_user.user_id)
                             if saved_configuration is not None or lab_dispatch is not None:
-                                from framework.services.evaluation_config_integrity import (
-                                    require_configuration_fingerprint,
-                                )
-
                                 try:
                                     await require_configuration_fingerprint(
                                         attempt.agent_id,
@@ -2094,9 +2093,6 @@ async def _execute_evaluation_run(
                                 except ValueError as exc:
                                     raise _EvaluationChatFailure(str(exc), "validation_error") from exc
                             if turn > 1:
-                                from framework.evals.attempt import verify_eval_attempt
-                                from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
-
                                 await verify_eval_attempt(EvalEnvironmentAttemptPhase.RESUME)
                             if turn > 1 and await EvaluationRunService.run_cancelled(run_id=run_id):
                                 raise _EvaluationChatFailure(
@@ -2267,8 +2263,6 @@ async def _execute_evaluation_run(
         [{"index": item.index, "success": True, "result": None, "error": None} for item, _, _ in parsed_items],
     )
     if skill_preview is not None:
-        from framework.services.skill_draft_preview_service import publish_preview
-
         await publish_preview(run_id)
 
 
@@ -2380,7 +2374,6 @@ async def process_evaluation_run_job(
                 error=error,
                 ownership=ownership,
             )
-            from framework.services.skill_draft_preview_service import publish_preview
 
             await publish_preview(run_id)
         else:
@@ -2769,8 +2762,6 @@ async def preflight_evaluation_run(
             else (lineage.get("source_config_fingerprint") if lineage is not None else None)
         )
         if expected is not None:
-            from framework.services.evaluation_config_integrity import require_configuration_fingerprint
-
             await require_configuration_fingerprint(
                 request.agent_id, current_user.user_id, expected, snapshot=saved_configuration is not None
             )
@@ -2884,7 +2875,6 @@ async def _cancel_evaluation_run_for_user(run_id: str, current_user: Authenticat
             for conversation_id in conversation_ids
         )
     )
-    from framework.services.skill_draft_preview_service import publish_preview
 
     await publish_preview(run_id)
     return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))

@@ -28,6 +28,7 @@ from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.budget_warning_service import BudgetWarningPreflight, project_completed_turn
+from framework.services.foreground_approvals import is_foreground_approval_event
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.response import create_sse_response
@@ -52,7 +53,6 @@ class _DetachedRunIdleWatchdog:
     or one stuck in a runaway loop, must not bill tokens forever.
 
     Cross-worker shared state:
-
     * Both governance inputs — subscriber presence and last-progress time —
       live in Redis keyed by ``root_call_id`` (see
       ``framework.execution.detached_run_state``), so a run consumed on worker A
@@ -63,7 +63,6 @@ class _DetachedRunIdleWatchdog:
       the request-dedup and SSE-slot patterns.
 
     Progress signal:
-
     * "Progress" is the run being actively worked. The consume loop stamps
       progress (a) per emitted event and (b) on a coarse heartbeat while any
       tool call is in flight (between its ``START`` and ``END``), so a single
@@ -72,7 +71,6 @@ class _DetachedRunIdleWatchdog:
       stamp on a coarse poll.
 
     Inactivity:
-
     * The poll reads the cross-worker subscriber count each tick. While any
       subscriber is attached (this worker's relay or a recovery stream on any
       worker) the run is being watched and is never idle-cancelled. Once the
@@ -84,7 +82,6 @@ class _DetachedRunIdleWatchdog:
       attached, never emitted" case.
 
     Hard ceiling (independent backstop, always armed):
-
     * ``DETACHED_RUN_HARD_CEILING_SECONDS`` is a conservative wall-clock
       safety net against an abandoned-but-still-emitting runaway (e.g. an
       infinite tool loop), NOT a normal-operation limit — its default is
@@ -316,7 +313,6 @@ class _DetachedSseRelay:
 
     async def publish(self, event: Any) -> None:
         """Publish an event while the SSE subscriber is still attached."""
-        from framework.services.foreground_approvals import is_foreground_approval_event
 
         if is_foreground_approval_event(event):
             self._approval_parked = True

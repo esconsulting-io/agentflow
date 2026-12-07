@@ -16,6 +16,7 @@ from app.knowledge_base_authoring import (
     KnowledgeBaseUpdateDefinition,
     create_knowledge_base_definition,
 )
+from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import redact_text
@@ -68,7 +69,6 @@ async def _read(kind: ResourceType, resource_id: str | None, principal: Authenti
     match kind:
         case "skill":
             # One repeatable-read snapshot includes every support file and the matching revision.
-            from framework.database.connection import get_database
 
             db = await get_database()
             async with db.async_session_factory() as session:

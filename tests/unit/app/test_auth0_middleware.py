@@ -1368,6 +1368,7 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _tenant_name: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
+    monkeypatch.setattr("app.middleware.auth0_middleware.get_tenant_service_tier", _get_tenant_service_tier)
 
     try:
         user = await auth0_middleware.get_optional_user(_request(), None)
@@ -2349,6 +2350,7 @@ async def test_get_current_user_sets_tenant_service_tier(monkeypatch, _reset_ser
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
+    monkeypatch.setattr("app.middleware.auth0_middleware.get_tenant_service_tier", fake_get_tenant_service_tier)
 
     await auth0_middleware.get_current_user(_request(), _credentials())
 
@@ -2373,6 +2375,7 @@ async def test_machine_principal_sets_tenant_service_tier(monkeypatch, _reset_se
     monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
+    monkeypatch.setattr("app.middleware.auth0_middleware.get_tenant_service_tier", fake_get_tenant_service_tier)
 
     await auth0_middleware.get_current_principal(
         _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),

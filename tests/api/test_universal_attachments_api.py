@@ -234,6 +234,7 @@ def universal_attachments_harness(monkeypatch):
         _get_authorized_attachment_metadata,
     )
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
+    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", _get_s3_service)
 
     try:
         yield state

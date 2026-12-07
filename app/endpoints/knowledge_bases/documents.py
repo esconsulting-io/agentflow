@@ -14,6 +14,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
+from app.endpoints.knowledge_bases.source_actions import SourceRetryTarget
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import BatchJobAlreadyExists
 from framework.execution.scoped_runtime import (
@@ -23,6 +24,7 @@ from framework.execution.scoped_runtime import (
 from framework.knowledge.document_source import FILE_SOURCE_TYPES
 from framework.knowledge.source_files import SourceFileInput, SourceGenerationConflict, SourceVersion
 from framework.knowledge.source_jobs import submit_uploaded_source_job
+from framework.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
 from framework.services.s3_service import build_s3_key, get_s3_service
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -69,8 +71,6 @@ async def upload_kb_documents(
     )
     current_user = await get_execution_principal(request, current_user)
 
-    from framework.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
-
     if current_user.runtime_budget_context is None:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -86,8 +86,6 @@ async def upload_kb_documents(
         )
     target = None
     if replacement is not None:
-        from app.endpoints.knowledge_bases.source_actions import SourceRetryTarget
-
         try:
             parsed = SourceRetryTarget.model_validate_json(replacement)
             target = SourceVersion(document_id=parsed.document_id, generation=parsed.generation)

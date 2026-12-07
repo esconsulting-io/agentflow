@@ -12,6 +12,7 @@ from sqlalchemy import exists, select, text
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentId, load_assignment_agent
 from app.endpoints.catalog_scope import catalog_write_error_boundary, get_catalog_inspection_principal
+from app.endpoints.evals import _require_private_preview_access
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from framework.database.connection import get_async_session
 from framework.database.migration_models import (
@@ -27,6 +28,7 @@ from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.prompts.block_registry import validate_prompt_block_name
 from framework.services.access_control_service import verify_conversation_access
+from framework.services.agent_lab_promotions import load_promotion_evidence
 from framework.services.catalog_ownership import catalog_owners
 from framework.services.catalog_scope_policy import can_read_catalog_owner
 
@@ -78,7 +80,6 @@ async def _agent_authoring_reference(session, agent_id: str, principal: Authenti
         session_id = row.lab["session_id"]
         if not await verify_conversation_access(session_id, principal.user_id, session=session):
             return None
-        from framework.services.agent_lab_promotions import load_promotion_evidence
 
         try:
             await load_promotion_evidence(session_id, row.lab)
@@ -89,7 +90,6 @@ async def _agent_authoring_reference(session, agent_id: str, principal: Authenti
         run_id, position = row.evaluation["run_id"], row.evaluation.get("candidate_position")
         if type(position) is not int or position < 0 or principal.principal_kind != "human":
             return None
-        from app.endpoints.evals import _require_private_preview_access
 
         try:
             if await _require_private_preview_access(run_id, principal):

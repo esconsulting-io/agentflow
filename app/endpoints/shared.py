@@ -45,6 +45,7 @@ from framework.agent_request_options import (
     validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
 )
 from framework.agents import shared_registry as agent_registry_provider
+from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.agents.sub_agent import SubAgent
@@ -57,6 +58,7 @@ from framework.context.resolvers.agentflow_output import (
     ARTIFACT_REF_TYPE as AGENTFLOW_ARTIFACT_REF_TYPE,
     parse_agentflow_artifact_ref,
 )
+from framework.context.tool_context import get_auth_principal
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -84,6 +86,7 @@ from framework.llm.reasoning import (
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.conversation_records import count_rendered_conversations
 from framework.memory.recall import (
     MemoryRecallMatch,
     build_archival_memory_block,
@@ -105,6 +108,7 @@ from framework.prompts.block_registry import (
 )
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.configuration import validate_prompt_block_ids
+from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.prompts.user_templates import PromptTemplateInput
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
@@ -717,8 +721,6 @@ def _add_memory_recall_to_turn(
     """
     # Local imports avoid potential cycles between app.endpoints.shared and
     # the framework/tools modules during application bootstrap.
-    from framework.memory.conversation_records import count_rendered_conversations
-    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 
     if archival_matches:
         recall_items = build_archival_recall_items(archival_matches)
@@ -1846,8 +1848,6 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     agent = await registry.get_agent_by_id(validated_agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_agent_id}' not found")
-    from framework.agents.access import agent_is_accessible
-    from framework.context.tool_context import get_auth_principal
 
     if not agent_is_accessible(agent.name, get_auth_principal()):
         raise HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")

@@ -10,6 +10,7 @@ from typing import Any
 from redis.exceptions import RedisError
 import sqlalchemy as sa
 
+from app.endpoints.direct_runs import _direct_tool_persisting_stream
 from app.foreground_continuation import (
     _JournalSink,
     _require_accepted_agent_frames,
@@ -20,6 +21,10 @@ from app.foreground_continuation import (
 from framework.agents.agent_factory import AgentFactory
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import BatchJobOwnership, lock_processing_claim_in_session, mark_failed
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.budget.funder_admission import read_admission_headroom
+from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
+from framework.budget.funder_runtime import runtime_authority
 from framework.cancellation import (
     OperationCancelled,
     await_with_cancellation,
@@ -47,11 +52,16 @@ from framework.services.agent_tool_assignment_service import require_active_agen
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.services.approval_manager import ensure_dispatch_approval_card
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import execution_status_for_terminal_outcome
+from framework.services.execution_contract import (
+    build_execution_part_id,
+    build_execution_response_part_id,
+    execution_status_for_terminal_outcome,
+)
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import (
     ForegroundApprovalCheckpointData,
     foreground_successor_query,
+    park_foreground_approval,
 )
 from framework.services.foreground_steps import ForegroundStepRecovery, advance_foreground_step
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
@@ -64,8 +74,6 @@ from framework.utils.redis_pool import get_shared_redis
 async def process_foreground_approval_job(
     *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str | None
 ) -> None:
-    from app.endpoints.direct_runs import _direct_tool_persisting_stream
-
     if user_id is None:
         raise PermissionError("Foreground approval has no original recipient")
     async with tenant_context(tenant_id):
@@ -139,11 +147,6 @@ async def process_foreground_approval_job(
             ):
                 raise PermissionError("Foreground approval recipient or run changed")
             if additional_wait and checkpoint.agent_continuation is not None:
-                from framework.billing.attempt_funding import AttemptFundingEvidence
-                from framework.budget.funder_admission import read_admission_headroom
-                from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
-                from framework.budget.funder_runtime import runtime_authority
-
                 try:
                     await read_admission_headroom(
                         get_async_session,
@@ -406,7 +409,6 @@ async def _continue_agent_after_approved_tool(
     completed = await ConversationService.get_conversation_part(
         checkpoint.request_part_id, conversation_id=conversation_id
     )
-    from framework.services.execution_contract import build_execution_response_part_id
 
     response = await ConversationService.get_conversation_part(
         build_execution_response_part_id(checkpoint.request_part_id), conversation_id=conversation_id
@@ -434,8 +436,6 @@ async def _continue_agent_after_approved_tool(
                 cancellation_token=cancellation_token,
             )
             if invocation.parent_call_id is not None:
-                from app.endpoints.direct_runs import _direct_tool_persisting_stream
-
                 events = _direct_tool_persisting_stream(
                     event_generator=events,
                     conversation_id=conversation_id,
@@ -453,14 +453,11 @@ async def _continue_agent_after_approved_tool(
     except ApprovalDispatchParked as parked:
         # A resumed delegated frame has no live root Agent.run wrapper. The
         # application drains it before parking the same root on its successor.
-        from framework.services.foreground_approvals import park_foreground_approval
 
         await park_foreground_approval(parked.job_id)
 
 
 async def _require_completed_frame(conversation_id: str, call_id: str) -> None:
-    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-
     request_id = build_execution_part_id(conversation_id, call_id)
     request = await ConversationService.get_conversation_part(request_id, conversation_id=conversation_id)
     response = await ConversationService.get_conversation_part(

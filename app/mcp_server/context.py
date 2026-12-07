@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.endpoints.request_context import set_resolved_request_tool_context
 from framework.agent_mcp.exposure_service import AgentMcpExposure
 from framework.context.tool_context import set_agent_id, set_agent_name, set_tools
 from framework.database.connection import set_current_tenant
@@ -42,7 +43,6 @@ _current_agent_mcp_context: ContextVar[AgentMcpRequestContext | None] = ContextV
 
 def bind_agent_mcp_runtime(context: AgentMcpRequestContext) -> None:
     """(Re)bind tenant, principal, and agent ContextVars for code running on behalf of this MCP request."""
-    from app.endpoints.request_context import set_resolved_request_tool_context
 
     set_current_tenant(context.tenant)
     # No credentials: the MCP access token is audience-bound to this endpoint and is never forwarded downstream.

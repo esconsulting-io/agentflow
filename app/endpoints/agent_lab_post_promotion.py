@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app import agent_lab_sessions
 from app.endpoints import agent_lab as lab, evals
+from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -28,6 +29,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import AgentLabPromotionEvidence
 from framework.services.agent_lab_promotions import load_promotion_evidence
+from framework.services.agent_lab_source_changes import get_source_change
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
 
@@ -82,9 +84,6 @@ async def _target(
     if agent is None or not agent.is_active or agent.metadata is None:
         raise HTTPException(404, "Promoted agent not found")
     if source_change_id is not None:
-        from app.endpoints.agent_assignment_routes import load_assignment_agent
-        from framework.services.agent_lab_source_changes import get_source_change
-
         await require_tenant_admin_principal(user, detail="Tenant admin permission required to inspect source checks")
         await load_assignment_agent(agent_id, user)
         try:

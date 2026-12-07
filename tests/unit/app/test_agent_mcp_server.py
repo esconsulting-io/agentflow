@@ -151,8 +151,16 @@ def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
 
     monkeypatch.setattr(routes, "get_active_grant_for_exposure", fake_grant_lookup)
     monkeypatch.setattr("app.endpoints.shared.get_agent_by_id", fake_get_agent)
+    monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", fake_get_agent)
+    monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", fake_get_agent)
+    monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", fake_get_agent)
     monkeypatch.setattr("app.endpoints.request_context.resolve_request_tool_context_admin", fake_admin)
+    monkeypatch.setattr("app.mcp_server.routes.resolve_request_tool_context_admin", fake_admin)
+    monkeypatch.setattr("app.mcp_server.oauth.routes.resolve_request_tool_context_admin", fake_admin)
     monkeypatch.setattr("app.endpoints.request_context.set_resolved_request_tool_context", lambda **_kwargs: None)
+    monkeypatch.setattr("app.mcp_server.routes.set_resolved_request_tool_context", lambda **_kwargs: None)
+    monkeypatch.setattr("app.mcp_server.context.set_resolved_request_tool_context", lambda **_kwargs: None)
+    monkeypatch.setattr("app.mcp_server.oauth.routes.set_resolved_request_tool_context", lambda **_kwargs: None)
     monkeypatch.setitem(tools.TOOL_HANDLERS, "get_prompt", fake_get_prompt)
 
     @asynccontextmanager

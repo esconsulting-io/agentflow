@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app import agent_lab_sessions
 from app.agent_lab_job_admission import claim_lane_in_session, enqueue_lane_in_session
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
+from app.endpoints.shared import RecordedAgentRuntimeOverrides
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
@@ -132,8 +133,6 @@ async def write_response(
                 receipts[candidate_id] = {"previous_message_id": response.message_id, "message_id": next_id}
                 response = response.model_copy(update={"message_id": next_id})
             if response.runtime_overrides is None:
-                from app.endpoints.shared import RecordedAgentRuntimeOverrides
-
                 response = response.model_copy(
                     update={
                         "runtime_overrides": (

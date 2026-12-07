@@ -68,6 +68,7 @@ from framework.integrations.availability import (
     toolkit_integration_dependencies,
 )
 from framework.integrations.custom_api_references import CustomApiReferenceError, validate_custom_api_references
+from framework.integrations.custom_api_runtime import CustomApiTool
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
@@ -95,6 +96,7 @@ from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.tool_service import (
+    _UNSET,
     ToolCatalogRow,
     ToolData,
     ToolRevisionConflict,
@@ -126,6 +128,8 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
+from framework.tools.sandbox.registration import DenoToolRegistrationError, resolve_deno_tool_registration
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope
@@ -660,8 +664,6 @@ def _tool_fields(
     locked_arguments = config.get(LOCKED_ARGUMENTS_KEY, {}) if shows_locks else {}
     bound_arguments = config.get(BOUND_ARGUMENTS_KEY, {}) if shows_locks else {}
     if row.is_custom_api:
-        from framework.integrations.custom_api_runtime import CustomApiTool
-
         label, group, tags, icon, icon_variant, icon_color = (
             None,
             CustomApiTool.CATALOG_GROUP,
@@ -983,8 +985,6 @@ def resolve_deno_runtime(
     single_export: bool = False,
 ) -> dict[str, Any]:
     """Discover and validate a Deno tool's export, schema, and sandbox settings without running it."""
-    from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
-    from framework.tools.sandbox.registration import DenoToolRegistrationError, resolve_deno_tool_registration
 
     try:
         resolved = resolve_deno_tool_registration(
@@ -1023,7 +1023,6 @@ def _definition_patch(tool: ToolData, request: ToolUpdateRequest) -> tuple[Any, 
     ``description`` and ``function_code`` are the ``_UNSET`` sentinel when the request omits them; a Deno runtime
     change re-resolves the export and schema from the effective code.
     """
-    from framework.services.tool_service import _UNSET
 
     update = {key: getattr(request, key) for key in request.model_fields_set & set(_DEFINITION_FIELDS)}
     description = update.pop("description", _UNSET)

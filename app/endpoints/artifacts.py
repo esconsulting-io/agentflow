@@ -67,7 +67,10 @@ from framework.services.artifact_service import (
     ArtifactService,
     ArtifactStatePermissionError,
 )
+from framework.services.docx_export import markdown_to_docx
 from framework.services.outbox_handler_names import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
+from framework.services.pdf_export import markdown_to_pdf
+from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE, workbook_csv, workbook_xlsx
 
 logger = get_logger()
 
@@ -694,8 +697,6 @@ async def download_artifact(
     if sheet_name is not None and output_format != "csv":
         raise HTTPException(status_code=400, detail="sheet_name is only supported for spreadsheet CSV exports")
     if output_format in {"xlsx", "csv"}:
-        from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE, workbook_csv, workbook_xlsx
-
         if artifact.artifact_type != "spreadsheet":
             raise HTTPException(
                 status_code=400, detail=f"{output_format.upper()} export requires a spreadsheet artifact"
@@ -724,8 +725,6 @@ async def download_artifact(
     safe_filename = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip() or "Report"
     try:
         if output_format == "docx":
-            from framework.services.docx_export import markdown_to_docx
-
             export_bytes = await markdown_to_docx(
                 markdown,
                 title=title,
@@ -734,8 +733,6 @@ async def download_artifact(
             )
             media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         else:
-            from framework.services.pdf_export import markdown_to_pdf
-
             export_bytes = await markdown_to_pdf(
                 markdown,
                 title=title,

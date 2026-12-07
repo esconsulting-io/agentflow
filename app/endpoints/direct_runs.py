@@ -57,6 +57,7 @@ from framework.context.tool_context import (
     set_knowledge_bases,
 )
 from framework.database.connection import get_database
+from framework.exceptions import ToolExecutionError
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.request_preparation import load_run_memory_enabled
 from framework.execution.runtime_context import RuntimeContext
@@ -65,6 +66,7 @@ from framework.execution.scoped_runtime import (
     resource_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
+from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy, effective_memory_policy
@@ -89,6 +91,7 @@ from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
 from framework.tools.auth import require_tool_runtime_policy
+from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
@@ -168,8 +171,6 @@ async def _complete_direct_tool_execution_part(
     is_sub_agent: bool = False,
 ) -> None:
     if is_sub_agent:
-        from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_storage
-
         output_data = tool_result_to_storage(sub_agent_result_for_parent(result))
     else:
         output_data = _execution_output_data(result)
@@ -428,8 +429,6 @@ async def run_tool_directly(
             resource_name=tool.name,
         ):
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
-        from framework.exceptions import ToolExecutionError
-        from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 
         try:
             require_tool_runtime_enabled(tool.name)

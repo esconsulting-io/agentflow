@@ -23,8 +23,11 @@ from app.endpoints.execution import router
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.agent import Agent
 from framework.agents.conversation_memory import SummaryRequest
 from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
+from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
+from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
@@ -91,8 +94,6 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-            from framework.agents.agent import Agent
-
             message_dicts = await Agent._rebuild_llm_history_from_parts(
                 conversation_id,
                 parent_call_id=None,
@@ -137,8 +138,6 @@ async def compress_conversation_history(
                 prior_covered_until_seq = (
                     prior_checkpoint.get("covered_until_seq") if isinstance(prior_checkpoint, dict) else None
                 )
-                from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
-                from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 
                 # The handoff is written by the conversation's model under the
                 # root system prompt the user's turns send. A manual request runs

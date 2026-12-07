@@ -86,7 +86,11 @@ from framework.billing.usage_cache_metrics import (
     usage_since as _resolve_since,
 )
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE, usage_rows_cte
+from framework.billing.usage_summary import reporting_windows_cte
+from framework.budget.diagnostics import diagnostic_user_kind, human_remaining, read_admission_diagnostics
 from framework.budget.effective_policy import resolve_effective_budget_policy
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.funder_runtime import AuthorityNotEnrolled
 from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
 from framework.budget.principals import has_individual_budget, is_chat_bot_principal
 from framework.budget.providers import tenant_budget_context
@@ -105,6 +109,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,
 )
+from framework.services.prompt_composition_service import prompt_composition_query
 from framework.services.usage_reporting import agent_usage_select
 from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE
@@ -203,7 +208,6 @@ def _usage_query(select_sql: str) -> sa.TextClause:
 
 def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> sa.TextClause:
     """One snapshot: daily/hourly buckets plus a bounded canonical ledger tail."""
-    from framework.billing.usage_summary import reporting_windows_cte
 
     windows = reporting_windows_cte(scope_sql=scope_sql)
     dimensions = {
@@ -572,8 +576,6 @@ class UsageEnforcementQuery(BaseModel):
     @field_validator("user_ids")
     @classmethod
     def exact_user_ids(cls, values: list[str]) -> list[str]:
-        from framework.budget.diagnostics import diagnostic_user_kind
-
         if any(not has_individual_budget(diagnostic_user_kind(value), value) for value in values):
             raise ValueError("Admission diagnostics require human or chat bot identities")
         return values
@@ -1637,11 +1639,6 @@ async def _admission_diagnostics_response(
     cursor: str | None = None,
     user_ids: list[str] | None = None,
 ) -> UsageEnforcementDiagnosticsResponse:
-    from framework.budget.diagnostics import human_remaining, read_admission_diagnostics
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_runtime import AuthorityNotEnrolled
-    from framework.budget.policy_store import BudgetPolicyNotProvisionedError
-
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for usage enforcement diagnostics."
     )
@@ -1749,8 +1746,6 @@ async def get_usage_summary(
     tenant = current_user.tenant_name
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
-
-    from framework.budget.providers import tenant_budget_context
 
     context = current_user.runtime_budget_context or tenant_budget_context(tenant)
     entitlement = await _reporting_entitlement(current_user, context)
@@ -3334,9 +3329,6 @@ async def get_prompt_composition(
     range_: Annotated[RangeLiteral, Query(alias="range")] = "7d",
 ) -> PromptCompositionResponse:
     """Snapshot estimates and their coverage, separate from authoritative provider input counts."""
-    from framework.billing.scoped_usage_summary import reporting_scope_predicate
-    from framework.budget.providers import tenant_budget_context
-    from framework.services.prompt_composition_service import prompt_composition_query
 
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for prompt composition."

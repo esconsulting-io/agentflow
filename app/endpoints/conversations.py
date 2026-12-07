@@ -23,12 +23,14 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from redis.exceptions import RedisError
 
 from app import agent_lab_sessions
 from app.agent_catalog import get_active_agent_catalog_entry, require_main_agent
 from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_response import ArtifactResponse, artifacts_to_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
+from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
 from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
 from app.endpoints.conversation_cursor import (
     conversation_cursor_context,
@@ -37,6 +39,11 @@ from app.endpoints.conversation_cursor import (
 )
 from app.endpoints.conversation_read_scope import resolve_conversation_read_visibility
 from app.endpoints.decimal_response import canonical_decimal
+from app.endpoints.detached_stream import (
+    detached_run_subscriber_attached,
+    detached_run_subscriber_detached,
+    detached_run_subscriber_refresh,
+)
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.principal_guards import (
@@ -66,6 +73,7 @@ from app.endpoints.sse_event_shapes import (
     CONVERSATION_STREAM_RECOVERY_MODE,
     conversation_stream_complete_event,
     conversation_stream_event,
+    stream_detached_event,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.conversation_stream import (
@@ -133,6 +141,8 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import eval_environment_scope
+from framework.exceptions import ToolError
+from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
 from framework.execution.request_lock import (
     CONVERSATION_TURN_LOCK_MESSAGE,
     RequestLockUnavailable,
@@ -141,6 +151,7 @@ from framework.execution.request_lock import (
 from framework.execution.root_turn import RootTurnBusy
 from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnAuthorityUnavailable
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
@@ -165,6 +176,7 @@ from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalTimelineState
+from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
@@ -181,6 +193,7 @@ from framework.services.artifact_draft_projection import (
 )
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
+from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -221,11 +234,14 @@ from framework.streaming.conversation_stream_notifications import (
 )
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
 from framework.streaming.run_contract import RUN_SSE_MEDIA
+from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
+from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 from framework.tools.datasets import DatasetColumn
 from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 _T = TypeVar("_T")
@@ -733,9 +749,6 @@ class ConversationMessageCreateRequest(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _reject_child_notice_metadata(cls, metadata: dict[str, Any] | None) -> dict[str, Any] | None:
-        from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
-        from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
-
         if metadata is not None and {CHILD_NOTICE_RESULT_KEY, CHILD_NOTICE_RECEIPT_KEY}.intersection(metadata):
             raise ValueError("Child-notice metadata is reserved for canonical delivery")
         return metadata
@@ -1920,11 +1933,6 @@ async def _conversation_stream_events(
     # on a different API worker. Lazy import — the module-level edge is
     # execution.py -> conversations.py. Attach to every in-flight run's
     # root_call_id; presence for a non-detached run id is a harmless no-op.
-    from app.endpoints.detached_stream import (
-        detached_run_subscriber_attached,
-        detached_run_subscriber_detached,
-        detached_run_subscriber_refresh,
-    )
 
     seen_root_call_ids: set[str] = set()
     # Only ids we actually attached (token captured) are detached on close, so
@@ -2893,7 +2901,9 @@ async def start_conversation_goal(
     """Start and activate a goal for the conversation side panel."""
     if eval_environment is not None:
         # Older runners use this route with the machine-only eval header.
-        from app.endpoints.internal_evals import require_goal_seed_environment
+        from app.endpoints.internal_evals import (  # noqa: PLC0415  # LAYER-1: cycle, internal_evals imports conversations; guard can't move without a new HTTPException (ERR-1 deferred)
+            require_goal_seed_environment,
+        )
 
         require_goal_seed_environment(current_user, eval_environment)
     return await start_authorized_conversation_goal(
@@ -2954,8 +2964,6 @@ async def start_authorized_conversation_goal(
         )
 
     try:
-        from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-
         model_policy_overlay = capture_runtime_model_policy_overlay(current_user)
         if eval_environment is None:
             await create_and_enqueue_goal_start_follow_up(
@@ -2973,15 +2981,15 @@ async def start_authorized_conversation_goal(
             )
             if run.root_call_id is None:
                 raise RuntimeError("Goal start driver run is missing its root call id.")
-            with eval_environment_scope(eval_environment):
-                from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
-
-                with runtime_model_policy_overlay_scope(model_policy_overlay, principal=current_user):
-                    result = await run_goal_start_follow_up(
-                        snapshot,
-                        conversation_run_id=run.id,
-                        root_call_id=run.root_call_id,
-                    )
+            with (
+                eval_environment_scope(eval_environment),
+                runtime_model_policy_overlay_scope(model_policy_overlay, principal=current_user),
+            ):
+                result = await run_goal_start_follow_up(
+                    snapshot,
+                    conversation_run_id=run.id,
+                    root_call_id=run.root_call_id,
+                )
             if result is None:
                 raise RuntimeError("Goal start driver did not return durable goal state.")
             snapshot = result
@@ -3191,8 +3199,6 @@ async def check_conversation_goal_now(
         raise HTTPException(status_code=503, detail="Goal budget context is unavailable.")
 
     try:
-        from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-
         await enqueue_goal_check_now(
             snapshot=snapshot,
             user_id=current_user.user_id,
@@ -3220,8 +3226,6 @@ async def resume_conversation_goal(
 ) -> GoalOverviewResponse:
     """Resume a paused goal and make it active goal context again."""
     current_user = await get_execution_principal(http_request, current_user)
-    from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
-    from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 
     with runtime_model_policy_overlay_scope(
         capture_runtime_model_policy_overlay(current_user),
@@ -3257,9 +3261,6 @@ async def reopen_conversation_goal(
             run_user_id=user_id,
             status_message=status_message or "Reopened by user.",
         )
-
-    from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
-    from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 
     with runtime_model_policy_overlay_scope(
         capture_runtime_model_policy_overlay(current_user),
@@ -3299,8 +3300,6 @@ async def get_cached_result(
         conversation_id,
         current_user.user_id,
     )
-    from framework.exceptions import ToolError
-    from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 
     try:
         result = await read_visible_cached_tool_result(conversation_id, cache_id)
@@ -3322,8 +3321,6 @@ async def get_cached_result_items(
         conversation_id,
         current_user.user_id,
     )
-    from framework.exceptions import ToolError
-    from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 
     try:
         result = await read_visible_cached_tool_result(conversation_id, cache_id)
@@ -3431,8 +3428,6 @@ async def add_conversation_message(
         required_access_level="editor",
     )
     tag_span("conversation_id", conversation_id)
-
-    from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
 
     message_id = payload.message_id or build_call_id("msg")
     await _reserve_seq_and_persist_user_message(
@@ -3880,17 +3875,6 @@ async def create_run_event_stream(
     after: str | None,
     last_event_id: str | None,
 ) -> StreamingResponse:
-    from redis.exceptions import RedisError
-
-    from app.endpoints.detached_stream import (
-        detached_run_subscriber_attached,
-        detached_run_subscriber_detached,
-        detached_run_subscriber_refresh,
-    )
-    from app.endpoints.sse_event_shapes import stream_detached_event
-    from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
-    from framework.utils.redis_pool import get_shared_redis
-
     conversation_id = run.conversation_id
     run_id = run.id
     if not run.root_call_id:
@@ -4095,8 +4079,6 @@ async def get_conversation_llm_format(
                 **({"name": h["name"]} if "name" in h else {}),
             }
         )
-
-    from framework.artifacts.child_drafts import withhold_artifact_drafts
 
     public_messages = withhold_artifact_drafts(
         public_model_messages(llm_messages, artifact_privacy), artifact_privacy.draft_ids, historical_snapshots=True

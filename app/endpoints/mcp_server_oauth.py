@@ -32,6 +32,11 @@ from app.endpoints.mcp_server_provisioning import (
 from config.settings import local_development_features_enabled
 from framework.database.connection import get_database, tenant_context
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.integrations.action_completion import (
+    IntegrationActionConflict,
+    IntegrationActionNotFound,
+    bind_integration_action_flow,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
@@ -54,7 +59,9 @@ from framework.mcp.oauth_flow import (
     validate_authorization_response_issuer,
     validate_redirect_uri,
 )
+from framework.mcp.projection_refresh import activate_projected_oauth_grant
 from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.user_connections import member_can_connect_server
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.security.redaction import redact_text
 
@@ -94,7 +101,6 @@ async def _complete_user_oauth_projection(
     # A fresh follow-up must see provisioned definitions before the grant is made active.
     await _import_mcp_discovery(server=server, actor_user_id=user_id)
     await _invalidate_mcp_catalog_caches(server.id)
-    from framework.mcp.projection_refresh import activate_projected_oauth_grant
 
     async with (await get_database()).async_session_factory() as session, session.begin():
         activated_credential = await activate_projected_oauth_grant(session, server=server, credential=credential)
@@ -176,11 +182,8 @@ async def start_mcp_oauth_flow(
             f"MCP server '{server.name}' does not use OAuth.",
             {"mcp_server_id": server.id},
         )
-    if not await _is_mcp_admin(current_user):
-        from framework.mcp.user_connections import member_can_connect_server
-
-        if not await member_can_connect_server(server.id, current_user):
-            raise _permission_denied("This MCP server is not assigned to an available agent.")
+    if not await _is_mcp_admin(current_user) and not await member_can_connect_server(server.id, current_user):
+        raise _permission_denied("This MCP server is not assigned to an available agent.")
     redirect_uri = _oauth_redirect_uri()
     completion_url = _oauth_completion_url(body.completion_url, tenant_id=current_user.tenant_name)
     try:
@@ -196,12 +199,6 @@ async def start_mcp_oauth_flow(
     except (McpOauthFlowError, McpServiceError) as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_oauth_failed", redact_text(str(exc))) from exc
     if body.integration_action_id is not None:
-        from framework.integrations.action_completion import (
-            IntegrationActionConflict,
-            IntegrationActionNotFound,
-            bind_integration_action_flow,
-        )
-
         try:
             await bind_integration_action_flow(
                 request_id=body.integration_action_id, flow_id=result.state, principal=current_user, server_id=server.id

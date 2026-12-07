@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from app.schemas.conversation_stream import ConversationStreamEvent
+
 
 def document_json_values(schema: dict[str, Any]) -> dict[str, Any]:
     """Express Pydantic's unconstrained JSON value as an equivalent recursive union.
@@ -31,7 +33,6 @@ def document_sse_models(schema: dict[str, Any]) -> dict[str, Any]:
     The media schema remains a string; x-sse-data-schema describes each decoded
     data object. The normal exporter follows those component references.
     """
-    from app.schemas.conversation_stream import ConversationStreamEvent
 
     event = ConversationStreamEvent.model_json_schema(mode="serialization", ref_template="#/components/schemas/{model}")
     schemas = schema.setdefault("components", {}).setdefault("schemas", {})

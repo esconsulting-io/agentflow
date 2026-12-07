@@ -5,15 +5,26 @@ from contextlib import asynccontextmanager
 from dataclasses import fields
 from typing import Any, cast
 
+from pydantic import TypeAdapter
 import sqlalchemy as sa
 
+from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.message_seq import SEQ_KEY
 from framework.cancellation import cancel_call, deregister_call, owned_call_cancellation_outcome, register_call
 from framework.database.connection import get_async_session, get_database
+from framework.database.migration_models import ConversationPart
+from framework.execution.root_turn_authority import current_root_turn
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event
+from framework.services.agent_build_snapshot import load_agent_build_snapshot
 from framework.services.conversation_service import ConversationService
-from framework.services.foreground_approvals import AgentApprovalContinuation
+from framework.services.foreground_approvals import (
+    AgentApprovalContinuation,
+    foreground_agent_resume_budget,
+    is_foreground_approval_event,
+)
 from framework.streaming.run_event_journal import RunEventJournal
 
 
@@ -23,15 +34,11 @@ class _JournalSink:
         self.parked = False
 
     async def publish(self, event: Any) -> None:
-        from framework.services.foreground_approvals import is_foreground_approval_event
-
         self.parked = self.parked or is_foreground_approval_event(event)
         if self.journal is not None:
             await self.journal.publish(event, include_trace_phases=self.trace)
 
     async def finish(self) -> None:
-        from framework.execution.root_turn_authority import current_root_turn
-
         lease = current_root_turn()
         if lease is not None and lease.preserved_for_recovery:
             return
@@ -59,7 +66,6 @@ async def _resumed_root_cancellation(root_call_id: str, *, tenant_id: str, user_
 
 async def _require_accepted_agent_frames(cursor: AgentApprovalContinuation) -> dict[str, Agent]:
     """Read the complete accepted authority once, using the normal three-query build snapshot."""
-    from framework.services.agent_build_snapshot import load_agent_build_snapshot
 
     frames = []
     current = cursor
@@ -119,24 +125,16 @@ async def _resume_accepted_agent_frame(
     budget: Any,
     cancellation_token: Any,
 ) -> AsyncGenerator[Event, None]:
-    from pydantic import TypeAdapter
-
-    from framework.agents._models import LLMCallOverrides
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.services.foreground_approvals import foreground_agent_resume_budget
-
     frame = cursor.invocation
     await _require_current_user_turn(conversation_id, cursor.user_message_seq)
     history = await agent._rebuild_llm_history_from_parts(
         conversation_id, parent_call_id=frame.call_id if frame.parent_call_id is not None else None
     )
-    from framework.agents.message_seq import SEQ_KEY
 
     inputs = [row for row in history if row.get("role") == "user" and row.get(SEQ_KEY) == frame.input_seq]
     if len(inputs) != 1:
         raise PermissionError("Foreground continuation lost its exact accepted input")
     # Reload the original row rather than re-extracting the delegated tool envelope.
-    from framework.database.migration_models import ConversationPart
 
     async with get_async_session() as session:
         original = (
@@ -205,9 +203,6 @@ async def _resume_accepted_agent_frame(
 
 async def _require_current_user_turn(conversation_id: str, user_seq: int) -> None:
     """An intervening foreground input requires a separately designed continuation merge."""
-    import sqlalchemy as sa
-
-    from framework.database.migration_models import ConversationPart
 
     async with get_async_session() as session:
         latest = await session.scalar(

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -166,8 +167,6 @@ async def queue_goal_progress_for_artifact_state_actions(
     if not context_already_prepared:
         try:
             if http_request is not None:
-                from app.endpoints.execution_principal import get_execution_principal
-
                 current_user = await get_execution_principal(http_request, current_user)
             await set_request_tool_context(current_user=current_user, credentials=credentials)
             if http_request is not None:

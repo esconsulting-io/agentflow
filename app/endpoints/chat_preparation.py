@@ -57,8 +57,9 @@ from framework.database.base import (
     PromptBlockDefinition,
 )
 from framework.database.connection import get_database
+from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.evals.reference import eval_environment_now, eval_environment_timezone
+from framework.evals.reference import eval_environment_guidance, eval_environment_now, eval_environment_timezone
 from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -115,6 +116,8 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.services import agent_chat_runtime
+from framework.services.agent_chat_runtime import conversation_run_freshness
+from framework.services.agent_lab_tool_behavior import apply_lab_tool_behavior
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
     core_memory_withdrawal_revision,
@@ -132,6 +135,7 @@ from framework.utils.datetime_utils import as_utc_naive
 from framework.vision.attachment_images import count_attachment_images
 from framework.vision.content_parts import extract_text_from_content
 from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.slide_selection import build_automatic_slide_context
 
 if TYPE_CHECKING:
     from framework.models.skill_preview import SkillPreviewDefinition
@@ -1251,7 +1255,6 @@ async def admit_failed_chat_turn_retry(
         run_id=run_id,
     )
     await on_accepted(admission.run_id)
-    from framework.services.agent_chat_runtime import conversation_run_freshness
 
     async with conversation_run_freshness(admission.run_id):
         retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
@@ -1901,7 +1904,6 @@ async def _prepare_agent_chat_run(
             retrieval_mode=retrieval_mode,
             eval_environment=eval_environment,
         )
-        from framework.services.agent_lab_tool_behavior import apply_lab_tool_behavior
 
         apply_lab_tool_behavior(catalog_context)
         if skill_preview is not None:
@@ -2058,8 +2060,6 @@ async def _prepare_agent_chat_run(
     )
     record_preparation_timing("build_request_context", step_start)
     if is_evaluation:
-        from framework.evals.actor import eval_actor_email, eval_actor_name
-
         request_context.user_name = eval_actor_name()
         request_context.user_email = eval_actor_email()
         request_context.user_company = None
@@ -2069,7 +2069,6 @@ async def _prepare_agent_chat_run(
     request_context.knowledge_bases = list(request.knowledge_bases) if request.knowledge_bases is not None else None
     request_context.knowledge_base_scope = get_knowledge_base_scope()
     request_context.retrieval_mode = retrieval_mode
-    from framework.vision.slide_selection import build_automatic_slide_context
 
     request_context.slide_context = build_automatic_slide_context(request.message, file_contents, kb_results)
     request_context.skills = list(request.skills) if request.skills is not None else None
@@ -2089,7 +2088,6 @@ async def _prepare_agent_chat_run(
     request_context.eval_tool_mocks = [] if eval_tool_mocks is None else eval_tool_mocks
     if eval_tool_effects_mode is not None:
         request_context.tool_effects_mode = eval_tool_effects_mode
-    from framework.services.agent_lab_tool_behavior import apply_lab_tool_behavior
 
     apply_lab_tool_behavior(request_context)
     if skill_preview is not None:
@@ -2101,8 +2099,6 @@ async def _prepare_agent_chat_run(
     if user_timezone and (local_date := render_local_date_context(user_timezone, eval_environment=eval_environment)):
         request_context.add_runtime_prompt_block("local_date", local_date)
     if eval_environment is not None:
-        from framework.evals.reference import eval_environment_guidance
-
         reminder = eval_environment_guidance(eval_environment)
         if reminder is not None:
             request_context.add_user_prompt_blocks(reminders=[reminder])

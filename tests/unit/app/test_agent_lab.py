@@ -99,6 +99,7 @@ def _canonical_assignment_reader(monkeypatch):
     monkeypatch.setattr(
         "framework.services.agent_lab_source_changes.source_changes_for_session", AsyncMock(return_value=[])
     )
+    monkeypatch.setattr("app.endpoints.agent_lab.source_changes_for_session", AsyncMock(return_value=[]))
 
     async def fake_get_database():
         return SimpleNamespace()
@@ -739,6 +740,14 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_resource_catalog",
+        AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.prompts.runtime_resource_catalog",
+        AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
         "app.endpoints.agent_lab.resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
@@ -803,6 +812,14 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
     )
     monkeypatch.setattr(
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_resource_catalog",
+        AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     resolve_model = AsyncMock(
@@ -1956,6 +1973,14 @@ def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
     monkeypatch.setattr("app.endpoints.agent_lab.ToolService.list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     resolve_model = AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform")))

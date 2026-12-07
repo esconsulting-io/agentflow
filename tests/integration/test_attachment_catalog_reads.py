@@ -212,6 +212,7 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
             return b"Fixture text"
 
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: ContentStore())
+    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda _tenant: ContentStore())
     response = await attachments.download_attachment(id=agent_id, file_id=row.id, current_user=user)
     assert response.body == b"Fixture text"
     universal = await attachments.download_universal_attachment(
@@ -453,6 +454,7 @@ async def test_universal_attachment_bytes_and_content_follow_live_message_refere
         return {"metadata": metadata, "content": {"text": "Scoped attachment text", "summary": "Fixture"}}
 
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: Storage())
+    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda _tenant: Storage())
     monkeypatch.setattr(document_viewer, "get_attachment_content", content)
     app = FastAPI()
     app.include_router(attachments.universal_router, prefix="/api/v1")

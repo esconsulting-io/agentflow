@@ -764,7 +764,9 @@ class TestReadinessGatedOnAppInit:
             return True
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
+        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
 
         # 1. app.state.application not set yet (lifespan still bootstrapping).
         if hasattr(app.state, "application"):
@@ -793,6 +795,7 @@ class TestReadinessGatedOnAppInit:
             return False
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_down)
+        monkeypatch.setattr("app.asgi.health_check_database", db_down)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         resp = await readiness_check()
@@ -811,7 +814,9 @@ class TestReadinessGatedOnAppInit:
 
         monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", True)
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
+        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
         monkeypatch.setattr(
             app.state,
@@ -837,6 +842,7 @@ class TestReadinessGatedOnAppInit:
             raise SQLAlchemyError("connection pool unavailable")
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_down)
+        monkeypatch.setattr("app.asgi.health_check_database", db_down)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         resp = await readiness_check()
@@ -853,6 +859,7 @@ class TestReadinessGatedOnAppInit:
             raise RuntimeError("DATABASE_URL environment variable is required but not set.")
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_misconfigured)
+        monkeypatch.setattr("app.asgi.health_check_database", db_misconfigured)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         with pytest.raises(RuntimeError, match="DATABASE_URL"):
@@ -887,7 +894,9 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
             return True
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
+        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
         monkeypatch.setattr(
             app.state,
             "application",
@@ -927,7 +936,9 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
             return False
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_pending)
+        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_pending)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         resp = await readiness_check()
@@ -947,7 +958,9 @@ async def test_ready_uses_tenant_and_code_catalog_health_without_control_databas
 
     monkeypatch.setattr(settings, "AGENTFLOW_CONTROL_DATABASE_URL", retired_url)
     monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
+    monkeypatch.setattr("app.asgi.health_check_database", healthy)
     monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)
+    monkeypatch.setattr("app.asgi.check_migrations_current", healthy)
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
     response = await readiness_check()
     assert response.status_code == 200
@@ -961,11 +974,17 @@ async def test_production_readiness_recovers_when_redis_returns(monkeypatch):
 
     monkeypatch.setattr("app.asgi.production_like_environment", lambda: True)
     monkeypatch.setattr("framework.bootstrap.startup.database_configured", lambda: True)
+    monkeypatch.setattr("app.asgi.database_configured", lambda: True)
+    monkeypatch.setattr("app.lifespan.database_configured", lambda: True)
     monkeypatch.setattr("framework.database.connection.health_check_database", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.asgi.health_check_database", AsyncMock(return_value=True))
     monkeypatch.setattr("framework.database.connection.check_migrations_current", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.asgi.check_migrations_current", AsyncMock(return_value=True))
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
     redis = SimpleNamespace(ping=AsyncMock(side_effect=[RedisConnectionError(), True]))
     monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr("app.endpoints.conversations.get_shared_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr("app.asgi.get_shared_redis", AsyncMock(return_value=redis))
 
     unavailable = await readiness_check()
     assert unavailable.status_code == 503
