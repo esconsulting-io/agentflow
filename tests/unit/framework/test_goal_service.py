@@ -46,7 +46,7 @@ from framework.services.goal_service import (
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.services.goal_wake import WakeReason, continuation_wake_event_type
+from framework.services.goal_wake_types import WakeReason, continuation_wake_event_type
 
 
 def _now() -> datetime:
@@ -2538,7 +2538,6 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
 async def test_record_continuation_request_and_enqueue_follow_up_commits_after_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_continuation_jobs
 
     session = _Session()
     db_session = session
@@ -2575,7 +2574,7 @@ async def test_record_continuation_request_and_enqueue_follow_up_commits_after_j
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
-    monkeypatch.setattr(goal_continuation_jobs, "enqueue_goal_continuation_follow_up", _enqueue)
+    monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", _enqueue)
 
     result = await GoalService.record_continuation_request_and_enqueue_follow_up(
         "gcont_1",
@@ -2593,7 +2592,6 @@ async def test_record_continuation_request_and_enqueue_follow_up_commits_after_j
 async def test_record_continuation_request_does_not_enqueue_when_feature_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_continuation_jobs
 
     session = _Session()
     record = GoalContinuationRequestRecord(
@@ -2615,7 +2613,7 @@ async def test_record_continuation_request_does_not_enqueue_when_feature_is_disa
     enqueue = AsyncMock()
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
-    monkeypatch.setattr(goal_continuation_jobs, "enqueue_goal_continuation_follow_up", enqueue)
+    monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", enqueue)
 
     result = await GoalService.record_continuation_request_and_enqueue_follow_up(
         "gcont_1",
@@ -2633,7 +2631,6 @@ async def test_record_continuation_request_does_not_enqueue_when_feature_is_disa
 async def test_record_continuation_request_and_enqueue_follow_up_does_not_commit_without_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_continuation_jobs
 
     session = _Session()
     db_session = session
@@ -2665,7 +2662,7 @@ async def test_record_continuation_request_and_enqueue_follow_up_does_not_commit
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
-    monkeypatch.setattr(goal_continuation_jobs, "enqueue_goal_continuation_follow_up", _enqueue)
+    monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", _enqueue)
 
     with pytest.raises(GoalContinuationFollowUpEnqueueError):
         await GoalService.record_continuation_request_and_enqueue_follow_up(
@@ -2684,7 +2681,6 @@ async def test_record_continuation_request_and_enqueue_follow_up_does_not_commit
 async def test_record_continuation_request_and_enqueue_follow_up_requires_goal_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_continuation_jobs
 
     session = _Session()
     db_session = session
@@ -2713,7 +2709,7 @@ async def test_record_continuation_request_and_enqueue_follow_up_requires_goal_o
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
-    monkeypatch.setattr(goal_continuation_jobs, "enqueue_goal_continuation_follow_up", _enqueue)
+    monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", _enqueue)
 
     with pytest.raises(GoalServiceError, match="requires a goal owner"):
         await GoalService.record_continuation_request_and_enqueue_follow_up(

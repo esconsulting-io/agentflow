@@ -22,7 +22,8 @@ from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
 )
-from framework.services.goal_wake import WakeReason, wake_goal
+from framework.services.goal_wake import wake_goal
+from framework.services.goal_wake_types import WakeReason
 
 router = APIRouter(prefix="/internal/goals/continuations", tags=["internal-goals"])
 logger = get_logger()

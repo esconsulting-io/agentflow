@@ -14,7 +14,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalNotFoundError, GoalService
 from framework.services.goal_timer_jobs import enqueue_goal_timer
-from framework.services.goal_wake import WakeReason
+from framework.services.goal_wake_types import WakeReason
 
 logger = get_logger()
 

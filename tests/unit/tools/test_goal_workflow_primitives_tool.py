@@ -12,7 +12,7 @@ import pytest
 from framework.database import clock as database_clock
 from framework.exceptions import ToolError, ToolValidationError
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
+from framework.services.goal_wait_setup import GoalWorkflowPrimitiveResult
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import primitives
 from tools.goals.primitives import WaitBranchInput, delay, wait_for_any, wait_until

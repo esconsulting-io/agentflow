@@ -18,7 +18,8 @@ from framework.services.goal_service import (
     GoalContinuationRequestRecord,
     GoalNotFoundError,
 )
-from framework.services.goal_wake import WakeReason, WakeResult
+from framework.services.goal_wake import WakeResult
+from framework.services.goal_wake_types import WakeReason
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

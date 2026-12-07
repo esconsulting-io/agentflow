@@ -309,7 +309,7 @@ async def test_due_system_recheck_enters_the_goal_wake_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.services import goal_wake
-    from framework.services.goal_wake import WakeReason
+    from framework.services.goal_wake_types import WakeReason
 
     wake = AsyncMock()
     mark_completed = AsyncMock()

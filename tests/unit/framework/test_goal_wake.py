@@ -10,7 +10,8 @@ from framework.goals.models import GoalContinuationRequest, GoalRunData, GoalSna
 from framework.services import goal_wake
 from framework.services.goal_continuation_runner import _winning_wait_config
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalServiceError
-from framework.services.goal_wake import WakeReason, continuation_wake_event_type, wake_goal
+from framework.services.goal_wake import wake_goal
+from framework.services.goal_wake_types import WakeReason, continuation_wake_event_type
 
 
 def _snapshot(*, status: str = "waiting") -> GoalSnapshot:

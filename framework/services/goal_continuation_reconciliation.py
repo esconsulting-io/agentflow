@@ -33,7 +33,8 @@ from framework.services.goal_service import (
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.services.goal_wake import WakeReason, wake_goal
+from framework.services.goal_wake import wake_goal
+from framework.services.goal_wake_types import WakeReason
 from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()

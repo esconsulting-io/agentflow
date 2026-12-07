@@ -1,6 +1,7 @@
 """Durable, explicitly provider-qualified setup of an external goal wait."""
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -12,6 +13,7 @@ from framework.batch.job_store import JobMetadata, create_job_in_session, get_st
 from framework.context.tool_context import build_internal_proxy_principal, build_service_principal, set_full_context
 from framework.database.connection import get_async_session, get_database, resolved_tenant_name, tenant_context
 from framework.database.migration_models import BatchJob
+from framework.exceptions import ToolError
 from framework.execution.runtime_budget_snapshot import (
     capture_current_runtime_budget_context_payload,
     require_runtime_budget_context,
@@ -21,19 +23,34 @@ from framework.execution.runtime_scope_snapshot import (
     require_runtime_scope_snapshot,
 )
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.extensions.workflow_events import WorkflowEventWaitRequest, durable_workflow_event_provider
-from framework.goals.models import GoalCheckpoint, GoalContinuationCreate
-from framework.services.goal_service import GoalService, GoalServiceError
-from framework.services.goal_timer_jobs import enqueue_goal_timer
-from framework.services.goal_wake import WakeReason
-from framework.services.goal_workflow_primitives import (
-    GoalWorkflowPrimitiveResult,
-    _event_transport,
-    _timer_branches,
-    build_goal_external_wait_request,
+from framework.extensions.workflow_events import (
+    GoalWorkflowPrimitiveType,
+    WorkflowEventWaitRequest,
+    durable_workflow_event_provider,
 )
+from framework.goals.models import (
+    GoalCheckpoint,
+    GoalContinuationCreate,
+    GoalContinuationData,
+    GoalSnapshot,
+    merge_json_objects,
+)
+from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
+from framework.services.goal_wake_types import WakeReason
+from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.validation import validate_exact_string
 
 GOAL_WAIT_SETUP_OPERATION = "goal_wait_setup"
+_TOOL_NAME = "goal_runtime_primitive"
+
+
+@dataclass(frozen=True, slots=True)
+class GoalWorkflowPrimitiveResult:
+    """Persisted continuation and resulting goal checkpoint."""
+
+    continuation: GoalContinuationData
+    snapshot: GoalSnapshot
 
 
 def goal_wait_setup_job_id(continuation_id: str) -> str:
@@ -266,3 +283,143 @@ async def _read_setup_continuation(session, request: WorkflowEventWaitRequest, c
     )
     continuation = GoalService._continuation_from_row(dict(row))
     return continuation, continuation.status == "active" and row["goal_active"] is True
+
+
+def build_goal_external_wait_request(
+    continuation: GoalContinuationData,
+    *,
+    primitive: GoalWorkflowPrimitiveType,
+    config: dict[str, Any],
+    user_id: str,
+) -> WorkflowEventWaitRequest:
+    return WorkflowEventWaitRequest(
+        primitive=_primitive(primitive),
+        continuation_id=validate_exact_string(
+            continuation.id,
+            field_name="continuation.id",
+            tool_name=_TOOL_NAME,
+            max_length=255,
+        ),
+        idempotency_key=validate_exact_string(
+            continuation.idempotency_key or continuation.id,
+            field_name="continuation.idempotency_key",
+            tool_name=_TOOL_NAME,
+            max_length=255,
+        ),
+        user_id=validate_exact_string(
+            user_id,
+            field_name="user_id",
+            tool_name=_TOOL_NAME,
+            max_length=255,
+        ),
+        summary=validate_exact_string(
+            continuation.summary,
+            field_name="continuation.summary",
+            tool_name=_TOOL_NAME,
+            max_length=4000,
+        ),
+        config=_json_object(config, "config"),
+        metadata=_continuation_metadata(continuation, primitive=primitive),
+    )
+
+
+def _event_transport(
+    config: dict[str, Any],
+) -> tuple[GoalWorkflowPrimitiveType, dict[str, Any]] | None:
+    branches = config.get("branches")
+    if isinstance(branches, list):
+        event_branches = [branch for branch in branches if branch["waitType"] == "event"]
+        if not event_branches:
+            return None
+        if len(event_branches) == 1:
+            return "wait_until", {key: value for key, value in event_branches[0].items() if key not in {"id", "label"}}
+        return "wait_for_any", {"branches": event_branches}
+    if config.get("waitType") == "event":
+        return "wait_until", config
+    return None
+
+
+def _timer_branches(
+    continuation: GoalContinuationData,
+    *,
+    config: dict[str, Any],
+) -> list[tuple[str, datetime]]:
+    return [
+        (branch_id, _timer_fire_at(as_utc_aware(continuation.created_at), branch_config))
+        for branch_id, branch_config in timed_branch_configs(config)
+    ]
+
+
+def _timer_fire_at(created_at: datetime, config: dict[str, Any]) -> datetime:
+    if "durationMs" in config:
+        duration_ms = _positive_int(config.get("durationMs"), "config.durationMs")
+        return created_at + timedelta(milliseconds=duration_ms)
+    wait_type = config.get("waitType")
+    if wait_type == "timer":
+        duration_value = _positive_int(config.get("durationValue"), "config.durationValue")
+        duration_unit = config.get("durationUnit")
+        multipliers = {
+            "seconds": 1,
+            "minutes": 60,
+            "hours": 3600,
+            "days": 86400,
+        }
+        if duration_unit not in multipliers:
+            raise GoalServiceError("config.durationUnit must be seconds, minutes, hours, or days")
+        return created_at + timedelta(seconds=duration_value * multipliers[duration_unit])
+    if wait_type == "date":
+        target_date = config.get("targetDate")
+        if not isinstance(target_date, str):
+            raise GoalServiceError("config.targetDate must be an RFC3339 string")
+        parsed = datetime.fromisoformat(f"{target_date[:-1]}+00:00" if target_date.endswith("Z") else target_date)
+        if parsed.tzinfo is None:
+            raise GoalServiceError("config.targetDate must include a timezone")
+        return parsed.astimezone(timezone.utc)
+    raise GoalServiceError("Timer branch waitType must be timer or date")
+
+
+def _positive_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise GoalServiceError(f"{field_name} must be a positive integer")
+    return value
+
+
+def _continuation_metadata(
+    continuation: GoalContinuationData,
+    *,
+    primitive: GoalWorkflowPrimitiveType,
+) -> dict[str, Any]:
+    metadata = merge_json_objects(
+        continuation.extra_metadata,
+        {
+            "conversationId": continuation.conversation_id,
+            "goalId": continuation.goal_id,
+            "goalVersion": continuation.goal_version,
+            "primitive": primitive,
+        },
+    )
+    if continuation.expected_event:
+        metadata["expectedEvent"] = continuation.expected_event
+    return metadata
+
+
+def _primitive(value: Any) -> GoalWorkflowPrimitiveType:
+    if value in {"delay", "wait_until", "wait_for_any"}:
+        return value
+    raise ToolError(
+        "primitive must be one of delay, wait_until, wait_for_any",
+        tool_name=_TOOL_NAME,
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
+
+
+def _json_object(value: Any, field_name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ToolError(
+            f"{field_name} must be a JSON object",
+            tool_name=_TOOL_NAME,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return dict(value)

@@ -237,7 +237,7 @@ from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, US
 from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.services.goal_service import GoalService
-from framework.services.goal_wake import WakeReason
+from framework.services.goal_wake_types import WakeReason
 from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply

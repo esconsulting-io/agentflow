@@ -41,7 +41,7 @@ from framework.services.goal_continuation_runner import (
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
-from framework.services.goal_wake import WakeReason
+from framework.services.goal_wake_types import WakeReason
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 

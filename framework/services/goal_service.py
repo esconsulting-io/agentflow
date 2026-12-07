@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 import uuid
 
 import sqlalchemy as sa
@@ -71,8 +71,10 @@ from framework.goals.models import (
 from framework.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
 from framework.goals.transition_events import GoalTransitionState, render_goal_transition
 from framework.logging.enhanced_logger import get_logger
+from framework.services.goal_continuation_jobs import enqueue_goal_continuation_follow_up
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
+from framework.services.goal_wake_types import WakeReason, continuation_wake_event_type
 from framework.services.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 from framework.services.system_events import (
     OpenConversationGoalSystemEventAction,
@@ -84,9 +86,6 @@ from framework.streaming.conversation_stream_notifications import notify_convers
 from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
-
-if TYPE_CHECKING:
-    from framework.services.goal_wake import WakeReason
 
 _ACTIVE_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in GOAL_ACTIVE_STATUS_VALUES) + ")"
 _OPEN_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in GOAL_OPEN_STATUS_VALUES) + ")"
@@ -1697,8 +1696,6 @@ class GoalService:
                         if not owner_user_id:
                             raise GoalServiceError("Goal continuation follow-up requires a goal owner.")
                         try:
-                            from framework.services.goal_continuation_jobs import enqueue_goal_continuation_follow_up
-
                             await enqueue_goal_continuation_follow_up(
                                 mutation.record,
                                 session=session,
@@ -1767,8 +1764,6 @@ class GoalService:
             return await GoalService._replay_continuation_request_in_session(
                 session, goal=goal, continuation=continuation, existing_event=existing_event, payload=payload, now=now
             )
-
-        from framework.services.goal_wake import continuation_wake_event_type
 
         event_type, ignore_reason = continuation_wake_event_type(
             goal=goal, continuation=continuation, payload=payload, reason=wake_reason, feature_enabled=feature_enabled

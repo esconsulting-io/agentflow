@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.batch.job_store import (
     JobMetadata,
@@ -15,7 +15,9 @@ from framework.execution.runtime_budget_snapshot import capture_current_runtime_
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.logging.enhanced_logger import get_logger
-from framework.services.goal_service import GoalContinuationRequestRecord
+
+if TYPE_CHECKING:
+    from framework.services.goal_service import GoalContinuationRequestRecord
 
 GOAL_CONTINUATION_FOLLOW_UP_OPERATION = "goal_continuation_follow_up"
 logger = get_logger()

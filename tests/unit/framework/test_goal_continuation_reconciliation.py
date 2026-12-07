@@ -8,7 +8,7 @@ import pytest
 
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.services import goal_continuation_reconciliation as reconciliation
-from framework.services.goal_wake import WakeReason
+from framework.services.goal_wake_types import WakeReason
 
 
 @pytest.fixture(autouse=True)
