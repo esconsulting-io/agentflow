@@ -650,162 +650,717 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    CUSTOMER_TOOLKITS_ENABLED: bool = True
-    CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER: bool | None = None
-    SEMAPHORE_LIMIT: int = Field(default=10, gt=0)
-    AGENTFLOW_TOOL_EVENT_MAX_CHARS: int = Field(default=262144, gt=0)
-    QUESTION_TIMEOUT_SECONDS: int | None = Field(default=None, gt=0)
-    QUESTION_REDIS_POLL_INTERVAL_SECONDS: float = Field(default=0.5, gt=0, allow_inf_nan=False)
-    LOG_LEVEL: Literal["CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "NOTSET"] = "INFO"
-    CORS_ALLOWED_ORIGINS: str = ""
-    CORS_ALLOWED_ORIGIN_REGEX: str | None = None
-    WORKER_CONCURRENCY: int = Field(default=5, gt=0)
-    WORKER_MODE: Literal["web", "worker", "both"] | None = None
-    UVICORN_WORKERS: int | None = Field(default=None, gt=0)
-    WEB_CONCURRENCY: int | None = Field(default=None, gt=0)
-    GUNICORN_WORKERS: int | None = Field(default=None, gt=0)
-    BATCH_WORKER_MAX_BACKGROUND_TASKS: int = Field(default=20, gt=0)
-    BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT: int | None = Field(default=None, gt=0)
-    BATCH_WORKER_POLL_INTERVAL_SECONDS: float = Field(default=2.0, ge=0.1, allow_inf_nan=False)
-    INTERIM_WAKE_CONCURRENCY: int = Field(default=8, gt=0)
-    CONVERSATION_WAKE_BUDGET: int = Field(default=60, gt=0)
-    AGENTFLOW_ENABLE_PUBLIC_DOCS: bool | None = None
-    AGENTFLOW_MAX_REQUEST_BODY_BYTES: int = Field(default=DEFAULT_MAX_REQUEST_BODY_BYTES, ge=0)
-    AGENTFLOW_CHAT_SERVICE_TIER: Literal["auto", "default", "flex", "priority"] | None = None
-    AGENTFLOW_BACKGROUND_SERVICE_TIER: Literal["auto", "default", "flex", "priority"] | None = None
-    ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL: Literal["5m", "1h"] | None = None
-    ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL: Literal["5m", "1h"] | None = None
-    ANTHROPIC_PRIOR_TURN_CACHE: bool = True
-    ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS: int = Field(default=4, gt=0)
-    OPENAI_PROMPT_CACHE_RETENTION: Literal["in_memory", "24h"] = "24h"
-    AGENTFLOW_PYODIDE_DIR: str | None = None
-    AGENTFLOW_DENO_PATH: str | None = None
-    AGENTFLOW_SANDBOX_RUNNER_ENTRY: str | None = None
-    AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE: str | None = Field(default=None, min_length=1)
-    BUCKET_PREFIX: str | None = None
-    S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT: bool = False
-    S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS: str = ""
-    AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED: bool = False
-    APPROVAL_REDIS_POLL_INTERVAL_SECONDS: float = Field(default=0.5, gt=0, allow_inf_nan=False)
-    DOCUMENT_PARSER_CONCURRENCY: int = Field(default=2, ge=1, le=16)
-    DOCUMENT_PARSER_CPU_SECONDS: int = Field(default=60, ge=1, le=600)
-    DOCUMENT_PARSER_WALL_SECONDS: int = Field(default=120, ge=1, le=900)
-    DOCUMENT_PARSER_MEMORY_MB: int = Field(default=1024, ge=256, le=8192)
+    CUSTOMER_TOOLKITS_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Expose the tenant-managed customer toolkit import, list and validate endpoints in this deployment."
+        ),
+    )
+    CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER: bool | None = Field(
+        default=None,
+        description=(
+            "Require Deno sandbox runner readiness before customer toolkits run; None requires it whenever ENVIRONMENT "
+            "is not a development environment."
+        ),
+    )
+    SEMAPHORE_LIMIT: int = Field(
+        default=10,
+        gt=0,
+        description=(
+            "Default concurrency bound for knowledge-base semaphore_gather fan-out when the caller passes no explicit "
+            "limit."
+        ),
+    )
+    AGENTFLOW_TOOL_EVENT_MAX_CHARS: int = Field(
+        default=262144,
+        gt=0,
+        description=(
+            "Maximum characters of tool result content in client-facing tool events; the full result is kept for model "
+            "history and persistence."
+        ),
+    )
+    QUESTION_TIMEOUT_SECONDS: int | None = Field(
+        default=None,
+        gt=0,
+        description="Seconds an agent question waits for an answer before timing out; None waits indefinitely.",
+    )
+    QUESTION_REDIS_POLL_INTERVAL_SECONDS: float = Field(
+        default=0.5,
+        gt=0,
+        allow_inf_nan=False,
+        description="Seconds between Redis polls while waiting for a question answer coordinated across workers.",
+    )
+    LOG_LEVEL: Literal["CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "NOTSET"] = Field(
+        default="INFO", description="Application log verbosity (level name, case-insensitive), applied at API startup."
+    )
+    CORS_ALLOWED_ORIGINS: str = Field(
+        default="",
+        description=(
+            "Comma-separated exact origins allowed for cross-origin browser requests, in addition to "
+            "CORS_ALLOWED_ORIGIN_REGEX."
+        ),
+    )
+    CORS_ALLOWED_ORIGIN_REGEX: str | None = Field(
+        default=None,
+        description=(
+            "Regex of allowed CORS origins; None allows localhost/127.0.0.1 on any port when LOCAL_DEVELOPMENT is on, "
+            "and no regex otherwise."
+        ),
+    )
+    WORKER_CONCURRENCY: int = Field(
+        default=5, gt=0, description="Maximum tenants each background worker loop polls concurrently."
+    )
+    WORKER_MODE: Literal["web", "worker", "both"] | None = Field(
+        default=None,
+        description=(
+            "Process role: web (HTTP only), worker (background loops) or both; None means both in local development "
+            "and fails startup elsewhere."
+        ),
+    )
+    UVICORN_WORKERS: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "HTTP worker count hint for cross-worker approval and question coordination; first set of UVICORN_WORKERS, "
+            "WEB_CONCURRENCY, GUNICORN_WORKERS wins."
+        ),
+    )
+    WEB_CONCURRENCY: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "HTTP worker count hint used when UVICORN_WORKERS is unset; with none of the three hints set the count is "
+            "1."
+        ),
+    )
+    GUNICORN_WORKERS: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "HTTP worker count hint used when UVICORN_WORKERS and WEB_CONCURRENCY are unset; with none set the count "
+            "is 1."
+        ),
+    )
+    BATCH_WORKER_MAX_BACKGROUND_TASKS: int = Field(
+        default=20,
+        gt=0,
+        description="Process-wide limit on long-lived batch job tasks one worker process runs concurrently.",
+    )
+    BATCH_WORKER_MAX_BACKGROUND_TASKS_PER_TENANT: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Per-tenant limit on concurrent long-lived batch job tasks in one worker process; None inherits "
+            "BATCH_WORKER_MAX_BACKGROUND_TASKS."
+        ),
+    )
+    BATCH_WORKER_POLL_INTERVAL_SECONDS: float = Field(
+        default=2.0,
+        ge=0.1,
+        allow_inf_nan=False,
+        description="Seconds between batch worker polls for queued background jobs (at least 0.1).",
+    )
+    INTERIM_WAKE_CONCURRENCY: int = Field(
+        default=8,
+        gt=0,
+        description=(
+            "Per-process limit on concurrently executing agent-message wakes, taken after the durable wake is admitted."
+        ),
+    )
+    CONVERSATION_WAKE_BUDGET: int = Field(
+        default=60,
+        gt=0,
+        description=(
+            "Maximum agent-message wakes per conversation and wake chain in one burst; a burst resets after 16 idle "
+            "minutes."
+        ),
+    )
+    AGENTFLOW_ENABLE_PUBLIC_DOCS: bool | None = Field(
+        default=None,
+        description=(
+            "Serve public Swagger, ReDoc and OpenAPI docs; None enables them only when ENVIRONMENT is dev, "
+            "development, test, testing or local."
+        ),
+    )
+    AGENTFLOW_MAX_REQUEST_BODY_BYTES: int = Field(
+        default=DEFAULT_MAX_REQUEST_BODY_BYTES,
+        ge=0,
+        description=(
+            "Maximum accepted HTTP request body size in bytes (default 104 MiB); larger requests get 413, and 0 "
+            "disables the limit."
+        ),
+    )
+    AGENTFLOW_CHAT_SERVICE_TIER: Literal["auto", "default", "flex", "priority"] | None = Field(
+        default=None,
+        description=(
+            "Provider service tier for interactive chat LLM calls when the tenant sets none; None leaves the provider "
+            "default."
+        ),
+    )
+    AGENTFLOW_BACKGROUND_SERVICE_TIER: Literal["auto", "default", "flex", "priority"] | None = Field(
+        default=None,
+        description=(
+            "Provider service tier for background and capability LLM calls when the tenant sets none; None leaves the "
+            "provider default."
+        ),
+    )
+    ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL: Literal["5m", "1h"] | None = Field(
+        default=None,
+        description=(
+            "Anthropic prompt-cache TTL for system prompt and tool-schema breakpoints (5m or 1h); None uses 5m."
+        ),
+    )
+    ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL: Literal["5m", "1h"] | None = Field(
+        default=None,
+        description="Anthropic prompt-cache TTL for conversation-history breakpoints (5m or 1h); None uses 5m.",
+    )
+    ANTHROPIC_PRIOR_TURN_CACHE: bool = Field(
+        default=True,
+        description=(
+            "Place a separate Anthropic cache breakpoint on prior conversation history, in addition to the system and "
+            "tools breakpoints."
+        ),
+    )
+    ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS: int = Field(
+        default=4,
+        gt=0,
+        description="Minimum completed user turns before the sliding prior-turn Anthropic cache breakpoint is placed.",
+    )
+    OPENAI_PROMPT_CACHE_RETENTION: Literal["in_memory", "24h"] = Field(
+        default="24h",
+        description="Prompt-cache retention requested for OpenAI models that support both policies: in_memory or 24h.",
+    )
+    AGENTFLOW_PYODIDE_DIR: str | None = Field(
+        default=None,
+        description="Directory holding the pinned Pyodide sandbox assets; None uses /opt/agentflow/pyodide.",
+    )
+    AGENTFLOW_DENO_PATH: str | None = Field(
+        default=None,
+        description=(
+            "Path to the Deno binary for the sandbox runner; None uses deno on PATH, else /opt/agentflow/bin/deno."
+        ),
+    )
+    AGENTFLOW_SANDBOX_RUNNER_ENTRY: str | None = Field(
+        default=None,
+        description=(
+            "Entry script for the Deno sandbox runner; None uses the bundled runner from the image, else the "
+            "repository checkout."
+        ),
+    )
+    AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Path to a JSON file mapping tenants to provider billing accounts for daily provider cost reconciliation; "
+            "None configures no scopes."
+        ),
+    )
+    BUCKET_PREFIX: str | None = Field(
+        default=None,
+        description=(
+            "Prefix of tenant S3 bucket names ({BUCKET_PREFIX}-{ENVIRONMENT}-{tenant}-pipeline); None uses agentflow."
+        ),
+    )
+    S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT: bool = Field(
+        default=False,
+        description=(
+            "Local-only opt-in for S3-compatible endpoints lacking bucket public-access and encryption APIs; remote or "
+            "unknown endpoints still fail closed."
+        ),
+    )
+    S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS: str = Field(
+        default="",
+        description=(
+            "Comma-separated non-loopback endpoint hosts accepted by S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT; loopback "
+            "hosts are always accepted."
+        ),
+    )
+    AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "Queue tenant provisioning requests and run the provisioning worker; enable on API and worker processes "
+            "together."
+        ),
+    )
+    APPROVAL_REDIS_POLL_INTERVAL_SECONDS: float = Field(
+        default=0.5,
+        gt=0,
+        allow_inf_nan=False,
+        description="Seconds between Redis polls while coordinating tool approvals across workers.",
+    )
+    DOCUMENT_PARSER_CONCURRENCY: int = Field(
+        default=2,
+        ge=1,
+        le=16,
+        description="Native document parser child processes allowed per event loop; size it for total worker memory.",
+    )
+    DOCUMENT_PARSER_CPU_SECONDS: int = Field(
+        default=60, ge=1, le=600, description="CPU-time limit in seconds for each native document parser child process."
+    )
+    DOCUMENT_PARSER_WALL_SECONDS: int = Field(
+        default=120,
+        ge=1,
+        le=900,
+        description=(
+            "Wall-clock limit in seconds for each native document parser run; a smaller per-call limit takes "
+            "precedence."
+        ),
+    )
+    DOCUMENT_PARSER_MEMORY_MB: int = Field(
+        default=1024,
+        ge=256,
+        le=8192,
+        description="Address-space limit in MB for each native document parser child process (enforced on Linux only).",
+    )
 
     # PostgreSQL timeout settings are bounded by a signed 32-bit millisecond value.
-    AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=2_147_483)
-    AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS: int = Field(default=1800, ge=0, le=2_147_483)
+    AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS: int = Field(
+        default=5,
+        ge=1,
+        le=2_147_483,
+        description=(
+            "PostgreSQL lock_timeout in seconds for Alembic migrations; a blocked migration fails and can resume once "
+            "the conflict drains."
+        ),
+    )
+    AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS: int = Field(
+        default=1800,
+        ge=0,
+        le=2_147_483,
+        description=(
+            "PostgreSQL statement_timeout in seconds per migration SQL statement; 0 disables it, for reviewed "
+            "maintenance windows only."
+        ),
+    )
 
-    AWS_REGION: str = "us-east-1"
-    AGENTFLOW_SECRET_PREFIX: str = "agentflow"
-    BEDROCK_API_KEY_SECRET_ID: str = ""
-    SECRETS_CACHE_TTL_SEC: int = Field(default=3600, ge=0)
-    PLATFORM_LLM_API_KEY_SOURCE: Literal["secrets_manager_then_environment", "secrets_manager", "environment"] = (
-        "secrets_manager_then_environment"
+    AWS_REGION: str = Field(
+        default="us-east-1", description="AWS region of the Secrets Manager client used for platform secrets."
+    )
+    AGENTFLOW_SECRET_PREFIX: str = Field(
+        default="agentflow",
+        description=(
+            "Prefix of platform LLM secret names in AWS Secrets Manager: {prefix}/{ENVIRONMENT}/llm/{provider}."
+        ),
+    )
+    BEDROCK_API_KEY_SECRET_ID: str = Field(
+        default="",
+        description=(
+            "Secrets Manager ID of a secret holding a platform Bedrock API key; empty uses AWS credential-chain "
+            "authentication with no lookup."
+        ),
+    )
+    SECRETS_CACHE_TTL_SEC: int = Field(
+        default=3600,
+        ge=0,
+        description="Seconds a fetched platform LLM API key stays cached; 0 disables reuse of completed lookups.",
+    )
+    PLATFORM_LLM_API_KEY_SOURCE: Literal["secrets_manager_then_environment", "secrets_manager", "environment"] = Field(
+        default="secrets_manager_then_environment",
+        description=(
+            "Where platform LLM provider keys come from: Secrets Manager then environment, Secrets Manager only, or "
+            "environment only."
+        ),
     )
 
     # Auth0 Configuration (for multi-tenant settings)
-    AUTH0_DOMAIN: str | None = None
-    AUTH0_ISSUER: str | None = None
-    AUTH0_ALGORITHMS: Annotated[list[str], NoDecode] = ["RS256"]
-    AUTH0_USER_TRUSTED_ISSUER_AUDIENCES: str | None = None
-    AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None = None
-    AUTH0_M2M_REQUIRED_SCOPE: str | None = None
-    AUTH0_M2M_DELEGATION_REQUIRED_SCOPE: str = "agentflow:delegate"
-    AUTH_SERVICE_ISSUER: str | None = None
-    AUTH_SERVICE_AUDIENCE: str | None = None
-    AUTH_SERVICE_JWKS_URL: str | None = None
-    AUTH_SERVICE_ALGORITHMS: Annotated[list[str], NoDecode] = ["RS256"]
+    AUTH0_DOMAIN: str | None = Field(
+        default=None,
+        description=(
+            "Auth0 tenant domain; gives the fallback issuer for Auth0 tokens without an iss claim when AUTH0_ISSUER is "
+            "unset."
+        ),
+    )
+    AUTH0_ISSUER: str | None = Field(
+        default=None,
+        description=(
+            "Fallback issuer for verified Auth0 tokens without an iss claim; takes precedence over AUTH0_DOMAIN."
+        ),
+    )
+    AUTH0_ALGORITHMS: Annotated[list[str], NoDecode] = Field(
+        default=["RS256"],
+        description=(
+            "Asymmetric JWT algorithms accepted for Auth0 tokens, as a JSON list, bracketed list or comma-separated "
+            "string."
+        ),
+    )
+    AUTH0_USER_TRUSTED_ISSUER_AUDIENCES: str | None = Field(
+        default=None,
+        description=(
+            "Trusted Auth0 user-token issuer|audience[;audience] entries, comma-separated; required in production-like "
+            "environments using built-in admin auth."
+        ),
+    )
+    AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None = Field(
+        default=None,
+        description=(
+            "Trusted M2M token issuer|audience[;audience] entries, comma-separated; required in production-like "
+            "environments while legacy M2M auth is on."
+        ),
+    )
+    AUTH0_M2M_REQUIRED_SCOPE: str | None = Field(
+        default=None, description="Scope every accepted M2M token must carry; None requires no scope."
+    )
+    AUTH0_M2M_DELEGATION_REQUIRED_SCOPE: str = Field(
+        default="agentflow:delegate",
+        description="Additional scope an M2M token must carry when it asserts signed actor claims to act for a user.",
+    )
+    AUTH_SERVICE_ISSUER: str | None = Field(
+        default=None,
+        description=(
+            "Issuer of AgentFlow Auth service JWTs; matching tokens are verified with the auth service JWKS, others "
+            "use Auth0. None disables it."
+        ),
+    )
+    AUTH_SERVICE_AUDIENCE: str | None = Field(
+        default=None,
+        description="Accepted audiences for AgentFlow Auth service JWTs, separated by commas, semicolons or spaces.",
+    )
+    AUTH_SERVICE_JWKS_URL: str | None = Field(
+        default=None,
+        description=(
+            "JWKS URL for AgentFlow Auth service JWTs; None derives {AUTH_SERVICE_ISSUER}/.well-known/jwks.json."
+        ),
+    )
+    AUTH_SERVICE_ALGORITHMS: Annotated[list[str], NoDecode] = Field(
+        default=["RS256"], description="Asymmetric JWT algorithms accepted for AgentFlow Auth service tokens."
+    )
     # Agent-as-MCP-server: each opted-in agent is served at {AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}.
     # AgentFlow is the OAuth authorization server for those URLs (issuer = AGENT_MCP_PUBLIC_BASE_URL) and signs
     # its own audience-bound access tokens; Auth0 (AGENT_MCP_AUTH0_*) is only the upstream user login.
-    AGENT_MCP_SERVER_ENABLED: bool = False
-    AGENT_MCP_PUBLIC_BASE_URL: str | None = None
+    AGENT_MCP_SERVER_ENABLED: bool = Field(
+        default=False,
+        description="Serve opted-in agents as MCP servers, with AgentFlow as their OAuth authorization server.",
+    )
+    AGENT_MCP_PUBLIC_BASE_URL: str | None = Field(
+        default=None,
+        description=(
+            "Public origin of agent MCP servers and their OAuth issuer (no trailing slash); also the fallback base for "
+            "the MCP OAuth callback."
+        ),
+    )
     # HMAC key (>= 32 bytes) for MCP access tokens and signed OAuth transaction state. Rotate to revoke everything.
-    AGENT_MCP_TOKEN_SECRET: SecretStr | None = None
+    AGENT_MCP_TOKEN_SECRET: SecretStr | None = Field(
+        default=None,
+        description=(
+            "HMAC key (at least 32 bytes) signing agent MCP access tokens and OAuth state; rotating it revokes every "
+            "token."
+        ),
+    )
     # Upstream login: a first-party Auth0 web client whose tokens carry the AgentFlow tenant claim.
-    AGENT_MCP_AUTH0_ISSUER: str | None = None
-    AGENT_MCP_AUTH0_CLIENT_ID: str | None = None
-    AGENT_MCP_AUTH0_CLIENT_SECRET: SecretStr | None = None
-    AGENT_MCP_AUTH0_AUDIENCE: str | None = None
+    AGENT_MCP_AUTH0_ISSUER: str | None = Field(
+        default=None, description="Issuer of the first-party Auth0 web client used for agent MCP user login."
+    )
+    AGENT_MCP_AUTH0_CLIENT_ID: str | None = Field(
+        default=None, description="Client ID of the first-party Auth0 web client used for agent MCP user login."
+    )
+    AGENT_MCP_AUTH0_CLIENT_SECRET: SecretStr | None = Field(
+        default=None, description="Client secret of the first-party Auth0 web client used for agent MCP user login."
+    )
+    AGENT_MCP_AUTH0_AUDIENCE: str | None = Field(
+        default=None, description="Audience requested from Auth0 for agent MCP user login."
+    )
     # Exact non-loopback redirect URIs public MCP clients may use. Loopback (http://localhost|127.0.0.1, any port)
     # is always allowed for native clients such as Claude Code.
-    AGENT_MCP_ALLOWED_REDIRECT_URIS: str = (
-        "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
+    AGENT_MCP_ALLOWED_REDIRECT_URIS: str = Field(
+        default="https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback",
+        description=(
+            "Comma-separated exact https redirect URIs public MCP clients may use; loopback redirects are always "
+            "allowed."
+        ),
     )
-    AGENT_MCP_ALLOWED_ORIGINS: str = ""
-    AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS: int = 900
-    AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS: int = 30 * 24 * 3600
-    AGENTFLOW_RUNTIME_SESSION_SECRET: SecretStr | None = None
-    AGENTFLOW_RUNTIME_SESSION_ISSUER: str | None = None
-    AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None
-    AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
-    AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = None
-    AGENTFLOW_TENANT_ROUTING_MODE: Literal["configured", "context"] = "configured"
-    AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES: Annotated[int, Field(gt=0, le=256 * 1024 * 1024)] = 64 * 1024 * 1024
+    AGENT_MCP_ALLOWED_ORIGINS: str = Field(
+        default="",
+        description=(
+            "Comma-separated browser Origins allowed to call agent MCP endpoints; requests without an Origin header "
+            "are not checked."
+        ),
+    )
+    AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS: int = Field(
+        default=900, description="Lifetime in seconds of agent MCP OAuth access tokens; must be positive."
+    )
+    AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS: int = Field(
+        default=30 * 24 * 3600,
+        description="Lifetime in seconds of agent MCP OAuth refresh tokens (default 30 days); must be positive.",
+    )
+    AGENTFLOW_RUNTIME_SESSION_SECRET: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Signing secret for runtime session tokens; when unset, local development uses a fixed key and other "
+            "environments refuse them."
+        ),
+    )
+    AGENTFLOW_RUNTIME_SESSION_ISSUER: str | None = Field(
+        default=None,
+        description=(
+            "Issuer stamped on new runtime session tokens; the built-in agentflow-runtime issuer stays accepted. None "
+            "uses agentflow-runtime."
+        ),
+    )
+    AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = Field(
+        default=None,
+        description=(
+            "Audience stamped on new runtime session tokens; the built-in agentflow-api audience stays accepted. None "
+            "uses agentflow-api."
+        ),
+    )
+    AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = Field(
+        default=3600, description="Lifetime in seconds of issued runtime session tokens, clamped to 60..3600."
+    )
+    AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = Field(
+        default=None,
+        description=(
+            "Space-separated scopes for runtime sessions issued to users; None grants agentflow:conversations and "
+            "agentflow:agent:chat."
+        ),
+    )
+    AGENTFLOW_TENANT_ROUTING_MODE: Literal["configured", "context"] = Field(
+        default="configured",
+        description=(
+            "Tenant database selection: configured uses the standalone TENANT/URL setting; context requires an "
+            "explicit request or worker tenant binding."
+        ),
+    )
+    AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES: Annotated[
+        int,
+        Field(
+            gt=0,
+            le=256 * 1024 * 1024,
+            description=(
+                "Maximum size in bytes of a knowledge-base source document read by file tools or legacy extraction "
+                "backfill (at most 256 MiB)."
+            ),
+        ),
+    ] = 64 * 1024 * 1024
 
     # KB semantic search over the shared pgvector HNSW indexes
     # (framework/knowledge/vectordb/pgvector_db.py). ``hnsw.ef_search`` is the
     # query-time candidate list; each search raises it to at least the per-probe
     # candidate count and caps it at the MAX (pgvector accepts 1..1000).
-    PGVECTOR_HNSW_EF_SEARCH: Annotated[int, Field(ge=1, le=1000)] = 200
-    PGVECTOR_HNSW_EF_SEARCH_MAX: Annotated[int, Field(ge=1, le=1000)] = 1000
+    PGVECTOR_HNSW_EF_SEARCH: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=1000,
+            description=(
+                "Minimum pgvector hnsw.ef_search for KB semantic search; raised to the per-probe candidate count, up "
+                "to PGVECTOR_HNSW_EF_SEARCH_MAX."
+            ),
+        ),
+    ] = 200
+    PGVECTOR_HNSW_EF_SEARCH_MAX: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=1000,
+            description=(
+                "Upper bound on pgvector hnsw.ef_search, and so on per-probe semantic candidates, for KB semantic "
+                "search."
+            ),
+        ),
+    ] = 1000
     # Upper bound on index tuples one iterative HNSW scan visits while it looks
     # for rows that pass the KB and metadata filters (``hnsw.max_scan_tuples``).
-    PGVECTOR_HNSW_MAX_SCAN_TUPLES: Annotated[int, Field(ge=1)] = 20000
+    PGVECTOR_HNSW_MAX_SCAN_TUPLES: Annotated[
+        int,
+        Field(
+            ge=1,
+            description=(
+                "Maximum index tuples one iterative HNSW scan visits looking for rows that pass KB and metadata "
+                "filters (hnsw.max_scan_tuples)."
+            ),
+        ),
+    ] = 20000
     # Semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR).
-    PGVECTOR_SEMANTIC_OVERFETCH: Annotated[int, Field(ge=1)] = 4
-    PGVECTOR_SEMANTIC_CANDIDATE_FLOOR: Annotated[int, Field(ge=1)] = 64
+    PGVECTOR_SEMANTIC_OVERFETCH: Annotated[
+        int,
+        Field(
+            ge=1,
+            description=(
+                "Multiplier on top_k for the semantic candidate pool per probe: max(top_k * OVERFETCH, "
+                "CANDIDATE_FLOOR)."
+            ),
+        ),
+    ] = 4
+    PGVECTOR_SEMANTIC_CANDIDATE_FLOOR: Annotated[
+        int,
+        Field(ge=1, description="Minimum semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR)."),
+    ] = 64
     # Renormalized title/field blend weight at which that term gets its own ANN probe.
-    PGVECTOR_FIELD_PROBE_MIN_WEIGHT: Annotated[float, Field(gt=0.0, le=1.0)] = 0.15
+    PGVECTOR_FIELD_PROBE_MIN_WEIGHT: Annotated[
+        float,
+        Field(
+            gt=0.0,
+            le=1.0,
+            description=(
+                "Renormalized title/field blend weight at which that field gets its own ANN probe in KB semantic "
+                "search."
+            ),
+        ),
+    ] = 0.15
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
-    DEV_AUTH_BYPASS: bool = False
-    SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED: bool = True
+    DEV_AUTH_BYPASS: bool = Field(
+        default=False,
+        description=(
+            "Development only: requests without a bearer token act as the mock dev user; startup fails outside local "
+            "development."
+        ),
+    )
+    SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Compatibility switch letting sandboxed code read raw integration credentials; false makes such reads fail "
+            "in favour of integration.client."
+        ),
+    )
 
-    LOCAL_DEVELOPMENT: bool = False
+    LOCAL_DEVELOPMENT: bool = Field(
+        default=False,
+        description=(
+            "Enable local-only conveniences such as the default localhost CORS regex and local runtime session key; "
+            "refused in production-like environments."
+        ),
+    )
 
     # Environment (dev, staging, prod) - used for S3 bucket naming
-    ENVIRONMENT: str = "dev"
+    ENVIRONMENT: str = Field(
+        default="dev",
+        description=(
+            "Deployment environment name (e.g. dev, prod); used in S3 bucket, secret and Redis key names and to select "
+            "environment-specific policy."
+        ),
+    )
 
     # Datadog
-    DD_TRACE_ENABLED: bool = False
-    DD_DOGSTATSD_PORT: int = 8125
-    DD_LLMOBS_ENABLED: bool = False
-    DD_LLMOBS_CAPTURE_CONTENT: bool = False
+    DD_TRACE_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "Datadog APM tracing and DogStatsD metrics; the runtime reads DD_TRACE_ENABLED directly from the "
+            "environment, and only true enables them."
+        ),
+    )
+    DD_DOGSTATSD_PORT: int = Field(
+        default=8125,
+        description=(
+            "DogStatsD UDP port for Datadog metrics; the runtime reads DD_DOGSTATSD_PORT directly from the environment."
+        ),
+    )
+    DD_LLMOBS_ENABLED: bool = Field(
+        default=False,
+        description="Datadog LLM Observability; the runtime reads DD_LLMOBS_ENABLED directly from the environment.",
+    )
+    DD_LLMOBS_CAPTURE_CONTENT: bool = Field(
+        default=False,
+        description=(
+            "Capture raw prompt and tool content in Datadog LLM Observability spans; when off, traces are recorded "
+            "without content."
+        ),
+    )
 
     # Slack Agent OAuth / Events API. Tenant Slack app credentials are stored
     # encrypted per binding in slack_bots; SLACK_SIGNING_SECRET is only for the
     # legacy shared callback route.
-    SLACK_SIGNING_SECRET: SecretStr | None = None
-    SLACK_REDIRECT_URI: str | None = None
-    SLACK_USER_LINK_REDIRECT_URIS: str | None = None
-    SLACK_EVENT_TENANTS: str | None = None
-    SLACK_EVENT_MAX_AGE_SECONDS: int = 300
-    SLACK_SOCKET_MODE_CONCURRENCY: int = 8
-    SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS: int = 30
-    SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS: int = 60
-    SLACK_BROAD_MENTION_POLICY: str = "block"
-    SLACK_BOT_SCOPES: str = (
-        "app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,"
-        "groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,"
-        "usergroups:read,users:read,users:read.email"
+    SLACK_SIGNING_SECRET: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Signing secret verifying requests on the legacy shared Slack events and interactivity route; tenant Slack "
+            "apps use their own stored secrets."
+        ),
     )
-    SLACK_USER_SCOPES: str | None = None
+    SLACK_REDIRECT_URI: str | None = Field(
+        default=None,
+        description=(
+            "Default Slack OAuth redirect URI reported in Slack settings; prefer passing the host app callback when "
+            "creating the install URL."
+        ),
+    )
+    SLACK_USER_LINK_REDIRECT_URIS: str | None = Field(
+        default=None,
+        description=(
+            "Comma-separated exact callback allowlist for Sign in with Slack user self-linking; None allows no "
+            "callbacks."
+        ),
+    )
+    SLACK_EVENT_TENANTS: str | None = Field(
+        default=None,
+        description=(
+            "Comma-separated tenant databases the Slack HTTP dispatcher may scan for installs, besides the process "
+            "tenant settings."
+        ),
+    )
+    SLACK_EVENT_MAX_AGE_SECONDS: int = Field(
+        default=300,
+        description="Maximum age in seconds of a signed Slack request timestamp before the request is rejected.",
+    )
+    SLACK_SOCKET_MODE_CONCURRENCY: int = Field(
+        default=8, description="Maximum events each Slack Socket Mode bot connection handles concurrently."
+    )
+    SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS: int = Field(
+        default=30,
+        description="Seconds the Slack Socket Mode worker waits before reconnecting a dropped connection (at least 1).",
+    )
+    SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS: int = Field(
+        default=60,
+        description=(
+            "Seconds between Slack Socket Mode tenant discovery scans, also the retry delay for dormant bots (at least "
+            "1)."
+        ),
+    )
+    SLACK_BROAD_MENTION_POLICY: str = Field(
+        default="block",
+        description=(
+            "Outbound Slack broad mentions such as @here and @channel: allow sends them as-is; any other value renders "
+            "them as literal text."
+        ),
+    )
+    SLACK_BOT_SCOPES: str = Field(
+        default="app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,"
+        "groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,"
+        "usergroups:read,users:read,users:read.email",
+        description=(
+            "Comma-separated bot scopes requested for Slack app installs when the tenant's Slack app settings name "
+            "none."
+        ),
+    )
+    SLACK_USER_SCOPES: str | None = Field(
+        default=None,
+        description=(
+            "Comma-separated optional Slack user-token scopes requested at install; must not include openid, profile "
+            "or email."
+        ),
+    )
 
     # MCP OAuth — exact-origin allowlist for interactive authorization redirect
     # URIs (comma-separated, e.g. "https://app.example.com,https://admin.example.com").
     # Empty derives the callback origin from MCP_OAUTH_PUBLIC_CALLBACK_URL, or from
     # AGENT_MCP_PUBLIC_BASE_URL + /api/v1/mcp/oauth/callback. Explicit outbound OAuth
     # configuration is validated at startup; installed tenants are checked at pre-warm.
-    MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
-    MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
+    MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = Field(
+        default="",
+        description=(
+            "Comma-separated MCP OAuth redirect origin allowlist (exact or https single-label wildcard); empty allows "
+            "only the callback's origin."
+        ),
+    )
+    MCP_OAUTH_PUBLIC_CALLBACK_URL: str = Field(
+        default="",
+        description=(
+            "Public MCP OAuth callback URL registered with providers; empty uses AGENT_MCP_PUBLIC_BASE_URL + "
+            "/api/v1/mcp/oauth/callback."
+        ),
+    )
     # App origins whose pages may receive the provider code from the MCP OAuth
     # callback and complete the flow as the signed-in user (comma-separated, same
     # exact/wildcard rules as MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS). Empty derives the
     # tenant origin from AGENTFLOW_WEB_BASE_URL; missing both is a configuration error.
-    MCP_OAUTH_COMPLETION_ORIGINS: str = ""
+    MCP_OAUTH_COMPLETION_ORIGINS: str = Field(
+        default="",
+        description=(
+            "App origins whose pages complete MCP OAuth flows as the signed-in user; empty derives the tenant origin "
+            "from AGENTFLOW_WEB_BASE_URL."
+        ),
+    )
 
     # Account connections (provider OAuth). The provider redirects to
     # CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL (AgentFlow's /connections/oauth/callback),
@@ -814,9 +1369,27 @@ class Settings(BaseSettings):
     # MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS). CONNECTIONS_OAUTH_STATE_SIGNING_SECRET
     # signs flow state and is separate from ENCRYPTION_KEY. Starting a flow
     # requires all three; the start endpoint returns 503 connection_oauth_not_configured.
-    CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL: str = ""
-    CONNECTIONS_OAUTH_COMPLETION_ORIGINS: str = ""
-    CONNECTIONS_OAUTH_STATE_SIGNING_SECRET: SecretStr = SecretStr("")
+    CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL: str = Field(
+        default="",
+        description=(
+            "Public AgentFlow callback URL providers redirect to for account-connection OAuth; empty makes flow starts "
+            "return 503."
+        ),
+    )
+    CONNECTIONS_OAUTH_COMPLETION_ORIGINS: str = Field(
+        default="",
+        description=(
+            "App origins (exact or wildcard) whose pages complete account-connection OAuth flows; empty makes flow "
+            "starts return 503."
+        ),
+    )
+    CONNECTIONS_OAUTH_STATE_SIGNING_SECRET: SecretStr = Field(
+        default=SecretStr(""),
+        description=(
+            "Secret signing account-connection OAuth flow state, separate from ENCRYPTION_KEY; empty makes flow starts "
+            "return 503."
+        ),
+    )
 
     # Hosts that HTML canvases may load https:// images from (comma-separated
     # lowercase hostnames, e.g. "assets.example.com"). The canvas
@@ -824,7 +1397,13 @@ class Settings(BaseSettings):
     # img-src (served by GET /api/v1/features) all read this one list. Never
     # list a host that serves user- or third-party-controlled content: an image
     # URL on such a host is a data exfiltration channel.
-    HTML_CANVAS_IMAGE_HOSTS: Annotated[tuple[str, ...], NoDecode] = ()
+    HTML_CANVAS_IMAGE_HOSTS: Annotated[tuple[str, ...], NoDecode] = Field(
+        default=(),
+        description=(
+            "Lowercase hostnames HTML canvases may load https images from (comma-separated); never list hosts serving "
+            "user-controlled content."
+        ),
+    )
 
     # Detached chat runs keep executing after the browser's SSE connection
     # closes so the answer persists for reconnect via the recovery stream.
@@ -835,7 +1414,13 @@ class Settings(BaseSettings):
     # inactivity timeout for abandoned runs, NOT a duration cap, so long
     # autonomous jobs are not killed merely for being long while the user is
     # away. Any (re)attach disarms the inactivity timer.
-    DETACHED_RUN_IDLE_CANCEL_SECONDS: float = 120
+    DETACHED_RUN_IDLE_CANCEL_SECONDS: float = Field(
+        default=120,
+        description=(
+            "Seconds a detached chat run (no SSE subscriber) may emit no events before it is cancelled; an inactivity "
+            "timeout, not a duration cap."
+        ),
+    )
 
     # Conservative wall-clock safety net against an abandoned-but-still-
     # emitting runaway detached run (e.g. an infinite tool loop that keeps
@@ -844,7 +1429,13 @@ class Settings(BaseSettings):
     # (6h). Independent of subscriber state and of the inactivity timer:
     # even an actively-emitting detached run is cancelled once wall-clock
     # since run start exceeds this ceiling.
-    DETACHED_RUN_HARD_CEILING_SECONDS: float = 21600
+    DETACHED_RUN_HARD_CEILING_SECONDS: float = Field(
+        default=21600,
+        description=(
+            "Wall-clock ceiling in seconds since start after which a detached chat run is cancelled, even while it is "
+            "still emitting."
+        ),
+    )
 
     @property
     def http_worker_count(self) -> int:
