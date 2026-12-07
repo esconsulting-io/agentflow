@@ -27,9 +27,23 @@ from framework.services.s3_service import build_s3_key, get_s3_service
 from framework.utils.async_tasks import await_cancellation_safe
 
 
-def _sha256_file(file_path: str) -> str:
+def _rename_to_unique_name(file_path: str) -> str:
+    """Rename a staged upload to a random name in the same directory and return the new path."""
+    unique_path = PathLib(file_path).with_name(f"{_uuid.uuid4().hex}{PathLib(file_path).suffix}")
+    PathLib(file_path).rename(unique_path)
+    return str(unique_path)
+
+
+def _checksum_and_size(file_path: str) -> tuple[str, int]:
+    """SHA-256 and byte size of a staged upload."""
     with open(file_path, "rb") as original:
-        return hashlib.file_digest(original, "sha256").hexdigest()
+        checksum = hashlib.file_digest(original, "sha256").hexdigest()
+    return checksum, PathLib(file_path).stat().st_size
+
+
+def _unlink_staged_files(file_paths: list[str]) -> None:
+    for file_path in file_paths:
+        PathLib(file_path).unlink(missing_ok=True)
 
 
 @router.post(
@@ -96,9 +110,7 @@ async def upload_kb_documents(
     compensate = True
     try:
         for index, file_path in enumerate(saved_files):
-            unique_path = PathLib(file_path).with_name(f"{_uuid.uuid4().hex}{PathLib(file_path).suffix}")
-            PathLib(file_path).rename(unique_path)
-            saved_files[index] = str(unique_path)
+            saved_files[index] = await asyncio.to_thread(_rename_to_unique_name, file_path)
         sources = []
         for file_path, upload in zip(saved_files, files, strict=True):
             key = build_s3_key("knowledge_bases", kb.id, PathLib(file_path).name)
@@ -106,7 +118,7 @@ async def upload_kb_documents(
             await s3_service.upload_kb_file(
                 kb.id, file_path, original_filename=upload.filename, expected_kb_created_at=kb.created_at
             )
-            checksum = await asyncio.to_thread(_sha256_file, file_path)
+            checksum, size_bytes = await asyncio.to_thread(_checksum_and_size, file_path)
             sources.append(
                 SourceFileInput(
                     document_id=str(_uuid.uuid4()),
@@ -114,7 +126,7 @@ async def upload_kb_documents(
                     source_file=key,
                     original_filename=upload.filename,
                     media_type=mimetypes.guess_type(upload.filename or "")[0],
-                    size_bytes=PathLib(file_path).stat().st_size,
+                    size_bytes=size_bytes,
                     checksum_sha256=checksum,
                 )
             )
@@ -149,8 +161,7 @@ async def upload_kb_documents(
 
                 await await_cancellation_safe(clean_rejected_objects())
         finally:
-            for file_path in saved_files:
-                PathLib(file_path).unlink(missing_ok=True)
+            await await_cancellation_safe(asyncio.to_thread(_unlink_staged_files, list(saved_files)))
 
     return KnowledgeBaseDocumentUploadResponse(
         kb_id=kb.id, job_id=submission.job_id, files_queued=len(submission.versions), status="queued"

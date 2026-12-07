@@ -645,7 +645,7 @@ async def upload_universal_attachment(
 
     # Process file through ingestion system with universal agent_id
     try:
-        if normalized_source == "artifact_image" and os.path.getsize(file_path) > 5_000_000:
+        if normalized_source == "artifact_image" and await asyncio.to_thread(os.path.getsize, file_path) > 5_000_000:
             raise HTTPException(status_code=413, detail="Inspection images must not exceed 5 MB.")
         result = await ingest_file(
             file_path=file_path,
