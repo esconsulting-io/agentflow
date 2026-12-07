@@ -1,0 +1,48 @@
+name: Code changed
+description: >-
+  Says whether a push or pull request changes anything outside the given non-code paths. Fails open: an unknown
+  base, an API error or a diff GitHub truncates (300 files or more) all count as a code change.
+inputs:
+  non-code:
+    description: Newline-separated bash globs for paths that never need the code jobs (`*` also matches `/`).
+    required: true
+outputs:
+  code:
+    description: "'false' only when every changed path matches a non-code glob; otherwise 'true'."
+    value: ${{ steps.diff.outputs.code }}
+runs:
+  using: composite
+  steps:
+    - id: diff
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        NON_CODE: ${{ inputs.non-code }}
+      run: |
+        set -uo pipefail
+        code=true
+        if [[ -n "${BASE}" && "${BASE}" != 0000000000000000000000000000000000000000 ]] \
+          && files=$(gh api "repos/${REPO}/compare/${BASE}...${HEAD}" --jq '.files[].filename'); then
+          count=$(grep -c . <<<"${files}" || true)
+          if (( count > 0 && count < 300 )); then
+            code=false
+            while IFS= read -r path; do
+              matched=false
+              while IFS= read -r glob; do
+                [[ -n "${glob}" && "${path}" == ${glob} ]] && { matched=true; break; }
+              done <<<"${NON_CODE}"
+              if [[ "${matched}" == false ]]; then
+                code=true
+                echo "Code change: ${path}"
+                break
+              fi
+            done <<<"${files}"
+          fi
+          echo "${count} changed file(s)."
+        else
+          echo "No comparable base (event ${GITHUB_EVENT_NAME}); running every job."
+        fi
+        echo "code=${code}" | tee -a "${GITHUB_OUTPUT}"

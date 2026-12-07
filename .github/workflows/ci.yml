@@ -3,17 +3,7 @@ name: CI
 on:
   push:
     branches: [ main, dev ]
-    paths-ignore:
-      - "*.md"
-      - "**/*.md"
-      - "docs/**"
-      - ".cursor/**"
   pull_request:
-    paths-ignore:
-      - "*.md"
-      - "**/*.md"
-      - "docs/**"
-      - ".cursor/**"
 
 permissions:
   contents: read
@@ -26,7 +16,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # The workflow runs on every push and pull request so the required checks always report. Docs-only changes
+    # skip the code jobs: a job skipped by its `if` reports success. Matrix jobs that are required by name skip
+    # their steps instead (a skipped matrix job reports one unexpanded name), and a failed `changes` job runs
+    # everything.
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - id: diff
+        uses: ./.github/actions/code-changed
+        with:
+          non-code: |
+            *.md
+            docs/*
+            .cursor/*
+
   security:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
@@ -69,6 +84,8 @@ jobs:
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
 
   lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
@@ -245,6 +262,8 @@ jobs:
     # LAYER-2: every production module imported alone, with no first-party module loaded. One worker run takes about
     # 9.5 minutes on two cores, so the modules are split across shards that run beside the other jobs.
     name: cold imports ${{ matrix.shard }}/4
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
@@ -252,27 +271,34 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v6
+        if: needs.changes.outputs.code != 'false'
         with:
           persist-credentials: false
 
       - name: Set up Python
+        if: needs.changes.outputs.code != 'false'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
+        if: needs.changes.outputs.code != 'false'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Sync project environment
+        if: needs.changes.outputs.code != 'false'
         run: uv sync --locked
 
       - name: Cold-import every production module (LAYER-2)
+        if: needs.changes.outputs.code != 'false'
         run: uv run python scripts/check_cold_imports.py --shard ${{ matrix.shard }}/4
 
   typecheck:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
@@ -306,6 +332,8 @@ jobs:
 
   test-unit:
     name: test / unit shard ${{ matrix.shard_number }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -353,6 +381,8 @@ jobs:
 
   test-serial:
     name: test / database-security ${{ matrix.shard_number }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -441,6 +471,8 @@ jobs:
   schema-drift:
     # MIG-1: the migrated schema must equal migration_models metadata, modulo the registered ownership contract.
     name: schema drift
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -490,8 +522,8 @@ jobs:
         run: uv run python scripts/check_alembic_autogenerate.py
 
   test:
-    needs: [test-unit, test-serial]
-    if: always()
+    needs: [changes, test-unit, test-serial]
+    if: ${{ always() && needs.changes.outputs.code != 'false' }}
     name: test
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
