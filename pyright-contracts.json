@@ -1,6 +1,7 @@
 {
   "extends": "./pyrightconfig.json",
   "include": [
+    "app/authorization.py",
     "framework/agents/discovery.py",
     "framework/artifacts/magazine_charts.py",
     "framework/artifacts/markers.py",
