@@ -5,12 +5,14 @@ rebuild commands; old workers see a blocked authority. Late evidence reopens it 
 SQL and the ordinary reconciliation lane reconstructs a new generation.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from typing import Any
 
 import sqlalchemy as sa
 
 from framework.budget import user_reconciliation
-from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority, usd_units
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import _run_script, require_recovery_role
 from framework.budget.user_reconciliation import reconcile_users
@@ -138,8 +140,71 @@ async def retire_closed_funder_receipts(sessions: SessionFactory, authority: Fun
         # Terminal writers retain their shared scope lock. Reopen after their
         # commit, rather than upgrading that lock in a receipt trigger (which
         # deadlocks concurrent late corrections to different attempts).
-        reopened = await session.scalar(
+        reopened = await _reopen_late_evidence_authority(session, tenant=tenant)
+        if reopened is not None:
+            await session.commit()
+            return "reopened"
+        row = await _select_pending_retirement(session, tenant=tenant)
+    if row is None:
+        return await _stage(sessions)
+    fence = replace(fence_from_row(row), generation=row["certified_generation"])
+    await _close_certified_generation(sessions, authority, fence, row)
+    params = {
+        "subject": fence.subject_key,
+        "period": fence.period_start,
+        "epoch": row["certified_epoch"],
+        "cursor": row["generation_cursor"],
+    }
+    async with bounded_session(sessions) as session:
+        generation = await session.scalar(
             sa.text("""
+            SELECT generation FROM (
+                SELECT generation FROM funder_rebuild_runs
+                    WHERE subject_key=:subject AND period_start=:period AND epoch<=:epoch
+                UNION SELECT previous_generation FROM funder_rebuild_runs
+                    WHERE subject_key=:subject AND period_start=:period AND epoch<=:epoch
+            ) g WHERE CAST(:cursor AS uuid) IS NULL OR generation>CAST(:cursor AS uuid)
+            ORDER BY generation LIMIT 1
+        """),
+            params,
+        )
+        if generation is not None:
+            bindings, events = await _select_generation_receipt_page(session, params, row)
+    if generation is None:
+        await _complete_member_compaction(sessions, authority, fence, row)
+        return "completed"
+    target = replace(fence, generation=generation)
+    keys = [target.attempt_key(b["attempt_id"]) for b in bindings]
+    keys += [target.correction_key(e["event_id"]) for e in events if e["previous_digest"] is not None]
+    done = len(bindings) < 100 and len(events) < 100
+    if done:
+        keys.append(f"{target.prefix}:generation:{generation}:build")
+    await _run_script(authority, _DELETE, [target.state_key, *keys], [str(generation)])
+    async with bounded_session(sessions) as session:
+        await session.execute(
+            sa.text("""
+            UPDATE funder_period_retirements SET
+                generation_cursor=CASE WHEN :done THEN :generation ELSE generation_cursor END,
+                binding_cursor=CASE WHEN :done THEN 0 ELSE greatest(binding_cursor,:binding) END,
+                event_cursor=CASE WHEN :done THEN 0 ELSE greatest(event_cursor,:event) END
+            WHERE run_id=:run AND completed_at IS NULL AND generation_cursor IS NOT DISTINCT FROM CAST(:cursor AS uuid)
+        """),
+            {
+                "run": row["run_id"],
+                "cursor": row["generation_cursor"],
+                "done": done,
+                "generation": generation,
+                "binding": bindings[-1]["enrollment_order"] if bindings else row["binding_cursor"],
+                "event": events[-1]["sequence"] if events else row["event_cursor"],
+            },
+        )
+        await session.commit()
+    return "checkpointed"
+
+
+async def _reopen_late_evidence_authority(session: Any, *, tenant: str | None) -> Any:
+    return await session.scalar(
+        sa.text("""
             WITH due AS (
                 SELECT a.subject_key,a.period_start FROM funder_authorities a
                 JOIN funder_rebuild_runs r ON r.run_id=a.lease_token
@@ -153,15 +218,15 @@ async def retire_closed_funder_receipts(sessions: SessionFactory, authority: Fun
               FROM due WHERE a.subject_key=due.subject_key AND a.period_start=due.period_start
               RETURNING a.subject_key
         """),
-            {"tenant": tenant},
-        )
-        if reopened is not None:
-            await session.commit()
-            return "reopened"
-        row = (
-            (
-                await session.execute(
-                    sa.text("""
+        {"tenant": tenant},
+    )
+
+
+async def _select_pending_retirement(session: Any, *, tenant: str | None) -> Mapping[str, Any] | None:
+    return (
+        (
+            await session.execute(
+                sa.text("""
             SELECT a.*,r.run_id,r.epoch AS certified_epoch,r.generation AS certified_generation,
                 r.enrollment_cutoff,r.event_cutoff,r.settled_usd,t.close_epoch,
                 t.generation_cursor,t.binding_cursor,t.event_cursor
@@ -173,15 +238,18 @@ async def retire_closed_funder_receipts(sessions: SessionFactory, authority: Fun
                     AND a.generation=r.generation AND a.epoch=r.epoch+1))
             ORDER BY t.started_at,t.run_id LIMIT 1
         """),
-                    {"tenant": tenant},
-                )
+                {"tenant": tenant},
             )
-            .mappings()
-            .one_or_none()
         )
-    if row is None:
-        return await _stage(sessions)
-    fence = replace(fence_from_row(row), generation=row["certified_generation"])
+        .mappings()
+        .one_or_none()
+    )
+
+
+async def _close_certified_generation(
+    sessions: SessionFactory, authority: FunderRedisAuthority, fence: FunderFence, row: Mapping[str, Any]
+) -> None:
+    """Close the certified Redis generation, or send a missing/corrupt state back to reconstruction."""
     try:
         await _run_script(
             authority,
@@ -215,100 +283,62 @@ async def retire_closed_funder_receipts(sessions: SessionFactory, authority: Fun
             )
             await session.commit()
         raise
-    params = {
-        "subject": fence.subject_key,
-        "period": fence.period_start,
-        "epoch": row["certified_epoch"],
-        "cursor": row["generation_cursor"],
-    }
-    async with bounded_session(sessions) as session:
-        generation = await session.scalar(
-            sa.text("""
-            SELECT generation FROM (
-                SELECT generation FROM funder_rebuild_runs
-                    WHERE subject_key=:subject AND period_start=:period AND epoch<=:epoch
-                UNION SELECT previous_generation FROM funder_rebuild_runs
-                    WHERE subject_key=:subject AND period_start=:period AND epoch<=:epoch
-            ) g WHERE CAST(:cursor AS uuid) IS NULL OR generation>CAST(:cursor AS uuid)
-            ORDER BY generation LIMIT 1
-        """),
-            params,
-        )
-        if generation is not None:
-            bindings = (
-                (
-                    await session.execute(
-                        sa.text("""
+
+
+async def _select_generation_receipt_page(
+    session: Any, params: Mapping[str, Any], row: Mapping[str, Any]
+) -> tuple[Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]]]:
+    bindings = (
+        (
+            await session.execute(
+                sa.text("""
                 SELECT attempt_id,enrollment_order FROM funder_attempt_bindings
                 WHERE subject_key=:subject AND period_start=:period AND enrollment_order>:binding
                     AND enrollment_order<=:cutoff ORDER BY enrollment_order LIMIT 100
             """),
-                        {**params, "binding": row["binding_cursor"], "cutoff": row["enrollment_cutoff"]},
-                    )
-                )
-                .mappings()
-                .all()
+                {**params, "binding": row["binding_cursor"], "cutoff": row["enrollment_cutoff"]},
             )
-            events = (
-                (
-                    await session.execute(
-                        sa.text("""
+        )
+        .mappings()
+        .all()
+    )
+    events = (
+        (
+            await session.execute(
+                sa.text("""
                 SELECT e.event_id,e.sequence,e.previous_digest FROM funder_delivery_events e
                 JOIN funder_attempt_bindings b USING(attempt_id)
                 WHERE b.subject_key=:subject AND b.period_start=:period AND e.sequence>:event AND e.sequence<=:cutoff
                 ORDER BY e.sequence LIMIT 100
             """),
-                        {**params, "event": row["event_cursor"], "cutoff": row["event_cutoff"]},
-                    )
-                )
-                .mappings()
-                .all()
+                {**params, "event": row["event_cursor"], "cutoff": row["event_cutoff"]},
             )
-    if generation is None:
-        # Retain the existing pending checkpoint until both member projections
-        # include the closed period without its now-redundant replay journals.
-        # These full ledger reads/publications run with no managed PG lease held.
+        )
+        .mappings()
+        .all()
+    )
+    return bindings, events
 
-        if not await reconcile_users(
-            sessions, authority, tenant_id=row["tenant_name"], shard=fence.shard, period_start=fence.period_start
-        ):
-            raise AuthorityUnavailable("User baseline changed during receipt retirement")
-        if not await user_reconciliation.reconcile_runs(
-            sessions, authority, tenant_id=row["tenant_name"], shard=fence.shard
-        ):
-            raise AuthorityUnavailable("Run baseline changed during receipt retirement")
-        async with bounded_session(sessions) as session:
-            await session.execute(
-                sa.text("""UPDATE funder_period_retirements SET completed_at=coalesce(completed_at,now()),
-                    member_compacted_at=coalesce(member_compacted_at,now()) WHERE run_id=:run"""),
-                {"run": row["run_id"]},
-            )
-            await session.commit()
-        return "completed"
-    target = replace(fence, generation=generation)
-    keys = [target.attempt_key(b["attempt_id"]) for b in bindings]
-    keys += [target.correction_key(e["event_id"]) for e in events if e["previous_digest"] is not None]
-    done = len(bindings) < 100 and len(events) < 100
-    if done:
-        keys.append(f"{target.prefix}:generation:{generation}:build")
-    await _run_script(authority, _DELETE, [target.state_key, *keys], [str(generation)])
+
+async def _complete_member_compaction(
+    sessions: SessionFactory, authority: FunderRedisAuthority, fence: FunderFence, row: Mapping[str, Any]
+) -> None:
+    # Retain the existing pending checkpoint until both member projections
+    # include the closed period without its now-redundant replay journals.
+    # These full ledger reads/publications run with no managed PG lease held.
+
+    if not await reconcile_users(
+        sessions, authority, tenant_id=row["tenant_name"], shard=fence.shard, period_start=fence.period_start
+    ):
+        raise AuthorityUnavailable("User baseline changed during receipt retirement")
+    if not await user_reconciliation.reconcile_runs(
+        sessions, authority, tenant_id=row["tenant_name"], shard=fence.shard
+    ):
+        raise AuthorityUnavailable("Run baseline changed during receipt retirement")
     async with bounded_session(sessions) as session:
         await session.execute(
-            sa.text("""
-            UPDATE funder_period_retirements SET
-                generation_cursor=CASE WHEN :done THEN :generation ELSE generation_cursor END,
-                binding_cursor=CASE WHEN :done THEN 0 ELSE greatest(binding_cursor,:binding) END,
-                event_cursor=CASE WHEN :done THEN 0 ELSE greatest(event_cursor,:event) END
-            WHERE run_id=:run AND completed_at IS NULL AND generation_cursor IS NOT DISTINCT FROM CAST(:cursor AS uuid)
-        """),
-            {
-                "run": row["run_id"],
-                "cursor": row["generation_cursor"],
-                "done": done,
-                "generation": generation,
-                "binding": bindings[-1]["enrollment_order"] if bindings else row["binding_cursor"],
-                "event": events[-1]["sequence"] if events else row["event_cursor"],
-            },
+            sa.text("""UPDATE funder_period_retirements SET completed_at=coalesce(completed_at,now()),
+                    member_compacted_at=coalesce(member_compacted_at,now()) WHERE run_id=:run"""),
+            {"run": row["run_id"]},
         )
         await session.commit()
-    return "checkpointed"

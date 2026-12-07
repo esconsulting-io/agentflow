@@ -160,27 +160,9 @@ async def append_budget_policy_version_in_session(
         require_single_funder_policy(document)
     except ValueError as exc:
         raise BudgetPolicyConflictError(str(exc)) from exc
-    current = (
-        (
-            await session.execute(
-                sa.text(
-                    """
-                    SELECT active.active_version, active.lock_version
-                    FROM budget_policy_active active
-                    WHERE active.policy_id = :policy_id
-                    FOR UPDATE OF active
-                    """
-                ),
-                {"policy_id": policy_id},
-            )
-        )
-        .mappings()
-        .one_or_none()
+    current = await _lock_active_policy_pointer(
+        session, policy_id=policy_id, expected_lock_version=expected_lock_version
     )
-    if current is None:
-        raise BudgetPolicyNotProvisionedError(f"Active budget policy {policy_id!r} is not provisioned")
-    if int(current["lock_version"]) != expected_lock_version:
-        raise BudgetPolicyConflictError("Budget policy changed; reload before saving")
     # Read the version only after the pointer lock. A joined FOR UPDATE can
     # lose its row during PostgreSQL's concurrent-update recheck when the
     # competing editor changes active_version while this statement waits.
@@ -209,6 +191,84 @@ async def append_budget_policy_version_in_session(
             cap_override=cap_override,
         )
     next_version = int(current["active_version"]) + 1
+    next_lock = await _insert_and_activate_policy_version(
+        session,
+        policy_id=policy_id,
+        next_version=next_version,
+        document=document,
+        digest=digest,
+        updated_by_user_id=updated_by_user_id,
+        cap_override=cap_override,
+        expected_lock_version=expected_lock_version,
+    )
+    if locked.document.monthly_cap_usd != document.monthly_cap_usd:
+        await _prepare_template_cap_changes(
+            session, policy_id=policy_id, document=document, updated_by_user_id=updated_by_user_id, reason=reason
+        )
+    await audit_budget_change(
+        session,
+        resource_type="policy_template",
+        resource_id=policy_id,
+        actor_id=updated_by_user_id,
+        request_id=request_id,
+        reason=reason,
+        old_value={
+            **current["policy_document"],
+            "cap_override": locked.cap_override.model_dump(mode="json") if locked.cap_override is not None else None,
+        },
+        new_value={
+            **document.model_dump(mode="json"),
+            "cap_override": cap_override.model_dump(mode="json") if cap_override is not None else None,
+        },
+    )
+    return ActiveBudgetPolicy(
+        policy_id=policy_id,
+        version=next_version,
+        lock_version=int(next_lock),
+        digest=digest,
+        document=document,
+        cap_override=cap_override,
+    )
+
+
+async def _lock_active_policy_pointer(session: Any, *, policy_id: str, expected_lock_version: int) -> Any:
+    """Lock the active pointer row and reject a stale editor's lock version."""
+    current = (
+        (
+            await session.execute(
+                sa.text(
+                    """
+                    SELECT active.active_version, active.lock_version
+                    FROM budget_policy_active active
+                    WHERE active.policy_id = :policy_id
+                    FOR UPDATE OF active
+                    """
+                ),
+                {"policy_id": policy_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if current is None:
+        raise BudgetPolicyNotProvisionedError(f"Active budget policy {policy_id!r} is not provisioned")
+    if int(current["lock_version"]) != expected_lock_version:
+        raise BudgetPolicyConflictError("Budget policy changed; reload before saving")
+    return current
+
+
+async def _insert_and_activate_policy_version(
+    session: Any,
+    *,
+    policy_id: str,
+    next_version: int,
+    document: BudgetPolicyDocument,
+    digest: str,
+    updated_by_user_id: str,
+    cap_override: BudgetCapOverride | None,
+    expected_lock_version: int,
+) -> Any:
+    """Insert the next immutable version and swing the active pointer to it; return the new lock version."""
     await session.execute(
         sa.text(
             """
@@ -250,48 +310,34 @@ async def append_budget_policy_version_in_session(
     )
     if next_lock is None:
         raise BudgetPolicyConflictError("Budget policy changed; reload before saving")
-    if locked.document.monthly_cap_usd != document.monthly_cap_usd:
-        from framework.budget.funder_authority import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_authority
-            AuthorityUnavailable,
-        )
-        from framework.budget.funder_policy_changes import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_policy_changes
-            prepare_template_cap_changes_in_session,
-        )
+    return next_lock
 
-        try:
-            await prepare_template_cap_changes_in_session(
-                session,
-                policy_id=policy_id,
-                cap_usd=document.monthly_cap_usd,
-                actor=updated_by_user_id,
-                reason=reason,
-            )
-        except AuthorityUnavailable as exc:
-            raise BudgetPolicyConflictError(str(exc)) from exc
-    await audit_budget_change(
-        session,
-        resource_type="policy_template",
-        resource_id=policy_id,
-        actor_id=updated_by_user_id,
-        request_id=request_id,
-        reason=reason,
-        old_value={
-            **current["policy_document"],
-            "cap_override": locked.cap_override.model_dump(mode="json") if locked.cap_override is not None else None,
-        },
-        new_value={
-            **document.model_dump(mode="json"),
-            "cap_override": cap_override.model_dump(mode="json") if cap_override is not None else None,
-        },
+
+async def _prepare_template_cap_changes(
+    session: Any,
+    *,
+    policy_id: str,
+    document: BudgetPolicyDocument,
+    updated_by_user_id: str,
+    reason: str,
+) -> None:
+    from framework.budget.funder_authority import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_authority
+        AuthorityUnavailable,
     )
-    return ActiveBudgetPolicy(
-        policy_id=policy_id,
-        version=next_version,
-        lock_version=int(next_lock),
-        digest=digest,
-        document=document,
-        cap_override=cap_override,
+    from framework.budget.funder_policy_changes import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_policy_changes
+        prepare_template_cap_changes_in_session,
     )
+
+    try:
+        await prepare_template_cap_changes_in_session(
+            session,
+            policy_id=policy_id,
+            cap_usd=document.monthly_cap_usd,
+            actor=updated_by_user_id,
+            reason=reason,
+        )
+    except AuthorityUnavailable as exc:
+        raise BudgetPolicyConflictError(str(exc)) from exc
 
 
 async def merge_budget_policy_in_session(

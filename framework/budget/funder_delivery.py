@@ -4,7 +4,7 @@ Enrollment is explicit and precedes Redis reserve; admission calls it. Terminal 
 enrolled attempts, so deploying this module does not activate a new authority for existing chats.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from decimal import Decimal
 import json
@@ -360,10 +360,68 @@ async def deliver_funder_events(
     require_batch(limit)
     token = uuid.uuid4()
     async with bounded_session(sessions) as session:
-        rows = (
-            (
-                await session.execute(
-                    sa.text("""
+        rows = await _claim_due_events(session, tenant_id=tenant_id, limit=limit, token=token, attempt_id=attempt_id)
+        if not rows:
+            return 0
+        await session.commit()
+    succeeded = []
+    deadline = time.monotonic() + 20
+    for row in rows:
+        if time.monotonic() >= deadline:
+            break
+        fence = fence_from_row(row)
+        try:
+            await _apply_outcome_to_redis(authority, fence, row)
+            succeeded.append(row["event_id"])
+            logger.info(
+                "Funder outcome applied to Redis; durable delivery acknowledgement follows",
+                event="funder_redis_outcome_applied",
+                data={
+                    "tenant_id": tenant_id,
+                    "attempt_id": str(row["attempt_id"]),
+                    "event_id": str(row["event_id"]),
+                    "generation": str(fence.generation),
+                    "kind": row["kind"],
+                    "budget_charge_usd": str(row["budget_charge_usd"]),
+                    "user_accounted": has_individual_budget(row["principal_type"], row["user_id"]),
+                    "run_accounted": row["run_id"] is not None,
+                },
+            )
+        except AuthorityUnavailable as exc:
+            # Preserve the immutable event and its reservation on any outage or
+            # conflict. Operators see the retained backlog; never invent zero.
+            logger.warning(
+                "Funder delivery retained for retry",
+                event="funder_redis_outcome_unavailable",
+                data={"tenant": tenant_id, "event_id": str(row["event_id"]), "reason": str(exc)},
+            )
+    async with bounded_session(sessions) as session:
+        acknowledged = await _acknowledge_deliveries(session, rows=rows, succeeded=succeeded, token=token)
+        await session.commit()
+    # RETURNING proves the claim/generation guard matched; commit proves durability.
+    # Redis success alone (or merely a successful zero-row UPDATE) proves neither.
+    for row in acknowledged:
+        logger.info(
+            "Funder delivery acknowledgement committed",
+            event="funder_delivery_acknowledged",
+            data={
+                "tenant_id": tenant_id,
+                "event_id": str(row["event_id"]),
+                "attempt_id": str(row["attempt_id"]),
+                "kind": row["kind"],
+                "generation": str(row["delivered_generation"]),
+            },
+        )
+    return len(succeeded)
+
+
+async def _claim_due_events(
+    session: Any, *, tenant_id: str, limit: int, token: uuid.UUID, attempt_id: uuid.UUID | None
+) -> Sequence[RowMapping]:
+    return (
+        (
+            await session.execute(
+                sa.text("""
             WITH due AS (
                 SELECT e.event_id FROM funder_delivery_events e
                 JOIN funder_attempt_bindings b USING(attempt_id)
@@ -392,83 +450,57 @@ async def deliver_funder_events(
             JOIN provider_attempt_evidence p USING(attempt_id)
             JOIN funder_authorities a USING(subject_key, period_start) ORDER BY e.sequence
         """),
-                    {"tenant": tenant_id, "limit": limit, "token": token, "attempt": attempt_id},
-                )
+                {"tenant": tenant_id, "limit": limit, "token": token, "attempt": attempt_id},
             )
-            .mappings()
-            .all()
         )
-        if not rows:
-            return 0
-        await session.commit()
-    succeeded = []
-    deadline = time.monotonic() + 20
-    for row in rows:
-        if time.monotonic() >= deadline:
-            break
-        fence = fence_from_row(row)
-        try:
-            if row["previous_digest"] is not None:
-                await authority.correct(
-                    fence,
-                    row["attempt_id"],
-                    row["event_id"],
-                    row["previous_digest"],
-                    row["outcome_digest"],
-                    row["budget_charge_usd"],
-                )
-            elif row["kind"] in {"settle", "expire"}:
-                # An expiry settles the recorded estimate. A later receipt or
-                # rejection corrects that amount by its predecessor digest.
-                await authority.settle(
-                    fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"], row["budget_charge_usd"]
-                )
-            else:
-                await authority.release(fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"])
-            if has_individual_budget(row["principal_type"], row["user_id"]):
-                if not row["user_id"]:
-                    raise AuthorityUnavailable("Human outcome lacks a verified user identity")
-                await UserRedisCounter(authority.redis).outcome(
-                    UserCounter(fence.shard, fence.period_start, row["user_id"]),
-                    row["attempt_id"],
-                    row["evidence_digest"],
-                    row["sequence"],
-                    row["budget_charge_usd"],
-                )
-            if row["run_id"] is not None:
-                await RunRedisCounter(authority.redis).outcome(
-                    RunCounter(fence.shard, row["run_id"]),
-                    row["attempt_id"],
-                    row["evidence_digest"],
-                    row["sequence"],
-                    row["budget_charge_usd"],
-                )
-            succeeded.append(row["event_id"])
-            logger.info(
-                "Funder outcome applied to Redis; durable delivery acknowledgement follows",
-                event="funder_redis_outcome_applied",
-                data={
-                    "tenant_id": tenant_id,
-                    "attempt_id": str(row["attempt_id"]),
-                    "event_id": str(row["event_id"]),
-                    "generation": str(fence.generation),
-                    "kind": row["kind"],
-                    "budget_charge_usd": str(row["budget_charge_usd"]),
-                    "user_accounted": has_individual_budget(row["principal_type"], row["user_id"]),
-                    "run_accounted": row["run_id"] is not None,
-                },
-            )
-        except AuthorityUnavailable as exc:
-            # Preserve the immutable event and its reservation on any outage or
-            # conflict. Operators see the retained backlog; never invent zero.
-            logger.warning(
-                "Funder delivery retained for retry",
-                event="funder_redis_outcome_unavailable",
-                data={"tenant": tenant_id, "event_id": str(row["event_id"]), "reason": str(exc)},
-            )
-    async with bounded_session(sessions) as session:
-        result = await session.execute(
-            sa.text("""
+        .mappings()
+        .all()
+    )
+
+
+async def _apply_outcome_to_redis(authority: FunderRedisAuthority, fence: FunderFence, row: RowMapping) -> None:
+    if row["previous_digest"] is not None:
+        await authority.correct(
+            fence,
+            row["attempt_id"],
+            row["event_id"],
+            row["previous_digest"],
+            row["outcome_digest"],
+            row["budget_charge_usd"],
+        )
+    elif row["kind"] in {"settle", "expire"}:
+        # An expiry settles the recorded estimate. A later receipt or
+        # rejection corrects that amount by its predecessor digest.
+        await authority.settle(
+            fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"], row["budget_charge_usd"]
+        )
+    else:
+        await authority.release(fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"])
+    if has_individual_budget(row["principal_type"], row["user_id"]):
+        if not row["user_id"]:
+            raise AuthorityUnavailable("Human outcome lacks a verified user identity")
+        await UserRedisCounter(authority.redis).outcome(
+            UserCounter(fence.shard, fence.period_start, row["user_id"]),
+            row["attempt_id"],
+            row["evidence_digest"],
+            row["sequence"],
+            row["budget_charge_usd"],
+        )
+    if row["run_id"] is not None:
+        await RunRedisCounter(authority.redis).outcome(
+            RunCounter(fence.shard, row["run_id"]),
+            row["attempt_id"],
+            row["evidence_digest"],
+            row["sequence"],
+            row["budget_charge_usd"],
+        )
+
+
+async def _acknowledge_deliveries(
+    session: Any, *, rows: Sequence[RowMapping], succeeded: list[Any], token: uuid.UUID
+) -> list[RowMapping]:
+    result = await session.execute(
+        sa.text("""
             UPDATE funder_delivery_events e SET
                 delivered_generation=CASE WHEN e.event_id=ANY(CAST(:success AS uuid[])) THEN a.generation ELSE NULL END,
                 failures=CASE WHEN e.event_id=ANY(CAST(:success AS uuid[])) THEN e.failures ELSE e.failures+1 END,
@@ -481,31 +513,15 @@ async def deliver_funder_events(
               AND e.event_id=c.event_id AND a.generation=c.generation
             RETURNING e.event_id, e.attempt_id, e.kind, e.delivered_generation
         """),
-            {
-                "success": succeeded,
-                "token": token,
-                "claims": json.dumps(
-                    [{"event_id": str(row["event_id"]), "generation": str(row["generation"])} for row in rows]
-                ),
-            },
-        )
-        acknowledged = [row for row in result.mappings().all() if row["delivered_generation"] is not None]
-        await session.commit()
-    # RETURNING proves the claim/generation guard matched; commit proves durability.
-    # Redis success alone (or merely a successful zero-row UPDATE) proves neither.
-    for row in acknowledged:
-        logger.info(
-            "Funder delivery acknowledgement committed",
-            event="funder_delivery_acknowledged",
-            data={
-                "tenant_id": tenant_id,
-                "event_id": str(row["event_id"]),
-                "attempt_id": str(row["attempt_id"]),
-                "kind": row["kind"],
-                "generation": str(row["delivered_generation"]),
-            },
-        )
-    return len(succeeded)
+        {
+            "success": succeeded,
+            "token": token,
+            "claims": json.dumps(
+                [{"event_id": str(row["event_id"]), "generation": str(row["generation"])} for row in rows]
+            ),
+        },
+    )
+    return [row for row in result.mappings().all() if row["delivered_generation"] is not None]
 
 
 async def recover_funder_reservations(sessions: SessionFactory, *, tenant_id: str, limit: int = MAX_BATCH) -> int:

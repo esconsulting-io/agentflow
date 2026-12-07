@@ -314,146 +314,34 @@ async def rebuild_funder(
     params = {"subject": fence.subject_key, "period": fence.period_start, "tenant": tenant}
     checkpoint = None
     if resume_run_id is not None:
-        async with bounded_session(sessions) as session:
-            await require_recovery_role(session)
-            if expected_context is not None:
-                await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
-            checkpoint = (
-                (
-                    await session.execute(
-                        sa.text("""
-                    SELECT r.*, a.lease_until, a.policy_digest, a.cap_usd, a.environment, a.shard_key,
-                        a.status, a.policy_template_id, a.has_cap_override,
-                        a.cap_scope_provider, a.cap_scope_type, a.cap_scope_id,
-                        clock_timestamp() AS database_now
-                    FROM funder_rebuild_runs r JOIN funder_authorities a USING(subject_key, period_start)
-                    WHERE r.run_id=:run AND a.tenant_name=:tenant AND a.subject_key=:subject
-                      AND a.period_start=:period AND a.lease_token=r.run_id AND a.generation=r.generation
-                      AND a.epoch=r.epoch
-                      AND a.opening_revision=r.opening_revision
-                      AND a.lease_until > clock_timestamp()+interval '5 seconds'
-                    FOR UPDATE OF a
-                """),
-                        {**params, "run": resume_run_id},
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if checkpoint is None:
-                raise AuthorityUnavailable("Resume requires the current unexpired rebuild lease")
-            if expected_context is not None:
-                _require_repair_authority(checkpoint, fence, expected_context)
-                if checkpoint["actor"] != actor:
-                    raise AuthorityUnavailable("Repair resume actor differs from retained run")
-            if (
-                checkpoint["environment"],
-                checkpoint["shard_key"],
-                checkpoint["policy_digest"],
-                checkpoint["cap_usd"],
-            ) != (
-                fence.shard.environment,
-                fence.shard.tenant_shard_key,
-                fence.policy_digest,
-                fence.cap_usd,
-            ):
-                raise AuthorityUnavailable("Resume fence differs from the retained run")
-            lease_until = checkpoint["lease_until"]
+        checkpoint = await _lock_resumed_rebuild_run(
+            sessions,
+            fence,
+            params=params,
+            resume_run_id=resume_run_id,
+            actor=actor,
+            expected_context=expected_context,
+            expected_cap_owner_digest=expected_cap_owner_digest,
+        )
+        lease_until = checkpoint["lease_until"]
         token = resume_run_id
         target = replace(fence, generation=checkpoint["generation"])
         epoch = checkpoint["epoch"]
         cutoffs = checkpoint
     else:
-        async with bounded_session(sessions) as session:
-            await require_recovery_role(session)
-            if expected_context is not None:
-                await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
-            current = (
-                (
-                    await session.execute(
-                        sa.text("""
-                SELECT generation, epoch, policy_digest, cap_usd, environment, shard_key,
-                    include_unscoped, opening_revision,
-                    EXISTS(SELECT 1 FROM funder_rebuild_runs r WHERE r.run_id=funder_authorities.lease_token
-                        AND r.opening_revision<>funder_authorities.opening_revision) AS opening_changed,
-                    status, policy_template_id, has_cap_override, cap_scope_provider, cap_scope_type, cap_scope_id,
-                    lease_until > clock_timestamp() AS leased
-                FROM funder_authorities WHERE subject_key=:subject AND period_start=:period
-                    AND tenant_name=:tenant FOR UPDATE
-            """),
-                        params,
-                    )
-                )
-                .mappings()
-                .one()
-            )
-            if expected_context is not None:
-                _require_repair_authority(current, fence, expected_context)
-            if current["leased"] and not current["opening_changed"]:
-                raise AuthorityUnavailable("A funder rebuild lease is already held")
-            if initial and (current["epoch"] != 0 or current["generation"] != fence.generation):
-                raise AuthorityUnavailable("Initialization cannot reuse an existing generation")
-            if current["policy_digest"] != fence.policy_digest or current["cap_usd"] != fence.cap_usd:
-                raise AuthorityUnavailable("Rebuild cannot silently change captured policy")
-            if (
-                current["environment"] != fence.shard.environment
-                or current["shard_key"] != fence.shard.tenant_shard_key
-            ):
-                raise AuthorityUnavailable("Rebuild shard identity differs from durable authority")
-            epoch = current["epoch"] + 1
-
-            opening = await opening_settled_in_session(
-                session,
-                tenant=tenant or "",
-                subject=fence.subject_key,
-                period=fence.period_start,
-                include_unscoped=current["include_unscoped"],
-            )
-            cutoffs = (
-                (
-                    await session.execute(
-                        sa.text("""
-                SELECT coalesce((SELECT max(enrollment_order) FROM funder_attempt_bindings),0) AS enrollment_cutoff,
-                       coalesce((SELECT max(sequence) FROM funder_delivery_events),0) AS event_cutoff
-            """),
-                        params,
-                    )
-                )
-                .mappings()
-                .one()
-            )
-            cutoffs = {**dict(cutoffs), "opening_settled_usd": opening, "opening_revision": current["opening_revision"]}
-            lease_until = await session.scalar(
-                sa.text("""
-                UPDATE funder_authorities SET status='rebuilding', epoch=:epoch, generation=:generation,
-                    lease_token=:token, lease_until=clock_timestamp()+make_interval(secs => :seconds)
-                WHERE subject_key=:subject AND period_start=:period RETURNING lease_until
-            """),
-                {**params, "epoch": epoch, "generation": target.generation, "token": token, "seconds": LEASE_SECONDS},
-            )
-            await session.execute(
-                sa.text("""
-                INSERT INTO funder_rebuild_runs(run_id, subject_key, period_start, epoch, generation,
-                    previous_generation, actor, reason, event_cutoff, enrollment_cutoff,
-                    opening_revision, opening_settled_usd)
-                VALUES (:token, :subject, :period, :epoch, :generation, :previous, :actor, :reason, :events, :bindings,
-                    :opening_revision,:opening_settled_usd)
-            """),
-                {
-                    **params,
-                    "token": token,
-                    "epoch": epoch,
-                    "generation": target.generation,
-                    "previous": current["generation"],
-                    "actor": actor,
-                    "reason": reason,
-                    "events": cutoffs["event_cutoff"],
-                    "bindings": cutoffs["enrollment_cutoff"],
-                    "opening_settled_usd": opening,
-                    "opening_revision": current["opening_revision"],
-                },
-            )
-            await session.commit()
+        epoch, cutoffs, lease_until = await _start_rebuild_run(
+            sessions,
+            fence,
+            target,
+            params=params,
+            tenant=tenant,
+            token=token,
+            initial=initial,
+            actor=actor,
+            reason=reason,
+            expected_context=expected_context,
+            expected_cap_owner_digest=expected_cap_owner_digest,
+        )
     await _require_synchronized_clocks(sessions, authority)
     guard = f"{fence.prefix}:recovery"
     stage = f"{fence.prefix}:generation:{target.generation}:build"
@@ -463,16 +351,7 @@ async def rebuild_funder(
         # advanced the live state. Only finish the idempotent opening step.
         await _run_script(authority, _OPEN, [guard, stage, target.state_key], [str(token), str(target.generation)])
         return target
-    checksum = hashlib.sha256(
-        json.dumps(
-            {
-                "schema": "agentflow-funder-checkpoint-v3",
-                "opening_revision": cutoffs["opening_revision"],
-                "opening_settled_usd": str(cutoffs["opening_settled_usd"]),
-            },
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()
+    checksum = _opening_checksum(cutoffs)
     await _run_script(
         authority,
         _BEGIN,
@@ -488,6 +367,101 @@ async def rebuild_funder(
             0,
         ],
     )
+    cursor, checksum, settled, reserved, active = _replay_start(checkpoint, cutoffs, checksum)
+    for _page in range(max_pages):
+        async with bounded_session(sessions) as session:
+            rows = await _select_replay_page(session, params=params, cutoffs=cutoffs, cursor=cursor)
+        if not rows:
+            break
+        totals = (settled, reserved, active)
+        cursor, checksum, (settled, reserved, active) = await _stage_replay_page(
+            authority, target, rows, keys=(guard, stage), token=token, cursor=cursor, checksum=checksum, totals=totals
+        )
+        async with bounded_session(sessions) as session:
+            lease_until = await _save_rebuild_checkpoint(
+                session,
+                target,
+                params=params,
+                epoch=epoch,
+                token=token,
+                cutoffs=cutoffs,
+                cursor=cursor,
+                checksum=checksum,
+                totals=(settled, reserved, active),
+            )
+            await session.commit()
+        await _run_script(
+            authority,
+            _RENEW,
+            [guard],
+            [str(epoch), str(token), str(target.generation), int(lease_until.timestamp()) - 5],
+        )
+    else:
+        raise RebuildPending(token)
+    await _require_stage_matches(authority, stage, checksum=checksum, totals=(settled, reserved, active))
+    await _run_script(
+        authority,
+        _PUBLISH,
+        [guard, stage, target.state_key],
+        [str(token), checksum, str(target.generation), target.policy_digest, usd_units(target.cap_usd)],
+    )
+    await _refresh_member_baselines(sessions, authority, target, params=params, tenant=tenant, cutoffs=cutoffs)
+    async with bounded_session(sessions) as session:
+        certified = await _certify_rebuild(
+            session,
+            target,
+            params=params,
+            epoch=epoch,
+            token=token,
+            cutoffs=cutoffs,
+            checksum=checksum,
+            totals=(settled, reserved, active),
+        )
+        await session.commit()
+    await _run_script(
+        authority, _RENEW, [guard], [str(epoch), str(token), str(target.generation), int(certified.timestamp()) - 5]
+    )
+    await _run_script(authority, _OPEN, [guard, stage, target.state_key], [str(token), str(target.generation)])
+    # Retain the lease until its deadline: an old delayed OPEN must expire before
+    # a new owner can close this generation. Ordinary reads do not renew it.
+    return target
+
+
+async def _stage_replay_page(
+    authority: FunderRedisAuthority,
+    target: FunderFence,
+    rows: Sequence[RowMapping],
+    *,
+    keys: tuple[str, str],
+    token: uuid.UUID,
+    cursor: Any,
+    checksum: str,
+    totals: tuple[Any, Any, Any],
+) -> tuple[Any, str, tuple[Any, Any, Any]]:
+    """Fold one replay page into the running totals and checksum, then stage it in Redis.
+
+    Returns the next cursor, the extended checksum and the updated settled/reserved/active totals.
+    """
+    guard, stage = keys
+    settled, reserved, active = totals
+    payload, page_settled, page_reserved, page_active = _replay_page(rows)
+    settled += page_settled
+    reserved += page_reserved
+    active += page_active
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    checksum = hashlib.sha256((checksum + encoded).encode()).hexdigest()
+    next_cursor = rows[-1]["enrollment_order"]
+    await _run_script(
+        authority,
+        _PAGE,
+        [guard, stage, *[target.attempt_key(row["attempt_id"]) for row in rows]],
+        [str(token), cursor, next_cursor, checksum, encoded],
+    )
+    return next_cursor, checksum, (settled, reserved, active)
+
+
+def _replay_start(checkpoint: Any, cutoffs: Any, checksum: str) -> tuple[Any, str, Any, Any, Any]:
+    """Return the replay cursor, running checksum and settled/reserved/active totals to continue from."""
     cursor = 0
     settled, reserved, active = (
         cutoffs["opening_settled_usd"],
@@ -502,12 +476,210 @@ async def rebuild_funder(
             checkpoint["checkpoint_reserved"] if cursor else Decimal(0),
             checkpoint["checkpoint_active"] if cursor else 0,
         )
-    for _page in range(max_pages):
-        async with bounded_session(sessions) as session:
-            rows = (
-                (
-                    await session.execute(
-                        sa.text("""
+    return cursor, checksum, settled, reserved, active
+
+
+async def _require_stage_matches(
+    authority: FunderRedisAuthority, stage: str, *, checksum: str, totals: tuple[Any, Any, Any]
+) -> None:
+    settled, reserved, active = totals
+    stage_values = await authority.redis.hmget(stage, "settled", "reserved", "active", "checksum")
+    stage_values = [v.decode() if isinstance(v, bytes) else v for v in stage_values]
+    if stage_values != [str(usd_units(settled)), str(usd_units(reserved)), str(active), checksum]:
+        raise AuthorityUnavailable("Rebuild stage does not match the durable cutoff checksum and totals")
+
+
+async def _lock_resumed_rebuild_run(
+    sessions: SessionFactory,
+    fence: FunderFence,
+    *,
+    params: dict[str, Any],
+    resume_run_id: uuid.UUID,
+    actor: str,
+    expected_context: BudgetContext | None,
+    expected_cap_owner_digest: str | None,
+) -> RowMapping:
+    """Lock and verify the unexpired run being resumed; return its retained checkpoint."""
+    async with bounded_session(sessions) as session:
+        await require_recovery_role(session)
+        if expected_context is not None:
+            await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
+        checkpoint = (
+            (
+                await session.execute(
+                    sa.text("""
+                    SELECT r.*, a.lease_until, a.policy_digest, a.cap_usd, a.environment, a.shard_key,
+                        a.status, a.policy_template_id, a.has_cap_override,
+                        a.cap_scope_provider, a.cap_scope_type, a.cap_scope_id,
+                        clock_timestamp() AS database_now
+                    FROM funder_rebuild_runs r JOIN funder_authorities a USING(subject_key, period_start)
+                    WHERE r.run_id=:run AND a.tenant_name=:tenant AND a.subject_key=:subject
+                      AND a.period_start=:period AND a.lease_token=r.run_id AND a.generation=r.generation
+                      AND a.epoch=r.epoch
+                      AND a.opening_revision=r.opening_revision
+                      AND a.lease_until > clock_timestamp()+interval '5 seconds'
+                    FOR UPDATE OF a
+                """),
+                    {**params, "run": resume_run_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if checkpoint is None:
+            raise AuthorityUnavailable("Resume requires the current unexpired rebuild lease")
+        if expected_context is not None:
+            _require_repair_authority(checkpoint, fence, expected_context)
+            if checkpoint["actor"] != actor:
+                raise AuthorityUnavailable("Repair resume actor differs from retained run")
+        if (
+            checkpoint["environment"],
+            checkpoint["shard_key"],
+            checkpoint["policy_digest"],
+            checkpoint["cap_usd"],
+        ) != (
+            fence.shard.environment,
+            fence.shard.tenant_shard_key,
+            fence.policy_digest,
+            fence.cap_usd,
+        ):
+            raise AuthorityUnavailable("Resume fence differs from the retained run")
+    return checkpoint
+
+
+async def _start_rebuild_run(
+    sessions: SessionFactory,
+    fence: FunderFence,
+    target: FunderFence,
+    *,
+    params: dict[str, Any],
+    tenant: str,
+    token: uuid.UUID,
+    initial: bool,
+    actor: str,
+    reason: str,
+    expected_context: BudgetContext | None,
+    expected_cap_owner_digest: str | None,
+) -> tuple[Any, dict[str, Any], Any]:
+    """Take a fresh rebuild lease and record its cutoffs; return the epoch, cutoffs and lease deadline."""
+    async with bounded_session(sessions) as session:
+        await require_recovery_role(session)
+        if expected_context is not None:
+            await _lock_repair_context(session, fence, expected_context, expected_cap_owner_digest)
+        current = await _lock_rebuild_authority(session, params=params)
+        if expected_context is not None:
+            _require_repair_authority(current, fence, expected_context)
+        _require_rebuildable_authority(current, fence, initial=initial)
+        epoch = current["epoch"] + 1
+
+        opening = await opening_settled_in_session(
+            session,
+            tenant=tenant or "",
+            subject=fence.subject_key,
+            period=fence.period_start,
+            include_unscoped=current["include_unscoped"],
+        )
+        cutoffs = (
+            (
+                await session.execute(
+                    sa.text("""
+                SELECT coalesce((SELECT max(enrollment_order) FROM funder_attempt_bindings),0) AS enrollment_cutoff,
+                       coalesce((SELECT max(sequence) FROM funder_delivery_events),0) AS event_cutoff
+            """),
+                    params,
+                )
+            )
+            .mappings()
+            .one()
+        )
+        cutoffs = {**dict(cutoffs), "opening_settled_usd": opening, "opening_revision": current["opening_revision"]}
+        lease_until = await session.scalar(
+            sa.text("""
+                UPDATE funder_authorities SET status='rebuilding', epoch=:epoch, generation=:generation,
+                    lease_token=:token, lease_until=clock_timestamp()+make_interval(secs => :seconds)
+                WHERE subject_key=:subject AND period_start=:period RETURNING lease_until
+            """),
+            {**params, "epoch": epoch, "generation": target.generation, "token": token, "seconds": LEASE_SECONDS},
+        )
+        await session.execute(
+            sa.text("""
+                INSERT INTO funder_rebuild_runs(run_id, subject_key, period_start, epoch, generation,
+                    previous_generation, actor, reason, event_cutoff, enrollment_cutoff,
+                    opening_revision, opening_settled_usd)
+                VALUES (:token, :subject, :period, :epoch, :generation, :previous, :actor, :reason, :events, :bindings,
+                    :opening_revision,:opening_settled_usd)
+            """),
+            {
+                **params,
+                "token": token,
+                "epoch": epoch,
+                "generation": target.generation,
+                "previous": current["generation"],
+                "actor": actor,
+                "reason": reason,
+                "events": cutoffs["event_cutoff"],
+                "bindings": cutoffs["enrollment_cutoff"],
+                "opening_settled_usd": opening,
+                "opening_revision": current["opening_revision"],
+            },
+        )
+        await session.commit()
+    return epoch, cutoffs, lease_until
+
+
+async def _lock_rebuild_authority(session: Any, *, params: dict[str, Any]) -> RowMapping:
+    return (
+        (
+            await session.execute(
+                sa.text("""
+                SELECT generation, epoch, policy_digest, cap_usd, environment, shard_key,
+                    include_unscoped, opening_revision,
+                    EXISTS(SELECT 1 FROM funder_rebuild_runs r WHERE r.run_id=funder_authorities.lease_token
+                        AND r.opening_revision<>funder_authorities.opening_revision) AS opening_changed,
+                    status, policy_template_id, has_cap_override, cap_scope_provider, cap_scope_type, cap_scope_id,
+                    lease_until > clock_timestamp() AS leased
+                FROM funder_authorities WHERE subject_key=:subject AND period_start=:period
+                    AND tenant_name=:tenant FOR UPDATE
+            """),
+                params,
+            )
+        )
+        .mappings()
+        .one()
+    )
+
+
+def _require_rebuildable_authority(current: RowMapping, fence: FunderFence, *, initial: bool) -> None:
+    if current["leased"] and not current["opening_changed"]:
+        raise AuthorityUnavailable("A funder rebuild lease is already held")
+    if initial and (current["epoch"] != 0 or current["generation"] != fence.generation):
+        raise AuthorityUnavailable("Initialization cannot reuse an existing generation")
+    if current["policy_digest"] != fence.policy_digest or current["cap_usd"] != fence.cap_usd:
+        raise AuthorityUnavailable("Rebuild cannot silently change captured policy")
+    if current["environment"] != fence.shard.environment or current["shard_key"] != fence.shard.tenant_shard_key:
+        raise AuthorityUnavailable("Rebuild shard identity differs from durable authority")
+
+
+def _opening_checksum(cutoffs: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "schema": "agentflow-funder-checkpoint-v3",
+                "opening_revision": cutoffs["opening_revision"],
+                "opening_settled_usd": str(cutoffs["opening_settled_usd"]),
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
+async def _select_replay_page(
+    session: Any, *, params: dict[str, Any], cutoffs: Any, cursor: Any
+) -> Sequence[RowMapping]:
+    return (
+        (
+            await session.execute(
+                sa.text("""
                 SELECT b.attempt_id, b.enrollment_order, b.evidence_digest, b.ceiling_usd,
                     e.kind, e.previous_digest, e.outcome_digest, e.budget_charge_usd,
                     t.outcome_digest AS terminal_digest, t.budget_charge_usd AS terminal_charge
@@ -522,37 +694,36 @@ async def rebuild_funder(
                     AND b.enrollment_order>:cursor AND b.enrollment_order<=:bindings
                 ORDER BY b.enrollment_order LIMIT :limit
             """),
-                        {
-                            **params,
-                            "events": cutoffs["event_cutoff"],
-                            "bindings": cutoffs["enrollment_cutoff"],
-                            "cursor": cursor,
-                            "limit": PAGE_SIZE,
-                        },
-                    )
-                )
-                .mappings()
-                .all()
+                {
+                    **params,
+                    "events": cutoffs["event_cutoff"],
+                    "bindings": cutoffs["enrollment_cutoff"],
+                    "cursor": cursor,
+                    "limit": PAGE_SIZE,
+                },
             )
-        if not rows:
-            break
-        payload, page_settled, page_reserved, page_active = _replay_page(rows)
-        settled += page_settled
-        reserved += page_reserved
-        active += page_active
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        checksum = hashlib.sha256((checksum + encoded).encode()).hexdigest()
-        next_cursor = rows[-1]["enrollment_order"]
-        await _run_script(
-            authority,
-            _PAGE,
-            [guard, stage, *[target.attempt_key(row["attempt_id"]) for row in rows]],
-            [str(token), cursor, next_cursor, checksum, encoded],
         )
-        cursor = next_cursor
-        async with bounded_session(sessions) as session:
-            lease_until = await session.scalar(
-                sa.text("""
+        .mappings()
+        .all()
+    )
+
+
+async def _save_rebuild_checkpoint(
+    session: Any,
+    target: FunderFence,
+    *,
+    params: dict[str, Any],
+    epoch: Any,
+    token: uuid.UUID,
+    cutoffs: Any,
+    cursor: Any,
+    checksum: str,
+    totals: tuple[Any, Any, Any],
+) -> Any:
+    """Renew the owned lease and save page progress; return the renewed lease deadline."""
+    settled, reserved, active = totals
+    lease_until = await session.scalar(
+        sa.text("""
                 UPDATE funder_authorities SET lease_until=greatest(lease_until,
                     clock_timestamp()+make_interval(secs => :seconds))
                 WHERE subject_key=:subject AND period_start=:period AND tenant_name=:tenant
@@ -561,51 +732,44 @@ async def rebuild_funder(
                     AND lease_until>clock_timestamp()+interval '5 seconds'
                 RETURNING lease_until
             """),
-                {
-                    **params,
-                    "generation": target.generation,
-                    "epoch": epoch,
-                    "token": token,
-                    "opening_revision": cutoffs["opening_revision"],
-                    "seconds": LEASE_SECONDS,
-                },
-            )
-            if lease_until is None:
-                raise AuthorityUnavailable("Rebuild ownership expired before checkpoint")
-            await session.execute(
-                sa.text("""
+        {
+            **params,
+            "generation": target.generation,
+            "epoch": epoch,
+            "token": token,
+            "opening_revision": cutoffs["opening_revision"],
+            "seconds": LEASE_SECONDS,
+        },
+    )
+    if lease_until is None:
+        raise AuthorityUnavailable("Rebuild ownership expired before checkpoint")
+    await session.execute(
+        sa.text("""
                 UPDATE funder_rebuild_runs SET checkpoint_cursor=:cursor, checkpoint_checksum=:checksum,
                     checkpoint_settled=:settled, checkpoint_reserved=:reserved, checkpoint_active=:active
                 WHERE run_id=:token AND checkpoint_cursor <= :cursor AND completed_at IS NULL
             """),
-                {
-                    "token": token,
-                    "cursor": cursor,
-                    "checksum": checksum,
-                    "settled": settled,
-                    "reserved": reserved,
-                    "active": active,
-                },
-            )
-            await session.commit()
-        await _run_script(
-            authority,
-            _RENEW,
-            [guard],
-            [str(epoch), str(token), str(target.generation), int(lease_until.timestamp()) - 5],
-        )
-    else:
-        raise RebuildPending(token)
-    stage_values = await authority.redis.hmget(stage, "settled", "reserved", "active", "checksum")
-    stage_values = [v.decode() if isinstance(v, bytes) else v for v in stage_values]
-    if stage_values != [str(usd_units(settled)), str(usd_units(reserved)), str(active), checksum]:
-        raise AuthorityUnavailable("Rebuild stage does not match the durable cutoff checksum and totals")
-    await _run_script(
-        authority,
-        _PUBLISH,
-        [guard, stage, target.state_key],
-        [str(token), checksum, str(target.generation), target.policy_digest, usd_units(target.cap_usd)],
+        {
+            "token": token,
+            "cursor": cursor,
+            "checksum": checksum,
+            "settled": settled,
+            "reserved": reserved,
+            "active": active,
+        },
     )
+    return lease_until
+
+
+async def _refresh_member_baselines(
+    sessions: SessionFactory,
+    authority: FunderRedisAuthority,
+    target: FunderFence,
+    *,
+    params: dict[str, Any],
+    tenant: str,
+    cutoffs: Any,
+) -> None:
     async with bounded_session(sessions) as session:
         member_refresh = (
             (
@@ -654,10 +818,24 @@ async def rebuild_funder(
         raise AuthorityUnavailable("User baseline changed before funder recovery")
     if member_refresh["runs"] and not await reconcile_runs(sessions, authority, tenant_id=tenant, shard=target.shard):
         raise AuthorityUnavailable("Run baseline changed before funder recovery")
-    async with bounded_session(sessions) as session:
-        # Generation CAS: a late worker cannot certify a replacement's state.
-        certified = await session.scalar(
-            sa.text("""
+
+
+async def _certify_rebuild(
+    session: Any,
+    target: FunderFence,
+    *,
+    params: dict[str, Any],
+    epoch: Any,
+    token: uuid.UUID,
+    cutoffs: Any,
+    checksum: str,
+    totals: tuple[Any, Any, Any],
+) -> Any:
+    """Activate the rebuilt generation under its lease and record the run's totals; return the lease deadline."""
+    settled, reserved, active = totals
+    # Generation CAS: a late worker cannot certify a replacement's state.
+    certified = await session.scalar(
+        sa.text("""
             UPDATE funder_authorities SET status='active', replay_cutoff=:cutoff,
                 lease_until=greatest(lease_until,clock_timestamp()+make_interval(secs => :seconds))
             WHERE subject_key=:subject AND period_start=:period AND tenant_name=:tenant
@@ -665,31 +843,24 @@ async def rebuild_funder(
                 AND opening_revision=:opening_revision
                 AND lease_until > clock_timestamp()+interval '5 seconds' RETURNING lease_until
         """),
-            {
-                **params,
-                "generation": target.generation,
-                "epoch": epoch,
-                "token": token,
-                "cutoff": cutoffs["event_cutoff"],
-                "opening_revision": cutoffs["opening_revision"],
-                "seconds": LEASE_SECONDS,
-            },
-        )
-        if certified is None:
-            raise AuthorityUnavailable("Rebuild lease or generation changed before certification")
-        await session.execute(
-            sa.text("""
+        {
+            **params,
+            "generation": target.generation,
+            "epoch": epoch,
+            "token": token,
+            "cutoff": cutoffs["event_cutoff"],
+            "opening_revision": cutoffs["opening_revision"],
+            "seconds": LEASE_SECONDS,
+        },
+    )
+    if certified is None:
+        raise AuthorityUnavailable("Rebuild lease or generation changed before certification")
+    await session.execute(
+        sa.text("""
             UPDATE funder_rebuild_runs SET completed_at=now(), checksum=:checksum,
                 settled_usd=:settled, reserved_usd=:reserved, active_attempts=:active
             WHERE run_id=:token AND completed_at IS NULL
         """),
-            {"token": token, "checksum": checksum, "settled": settled, "reserved": reserved, "active": active},
-        )
-        await session.commit()
-    await _run_script(
-        authority, _RENEW, [guard], [str(epoch), str(token), str(target.generation), int(certified.timestamp()) - 5]
+        {"token": token, "checksum": checksum, "settled": settled, "reserved": reserved, "active": active},
     )
-    await _run_script(authority, _OPEN, [guard, stage, target.state_key], [str(token), str(target.generation)])
-    # Retain the lease until its deadline: an old delayed OPEN must expire before
-    # a new owner can close this generation. Ordinary reads do not renew it.
-    return target
+    return certified

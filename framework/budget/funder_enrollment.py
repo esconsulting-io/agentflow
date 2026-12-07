@@ -1,6 +1,8 @@
 """Enroll funding pools from saved policy and immutable financial opening evidence."""
 
+from collections.abc import Mapping
 from datetime import date
+from typing import Any
 
 import sqlalchemy as sa
 
@@ -30,7 +32,7 @@ from framework.budget.policy_initialization import initialize_budget_policies_in
 from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant
 from framework.extensions.loader import load_configured_extensions
-from framework.plugins.contracts import AuthPrincipal
+from framework.plugins.contracts import AuthPrincipal, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
@@ -69,47 +71,20 @@ async def enroll_funder(
     tenant = get_current_tenant()
     require_tenant(tenant)
     assert tenant is not None
-    if include_unscoped and (
-        unscoped_provider is None
-        or fence.subject_key
-        != canonical_budget_subject_key_for(
-            BudgetSubject(provider=unscoped_provider, subjectType="tenant", subjectId=tenant),
-            context_provider=unscoped_provider,
-        )
-    ):
-        raise AuthorityUnavailable("Unscoped historical charges can only fund the verified tenant subject")
-    if fence.shard != TenantShardIdentity.from_tenant_database(
-        environment=fence.shard.environment, tenant_database=tenant
-    ):
-        raise AuthorityUnavailable("Enrollment shard does not match the active tenant database")
+    _require_enrollment_tenant_identity(
+        fence, tenant=tenant, include_unscoped=include_unscoped, unscoped_provider=unscoped_provider
+    )
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)
         if cap_scope is not None:
-            # Same scope -> policy -> authority lock order as a scoped edit.
-            await ScopedConfigOverrideService._lock(
-                session, cap_scope.provider, cap_scope.scope_type, cap_scope.scope_id
+            await _require_scoped_cap_definition(
+                session,
+                fence,
+                cap_scope=cap_scope,
+                policy_template_id=policy_template_id,
+                has_cap_override=has_cap_override,
+                expected_cap_owner_digest=expected_cap_owner_digest,
             )
-            document = await session.scalar(
-                sa.text("""SELECT override_document FROM scoped_config_overrides
-                    WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),
-                {"provider": cap_scope.provider, "type": cap_scope.scope_type, "id": cap_scope.scope_id},
-            )
-            if expected_cap_owner_digest is not None and (
-                document is None or canonical_json_digest(document) != expected_cap_owner_digest
-            ):
-                raise AuthorityUnavailable("Enrollment cap owner changed after inspection")
-            definition = resolve_scoped_budget_funding(scope=cap_scope, document=(document or {}).get("budget") or {})
-            subjects = {
-                canonical_budget_subject_key_for(subject, context_provider=cap_scope.provider)
-                for subject in definition.subjects
-            }
-            if (
-                fence.subject_key not in subjects
-                or definition.policy_template_id != policy_template_id
-                or (definition.allowance_override_usd is not None) != has_cap_override
-                or (has_cap_override and definition.allowance_override_usd != fence.cap_usd)
-            ):
-                raise AuthorityUnavailable("Enrollment manifest does not match the current scoped funding definition")
         # Serialize enrollment with the policy editor's head lock. Otherwise an
         # editor can finish its authority fanout before this new row exists,
         # leaving a newly opened funder on an obsolete cap indefinitely.
@@ -129,35 +104,17 @@ async def enroll_funder(
         if not has_cap_override and policy.document.monthly_cap_usd != fence.cap_usd:
             raise AuthorityUnavailable("Enrollment cap does not match the current budget policy")
         await session.execute(sa.text("LOCK TABLE llm_usage_events, llm_usage_adjustments IN SHARE ROW EXCLUSIVE MODE"))
-        existing = (
-            (
-                await session.execute(
-                    sa.text("""
-            SELECT * FROM funder_authorities WHERE tenant_name=:tenant AND subject_key=:subject
-                AND period_start=:period FOR UPDATE
-        """),
-                    {"tenant": tenant, "subject": fence.subject_key, "period": fence.period_start},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
+        existing = await _lock_existing_authority(session, fence, tenant=tenant)
         if existing is not None:
-            if (
-                existing["include_unscoped"] != include_unscoped
-                or existing["policy_template_id"] != policy_template_id
-                or existing["has_cap_override"] != has_cap_override
-                or existing["cap_scope_provider"] != (cap_scope.provider if cap_scope else None)
-                or existing["cap_scope_type"] != (cap_scope.scope_type if cap_scope else None)
-                or existing["cap_scope_id"] != (cap_scope.scope_id if cap_scope else None)
-                or existing["unscoped_provider"] != unscoped_provider
-            ):
-                raise AuthorityUnavailable("Existing authority has a different enrollment contract")
-            current = fence_from_row(existing)
-            if current.cap_usd != fence.cap_usd or current.policy_digest != fence.policy_digest:
-                raise AuthorityUnavailable("Enrollment cannot overwrite the current policy")
-            if existing["status"] != "active":
-                raise AuthorityUnavailable("Enrollment is retained but incomplete; resume its recorded recovery run")
+            current = _require_matching_enrollment(
+                existing,
+                fence,
+                include_unscoped=include_unscoped,
+                policy_template_id=policy_template_id,
+                has_cap_override=has_cap_override,
+                cap_scope=cap_scope,
+                unscoped_provider=unscoped_provider,
+            )
             await session.commit()
             return current
         if fence.policy_digest != policy.digest:
@@ -180,35 +137,156 @@ async def enroll_funder(
             include_unscoped=include_unscoped,
         )
         await claim_funding_provider(session, tenant=tenant, context=context, explicit=False)
-        await session.execute(
-            sa.text("""
+        await _insert_rebuilding_authority(
+            session,
+            fence,
+            tenant=tenant,
+            include_unscoped=include_unscoped,
+            policy_template_id=policy_template_id,
+            has_cap_override=has_cap_override,
+            cap_scope=cap_scope,
+            unscoped_provider=unscoped_provider,
+        )
+        await session.commit()
+    return await funder_rebuild.rebuild_funder(
+        sessions, authority, fence, actor=actor, reason=reason, initial=True, max_pages=max_pages
+    )
+
+
+def _require_enrollment_tenant_identity(
+    fence: FunderFence, *, tenant: str, include_unscoped: bool, unscoped_provider: str | None
+) -> None:
+    if include_unscoped and (
+        unscoped_provider is None
+        or fence.subject_key
+        != canonical_budget_subject_key_for(
+            BudgetSubject(provider=unscoped_provider, subjectType="tenant", subjectId=tenant),
+            context_provider=unscoped_provider,
+        )
+    ):
+        raise AuthorityUnavailable("Unscoped historical charges can only fund the verified tenant subject")
+    if fence.shard != TenantShardIdentity.from_tenant_database(
+        environment=fence.shard.environment, tenant_database=tenant
+    ):
+        raise AuthorityUnavailable("Enrollment shard does not match the active tenant database")
+
+
+async def _require_scoped_cap_definition(
+    session: Any,
+    fence: FunderFence,
+    *,
+    cap_scope: ScopeRef,
+    policy_template_id: str,
+    has_cap_override: bool,
+    expected_cap_owner_digest: str | None,
+) -> None:
+    """Lock the cap-owning scope and prove the manifest still matches its funding definition."""
+    # Same scope -> policy -> authority lock order as a scoped edit.
+    await ScopedConfigOverrideService._lock(session, cap_scope.provider, cap_scope.scope_type, cap_scope.scope_id)
+    document = await session.scalar(
+        sa.text("""SELECT override_document FROM scoped_config_overrides
+                    WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),
+        {"provider": cap_scope.provider, "type": cap_scope.scope_type, "id": cap_scope.scope_id},
+    )
+    if expected_cap_owner_digest is not None and (
+        document is None or canonical_json_digest(document) != expected_cap_owner_digest
+    ):
+        raise AuthorityUnavailable("Enrollment cap owner changed after inspection")
+    definition = resolve_scoped_budget_funding(scope=cap_scope, document=(document or {}).get("budget") or {})
+    subjects = {
+        canonical_budget_subject_key_for(subject, context_provider=cap_scope.provider)
+        for subject in definition.subjects
+    }
+    if (
+        fence.subject_key not in subjects
+        or definition.policy_template_id != policy_template_id
+        or (definition.allowance_override_usd is not None) != has_cap_override
+        or (has_cap_override and definition.allowance_override_usd != fence.cap_usd)
+    ):
+        raise AuthorityUnavailable("Enrollment manifest does not match the current scoped funding definition")
+
+
+async def _lock_existing_authority(session: Any, fence: FunderFence, *, tenant: str) -> Mapping[str, Any] | None:
+    return (
+        (
+            await session.execute(
+                sa.text("""
+            SELECT * FROM funder_authorities WHERE tenant_name=:tenant AND subject_key=:subject
+                AND period_start=:period FOR UPDATE
+        """),
+                {"tenant": tenant, "subject": fence.subject_key, "period": fence.period_start},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+
+
+def _require_matching_enrollment(
+    existing: Mapping[str, Any],
+    fence: FunderFence,
+    *,
+    include_unscoped: bool,
+    policy_template_id: str,
+    has_cap_override: bool,
+    cap_scope: ScopeRef | None,
+    unscoped_provider: str | None,
+) -> FunderFence:
+    """Return the existing active authority when its enrollment contract and policy match this one."""
+    if (
+        existing["include_unscoped"] != include_unscoped
+        or existing["policy_template_id"] != policy_template_id
+        or existing["has_cap_override"] != has_cap_override
+        or existing["cap_scope_provider"] != (cap_scope.provider if cap_scope else None)
+        or existing["cap_scope_type"] != (cap_scope.scope_type if cap_scope else None)
+        or existing["cap_scope_id"] != (cap_scope.scope_id if cap_scope else None)
+        or existing["unscoped_provider"] != unscoped_provider
+    ):
+        raise AuthorityUnavailable("Existing authority has a different enrollment contract")
+    current = fence_from_row(existing)
+    if current.cap_usd != fence.cap_usd or current.policy_digest != fence.policy_digest:
+        raise AuthorityUnavailable("Enrollment cannot overwrite the current policy")
+    if existing["status"] != "active":
+        raise AuthorityUnavailable("Enrollment is retained but incomplete; resume its recorded recovery run")
+    return current
+
+
+async def _insert_rebuilding_authority(
+    session: Any,
+    fence: FunderFence,
+    *,
+    tenant: str,
+    include_unscoped: bool,
+    policy_template_id: str,
+    has_cap_override: bool,
+    cap_scope: ScopeRef | None,
+    unscoped_provider: str | None,
+) -> None:
+    await session.execute(
+        sa.text("""
             INSERT INTO funder_authorities(subject_key,period_start,tenant_name,environment,shard_key,
                 generation,policy_digest,cap_usd,status,include_unscoped,
                 policy_template_id,has_cap_override,cap_scope_provider,cap_scope_type,cap_scope_id,unscoped_provider)
             VALUES(:subject,:period,:tenant,:environment,:shard,:generation,:policy,:cap,'rebuilding',:unscoped,
                 :template,:override,:scope_provider,:scope_type,:scope_id,:unscoped_provider)
         """),
-            {
-                "subject": fence.subject_key,
-                "period": fence.period_start,
-                "tenant": tenant,
-                "environment": fence.shard.environment,
-                "shard": fence.shard.tenant_shard_key,
-                "generation": fence.generation,
-                "policy": fence.policy_digest,
-                "cap": fence.cap_usd,
-                "unscoped": include_unscoped,
-                "template": policy_template_id,
-                "override": has_cap_override,
-                "scope_provider": cap_scope.provider if cap_scope else None,
-                "scope_type": cap_scope.scope_type if cap_scope else None,
-                "scope_id": cap_scope.scope_id if cap_scope else None,
-                "unscoped_provider": unscoped_provider,
-            },
-        )
-        await session.commit()
-    return await funder_rebuild.rebuild_funder(
-        sessions, authority, fence, actor=actor, reason=reason, initial=True, max_pages=max_pages
+        {
+            "subject": fence.subject_key,
+            "period": fence.period_start,
+            "tenant": tenant,
+            "environment": fence.shard.environment,
+            "shard": fence.shard.tenant_shard_key,
+            "generation": fence.generation,
+            "policy": fence.policy_digest,
+            "cap": fence.cap_usd,
+            "unscoped": include_unscoped,
+            "template": policy_template_id,
+            "override": has_cap_override,
+            "scope_provider": cap_scope.provider if cap_scope else None,
+            "scope_type": cap_scope.scope_type if cap_scope else None,
+            "scope_id": cap_scope.scope_id if cap_scope else None,
+            "unscoped_provider": unscoped_provider,
+        },
     )
 
 
