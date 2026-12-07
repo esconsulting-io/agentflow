@@ -248,6 +248,21 @@ RULES: dict[str, Rule] = {
             "framework/cancellation.py:29",
         ),
         Rule(
+            "ERR-5/broad-catch-4xx",
+            "broad except turns any failure into a 4xx",
+            "Catch the specific exceptions that mean the client is wrong and map only those to 4xx. An outage or "
+            "bug behind a broad catch is a 503 (or re-raised), never 401/403/404: a 401 makes clients "
+            "re-authenticate in a loop.",
+            "app/middleware/auth0_middleware.py:606",
+        ),
+        Rule(
+            "ERR-5/broad-catch-no-traceback",
+            "broad except that neither re-raises nor logs a traceback",
+            "A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` "
+            "or `exc_info=True`. Keep the `# noqa: BLE001  — <reason>` on the except line.",
+            "framework/observability/metrics.py:78",
+        ),
+        Rule(
             "ERR-1/HTTPException",
             "new HTTPException (gate only; converting existing sites is deferred)",
             "Do not add HTTPException. Raise `ApiError(status_code, code, message, details)` from "
@@ -406,6 +421,59 @@ _ERROR_LEVELS = frozenset({"error", "exception", "critical"})
 _EVENT_LEVELS = _ERROR_LEVELS | {"warning", "warn"}
 _STDLIB_LOGGER_OWNERS = ("framework/logging/", "app/asgi.py")
 _REDIS_CLIENT_CLASSES = frozenset({"Redis", "StrictRedis", "ConnectionPool", "BlockingConnectionPool"})
+# ERR-5: what a broad handler catches, and which raised errors carry an HTTP status.
+_BROAD_EXCEPTIONS = frozenset({"Exception", "BaseException"})
+_STATUS_ERRORS = frozenset({"HTTPException", "ApiError"})
+
+
+def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
+    caught = handler.type
+    if caught is None:
+        return True
+    names = caught.elts if isinstance(caught, ast.Tuple) else [caught]
+    return any(_call_name(name) in _BROAD_EXCEPTIONS for name in names)
+
+
+def _client_error_status(call: ast.Call) -> bool:
+    """``HTTPException(403, ...)``, ``ApiError(status_code=401, ...)``, ``status.HTTP_404_NOT_FOUND``: a 4xx."""
+    status = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "status_code"), None)
+    if isinstance(status, ast.Constant) and isinstance(status.value, int):
+        return 400 <= status.value < 500
+    return isinstance(status, ast.Attribute) and status.attr.startswith("HTTP_4")
+
+
+def broad_catch_violations(relative: str, handler: ast.ExceptHandler, wanted: set[str]) -> list[Violation]:
+    if not _is_broad_handler(handler):
+        return []
+    found: list[Violation] = []
+    nodes = [node for statement in handler.body for node in ast.walk(statement)]
+    raises = [node for node in nodes if isinstance(node, ast.Raise)]
+    if "ERR-5/broad-catch-4xx" in wanted:
+        found.extend(
+            Violation(
+                "ERR-5/broad-catch-4xx", relative, node.lineno, f"{ast.unparse(node.exc.func)}(4xx) from a broad except"
+            )
+            for node in raises
+            if isinstance(node.exc, ast.Call)
+            and _call_name(node.exc.func) in _STATUS_ERRORS
+            and _client_error_status(node.exc)
+        )
+    traceback_logged = any(
+        isinstance(node, ast.Call)
+        and (
+            _call_name(node.func) == "exception"
+            or any(
+                k.arg == "exc_info" and not (isinstance(k.value, ast.Constant) and not k.value.value)
+                for k in node.keywords
+            )
+        )
+        for node in nodes
+    )
+    if "ERR-5/broad-catch-no-traceback" in wanted and not raises and not traceback_logged:
+        found.append(Violation("ERR-5/broad-catch-no-traceback", relative, handler.lineno, "no raise, no traceback"))
+    return found
+
+
 _ASYNCIO_RUN_OWNERS = ("framework/database/tenant_provisioning", "framework/document_parsing/parser_worker.py")
 
 
@@ -572,6 +640,8 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
             violations.append(
                 Violation("CFG-1/settings-module-import", relative, node.lineno, "from config import settings")
             )
+        if isinstance(node, ast.ExceptHandler):
+            violations.extend(broad_catch_violations(relative, node, wanted))
         if "ORG-1/function-length" in wanted and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             length = (node.end_lineno or node.lineno) - node.lineno + 1
             if length > MAX_FUNCTION_LINES:

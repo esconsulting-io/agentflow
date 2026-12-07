@@ -248,6 +248,43 @@ def test_settings_module_import_counts_only_the_module_form() -> None:
     assert found == [2, 3]
 
 
+def test_broad_catch_rules_count_4xx_and_missing_tracebacks() -> None:
+    source = textwrap.dedent(
+        """
+        try:
+            check()
+        except Exception as exc:
+            raise HTTPException(403, "denied") from exc
+        except (ValueError, BaseException):
+            raise ApiError(status_code=status.HTTP_401_UNAUTHORIZED, code="x", message="m")
+        except Exception as exc:
+            raise HTTPException(503, "unavailable") from exc
+        except Exception:
+            logger.warning("ignored")
+        except Exception:
+            logger.exception("logged")
+        except Exception:
+            logger.warning("logged", exc_info=True)
+        except Exception:
+            logger.warning("no trace", exc_info=False)
+        except ValueError:
+            pass
+        except:
+            pass
+        """
+    )
+    rules = _rules("ERR-5/broad-catch-4xx", "ERR-5/broad-catch-no-traceback")
+
+    found = sorted((v.rule, v.line) for v in check_ratchet.ast_violations("app/x.py", source, rules))
+    assert found == [
+        ("ERR-5/broad-catch-4xx", 5),
+        ("ERR-5/broad-catch-4xx", 7),
+        ("ERR-5/broad-catch-no-traceback", 10),
+        ("ERR-5/broad-catch-no-traceback", 16),
+        ("ERR-5/broad-catch-no-traceback", 20),
+    ]
+
+
 def test_function_length_and_module_size_limits() -> None:
     body = "\n".join(f"    x{i} = {i}" for i in range(check_ratchet.MAX_FUNCTION_LINES))
     long_function = f"def long():\n{body}\n"
