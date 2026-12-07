@@ -68,9 +68,11 @@ from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import ExecutionType
-from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunReference
-from framework.services.evaluation_config_integrity import capture_configuration, require_configuration_fingerprint
+from framework.services.evaluation_config_integrity import (
+    fingerprinted_configuration_fields,
+    resolve_run_agent_configuration,
+)
 from framework.services.evaluation_dataset_sources import (
     DatasetQuestionSource,
     DatasetSourceChanged,
@@ -734,6 +736,122 @@ def rejudge_candidate_attempts(
     return targets
 
 
+def _candidate_report(
+    candidate_position: int,
+    slots: list[tuple[EvaluationQuestion, Any]],
+    position_attempts: list[EvaluationCandidateAttempt],
+    candidate_measures: list[_AttemptMeasures],
+    scoring_judges: list[EvaluationModelConfig],
+) -> EvaluationCandidateReport:
+    """Score one candidate over its latest slot attempts; records each scoring judge config in ``scoring_judges``."""
+    planned_count = len(slots)
+    scored: list[tuple[EvaluationCandidateAttempt, str]] = []
+    for _question, attempt in slots:
+        judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
+        if (
+            attempt.status == "completed"
+            and judge is not None
+            and judge.status == "completed"
+            and judge.verdict
+            and judge.verdict.get("verdict") in {"pass", "fail"}
+        ):
+            scored.append((attempt, judge.verdict["verdict"]))
+            config = EvaluationModelConfig(
+                model_id=judge.model_id, reasoning=ReasoningConfig.model_validate(judge.reasoning)
+            )
+            if config not in scoring_judges:
+                scoring_judges.append(config)
+
+    passed_count = sum(verdict == "pass" for _, verdict in scored)
+    failed_count = sum(verdict == "fail" for _, verdict in scored)
+    scored_count = len(scored)
+    has_active_attempts = any(
+        attempt.status in {"pending", "running"}
+        or any(judge.status in {"pending", "running"} for judge in attempt.judge_attempts)
+        for attempt in position_attempts
+    )
+    planned_success = EvaluationReportMetric(
+        value=passed_count / planned_count if not has_active_attempts else None,
+        unit="ratio",
+        status="available" if not has_active_attempts else "incomplete",
+        numerator=float(passed_count) if not has_active_attempts else None,
+        denominator=planned_count,
+        covered_attempts=scored_count,
+        total_attempts=planned_count,
+        provenance="judge_verdicts",
+        reason="Evaluation attempts are still running."
+        if has_active_attempts
+        else None
+        if scored_count == planned_count
+        else "Unscored slots remain in the planned denominator and do not count as successes.",
+    )
+    conditional_accuracy = EvaluationReportMetric(
+        value=passed_count / scored_count if scored_count else None,
+        unit="ratio",
+        status="available" if scored_count else "incomplete" if has_active_attempts else "unavailable",
+        numerator=float(passed_count) if scored_count else None,
+        denominator=scored_count or None,
+        covered_attempts=scored_count,
+        total_attempts=planned_count,
+        provenance="judge_verdicts",
+        reason=None if scored_count else "No completed judge verdicts.",
+    )
+    scoring_coverage = EvaluationReportMetric(
+        value=scored_count / planned_count if not has_active_attempts else None,
+        unit="ratio",
+        status="available" if not has_active_attempts else "incomplete",
+        numerator=float(scored_count) if not has_active_attempts else None,
+        denominator=planned_count,
+        covered_attempts=scored_count,
+        total_attempts=planned_count,
+        provenance="judge_verdicts",
+        reason=None if not has_active_attempts else "Evaluation attempts are still running.",
+    )
+
+    first_attempt = slots[0][1]
+    candidate_eligible = sum(attempt.status in {"completed", "failed"} for _, attempt in slots)
+    return EvaluationCandidateReport(
+        candidate_position=candidate_position,
+        agent_id=first_attempt.agent_id,
+        model_id=first_attempt.model_id,
+        reasoning=ReasoningConfig.model_validate(first_attempt.reasoning),
+        planned_attempts=planned_count,
+        eligible_attempts=candidate_eligible,
+        scored_attempts=scored_count,
+        passed_attempts=passed_count,
+        failed_attempts=failed_count,
+        planned_task_success=planned_success,
+        conditional_accuracy=conditional_accuracy,
+        scoring_coverage=scoring_coverage,
+        cost=_coverage_metric(
+            map(_spend, candidate_measures),
+            unit="usd_per_candidate_execution",
+            provenance="usage_ledger",
+            empty_reason="No candidate executions were recorded.",
+        ),
+        latency=_coverage_metric(
+            (
+                _Contribution(
+                    item.metrics_gap, Decimal(item.root_duration_ms) / 1000, item.successful_root_duration_rows
+                )
+                for item in candidate_measures
+            ),
+            unit="seconds_per_completed_attempt",
+            provenance="execution_metrics",
+            empty_reason="No successful root execution durations are available.",
+        ),
+        tokens=_coverage_metric(
+            (
+                _Contribution(item.metrics_gap, Decimal(item.total_tokens), int(item.conversation_id is not None))
+                for item in candidate_measures
+            ),
+            unit="tokens_per_candidate_execution",
+            provenance="execution_metrics",
+            empty_reason="No candidate execution metrics are available.",
+        ),
+    )
+
+
 def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _AttemptMeasures]) -> EvaluationRunReport:
     """Report quality per original question/candidate slot, and ledger spend and execution time per attempt."""
     attempts_by_slot: dict[tuple[int, str], list[EvaluationCandidateAttempt]] = {}
@@ -771,122 +889,15 @@ def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _Atte
             question_attempts = attempts_by_slot.get((candidate_position, question.id))
             if question_attempts:
                 slots.append((question, max(question_attempts, key=lambda item: item.attempt_number)))
-        planned_count = len(slots)
-        if not planned_count:
+        if not slots:
             continue
-
-        scored: list[tuple[EvaluationCandidateAttempt, str]] = []
-        for _question, attempt in slots:
-            judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
-            if (
-                attempt.status == "completed"
-                and judge is not None
-                and judge.status == "completed"
-                and judge.verdict
-                and judge.verdict.get("verdict") in {"pass", "fail"}
-            ):
-                scored.append((attempt, judge.verdict["verdict"]))
-                config = EvaluationModelConfig(
-                    model_id=judge.model_id, reasoning=ReasoningConfig.model_validate(judge.reasoning)
-                )
-                if config not in scoring_judges:
-                    scoring_judges.append(config)
-
-        passed_count = sum(verdict == "pass" for _, verdict in scored)
-        failed_count = sum(verdict == "fail" for _, verdict in scored)
-        scored_count = len(scored)
-        has_active_attempts = any(
-            attempt.status in {"pending", "running"}
-            or any(judge.status in {"pending", "running"} for judge in attempt.judge_attempts)
-            for attempt in attempts_by_position[candidate_position]
-        )
-        planned_success = EvaluationReportMetric(
-            value=passed_count / planned_count if not has_active_attempts else None,
-            unit="ratio",
-            status="available" if not has_active_attempts else "incomplete",
-            numerator=float(passed_count) if not has_active_attempts else None,
-            denominator=planned_count,
-            covered_attempts=scored_count,
-            total_attempts=planned_count,
-            provenance="judge_verdicts",
-            reason="Evaluation attempts are still running."
-            if has_active_attempts
-            else None
-            if scored_count == planned_count
-            else "Unscored slots remain in the planned denominator and do not count as successes.",
-        )
-        conditional_accuracy = EvaluationReportMetric(
-            value=passed_count / scored_count if scored_count else None,
-            unit="ratio",
-            status="available" if scored_count else "incomplete" if has_active_attempts else "unavailable",
-            numerator=float(passed_count) if scored_count else None,
-            denominator=scored_count or None,
-            covered_attempts=scored_count,
-            total_attempts=planned_count,
-            provenance="judge_verdicts",
-            reason=None if scored_count else "No completed judge verdicts.",
-        )
-        scoring_coverage = EvaluationReportMetric(
-            value=scored_count / planned_count if not has_active_attempts else None,
-            unit="ratio",
-            status="available" if not has_active_attempts else "incomplete",
-            numerator=float(scored_count) if not has_active_attempts else None,
-            denominator=planned_count,
-            covered_attempts=scored_count,
-            total_attempts=planned_count,
-            provenance="judge_verdicts",
-            reason=None if not has_active_attempts else "Evaluation attempts are still running.",
-        )
-
         candidate_measures = [measures[attempt.id] for attempt in attempts_by_position[candidate_position]]
-        first_attempt = slots[0][1]
-        candidate_eligible = sum(attempt.status in {"completed", "failed"} for _, attempt in slots)
-        candidates.append(
-            EvaluationCandidateReport(
-                candidate_position=candidate_position,
-                agent_id=first_attempt.agent_id,
-                model_id=first_attempt.model_id,
-                reasoning=ReasoningConfig.model_validate(first_attempt.reasoning),
-                planned_attempts=planned_count,
-                eligible_attempts=candidate_eligible,
-                scored_attempts=scored_count,
-                passed_attempts=passed_count,
-                failed_attempts=failed_count,
-                planned_task_success=planned_success,
-                conditional_accuracy=conditional_accuracy,
-                scoring_coverage=scoring_coverage,
-                cost=_coverage_metric(
-                    map(_spend, candidate_measures),
-                    unit="usd_per_candidate_execution",
-                    provenance="usage_ledger",
-                    empty_reason="No candidate executions were recorded.",
-                ),
-                latency=_coverage_metric(
-                    (
-                        _Contribution(
-                            item.metrics_gap, Decimal(item.root_duration_ms) / 1000, item.successful_root_duration_rows
-                        )
-                        for item in candidate_measures
-                    ),
-                    unit="seconds_per_completed_attempt",
-                    provenance="execution_metrics",
-                    empty_reason="No successful root execution durations are available.",
-                ),
-                tokens=_coverage_metric(
-                    (
-                        _Contribution(
-                            item.metrics_gap, Decimal(item.total_tokens), int(item.conversation_id is not None)
-                        )
-                        for item in candidate_measures
-                    ),
-                    unit="tokens_per_candidate_execution",
-                    provenance="execution_metrics",
-                    empty_reason="No candidate execution metrics are available.",
-                ),
-            )
+        report = _candidate_report(
+            candidate_position, slots, attempts_by_position[candidate_position], candidate_measures, scoring_judges
         )
-        planned_attempts += planned_count
-        eligible_attempts += candidate_eligible
+        candidates.append(report)
+        planned_attempts += report.planned_attempts
+        eligible_attempts += report.eligible_attempts
 
     return EvaluationRunReport(
         run_id=run.id,
@@ -1375,26 +1386,7 @@ class EvaluationRunService:
                 **({"source_evaluation": source_evaluation} if source_evaluation is not None else {}),
                 **({"record_agent_configuration": True} if record_agent_configuration else {}),
                 **(
-                    {
-                        "agent_configuration": {
-                            key: value
-                            for key, value in agent_configuration.items()
-                            if key
-                            in {
-                                "agent_id",
-                                "fingerprint",
-                                "baseline_run_id",
-                                "purpose",
-                                "source_run_id",
-                                "source_candidate_position",
-                                "promotion_session_id",
-                                "promotion_receipt_id",
-                                "promotion_request_id",
-                                "promotion_judge_contract_sha256",
-                                "skill_preview",
-                            }
-                        }
-                    }
+                    {"agent_configuration": fingerprinted_configuration_fields(agent_configuration)}
                     if agent_configuration is not None
                     else {}
                 ),
@@ -1416,32 +1408,13 @@ class EvaluationRunService:
                 raise RuntimeError("Existing evaluation job is missing its run ID")
             return existing_run_id
 
-        if agent_configuration is not None:
-            saved = EvaluationAgentConfiguration.model_validate(agent_configuration)
-            if saved.agent_id != agent_id:
-                raise ValueError("The saved configuration belongs to a different agent")
-            await require_configuration_fingerprint(
-                agent_id, execution_principal.user_id, saved.fingerprint, snapshot=True
-            )
-            agent_configuration = saved.model_dump(mode="json")
-        elif record_agent_configuration:
-            saved = await capture_configuration(agent_id, execution_principal.user_id)
-            if source_evaluation is not None:
-                saved = saved.model_copy(
-                    update={
-                        "purpose": "validation"
-                        if source_evaluation.get("validation_question_set_ids")
-                        else "comparison",
-                        "source_run_id": source_evaluation["run_id"],
-                    }
-                )
-            agent_configuration = saved.model_dump(mode="json")
-        if source_evaluation is not None and (record_agent_configuration or agent_configuration is not None):
-            await require_configuration_fingerprint(
-                agent_id,
-                execution_principal.user_id,
-                source_evaluation.get("source_config_fingerprint"),
-            )
+        agent_configuration = await resolve_run_agent_configuration(
+            agent_id,
+            execution_principal.user_id,
+            agent_configuration=agent_configuration,
+            record_agent_configuration=record_agent_configuration,
+            source_evaluation=source_evaluation,
+        )
 
         try:
             async with (await get_database()).async_session_factory() as session, session.begin():

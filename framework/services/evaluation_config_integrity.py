@@ -249,3 +249,55 @@ async def require_configuration_fingerprint(
         raise EvaluationConfigurationConflict(
             "The agent or its assigned resources changed; start a new comparison before continuing"
         )
+
+
+# The saved-configuration fields an evaluation request's idempotency fingerprint covers.
+_FINGERPRINTED_CONFIGURATION_FIELDS = frozenset(
+    {
+        "agent_id",
+        "fingerprint",
+        "baseline_run_id",
+        "purpose",
+        "source_run_id",
+        "source_candidate_position",
+        "promotion_session_id",
+        "promotion_receipt_id",
+        "promotion_request_id",
+        "promotion_judge_contract_sha256",
+        "skill_preview",
+    }
+)
+
+
+def fingerprinted_configuration_fields(agent_configuration: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in agent_configuration.items() if key in _FINGERPRINTED_CONFIGURATION_FIELDS}
+
+
+async def resolve_run_agent_configuration(
+    agent_id: str,
+    user_id: str,
+    *,
+    agent_configuration: dict[str, Any] | None,
+    record_agent_configuration: bool,
+    source_evaluation: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Verify a supplied saved configuration or capture the current one, then require the source run's fingerprint."""
+    if agent_configuration is not None:
+        saved = EvaluationAgentConfiguration.model_validate(agent_configuration)
+        if saved.agent_id != agent_id:
+            raise ValueError("The saved configuration belongs to a different agent")
+        await require_configuration_fingerprint(agent_id, user_id, saved.fingerprint, snapshot=True)
+        agent_configuration = saved.model_dump(mode="json")
+    elif record_agent_configuration:
+        saved = await capture_configuration(agent_id, user_id)
+        if source_evaluation is not None:
+            saved = saved.model_copy(
+                update={
+                    "purpose": "validation" if source_evaluation.get("validation_question_set_ids") else "comparison",
+                    "source_run_id": source_evaluation["run_id"],
+                }
+            )
+        agent_configuration = saved.model_dump(mode="json")
+    if source_evaluation is not None and (record_agent_configuration or agent_configuration is not None):
+        await require_configuration_fingerprint(agent_id, user_id, source_evaluation.get("source_config_fingerprint"))
+    return agent_configuration
