@@ -48,4 +48,8 @@ drops modules that left a cycle). CI's sharded `cold-imports` job then imports e
 (`scripts/cold_import_worker.py` forks per module after preloading third-party packages), from this checkout only:
 editable installs of other trees are stripped. A module that execs first-party files at import time belongs in
 `DYNAMIC_IMPORTERS`. Break a cycle by moving the shared name to a leaf module or importing the module instead of the
-name.
+name. The same graph enforces the layer contracts in `LAYER_CONTRACTS` (`--static-only` too, so lint and pre-commit):
+`framework/` and `app/` must not load `agents`, `tools`, `artifacts`, `prompts` or `migrations` at import time, directly
+or through other modules. Content-gated discovery (bundled `prompts/` and `content_packs/` PROMPT files) is excluded,
+and each exception names its reason and fails once stale. Import content lazily where it is used, or register it
+through an extension or content package.

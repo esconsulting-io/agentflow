@@ -12,7 +12,9 @@ This gate:
    (strongly connected components).
 2. Fails when a module joins a cycle that ``verification/import_cycles.json`` does not already list. The baseline
    only shrinks: ``--update`` drops modules that left a cycle; nothing but ``--regenerate`` adds one.
-3. Imports every production module alone, with no first-party module loaded, so every entry order into every cycle
+3. Checks the layer contracts (``LAYER_CONTRACTS``) on the same graph: modules of one layer must not depend at
+   import time, directly or transitively, on another (framework/ and app/ never load bundled content).
+4. Imports every production module alone, with no first-party module loaded, so every entry order into every cycle
    is tried, including cycles the static graph cannot see. ``scripts/cold_import_worker.py`` preloads only
    third-party packages and forks once per module, which keeps the cost to minutes; it strips editable installs of
    other trees and proves each first-party module came from this checkout.
@@ -20,7 +22,7 @@ This gate:
     python scripts/check_cold_imports.py               # static cycle ratchet + every module cold
     python scripts/check_cold_imports.py --shard 2/4    # CI matrix: the second of four slices
     python scripts/check_cold_imports.py --scope cycles # cold-import only main and the cycle members
-    python scripts/check_cold_imports.py --static-only # cycle ratchet only (fast, pre-commit)
+    python scripts/check_cold_imports.py --static-only # cycle ratchet + layer contracts (fast, pre-commit)
     python scripts/check_cold_imports.py --update      # drop modules that are no longer in a cycle
 """
 
@@ -28,7 +30,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
 from fnmatch import fnmatchcase
 import json
 import os
@@ -97,8 +101,12 @@ def _with_parents(module: str) -> list[str]:
     return [".".join(parts[: index + 1]) for index in range(len(parts))]
 
 
-def import_time_edges(module: str, source: str, known: set[str]) -> set[str]:
-    """First-party modules that importing ``module`` executes (directly), parents included."""
+def import_time_edges(module: str, source: str, known: set[str], keep_tops: frozenset[str] = frozenset()) -> set[str]:
+    """First-party modules that importing ``module`` executes (directly), parents included.
+
+    A target under one of ``keep_tops`` that is not a scanned module (a namespace package, or a package outside
+    ``PACKAGES``) is kept as its top-level name, so layer contracts see imports of it.
+    """
     targets: set[str] = set()
     package = module if module in known and _is_package_name(module, known) else module.rpartition(".")[0]
     for node in _import_time_statements(ast.parse(source).body):
@@ -113,6 +121,7 @@ def import_time_edges(module: str, source: str, known: set[str]) -> set[str]:
                 targets.add(base)
                 targets.update(f"{base}.{alias.name}" for alias in node.names)
     reached = {parent for target in targets for parent in _with_parents(target) if parent in known}
+    reached |= {target.partition(".")[0] for target in targets if target.partition(".")[0] in keep_tops}
     return reached - {module}
 
 
@@ -133,29 +142,45 @@ DYNAMIC_IMPORTERS: dict[str, tuple[str, ...]] = {
 }
 
 
-def dynamically_imported_files(loader: str, root: Path = _ROOT) -> list[Path]:
+# Of those, the bundled-content files are discovered only when bundled content is enabled
+# (AGENTFLOW_DEFAULT_CONTENT_ENABLED, AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED). Cycles count them; layer contracts,
+# which describe an installation with bundled content off, do not.
+CONTENT_GATED_PATTERNS = frozenset({"prompts/dynamic/*/PROMPT.py", "content_packs/*/prompts/dynamic/*/PROMPT.py"})
+
+
+def dynamically_imported_files(loader: str, root: Path = _ROOT, *, include_gated: bool = True) -> list[Path]:
     """Files ``loader`` execs at import time; discovery skips folders whose name starts with ``_`` or ``.``."""
     return [
         path
         for pattern in DYNAMIC_IMPORTERS.get(loader, ())
+        if include_gated or pattern not in CONTENT_GATED_PATTERNS
         for path in sorted(root.glob(pattern))
         if not path.parent.name.startswith(("_", "."))
     ]
 
 
-def build_graph(modules: dict[str, Path], root: Path = _ROOT) -> dict[str, set[str]]:
+def build_graph(
+    modules: dict[str, Path],
+    root: Path = _ROOT,
+    *,
+    include_gated: bool = True,
+    keep_tops: frozenset[str] = frozenset(),
+) -> dict[str, set[str]]:
     known = set(modules)
-    graph = {name: import_time_edges(name, path.read_text(encoding="utf-8"), known) for name, path in modules.items()}
+    graph = {
+        name: import_time_edges(name, path.read_text(encoding="utf-8"), known, keep_tops)
+        for name, path in modules.items()
+    }
     by_path = {path.resolve(): name for name, path in modules.items()}
     for loader in DYNAMIC_IMPORTERS:
         if loader not in graph:
             continue
-        for path in dynamically_imported_files(loader, root):
+        for path in dynamically_imported_files(loader, root, include_gated=include_gated):
             module = by_path.get(path.resolve())
             if module is not None:
                 graph[loader].add(module)
             else:  # a file outside the scanned packages: its imports run as the loader's own
-                graph[loader] |= import_time_edges(loader, path.read_text(encoding="utf-8"), known)
+                graph[loader] |= import_time_edges(loader, path.read_text(encoding="utf-8"), known, keep_tops)
     return graph
 
 
@@ -207,6 +232,106 @@ def cycles(graph: dict[str, set[str]]) -> list[list[str]]:
                 if len(component) > 1 or node in graph.get(node, ()):
                     found.append(sorted(component))
     return sorted(found)
+
+
+@dataclasses.dataclass(frozen=True)
+class LayerContract:
+    """Modules under ``sources`` must not import, at import time and transitively, anything under ``forbidden``.
+
+    ``exceptions`` names source modules that may, each with its reason. An exception covers that module as a start
+    only: another module that imports it still breaks the contract. An exception that no longer reaches a forbidden
+    module is stale and fails, so the list only shrinks.
+    """
+
+    name: str
+    sources: tuple[str, ...]
+    forbidden: tuple[str, ...]
+    exceptions: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+# Layer contracts (rulebook LAYER-2; the first import-linter-style contracts). Static and cheap, so they run with
+# --static-only in the lint job and pre-commit. tests/integration/test_application_composition.py proves the same
+# boundary at runtime, lifespan included.
+LAYER_CONTRACTS = (
+    LayerContract(
+        name="framework/app load no bundled content",
+        sources=("framework", "app"),
+        forbidden=("agents", "tools", "artifacts", "prompts", "migrations"),
+        exceptions={
+            "framework.extensions.alembic.env": (
+                "Alembic's env script for the bundled migration history; runs only under alembic, never in the app "
+                "(check_import_layering._CONTENT_ADAPTERS)"
+            ),
+            "framework.first_party.model_council.tool": (
+                "first-party content adapter (check_import_layering._CONTENT_ADAPTERS); imported only when "
+                "AGENTFLOW_FIRST_PARTY_MODULES names framework.first_party.model_council"
+            ),
+        },
+    ),
+)
+
+
+def _top(module: str) -> str:
+    return module.partition(".")[0]
+
+
+def contract_violations(graph: dict[str, set[str]], contract: LayerContract) -> tuple[list[list[str]], list[str]]:
+    """Shortest import chain from each offending source module to a forbidden module, and stale exceptions."""
+    chains: list[list[str]] = []
+    exempt_hits: set[str] = set()
+    for start in sorted(module for module in graph if _top(module) in contract.sources):
+        parent: dict[str, str | None] = {start: None}
+        queue = deque([start])
+        hit = None
+        while queue and hit is None:
+            module = queue.popleft()
+            for target in sorted(graph.get(module, ())):
+                if target in parent:
+                    continue
+                parent[target] = module
+                if _top(target) in contract.forbidden:
+                    hit = target
+                    break
+                queue.append(target)
+        if hit is None:
+            continue
+        if start in contract.exceptions:
+            exempt_hits.add(start)
+            continue
+        chain = [hit]
+        while (previous := parent[chain[-1]]) is not None:
+            chain.append(previous)
+        chains.append(list(reversed(chain)))
+    return chains, sorted(set(contract.exceptions) - exempt_hits)
+
+
+def check_layer_contracts(modules: dict[str, Path], root: Path = _ROOT) -> bool:
+    """Print every broken contract; return whether all hold."""
+    forbidden = frozenset(top for contract in LAYER_CONTRACTS for top in contract.forbidden)
+    graph = build_graph(modules, root, include_gated=False, keep_tops=forbidden)
+    ok = True
+    for contract in LAYER_CONTRACTS:
+        chains, stale = contract_violations(graph, contract)
+        # One hoist breaks every module above it, so report each offending import once, with its shortest chain.
+        by_edge: dict[tuple[str, str], list[list[str]]] = {}
+        for chain in chains:
+            by_edge.setdefault((chain[-2], chain[-1]), []).append(chain)
+        for (source, target), found in sorted(by_edge.items()):
+            ok = False
+            example = min(found, key=len)
+            print(
+                f"Layer contract broken ({contract.name}): {source} imports {target} at import time, "
+                f"so {len(found)} module(s) load it, e.g. {' -> '.join(example)}"
+            )
+        if chains:
+            print(
+                "Fix: import the content lazily where it is used, or register it through an extension or content "
+                "package so the engine never imports it by name."
+            )
+        for module in stale:
+            ok = False
+            print(f"Stale layer-contract exception ({contract.name}): {module} no longer needs it; remove it.")
+    return ok
 
 
 def load_baseline() -> set[str]:
@@ -338,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("  cycle: " + " <-> ".join(component))
                 print("    new: " + ", ".join(sorted(set(component) & set(joined))))
     shrinkable = len(baseline - members)
+    if not check_layer_contracts(modules):
+        failed = True
 
     if not args.static_only:
         scope = set(modules) if args.scope == "all" else {*ENTRYPOINTS, *members} & set(modules)
@@ -358,7 +485,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if failed:
         return 1
-    message = f"Import cycles OK: {len(members)} module(s) in {len(components)} baselined cycle(s)."
+    message = (
+        f"Import cycles OK: {len(members)} module(s) in {len(components)} baselined cycle(s). "
+        f"{len(LAYER_CONTRACTS)} layer contract(s) hold."
+    )
     if shrinkable and not args.update:
         message += f" {shrinkable} left a cycle: run `python scripts/check_cold_imports.py --update`."
     print(message)
