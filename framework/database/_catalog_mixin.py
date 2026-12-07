@@ -343,7 +343,7 @@ class _ContentCatalogMixin:
                 response.pop("owner_scope_id", None)
                 return response
         except SQLAlchemyError as e:
-            logger.error(f"Failed to set knowledge base {knowledge_base_id!r} available={available}: {e}")
+            e.add_note(f"Failed to set knowledge base {knowledge_base_id!r} available={available}")
             if available and _database_constraint_name(e) == "knowledge_base_quarantine_enablement":
                 raise KnowledgeBaseQuarantinedError(
                     "Ownerless quarantined knowledge bases require reviewed ownership recovery before enablement"
@@ -361,7 +361,7 @@ class _ContentCatalogMixin:
                 await session.commit()
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete {label} {row_id}: {e}")
+            e.add_note(f"Failed to delete {label} {row_id}")
             raise
 
     async def _upsert_catalog_row(
@@ -533,7 +533,7 @@ class _ContentCatalogMixin:
                     await session.commit()
                 return await self.get_db_skill(id=id, include_unavailable=True, session=session) or {}
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert skill {id!r}: {e}")
+            e.add_note(f"Failed to upsert skill {id!r}")
             raise
 
     async def get_db_skill(
@@ -572,7 +572,7 @@ class _ContentCatalogMixin:
                 row = result.fetchone()
                 return dict(row._mapping) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get skill ({id=}, {name=}): {e}")
+            e.add_note(f"Failed to get skill (id={id!r}, name={name!r})")
             raise
 
     async def create_db_skill(
@@ -749,7 +749,7 @@ class _ContentCatalogMixin:
                     await session.commit()
                 return await self.get_db_skill(id=skill_id, include_unavailable=True, session=session)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update skill {skill_id!r}: {e}")
+            e.add_note(f"Failed to update skill {skill_id!r}")
             raise
 
     async def delete_db_skill(self, skill_id: str, *, session: AsyncSession | None = None) -> bool:
@@ -771,7 +771,7 @@ class _ContentCatalogMixin:
                     await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete skill {skill_id!r}: {e}")
+            e.add_note(f"Failed to delete skill {skill_id!r}")
             raise
 
     async def upsert_db_artifact(
@@ -889,7 +889,7 @@ class _ContentCatalogMixin:
                 raise RuntimeError(f"Upserted artifact {id!r} not found")
             return artifact
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert artifact {id!r}: {e}")
+            e.add_note(f"Failed to upsert artifact {id!r}")
             raise
 
     _GUARDRAIL_COLUMNS = (
@@ -924,7 +924,7 @@ class _ContentCatalogMixin:
                 )
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert guardrail catalog: {e}")
+            e.add_note("Failed to upsert guardrail catalog")
             raise
 
     async def get_db_guardrail(
@@ -944,7 +944,7 @@ class _ContentCatalogMixin:
                 row = result.fetchone()
                 return dict(row._mapping) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get guardrail {slug!r}: {e}")
+            e.add_note(f"Failed to get guardrail {slug!r}")
             raise
 
     async def list_active_db_guardrails(self, *, session: AsyncSession | None = None) -> list[dict[str, Any]]:
@@ -956,7 +956,7 @@ class _ContentCatalogMixin:
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list active guardrails: {e}")
+            e.add_note("Failed to list active guardrails")
             raise
 
     async def insert_db_guardrail_in_session(
@@ -1136,7 +1136,7 @@ class _ContentCatalogMixin:
                 row = result.fetchone()
                 return dict(row._mapping) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get artifact ({id=}, {name=}): {e}")
+            e.add_note(f"Failed to get artifact (id={id!r}, name={name!r})")
             raise
 
     async def create_db_artifact(
@@ -1338,7 +1338,7 @@ class _ContentCatalogMixin:
                 )
                 return result.scalar_one_or_none()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get mention type availability for {mention_type_key!r}: {e}")
+            e.add_note(f"Failed to get mention type availability for {mention_type_key!r}")
             raise
 
     async def list_db_mention_type_availability(self, *, session: AsyncSession | None = None) -> dict[str, bool]:
@@ -1349,7 +1349,7 @@ class _ContentCatalogMixin:
                 )
                 return {row.mention_type_key: row.available for row in result.fetchall()}
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list mention type availability: {e}")
+            e.add_note("Failed to list mention type availability")
             raise
 
     async def set_db_mention_type_available(self, mention_type_key: str, available: bool) -> None:
@@ -1368,7 +1368,7 @@ class _ContentCatalogMixin:
                 )
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to set mention type {mention_type_key!r} available={available}: {e}")
+            e.add_note(f"Failed to set mention type {mention_type_key!r} available={available}")
             raise
 
     async def create_db_mention_type(
@@ -1446,7 +1446,7 @@ class _ContentCatalogMixin:
                 await session.commit()
                 return dict(row._mapping)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create mention type {mention_type_id!r}: {e}")
+            e.add_note(f"Failed to create mention type {mention_type_id!r}")
             raise
 
     async def get_db_mention_type(self, *, id: str | None = None, key: str | None = None) -> dict[str, Any] | None:
@@ -1472,7 +1472,7 @@ class _ContentCatalogMixin:
                 row = result.fetchone()
                 return dict(row._mapping) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get mention type ({id=}, {key=}): {e}")
+            e.add_note(f"Failed to get mention type (id={id!r}, key={key!r})")
             raise
 
     async def list_db_mention_types(self, *, session: AsyncSession | None = None) -> list[dict[str, Any]]:
@@ -1488,7 +1488,7 @@ class _ContentCatalogMixin:
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list mention types: {e}")
+            e.add_note("Failed to list mention types")
             raise
 
     async def update_db_mention_type(
@@ -1545,7 +1545,7 @@ class _ContentCatalogMixin:
                 await session.commit()
             return await self.get_db_mention_type(id=mention_type_id)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update mention type {mention_type_id!r}: {e}")
+            e.add_note(f"Failed to update mention type {mention_type_id!r}")
             raise
 
     async def list_agent_mention_type_selections(
@@ -1571,7 +1571,7 @@ class _ContentCatalogMixin:
                     for row in result.fetchall()
                 ]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list agent mention type selections: {e}")
+            e.add_note("Failed to list agent mention type selections")
             raise
 
     async def update_agent_mention_type_selection(
@@ -1584,7 +1584,7 @@ class _ContentCatalogMixin:
                 await session.commit()
                 return updated
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update mention type selection for agent {agent_id!r}: {e}")
+            e.add_note(f"Failed to update mention type selection for agent {agent_id!r}")
             raise
 
     async def _update_agent_mention_selection_in_session(
@@ -1662,5 +1662,5 @@ class _ContentCatalogMixin:
                 await session.commit()
                 return mention_type_key is not None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete mention type {mention_type_id!r}: {e}")
+            e.add_note(f"Failed to delete mention type {mention_type_id!r}")
             raise

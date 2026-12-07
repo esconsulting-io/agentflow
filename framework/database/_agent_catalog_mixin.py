@@ -198,7 +198,7 @@ class _AgentCatalogMixin:
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create agent {agent.id}: {e}")
+            e.add_note(f"Failed to create agent {agent.id}")
             raise
 
     async def get_agent(
@@ -213,7 +213,7 @@ class _AgentCatalogMixin:
                 return self._agent_to_data(db_agent) if db_agent else None
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get agent {agent_id}: {e}")
+            e.add_note(f"Failed to get agent {agent_id}")
             raise
 
     async def get_agent_by_name(self, name: str) -> AgentConfig | None:
@@ -230,7 +230,7 @@ class _AgentCatalogMixin:
                 return self._agent_to_data(db_agent) if db_agent else None
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get agent by name {name}: {e}")
+            e.add_note(f"Failed to get agent by name {name}")
             raise
 
     async def _update_agent_in_session(
@@ -307,7 +307,7 @@ class _AgentCatalogMixin:
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update agent {agent_id}: {e}", exc_info=True)
+            e.add_note(f"Failed to update agent {agent_id}")
             raise
 
     async def _replace_agent_resource_assignments_in_session(
@@ -514,7 +514,7 @@ class _AgentCatalogMixin:
                 await session.commit()
                 return updated
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update agent configuration for {agent_id}: {e}", exc_info=True)
+            e.add_note(f"Failed to update agent configuration for {agent_id}")
             raise
 
     async def list_agent_identities(self) -> list[tuple[str, str]]:
@@ -543,7 +543,7 @@ class _AgentCatalogMixin:
                 return [self._agent_to_data(agent) for agent in agents]
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list agents: {e}")
+            e.add_note("Failed to list agents")
             raise
 
     async def delete_agent(self, agent_id: str) -> bool:
@@ -569,7 +569,7 @@ class _AgentCatalogMixin:
                 await session.commit()
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete agent {agent_id}: {e}")
+            e.add_note(f"Failed to delete agent {agent_id}")
             raise
 
     async def upsert_agent(
@@ -701,7 +701,7 @@ class _AgentCatalogMixin:
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert agent: {e}")
+            e.add_note("Failed to upsert agent")
             raise
 
     async def count_agents(self) -> int:
@@ -711,7 +711,7 @@ class _AgentCatalogMixin:
                 result = await session.execute(select(func.count(Agent.id)))
                 return result.scalar_one()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count agents: {e}")
+            e.add_note("Failed to count agents")
             raise
 
     async def assign_tool_to_agent(
@@ -743,7 +743,7 @@ class _AgentCatalogMixin:
                 await owned_session.commit()
                 return result
         except SQLAlchemyError as e:
-            logger.error(f"Failed to assign tool '{tool_id}' to agent {agent_id}: {e}")
+            e.add_note(f"Failed to assign tool '{tool_id}' to agent {agent_id}")
             raise
 
     async def _assign_tool_to_agent_in_session(
@@ -872,7 +872,7 @@ class _AgentCatalogMixin:
                 logger.debug(f"Unassigned tool '{tool_id}' from agent {agent_id}")
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to unassign tool '{tool_id}' from agent {agent_id}: {e}")
+            e.add_note(f"Failed to unassign tool '{tool_id}' from agent {agent_id}")
             raise
 
     async def _replace_agent_tool_assignments_in_session(
@@ -963,7 +963,7 @@ class _AgentCatalogMixin:
                 await self._replace_agent_tool_assignments_in_session(session, agent_id, tool_ids)
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to replace tool assignments for agent {agent_id}: {e}")
+            e.add_note(f"Failed to replace tool assignments for agent {agent_id}")
             raise
 
     async def get_agent_tool_configs(self, agent_id: str) -> dict[str, dict[str, Any]]:
@@ -986,7 +986,7 @@ class _AgentCatalogMixin:
                     configs[row[0]] = cfg
                 return configs
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get tool configs for agent {agent_id}: {e}")
+            e.add_note(f"Failed to get tool configs for agent {agent_id}")
             raise
 
     async def assign_knowledge_base(
@@ -1329,7 +1329,7 @@ class _AgentCatalogMixin:
                 await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:
-            logger.error(f"Failed to unassign guardrail {guardrail_slug!r} from agent {agent_id}: {e}")
+            e.add_note(f"Failed to unassign guardrail {guardrail_slug!r} from agent {agent_id}")
             raise
 
     async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, Any]]:
@@ -1352,7 +1352,7 @@ class _AgentCatalogMixin:
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list active guardrails for agent {agent_id}: {e}")
+            e.add_note(f"Failed to list active guardrails for agent {agent_id}")
             raise
 
     async def list_agent_guardrail_instances(
@@ -1375,7 +1375,7 @@ class _AgentCatalogMixin:
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list guardrail instances for agent {agent_id}: {e}")
+            e.add_note(f"Failed to list guardrail instances for agent {agent_id}")
             raise
 
     async def get_agent_guardrail_instance(self, agent_id: str, guardrail_slug: str) -> dict[str, Any] | None:
@@ -1396,7 +1396,7 @@ class _AgentCatalogMixin:
                 row = result.fetchone()
                 return dict(row._mapping) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get guardrail instance {guardrail_slug!r} for agent {agent_id}: {e}")
+            e.add_note(f"Failed to get guardrail instance {guardrail_slug!r} for agent {agent_id}")
             raise
 
     async def update_agent_guardrail_instance_in_session(
@@ -1493,7 +1493,7 @@ class _AgentCatalogMixin:
                     await session.commit()
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to assign {resource_col}={resource_id!r} to {len(agent_ids)} agent(s): {e}")
+            e.add_note(f"Failed to assign {resource_col}={resource_id!r} to {len(agent_ids)} agent(s)")
             raise
 
     async def _unassign_resource(
@@ -1538,7 +1538,7 @@ class _AgentCatalogMixin:
                     await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:
-            logger.error(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}: {e}")
+            e.add_note(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}")
             raise
 
     async def _get_resource_ids(self, table: str, resource_col: str, agent_id: str) -> list[str]:
@@ -1554,7 +1554,7 @@ class _AgentCatalogMixin:
                 )
                 return [row[0] for row in result.fetchall()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get {resource_col}s for agent {agent_id}: {e}")
+            e.add_note(f"Failed to get {resource_col}s for agent {agent_id}")
             raise
 
     async def _get_resource_ids_by_agent_ids(
@@ -1584,7 +1584,7 @@ class _AgentCatalogMixin:
                     resources_by_agent_id[agent_id].append(resource_id)
                 return resources_by_agent_id
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get {resource_col}s for agents {agent_ids!r}: {e}")
+            e.add_note(f"Failed to get {resource_col}s for agents {agent_ids!r}")
             raise
 
     async def get_agent_refs_by_kb(self, kb_ids: list[str]) -> dict[str, list[AgentRef]]:
@@ -1624,7 +1624,7 @@ class _AgentCatalogMixin:
                     mapping[slug].append(AgentRef(id=agent_id, name=agent_name))
             return mapping
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get agents for guardrails {guardrail_slugs!r}: {e}")
+            e.add_note(f"Failed to get agents for guardrails {guardrail_slugs!r}")
             raise
 
     async def get_agent_refs_by_artifact(
@@ -1667,5 +1667,5 @@ class _AgentCatalogMixin:
                     mapping[resource_id].append(AgentRef(id=agent_id, name=agent_name))
             return mapping
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get agents for {resource_col}s {resource_ids!r}: {e}")
+            e.add_note(f"Failed to get agents for {resource_col}s {resource_ids!r}")
             raise
