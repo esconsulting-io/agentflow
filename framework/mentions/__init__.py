@@ -1,15 +1,5 @@
-"""Mention type catalog and runtime helpers."""
+"""Mention type catalog and runtime helpers.
 
-from framework.mentions.catalog import (
-    get_mention_type,
-    get_mention_type_by_id,
-    list_mention_types,
-)
-from framework.mentions.models import MentionDefinition
-
-__all__ = [
-    "MentionDefinition",
-    "get_mention_type",
-    "get_mention_type_by_id",
-    "list_mention_types",
-]
+Import from the defining submodule (``framework.mentions.catalog``, ``framework.mentions.models``); the package
+re-exports nothing, so importing one submodule never loads the catalog and its discovery chain.
+"""

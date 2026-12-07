@@ -11,6 +11,7 @@ from typing import Any
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
+from framework.mentions import providers
 from framework.mentions.models import MentionDefinition, MentionTrigger
 
 logger = get_logger()
@@ -196,13 +197,9 @@ def load_mention_definitions() -> MentionDiscoveryResult:
 
 def _validate_registered_provider_references() -> None:
     """Raise when a mention definition's required runtime provider is not registered."""
-    from framework.mentions.providers import (  # noqa: PLC0415  # LAYER-1: cycle via framework.mentions.providers
-        is_mention_provider_registered,
-    )
-
     missing_providers: dict[str, list[str]] = {}
     for definition in _DEFINITIONS.values():
-        if is_mention_provider_registered(definition.provider_key):
+        if providers.is_mention_provider_registered(definition.provider_key):
             continue
         missing_providers.setdefault(definition.provider_key, []).append(definition.key)
     if not missing_providers:
@@ -249,8 +246,6 @@ def _import_mention_module(
     if module_name in sys.modules:
         result.loaded_modules.append(str(path))
         return
-    from framework.mentions import providers  # noqa: PLC0415  # LAYER-1: cycle via framework.mentions
-
     definitions_before = dict(_DEFINITIONS)
     sources_before = dict(_DEFINITION_SOURCES)
     providers_before = dict(providers._PROVIDERS)
