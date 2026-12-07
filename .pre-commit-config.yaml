@@ -107,6 +107,13 @@ repos:
         pass_filenames: false
         files: ^((agents|app|artifacts|config|connection_providers|content_packs|framework|tools)/.*\.py|main\.py|scripts/check_ratchet\.py|verification/ratchet_baseline\.json)$
 
+      - id: check-schema-conventions
+        name: Schema conventions over Base.metadata (DATA-1 to DATA-6; baseline only shrinks)
+        entry: uv run --locked python scripts/check_schema_conventions.py
+        language: system
+        pass_filenames: false
+        files: ^(framework/database/migration_models\.py|framework/.*models.*\.py|migrations/schema_contract\.py|scripts/check_schema_conventions\.py|verification/schema_conventions_baseline\.json)$
+
       - id: check-migrations
         name: Lint migrations above the frozen watermark (MIG-2 to MIG-5)
         entry: python scripts/check_migrations.py

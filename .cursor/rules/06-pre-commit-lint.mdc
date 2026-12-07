@@ -53,3 +53,12 @@ name. The same graph enforces the layer contracts in `LAYER_CONTRACTS` (`--stati
 or through other modules. Content-gated discovery (bundled `prompts/` and `content_packs/` PROMPT files) is excluded,
 and each exception names its reason and fails once stale. Import content lazily where it is used, or register it
 through an extension or content package.
+
+## Schema conventions gate
+
+`python scripts/check_schema_conventions.py` (CI lint and pre-commit, rulebook DATA-1 to DATA-6) checks every column in
+`Base.metadata`. Closed-vocabulary columns (`*status|*type|*kind|*mode|*phase|*role|*scope`) need an `IN (...)` CHECK
+or `info={"open_vocabulary": True}`. Timestamps are `timezone=True`, and JSON is `JSONB`. `<entity>_id` columns need
+a `ForeignKey` or `info={"fk_exempt": "<reason>"}`. There are no new `tenant_id`/`tenant_name`, `is_active`,
+`is_deleted` or `deleted_at` columns, and money is never `Float`. `verification/schema_conventions_baseline.json`
+lists today's offenders and only shrinks: run `--update` after fixing one, and `--report` lists them.
