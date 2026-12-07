@@ -51,6 +51,7 @@ from framework.mcp.models import (
     validate_oauth_scopes_string,
     validate_uuid_string,
 )
+from framework.mcp.server_updates import retire_credentials_after_server_update, write_server_update
 from framework.security.redaction import redact_text
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
@@ -447,6 +448,100 @@ def _validate_auth_type(auth_type: str) -> AuthType:
     if auth_type not in AUTH_TYPES:
         raise McpServiceError("auth_type is not supported")
     return cast(AuthType, auth_type)
+
+
+def _resolve_server_update(
+    current: McpServerRecord,
+    *,
+    display_name: Any,
+    description: Any,
+    icon: Any,
+    endpoint_url: Any,
+    auth_type: Any,
+    trust_read_only_hints: Any,
+    tenant_context_header: Any,
+    oauth_issuer: Any,
+    oauth_client_id: Any,
+    oauth_client_secret: Any,
+    oauth_scopes: Any,
+    oauth_resource: Any,
+    available: Any,
+) -> tuple[McpServerRecord, Any, bool]:
+    """The updated server record plus its secret ciphertext and whether to rewrite it; ``_UNSET`` keeps a field."""
+    try:
+        next_auth_type = current.auth_type if auth_type is _UNSET else auth_type
+        resolved_auth_type = _validate_auth_type(next_auth_type)
+        next_endpoint_url = current.endpoint_url if endpoint_url is _UNSET else endpoint_url
+        next_oauth_issuer = current.oauth_issuer if oauth_issuer is _UNSET else oauth_issuer
+        if next_oauth_issuer is not None:
+            next_oauth_issuer = validate_https_url(next_oauth_issuer, field_name="oauth_issuer")
+        next_oauth_client_id = current.oauth_client_id if oauth_client_id is _UNSET else oauth_client_id
+        next_oauth_scopes = current.oauth_scopes if oauth_scopes is _UNSET else oauth_scopes
+        next_oauth_resource = current.oauth_resource if oauth_resource is _UNSET else oauth_resource
+        if resolved_auth_type != "oauth":
+            next_oauth_issuer = None
+            next_oauth_client_id = None
+            next_oauth_scopes = None
+            if oauth_resource is _UNSET:
+                next_oauth_resource = None
+        if next_oauth_scopes is not None:
+            next_oauth_scopes = validate_oauth_scopes_string(next_oauth_scopes)
+        secret_provided = oauth_client_secret is not _UNSET
+        next_has_secret = oauth_client_secret is not None if secret_provided else current.has_oauth_client_secret
+        if next_oauth_issuer is None:
+            next_has_secret = False
+        client_identity_changed = (
+            next_oauth_issuer != current.oauth_issuer or next_oauth_client_id != current.oauth_client_id
+        )
+        if (
+            current.has_oauth_client_secret
+            and next_oauth_issuer is not None
+            and client_identity_changed
+            and not secret_provided
+        ):
+            raise McpServiceError(STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT)
+        next_server = McpServerRecord(
+            id=current.id,
+            name=current.name,
+            display_name=current.display_name if display_name is _UNSET else display_name,
+            description=current.description if description is _UNSET else description,
+            icon=current.icon if icon is _UNSET else icon,
+            endpoint_url=next_endpoint_url,
+            available=current.available if available is _UNSET else available,
+            auth_type=resolved_auth_type,
+            trust_read_only_hints=(
+                current.trust_read_only_hints if trust_read_only_hints is _UNSET else trust_read_only_hints
+            ),
+            tenant_context_header=(
+                current.tenant_context_header if tenant_context_header is _UNSET else tenant_context_header
+            ),
+            oauth_issuer=next_oauth_issuer,
+            oauth_client_id=next_oauth_client_id,
+            oauth_scopes=next_oauth_scopes,
+            oauth_resource=next_oauth_resource,
+            has_oauth_client_secret=next_has_secret,
+            last_catalog=current.last_catalog,
+            catalog_id=current.catalog_id,
+            directory_topic=current.directory_topic,
+            catalog_digest=current.catalog_digest,
+            last_discovered_at=current.last_discovered_at,
+        )
+        # Resolve the at-rest secret ciphertext mutation:
+        #   - issuer cleared -> drop the stored secret;
+        #   - secret explicitly provided -> re-encrypt (or clear when None);
+        #   - otherwise leave the stored ciphertext untouched.
+        if next_oauth_issuer is None:
+            secret_ciphertext: Any = None
+            rewrite_secret = True
+        elif secret_provided:
+            secret_ciphertext = encrypt_mcp_server_secret(oauth_client_secret)
+            rewrite_secret = True
+        else:
+            secret_ciphertext = None
+            rewrite_secret = False
+    except (TypeError, ValueError) as exc:
+        raise McpServiceError(str(exc)) from exc
+    return next_server, secret_ciphertext, rewrite_secret
 
 
 class McpService:
@@ -1027,165 +1122,43 @@ class McpService:
             if current is None:
                 return None
 
-            try:
-                next_auth_type = current.auth_type if auth_type is _UNSET else auth_type
-                resolved_auth_type = _validate_auth_type(next_auth_type)
-                next_endpoint_url = current.endpoint_url if endpoint_url is _UNSET else endpoint_url
-                next_oauth_issuer = current.oauth_issuer if oauth_issuer is _UNSET else oauth_issuer
-                if next_oauth_issuer is not None:
-                    next_oauth_issuer = validate_https_url(next_oauth_issuer, field_name="oauth_issuer")
-                next_oauth_client_id = current.oauth_client_id if oauth_client_id is _UNSET else oauth_client_id
-                next_oauth_scopes = current.oauth_scopes if oauth_scopes is _UNSET else oauth_scopes
-                next_oauth_resource = current.oauth_resource if oauth_resource is _UNSET else oauth_resource
-                if resolved_auth_type != "oauth":
-                    next_oauth_issuer = None
-                    next_oauth_client_id = None
-                    next_oauth_scopes = None
-                    if oauth_resource is _UNSET:
-                        next_oauth_resource = None
-                if next_oauth_scopes is not None:
-                    next_oauth_scopes = validate_oauth_scopes_string(next_oauth_scopes)
-                secret_provided = oauth_client_secret is not _UNSET
-                next_has_secret = (
-                    oauth_client_secret is not None if secret_provided else current.has_oauth_client_secret
-                )
-                if next_oauth_issuer is None:
-                    next_has_secret = False
-                client_identity_changed = (
-                    next_oauth_issuer != current.oauth_issuer or next_oauth_client_id != current.oauth_client_id
-                )
-                if (
-                    current.has_oauth_client_secret
-                    and next_oauth_issuer is not None
-                    and client_identity_changed
-                    and not secret_provided
-                ):
-                    raise McpServiceError(STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT)
-                next_server = McpServerRecord(
-                    id=current.id,
-                    name=current.name,
-                    display_name=current.display_name if display_name is _UNSET else display_name,
-                    description=current.description if description is _UNSET else description,
-                    icon=current.icon if icon is _UNSET else icon,
-                    endpoint_url=next_endpoint_url,
-                    available=current.available if available is _UNSET else available,
-                    auth_type=resolved_auth_type,
-                    trust_read_only_hints=(
-                        current.trust_read_only_hints if trust_read_only_hints is _UNSET else trust_read_only_hints
-                    ),
-                    tenant_context_header=(
-                        current.tenant_context_header if tenant_context_header is _UNSET else tenant_context_header
-                    ),
-                    oauth_issuer=next_oauth_issuer,
-                    oauth_client_id=next_oauth_client_id,
-                    oauth_scopes=next_oauth_scopes,
-                    oauth_resource=next_oauth_resource,
-                    has_oauth_client_secret=next_has_secret,
-                    last_catalog=current.last_catalog,
-                    catalog_id=current.catalog_id,
-                    directory_topic=current.directory_topic,
-                    catalog_digest=current.catalog_digest,
-                    last_discovered_at=current.last_discovered_at,
-                )
-                # Resolve the at-rest secret ciphertext mutation:
-                #   - issuer cleared -> drop the stored secret;
-                #   - secret explicitly provided -> re-encrypt (or clear when None);
-                #   - otherwise leave the stored ciphertext untouched.
-                if next_oauth_issuer is None:
-                    secret_ciphertext: Any = None
-                    rewrite_secret = True
-                elif secret_provided:
-                    secret_ciphertext = encrypt_mcp_server_secret(oauth_client_secret)
-                    rewrite_secret = True
-                else:
-                    secret_ciphertext = None
-                    rewrite_secret = False
-            except (TypeError, ValueError) as exc:
-                raise McpServiceError(str(exc)) from exc
+            next_server, secret_ciphertext, rewrite_secret = _resolve_server_update(
+                current,
+                display_name=display_name,
+                description=description,
+                icon=icon,
+                endpoint_url=endpoint_url,
+                auth_type=auth_type,
+                trust_read_only_hints=trust_read_only_hints,
+                tenant_context_header=tenant_context_header,
+                oauth_issuer=oauth_issuer,
+                oauth_client_id=oauth_client_id,
+                oauth_client_secret=oauth_client_secret,
+                oauth_scopes=oauth_scopes,
+                oauth_resource=oauth_resource,
+                available=available,
+            )
             endpoint_changed = next_server.endpoint_url != current.endpoint_url
             invalidates_imported_tools = _server_update_invalidates_imported_tools(current, next_server)
             oauth_client_changed = _oauth_client_setup_changed(
                 current, next_server, oauth_client_secret=oauth_client_secret
             )
 
-            await write_session.execute(
-                sa.text("""
-                    UPDATE mcp_servers
-                    SET display_name = :display_name,
-                        description = :description,
-                        icon = :icon,
-                        endpoint_url = :endpoint_url,
-                        available = :available,
-                        auth_type = :auth_type,
-                        trust_read_only_hints = :trust_read_only_hints,
-                        tenant_context_header = :tenant_context_header,
-                        oauth_issuer = :oauth_issuer,
-                        oauth_client_id = :oauth_client_id,
-                        oauth_scopes = :oauth_scopes,
-                        oauth_resource = :oauth_resource,
-                        oauth_client_secret_encrypted = CASE
-                            WHEN :rewrite_secret THEN :oauth_client_secret_encrypted
-                            ELSE oauth_client_secret_encrypted
-                        END,
-                        last_catalog = CASE WHEN :endpoint_changed THEN NULL ELSE last_catalog END,
-                        catalog_digest = CASE WHEN :endpoint_changed THEN NULL ELSE catalog_digest END,
-                        last_discovered_at = CASE WHEN :endpoint_changed THEN NULL ELSE last_discovered_at END,
-                        updated_at = :updated_at
-                    WHERE id = :server_id
-                """),
-                {
-                    "server_id": server_uuid,
-                    "display_name": next_server.display_name,
-                    "description": next_server.description,
-                    "icon": next_server.icon,
-                    "endpoint_url": next_server.endpoint_url,
-                    "available": next_server.available,
-                    "auth_type": next_server.auth_type,
-                    "trust_read_only_hints": next_server.trust_read_only_hints,
-                    "tenant_context_header": next_server.tenant_context_header,
-                    "oauth_issuer": next_server.oauth_issuer,
-                    "oauth_client_id": next_server.oauth_client_id,
-                    "oauth_scopes": next_server.oauth_scopes,
-                    "oauth_resource": next_server.oauth_resource,
-                    "rewrite_secret": rewrite_secret,
-                    "oauth_client_secret_encrypted": secret_ciphertext,
-                    "endpoint_changed": endpoint_changed,
-                    "updated_at": utc_now_naive(),
-                },
+            await write_server_update(
+                write_session,
+                server_uuid,
+                next_server,
+                rewrite_secret=rewrite_secret,
+                secret_ciphertext=secret_ciphertext,
+                endpoint_changed=endpoint_changed,
             )
-            if next_server.auth_type != current.auth_type:
-                await write_session.execute(
-                    sa.text("""
-                        UPDATE mcp_credentials
-                        SET status = 'disabled', updated_at = :updated_at
-                        WHERE server_id = :server_id
-                          AND status <> 'disabled'
-                          AND (
-                              auth_type <> :auth_type
-                              OR (:auth_type = 'oauth' AND credential_scope <> 'user')
-                              OR (:auth_type = 'static_headers' AND credential_scope <> 'tenant')
-                              OR :auth_type = 'none'
-                          )
-                    """),
-                    {
-                        "server_id": server_uuid,
-                        "auth_type": next_server.auth_type,
-                        "updated_at": utc_now_naive(),
-                    },
-                )
-            if (
+            oauth_resource_changed = (
                 current.auth_type == next_server.auth_type == "oauth"
                 and current.oauth_resource_indicator != next_server.oauth_resource_indicator
-            ):
-                await write_session.execute(
-                    sa.text("""
-                        UPDATE mcp_credentials
-                        SET status = 'needs_reauth', updated_at = :updated_at
-                        WHERE server_id = :server_id
-                          AND auth_type = 'oauth' AND status IN ('active', 'pending_projection')
-                    """),
-                    {"server_id": server_uuid, "updated_at": utc_now_naive()},
-                )
+            )
+            await retire_credentials_after_server_update(
+                write_session, server_uuid, current, next_server, oauth_resource_changed=oauth_resource_changed
+            )
             if oauth_client_changed:
                 await _require_reconnect_after_oauth_client_change(server_uuid, session=write_session)
             if invalidates_imported_tools:

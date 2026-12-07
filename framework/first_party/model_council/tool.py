@@ -35,7 +35,8 @@ cached state current without choosing whether the artifact is presented.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 import json
 import math
@@ -52,6 +53,7 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.first_party.model_council.agent import ModelCouncilAgent
+from framework.first_party.model_council.ballots import cast_vote, format_vote_answer, tally_votes
 from framework.first_party.model_council.personas import (
     CAST_ASSEMBLED_TEMPLATE,
     CASTING_STATUS,
@@ -88,12 +90,9 @@ from framework.first_party.model_council.prompts import (
     build_independent_user_prompt,
     build_rapporteur_prompt,
     build_synthesis_prompt,
-    build_vote_prompt,
-    build_vote_response_format,
     render_ballot_question,
     render_persona_header,
 )
-from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import EventType, reserve_owned_seq_block
 from framework.security.redaction import redact_text
@@ -908,6 +907,94 @@ async def _emit_phase(
     )
 
 
+async def _run_independent_schedule(
+    *,
+    cast: list[dict[str, str]],
+    conversations: dict[str, MemberConversation],
+    question: str,
+    content: dict[str, Any],
+    artifact_id: str,
+    message_id: str,
+    conversation_id: str,
+    parent_call_id: str | None,
+    cancellation_token: Any,
+    memory_enabled: bool,
+) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
+    """Run the ``independent`` schedule: every member analyzes alone, in parallel, in one pass."""
+    content["phase"] = "independent_analysis"
+    content["status_label"] = INDEPENDENT_ANALYSIS_STATUS
+    # Pre-seed in cast order so parallel member results land deterministically.
+    for member in cast:
+        content["turns"].append(
+            {
+                "round": 1,
+                "speaker": member["name"],
+                "pov": member["pov"],
+                "deliberation_style": member["deliberation_style"],
+                "model": member["model"],
+                "argument": "",
+                "failed": False,
+                "streaming": True,
+            }
+        )
+    artifact = await _update_artifact(artifact_id, content, message_id)
+    yield _model_council_result_delta(
+        artifact_id,
+        content,
+        artifact=artifact,
+        state={"stream_status": "executing"},
+        conversation_id=conversation_id,
+    )
+    yield _model_council_progress(
+        artifact_id,
+        "independent_analysis_start",
+        status_label=content["status_label"],
+    )
+
+    async def _analyze(index: int, member: dict[str, str]) -> tuple[int, str, bool]:
+        text, failed = await _run_independent_member_turn(
+            member=member,
+            conversation=conversations[member["name"]],
+            question=question,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            parent_call_id=parent_call_id,
+            cancellation_token=cancellation_token,
+            memory_enabled=memory_enabled,
+        )
+        return index, text, failed
+
+    tasks = [asyncio.ensure_future(_analyze(index, member)) for index, member in enumerate(cast)]
+    try:
+        for coro in asyncio.as_completed(tasks):
+            index, text, failed = await coro
+            content["turns"][index]["argument"] = text
+            content["turns"][index]["failed"] = failed
+            content["turns"][index]["streaming"] = False
+            speaker = content["turns"][index]["speaker"]
+            content["status_label"] = INDEPENDENT_MEMBER_DONE_TEMPLATE.format(name=speaker)
+            artifact = await _update_artifact(artifact_id, content, message_id)
+            yield _model_council_result_delta(
+                artifact_id,
+                content,
+                artifact=artifact,
+                state={"stream_status": "executing"},
+                conversation_id=conversation_id,
+            )
+            yield _model_council_progress(
+                artifact_id,
+                "independent_turn_done",
+                status_label=content["status_label"],
+            )
+    finally:
+        # Cancellation / GeneratorExit must not leak orphaned member
+        # sub-agents — cancel anything still running and drain the tasks.
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def run_panel_deliberation(
     *,
     llm_service: Any,
@@ -1037,78 +1124,22 @@ async def run_panel_deliberation(
             ):
                 yield update
     elif orchestration_mode == "independent":
-        content["phase"] = "independent_analysis"
-        content["status_label"] = INDEPENDENT_ANALYSIS_STATUS
-        # Pre-seed in cast order so parallel member results land deterministically.
-        for member in cast:
-            content["turns"].append(
-                {
-                    "round": 1,
-                    "speaker": member["name"],
-                    "pov": member["pov"],
-                    "deliberation_style": member["deliberation_style"],
-                    "model": member["model"],
-                    "argument": "",
-                    "failed": False,
-                    "streaming": True,
-                }
-            )
-        artifact = await _update_artifact(artifact_id, content, message_id)
-        yield _model_council_result_delta(
-            artifact_id,
-            content,
-            artifact=artifact,
-            state={"stream_status": "executing"},
+        # aclosing: closing this generator must run the schedule's task-draining ``finally`` right away.
+        independent = _run_independent_schedule(
+            cast=cast,
+            conversations=conversations,
+            question=question,
+            content=content,
+            artifact_id=artifact_id,
+            message_id=message_id,
             conversation_id=conversation_id,
+            parent_call_id=parent_call_id,
+            cancellation_token=cancellation_token,
+            memory_enabled=memory_enabled,
         )
-        yield _model_council_progress(
-            artifact_id,
-            "independent_analysis_start",
-            status_label=content["status_label"],
-        )
-
-        async def _analyze(index: int, member: dict[str, str]) -> tuple[int, str, bool]:
-            text, failed = await _run_independent_member_turn(
-                member=member,
-                conversation=conversations[member["name"]],
-                question=question,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                parent_call_id=parent_call_id,
-                cancellation_token=cancellation_token,
-                memory_enabled=memory_enabled,
-            )
-            return index, text, failed
-
-        tasks = [asyncio.ensure_future(_analyze(index, member)) for index, member in enumerate(cast)]
-        try:
-            for coro in asyncio.as_completed(tasks):
-                index, text, failed = await coro
-                content["turns"][index]["argument"] = text
-                content["turns"][index]["failed"] = failed
-                content["turns"][index]["streaming"] = False
-                speaker = content["turns"][index]["speaker"]
-                content["status_label"] = INDEPENDENT_MEMBER_DONE_TEMPLATE.format(name=speaker)
-                artifact = await _update_artifact(artifact_id, content, message_id)
-                yield _model_council_result_delta(
-                    artifact_id,
-                    content,
-                    artifact=artifact,
-                    state={"stream_status": "executing"},
-                    conversation_id=conversation_id,
-                )
-                yield _model_council_progress(
-                    artifact_id,
-                    "independent_turn_done",
-                    status_label=content["status_label"],
-                )
-        finally:
-            # Cancellation / GeneratorExit must not leak orphaned member
-            # sub-agents — cancel anything still running and drain the tasks.
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        async with aclosing(independent):
+            async for update in independent:
+                yield update
     else:
         raise ValueError(f"unsupported orchestration_mode: {orchestration_mode}")
 
@@ -1355,107 +1386,6 @@ async def _stream_rapporteur_synthesis(
     }
 
 
-def _validate_vote_payload(payload: Any, ballot_type: str, options: list[str]) -> str | list[str]:
-    """The ballot in ``payload``: one exact option, or for ``multi_choice`` a non-empty list of distinct options."""
-    if not isinstance(payload, dict):
-        raise ValueError("vote response must be a JSON object")
-    vote = payload.get("vote")
-    if ballot_type == "multi_choice":
-        if not isinstance(vote, list) or not vote:
-            raise ValueError("multi_choice vote must be a non-empty array")
-        clean: list[str] = []
-        for item in vote:
-            if not isinstance(item, str) or item not in options:
-                raise ValueError("vote contains an option outside the ballot")
-            if item in clean:
-                raise ValueError("vote contains duplicate options")
-            clean.append(item)
-        return clean
-
-    if not isinstance(vote, str) or vote not in options:
-        raise ValueError("vote must be one exact ballot option")
-    return vote
-
-
-async def _cast_vote(
-    llm_service: Any,
-    *,
-    member: dict[str, str],
-    question: str,
-    ballot_type: str,
-    options: list[str],
-    cast: list[dict[str, str]],
-    transcript: list[dict[str, Any]],
-    tenant_id: str | None,
-) -> dict[str, Any]:
-    """The member's ballot, cast on its seated model with that model's background reasoning.
-
-    A provider error or an answer outside the ballot is the member's abstention, carrying the
-    error; no other model is tried. Cancellation re-raises.
-    """
-    model = member["model"]
-    prompt = build_vote_prompt(
-        question=question, ballot_type=ballot_type, options=options, cast=cast, transcript=transcript, member=member
-    )
-    try:
-        response = await llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=model,
-            stream=False,
-            reasoning=background_reasoning_for_model(model),
-            response_format=build_vote_response_format(ballot_type, options),
-            max_tokens=300,
-            tenant_id=tenant_id,
-            request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
-        )
-        vote = _validate_vote_payload(json.loads(response.choices[0].message.content or ""), ballot_type, options)
-    except (asyncio.CancelledError, OperationCancelled):
-        raise
-    except Exception as e:  # noqa: BLE001 — a provider or ballot-shape error is this member's abstention
-        return {
-            "speaker": member["name"],
-            "model": model,
-            "vote": None,
-            "status": "abstained",
-            "error": redact_text(str(e), max_chars=240),
-        }
-    return {"speaker": member["name"], "model": model, "vote": vote, "status": "cast"}
-
-
-def _tally_votes(options: list[str], votes: list[dict[str, Any]]) -> dict[str, Any]:
-    """Count the cast ballots per option; a ``multi_choice`` ballot counts once for each option it selects.
-
-    ``winners`` are the options sharing the highest non-zero count, in ballot order.
-    """
-    counts = dict.fromkeys(options, 0)
-    cast_ballots = 0
-    for record in votes:
-        if record["status"] != "cast":
-            continue
-        cast_ballots += 1
-        vote = record["vote"]
-        for option in vote if isinstance(vote, list) else [vote]:
-            counts[option] += 1
-
-    top_count = max(counts.values())
-    winners = [option for option, count in counts.items() if count == top_count and count > 0]
-    return {
-        "total_ballots": len(votes),
-        "cast_ballots": cast_ballots,
-        "abstentions": len(votes) - cast_ballots,
-        "options": [{"option": option, "votes": count} for option, count in counts.items()],
-        "winners": winners,
-        "tie": len(winners) > 1,
-    }
-
-
-def _format_vote_answer(tally: dict[str, Any]) -> str:
-    winners = tally["winners"]
-    counts_text = ", ".join(f"{item['option']}: {item['votes']}" for item in tally["options"])
-    outcome = winners[0] if len(winners) == 1 else f"tie between {', '.join(winners)}"
-    return f"Model Council vote result: {outcome}. Tally: {counts_text}"
-
-
 async def _collect_votes(
     llm_service: Any,
     question: str,
@@ -1478,7 +1408,7 @@ async def _collect_votes(
 
     async def _member_ballot(index: int, member: dict[str, str]) -> tuple[int, dict[str, Any]]:
         async with semaphore:
-            ballot = await _cast_vote(
+            ballot = await cast_vote(
                 llm_service,
                 member=member,
                 question=question,
@@ -1497,7 +1427,7 @@ async def _collect_votes(
             index, ballot = await coro
             ballots[index] = ballot
             artifact_content["votes"] = [ballots[seat] for seat in sorted(ballots)]
-            artifact_content["tally"] = _tally_votes(options, artifact_content["votes"])
+            artifact_content["tally"] = tally_votes(options, artifact_content["votes"])
             yield await _update_artifact(artifact_id, artifact_content, message_id)
     finally:
         # Cancellation / GeneratorExit must not leak ballot calls still in flight.
@@ -1505,6 +1435,358 @@ async def _collect_votes(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@dataclass
+class _CouncilRun:
+    """One ``model_council`` call's validated arguments and live artifact state, shared by its steps."""
+
+    llm_service: Any
+    seating: PanelModelSeating
+    question: str
+    rounds: int
+    max_turns: int
+    deliberation_style: str
+    orchestration_mode: str
+    judgment_type: list[str]
+    ballot: tuple[str, list[str]] | None
+    conversation_id: str
+    message_id: str
+    parent_call_id: str | None
+    root_call_id: str | None
+    tenant_id: str | None
+    cancellation_token: Any
+    memory_enabled: bool
+    artifact_id: str
+    content: dict[str, Any]
+    answer: str = ""
+    degraded: bool = False
+
+
+def _validate_council_arguments(
+    question: Any,
+    rounds: Any,
+    max_turns: Any,
+    deliberation_style: Any,
+    judgment_type: Any,
+    options: Any,
+    ballot_type: Any,
+    orchestration_mode: Any,
+) -> tuple[str, int, int, list[str], tuple[str, list[str]] | None]:
+    """The validated ``(question, rounds, max_turns, judgment_type, ballot)``; a bad argument raises ``ToolError``."""
+    question = _require_panel_question(question, tool_name="model_council")
+    rounds = _require_panel_int_bound(
+        rounds,
+        field_name="rounds",
+        lo=_ROUNDS_MIN,
+        hi=_ROUNDS_MAX,
+        tool_name="model_council",
+    )
+    max_turns = _require_panel_int_bound(
+        max_turns,
+        field_name="max_turns",
+        lo=_MAX_TURNS_MIN,
+        hi=_MAX_TURNS_MAX,
+        tool_name="model_council",
+    )
+    _require_panel_deliberation_style(
+        deliberation_style, deliberation_styles=tuple(DELIBERATION_STYLES), tool_name="model_council"
+    )
+    selected_judgment_type = _require_judgment_type(judgment_type)
+    ballot = _require_ballot(selected_judgment_type, options, ballot_type)
+    if orchestration_mode not in ORCHESTRATION_MODES:
+        raise ToolError(
+            f"orchestration_mode must be one of: {', '.join(ORCHESTRATION_MODES)}.",
+            tool_name="model_council",
+            error_type="INVALID_ORCHESTRATION_MODE",
+        )
+    return question, rounds, max_turns, selected_judgment_type, ballot
+
+
+async def _open_council_run(
+    runtime: ToolRuntimeContext,
+    *,
+    models: PanelModels | None,
+    council_size: PanelSize | None,
+    question: str,
+    rounds: int,
+    max_turns: int,
+    deliberation_style: str,
+    orchestration_mode: str,
+    judgment_type: list[str],
+    ballot: tuple[str, list[str]] | None,
+) -> tuple[_CouncilRun, Any]:
+    """Seat the council's models, then create its artifact; returns the run and the new artifact."""
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
+    parent_call_id = runtime.execution.call_id
+    tenant_id = runtime.identity.tenant_id
+    cancellation_token = runtime.cancellation_token
+    memory_enabled = runtime.memory_enabled
+
+    if not conversation_id or not message_id:
+        raise ValueError("model_council requires conversation_id and message_id to persist the artifact")
+
+    # Resolved before the artifact row exists: a refused model leaves nothing behind.
+    seating = await resolve_panel_models(models, council_size, tool_name="model_council", panel_label="Model Council")
+    llm_service = ServiceRegistry.get("llm_service")
+
+    # --- 0. Create the artifact before streaming durable updates -------------
+    # Keep a local mirror of content to avoid round-tripping through the DB for
+    # every update; we write to ArtifactService and reflect the same data
+    # in-memory here so subsequent updates can build on it.
+    content: dict[str, Any] = _initial_content(
+        question,
+        rounds,
+        max_turns,
+        orchestration_mode,
+        deliberation_style,
+        judgment_type,
+        ballot,
+    )
+    artifact = await _create_initial_artifact(conversation_id, message_id, dict(content))
+    run = _CouncilRun(
+        llm_service=llm_service,
+        seating=seating,
+        question=question,
+        rounds=rounds,
+        max_turns=max_turns,
+        deliberation_style=deliberation_style,
+        orchestration_mode=orchestration_mode,
+        judgment_type=judgment_type,
+        ballot=ballot,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        parent_call_id=parent_call_id,
+        root_call_id=runtime.execution.root_call_id,
+        tenant_id=tenant_id,
+        cancellation_token=cancellation_token,
+        memory_enabled=memory_enabled,
+        artifact_id=artifact.id,
+        content=content,
+    )
+    return run, artifact
+
+
+def _council_deltas(
+    run: _CouncilRun,
+    artifact: Any,
+    stream_status: str,
+    progress_phase: str,
+    status_label: str | None = None,
+) -> Iterator[dict[str, Any] | ArtifactProgress]:
+    """The result-delta + progress pair yielded after each persisted artifact update."""
+    yield _model_council_result_delta(
+        run.artifact_id,
+        run.content,
+        artifact=artifact,
+        state={"stream_status": stream_status},
+        conversation_id=run.conversation_id,
+    )
+    yield _model_council_progress(
+        run.artifact_id,
+        progress_phase,
+        status_label=run.content["status_label"] if status_label is None else status_label,
+    )
+
+
+def _council_result(run: _CouncilRun, *, answer: str, degraded: bool) -> dict[str, Any]:
+    """The ``model_council_result`` handed to the receiving agent."""
+    turns = run.content["turns"]
+    return {
+        "type": "model_council_result",
+        "artifact_ids": [run.artifact_id],
+        "answer": answer,
+        "degraded": degraded,
+        "cast": [member["name"] for member in run.content["cast"]],
+        "deliberation_style": run.deliberation_style,
+        "judgment_type": run.judgment_type,
+        "orchestration_mode": run.orchestration_mode,
+        "max_turns": run.max_turns,
+        "rounds_run": _rounds_run(turns),
+        "turns_run": _completed_turn_count(turns),
+        "turns_failed": _failed_turn_count(turns),
+    }
+
+
+def _final_council_result(run: _CouncilRun) -> dict[str, Any]:
+    """The completed council's result, carrying the ballot, votes and tally for a vote."""
+    result = _council_result(run, answer=run.answer, degraded=False)
+    if run.ballot is not None:
+        content = run.content
+        result.update(
+            ballot_type=content["ballot_type"],
+            options=content["options"],
+            votes=content["votes"],
+            tally=content["tally"],
+        )
+    return result
+
+
+def _council_partial_result(artifact_id: str, safe_error: str) -> dict[str, Any]:
+    """The failed council's result: the partial transcript's artifact ID plus the redacted error."""
+    # Preserve the partial transcript ID so the receiving agent can decide
+    # whether it belongs in the response.
+    return {
+        "type": "model_council_partial",
+        "status": "partial",
+        "degraded": True,
+        "artifact_ids": [artifact_id],
+        "error": safe_error,
+        "answer": (
+            "The Model Council could not complete its deliberation. "
+            f"Partial transcript is available in the artifact. Error: {safe_error}"
+        ),
+    }
+
+
+async def _finish_degraded_council(run: _CouncilRun) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
+    """Complete a council whose every member failed, without synthesizing or voting.
+
+    Synthesizing or voting over an empty room would fabricate an outcome no
+    deliberation produced, so this surfaces an honest degraded result instead.
+    """
+    content = run.content
+    run.degraded = True
+    content["degraded"] = True
+    content["rapporteur"] = None
+    content["synthesis"] = COUNCIL_DEGRADED_SYNTHESIS
+    content["phase"] = "complete"
+    content["status_label"] = COUNCIL_DEGRADED_STATUS
+    artifact = await _mark_complete(run.artifact_id, content, run.message_id)
+    for update in _council_deltas(run, artifact, "complete", "complete"):
+        yield update
+    yield _council_result(run, answer=COUNCIL_DEGRADED_SYNTHESIS, degraded=True)
+
+
+def _final_step_statuses(judgment_type: list[str], ballot: tuple[str, list[str]] | None) -> tuple[str, str, str]:
+    """The closing step's ``(phase, status label, completion status)`` for this judgment."""
+    if ballot is not None:
+        return "voting", VOTING_STATUS, VOTE_COMPLETE_STATUS
+    if _is_rapporteur_judgment(judgment_type):
+        return "synthesizing", RAPPORTEUR_SYNTHESIS_STATUS, RAPPORTEUR_COMPLETE_STATUS
+    if _is_court_judgment(judgment_type):
+        return "synthesizing", COURT_SYNTHESIS_STATUS, COURT_COMPLETE_STATUS
+    return "synthesizing", SYNTHESIS_STATUS, COMPLETE_STATUS
+
+
+async def _vote_council(
+    run: _CouncilRun, ballot: tuple[str, list[str]]
+) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
+    """Collect every member's ballot and set ``run.answer`` to the tallied outcome."""
+    content = run.content
+    selected_ballot_type, ballot_options = ballot
+    async for artifact in _collect_votes(
+        llm_service=run.llm_service,
+        question=run.question,
+        ballot_type=selected_ballot_type,
+        options=ballot_options,
+        cast=content["cast"],
+        transcript=_finalized_transcript(_active_turns(content["turns"])),
+        tenant_id=run.tenant_id,
+        artifact_id=run.artifact_id,
+        message_id=run.message_id,
+        artifact_content=content,
+    ):
+        for update in _council_deltas(run, artifact, "executing", "vote_cast"):
+            yield update
+    if content["tally"]["cast_ballots"] == 0:
+        raise ToolError(
+            "Model Council voting failed: no member cast a valid vote.",
+            tool_name="model_council",
+            error_type="VOTING_EXHAUSTED",
+        )
+    run.answer = format_vote_answer(content["tally"])
+
+
+async def _synthesize_council(run: _CouncilRun) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
+    """Stream the moderator's rapporteur concordance or prose synthesis, setting ``run.answer``."""
+    content = run.content
+    if _is_rapporteur_judgment(run.judgment_type):
+        stream = _stream_rapporteur_synthesis(
+            llm_service=run.llm_service,
+            question=run.question,
+            cast=content["cast"],
+            transcript=_finalized_transcript(_active_turns(content["turns"])),
+            tenant_id=run.tenant_id,
+            artifact_id=run.artifact_id,
+            message_id=run.message_id,
+            artifact_content=content,
+            seating=run.seating,
+        )
+    else:
+        stream = _stream_synthesis(
+            llm_service=run.llm_service,
+            question=run.question,
+            cast=content["cast"],
+            transcript=_finalized_transcript(_active_turns(content["turns"])),
+            judgment_type=run.judgment_type,
+            tenant_id=run.tenant_id,
+            artifact_id=run.artifact_id,
+            message_id=run.message_id,
+            artifact_content=content,
+            seating=run.seating,
+        )
+    async for update in stream:
+        if "synthesis_text" in update:
+            run.answer = update["synthesis_text"]
+        for delta in _council_deltas(run, update.get("artifact"), "executing", "synthesizing"):
+            yield delta
+
+
+async def _run_council(run: _CouncilRun, artifact: Any) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
+    """Cast and run the deliberation, then vote or synthesize and mark the artifact complete."""
+    content = run.content
+    for update in _council_deltas(run, artifact, "in_progress", "casting"):
+        yield update
+
+    # --- 1-2. Cast + run the deliberation -----------------------------------
+    async for update in run_panel_deliberation(
+        llm_service=run.llm_service,
+        # A vote is deliberated with its ballot in view, so members argue toward the listed options.
+        question=run.question if run.ballot is None else render_ballot_question(run.question, *run.ballot),
+        seating=run.seating,
+        deliberation_style=run.deliberation_style,
+        rounds=run.rounds,
+        max_turns=run.max_turns,
+        orchestration_mode=run.orchestration_mode,
+        content=content,
+        artifact_id=run.artifact_id,
+        message_id=run.message_id,
+        conversation_id=run.conversation_id,
+        parent_call_id=run.parent_call_id,
+        root_call_id=run.root_call_id,
+        tenant_id=run.tenant_id,
+        cancellation_token=run.cancellation_token,
+        memory_enabled=run.memory_enabled,
+        convene_destination="synthesis" if run.ballot is None else "voting",
+    ):
+        yield update
+
+    # --- 3a. All-failed short-circuit ---------------------------------------
+    if not _active_turns(content["turns"]):
+        async for update in _finish_degraded_council(run):
+            yield update
+        return
+
+    # --- 3. Vote or synthesis -----------------------------------------------
+    final_phase, content["status_label"], complete_status = _final_step_statuses(run.judgment_type, run.ballot)
+    content["phase"] = final_phase
+    artifact = await _update_artifact(run.artifact_id, content, run.message_id)
+    for update in _council_deltas(run, artifact, "executing", final_phase):
+        yield update
+    closing = _synthesize_council(run) if run.ballot is None else _vote_council(run, run.ballot)
+    async for update in closing:
+        yield update
+
+    # --- 4. Mark complete ---------------------------------------------------
+    content["phase"] = "complete"
+    content["status_label"] = complete_status
+    # A vote's outcome sentence is ``answer``; ``synthesis`` holds only moderator-written prose.
+    content["synthesis" if run.ballot is None else "answer"] = run.answer
+    artifact = await _mark_complete(run.artifact_id, content, run.message_id)
+    for update in _council_deltas(run, artifact, "complete", "complete"):
+        yield update
 
 
 @tool(
@@ -1601,351 +1883,52 @@ async def model_council(
         The Chair's synthesis, or for a vote the result with its ``votes`` and ``tally``, plus
         ``artifact_ids`` containing the full persisted transcript.
     """
-    question = _require_panel_question(question, tool_name="model_council")
-    rounds = _require_panel_int_bound(
-        rounds,
-        field_name="rounds",
-        lo=_ROUNDS_MIN,
-        hi=_ROUNDS_MAX,
-        tool_name="model_council",
+    question, rounds, max_turns, selected_judgment_type, ballot = _validate_council_arguments(
+        question, rounds, max_turns, deliberation_style, judgment_type, options, ballot_type, orchestration_mode
     )
-    max_turns = _require_panel_int_bound(
-        max_turns,
-        field_name="max_turns",
-        lo=_MAX_TURNS_MIN,
-        hi=_MAX_TURNS_MAX,
-        tool_name="model_council",
+    run, artifact = await _open_council_run(
+        runtime,
+        models=models,
+        council_size=council_size,
+        question=question,
+        rounds=rounds,
+        max_turns=max_turns,
+        deliberation_style=deliberation_style,
+        orchestration_mode=orchestration_mode,
+        judgment_type=selected_judgment_type,
+        ballot=ballot,
     )
-    _require_panel_deliberation_style(
-        deliberation_style, deliberation_styles=tuple(DELIBERATION_STYLES), tool_name="model_council"
-    )
-    selected_judgment_type = _require_judgment_type(judgment_type)
-    ballot = _require_ballot(selected_judgment_type, options, ballot_type)
-    if orchestration_mode not in ORCHESTRATION_MODES:
-        raise ToolError(
-            f"orchestration_mode must be one of: {', '.join(ORCHESTRATION_MODES)}.",
-            tool_name="model_council",
-            error_type="INVALID_ORCHESTRATION_MODE",
-        )
-
-    conversation_id = runtime.conversation.conversation_id
-    message_id = runtime.conversation.message_id
-    parent_call_id = runtime.execution.call_id
-    tenant_id = runtime.identity.tenant_id
-    cancellation_token = runtime.cancellation_token
-    memory_enabled = runtime.memory_enabled
-
-    if not conversation_id or not message_id:
-        raise ValueError("model_council requires conversation_id and message_id to persist the artifact")
-
-    # Resolved before the artifact row exists: a refused model leaves nothing behind.
-    seating = await resolve_panel_models(models, council_size, tool_name="model_council", panel_label="Model Council")
-    llm_service = ServiceRegistry.get("llm_service")
-
-    # --- 0. Create the artifact before streaming durable updates -------------
-    # Keep a local mirror of content to avoid round-tripping through the DB for
-    # every update; we write to ArtifactService and reflect the same data
-    # in-memory here so subsequent updates can build on it.
-    content: dict[str, Any] = _initial_content(
-        question,
-        rounds,
-        max_turns,
-        orchestration_mode,
-        deliberation_style,
-        selected_judgment_type,
-        ballot,
-    )
-    artifact = await _create_initial_artifact(conversation_id, message_id, dict(content))
-    artifact_id = artifact.id
     try:
-        yield _model_council_result_delta(
-            artifact_id,
-            content,
-            artifact=artifact,
-            state={"stream_status": "in_progress"},
-            conversation_id=conversation_id,
-        )
-        yield _model_council_progress(
-            artifact_id,
-            "casting",
-            status_label=content["status_label"],
-        )
-
-        # --- 1-2. Cast + run the deliberation -------------------------------
-        async for update in run_panel_deliberation(
-            llm_service=llm_service,
-            # A vote is deliberated with its ballot in view, so members argue toward the listed options.
-            question=question if ballot is None else render_ballot_question(question, *ballot),
-            seating=seating,
-            deliberation_style=deliberation_style,
-            rounds=rounds,
-            max_turns=max_turns,
-            orchestration_mode=orchestration_mode,
-            content=content,
-            artifact_id=artifact_id,
-            message_id=message_id,
-            conversation_id=conversation_id,
-            parent_call_id=parent_call_id,
-            root_call_id=runtime.execution.root_call_id,
-            tenant_id=tenant_id,
-            cancellation_token=cancellation_token,
-            memory_enabled=memory_enabled,
-            convene_destination="synthesis" if ballot is None else "voting",
-        ):
+        async for update in _run_council(run, artifact):
             yield update
-
-        cast = content["cast"]
-        # --- 3a. All-failed short-circuit -----------------------------------
-        # If every member failed (no active turns), do NOT invoke any synthesizer
-        # or collect any ballot. Synthesizing or voting over an empty room would
-        # fabricate an outcome no deliberation produced. Surface an honest
-        # degraded result instead.
-        if not _active_turns(content["turns"]):
-            content["degraded"] = True
-            content["rapporteur"] = None
-            content["synthesis"] = COUNCIL_DEGRADED_SYNTHESIS
-            content["phase"] = "complete"
-            content["status_label"] = COUNCIL_DEGRADED_STATUS
-            answer = COUNCIL_DEGRADED_SYNTHESIS
-            artifact = await _mark_complete(artifact_id, content, message_id)
-            yield _model_council_result_delta(
-                artifact_id,
-                content,
-                artifact=artifact,
-                state={"stream_status": "complete"},
-                conversation_id=conversation_id,
-            )
-            yield _model_council_progress(
-                artifact_id,
-                "complete",
-                status_label=content["status_label"],
-            )
-            yield {
-                "type": "model_council_result",
-                "artifact_ids": [artifact_id],
-                "answer": answer,
-                "degraded": True,
-                "cast": [member["name"] for member in cast],
-                "deliberation_style": deliberation_style,
-                "judgment_type": selected_judgment_type,
-                "orchestration_mode": orchestration_mode,
-                "max_turns": max_turns,
-                "rounds_run": _rounds_run(content["turns"]),
-                "turns_run": _completed_turn_count(content["turns"]),
-                "turns_failed": _failed_turn_count(content["turns"]),
-            }
-            return
-
-        # --- 3. Vote or synthesis -------------------------------------------
-        is_rapporteur = _is_rapporteur_judgment(selected_judgment_type)
-        if ballot is not None:
-            final_phase, content["status_label"], complete_status = "voting", VOTING_STATUS, VOTE_COMPLETE_STATUS
-        elif is_rapporteur:
-            final_phase, content["status_label"], complete_status = (
-                "synthesizing",
-                RAPPORTEUR_SYNTHESIS_STATUS,
-                RAPPORTEUR_COMPLETE_STATUS,
-            )
-        elif _is_court_judgment(selected_judgment_type):
-            final_phase, content["status_label"], complete_status = (
-                "synthesizing",
-                COURT_SYNTHESIS_STATUS,
-                COURT_COMPLETE_STATUS,
-            )
-        else:
-            final_phase, content["status_label"], complete_status = "synthesizing", SYNTHESIS_STATUS, COMPLETE_STATUS
-        content["phase"] = final_phase
-        artifact = await _update_artifact(artifact_id, content, message_id)
-        yield _model_council_result_delta(
-            artifact_id,
-            content,
-            artifact=artifact,
-            state={"stream_status": "executing"},
-            conversation_id=conversation_id,
-        )
-        yield _model_council_progress(
-            artifact_id,
-            final_phase,
-            status_label=content["status_label"],
-        )
-
-        answer = ""
-        if ballot is not None:
-            selected_ballot_type, ballot_options = ballot
-            async for artifact in _collect_votes(
-                llm_service=llm_service,
-                question=question,
-                ballot_type=selected_ballot_type,
-                options=ballot_options,
-                cast=cast,
-                transcript=_finalized_transcript(_active_turns(content["turns"])),
-                tenant_id=tenant_id,
-                artifact_id=artifact_id,
-                message_id=message_id,
-                artifact_content=content,
-            ):
-                yield _model_council_result_delta(
-                    artifact_id,
-                    content,
-                    artifact=artifact,
-                    state={"stream_status": "executing"},
-                    conversation_id=conversation_id,
-                )
-                yield _model_council_progress(
-                    artifact_id,
-                    "vote_cast",
-                    status_label=content["status_label"],
-                )
-            if content["tally"]["cast_ballots"] == 0:
-                raise ToolError(
-                    "Model Council voting failed: no member cast a valid vote.",
-                    tool_name="model_council",
-                    error_type="VOTING_EXHAUSTED",
-                )
-            answer = _format_vote_answer(content["tally"])
-        elif is_rapporteur:
-            async for update in _stream_rapporteur_synthesis(
-                llm_service=llm_service,
-                question=question,
-                cast=cast,
-                transcript=_finalized_transcript(_active_turns(content["turns"])),
-                tenant_id=tenant_id,
-                artifact_id=artifact_id,
-                message_id=message_id,
-                artifact_content=content,
-                seating=seating,
-            ):
-                if "synthesis_text" in update:
-                    answer = update["synthesis_text"]
-                yield _model_council_result_delta(
-                    artifact_id,
-                    content,
-                    artifact=update.get("artifact"),
-                    state={"stream_status": "executing"},
-                    conversation_id=conversation_id,
-                )
-                yield _model_council_progress(
-                    artifact_id,
-                    "synthesizing",
-                    status_label=content["status_label"],
-                )
-        else:
-            async for update in _stream_synthesis(
-                llm_service=llm_service,
-                question=question,
-                cast=cast,
-                transcript=_finalized_transcript(_active_turns(content["turns"])),
-                judgment_type=selected_judgment_type,
-                tenant_id=tenant_id,
-                artifact_id=artifact_id,
-                message_id=message_id,
-                artifact_content=content,
-                seating=seating,
-            ):
-                if "synthesis_text" in update:
-                    answer = update["synthesis_text"]
-                yield _model_council_result_delta(
-                    artifact_id,
-                    content,
-                    artifact=update.get("artifact"),
-                    state={"stream_status": "executing"},
-                    conversation_id=conversation_id,
-                )
-                yield _model_council_progress(
-                    artifact_id,
-                    "synthesizing",
-                    status_label=content["status_label"],
-                )
-
-        # --- 4. Mark complete -----------------------------------------------
-        content["phase"] = "complete"
-        content["status_label"] = complete_status
-        # A vote's outcome sentence is ``answer``; ``synthesis`` holds only moderator-written prose.
-        content["synthesis" if ballot is None else "answer"] = answer
-        artifact = await _mark_complete(artifact_id, content, message_id)
-        yield _model_council_result_delta(
-            artifact_id,
-            content,
-            artifact=artifact,
-            state={"stream_status": "complete"},
-            conversation_id=conversation_id,
-        )
-        yield _model_council_progress(
-            artifact_id,
-            "complete",
-            status_label=content["status_label"],
-        )
-
     except (asyncio.CancelledError, OperationCancelled):
         # Real cancellation (not aclose): persist and emit the terminal state,
         # then re-raise to propagate cancellation.
-        await _mark_cancelled(artifact_id, message_id, content)
+        await _mark_cancelled(run.artifact_id, run.message_id, run.content)
         yield _model_council_progress(
-            artifact_id,
+            run.artifact_id,
             "cancelled",
             status_label=COUNCIL_CANCELLED_STATUS,
         )
         raise
     except GeneratorExit:
         # ``aclose()`` is in progress, so persist cancellation without yielding.
-        await _mark_cancelled(artifact_id, message_id, content)
+        await _mark_cancelled(run.artifact_id, run.message_id, run.content)
         raise
     except Exception as e:  # noqa: BLE001 — top-level tool handler, surface cleanly
         safe_error = redact_text(e.message if isinstance(e, ToolError) else str(e))
         logger.error(
             "Model Council failed",
             event="model_council.failed",
-            data={"error": safe_error, "artifact_id": artifact_id},
+            data={"error": safe_error, "artifact_id": run.artifact_id},
             exc_info=True,
         )
-        artifact = await _mark_error(artifact_id, message_id, safe_error, content)
-        yield _model_council_result_delta(
-            artifact_id,
-            content,
-            artifact=artifact,
-            state={"stream_status": "error"},
-            conversation_id=conversation_id,
-        )
-        yield _model_council_progress(
-            artifact_id,
-            "error",
-            status_label=COUNCIL_ERROR_STATUS,
-        )
-        # Preserve the partial transcript ID so the receiving agent can decide
-        # whether it belongs in the response.
-        yield {
-            "type": "model_council_partial",
-            "status": "partial",
-            "degraded": True,
-            "artifact_ids": [artifact_id],
-            "error": safe_error,
-            "answer": (
-                "The Model Council could not complete its deliberation. "
-                f"Partial transcript is available in the artifact. Error: {safe_error}"
-            ),
-        }
+        artifact = await _mark_error(run.artifact_id, run.message_id, safe_error, run.content)
+        for update in _council_deltas(run, artifact, "error", "error", status_label=COUNCIL_ERROR_STATUS):
+            yield update
+        yield _council_partial_result(run.artifact_id, safe_error)
         return
 
     # --- 5. Tool result for the receiving agent ------------------------------
-    result = {
-        "type": "model_council_result",
-        "artifact_ids": [artifact_id],
-        "answer": answer,
-        "degraded": False,
-        "cast": [member["name"] for member in cast],
-        "deliberation_style": deliberation_style,
-        "judgment_type": selected_judgment_type,
-        "orchestration_mode": orchestration_mode,
-        "max_turns": max_turns,
-        "rounds_run": _rounds_run(content["turns"]),
-        "turns_run": _completed_turn_count(content["turns"]),
-        "turns_failed": _failed_turn_count(content["turns"]),
-    }
-    if ballot is not None:
-        result.update(
-            ballot_type=content["ballot_type"],
-            options=content["options"],
-            votes=content["votes"],
-            tally=content["tally"],
-        )
-    yield result
+    if not run.degraded:
+        yield _final_council_result(run)

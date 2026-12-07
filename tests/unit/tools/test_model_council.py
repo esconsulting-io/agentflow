@@ -1659,3 +1659,121 @@ async def test_model_council_does_not_declare_decorator_progress_phrases():
         "model_council yields its own ArtifactProgress per phase — adding decorator rotation "
         "would conflict with the body's status writes."
     )
+
+
+def _vote_llm_service(casting_payload: dict, ballots: dict[str, Any]) -> SimpleNamespace:
+    """An llm_service answering casting with ``casting_payload`` and each ballot call with ``ballots[model]``.
+
+    A ballot that is an exception is raised by its request; a synthesis stream request fails the test.
+    """
+
+    async def create_chat_completion(**kwargs):
+        response_format = kwargs.get("response_format") or {}
+        if response_format.get("json_schema", {}).get("name") == "model_council_vote":
+            ballot = ballots[kwargs["model"]]
+            if isinstance(ballot, Exception):
+                raise ballot
+            return _json_response({"vote": ballot})
+        assert not kwargs.get("stream"), "a vote must not stream a synthesis"
+        return _casting_response(casting_payload)
+
+    return SimpleNamespace(create_chat_completion=create_chat_completion)
+
+
+async def _run_vote(ballots: dict[str, Any], **overrides: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", _SEATS[0], "skeptical"),
+            _cast_member("Hypatia", "pragmatist", _SEATS[1], "pragmatic"),
+            _cast_member("Euclid", "quantifier", _SEATS[2], "methodical"),
+        ]
+    }
+    update_calls: list[dict[str, Any]] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"Argument from {kwargs['model']}."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            return_value=_vote_llm_service(casting, ballots),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Ship it?",
+            council_size=3,
+            rounds=1,
+            judgment_type=("vote",),
+            options=["Ship", "Wait"],
+            **overrides,
+        )
+    return results, update_calls
+
+
+async def test_vote_tallies_ballots_and_returns_votes_and_tally():
+    """Characterizes the vote finish: per-ballot vote_cast deltas, the voting → complete phases, the outcome
+    sentence stored as ``answer`` (never ``synthesis``) and a result carrying ballot, votes and tally."""
+    results, update_calls = await _run_vote(
+        {_SEATS[0]: "Ship", _SEATS[1]: RuntimeError("ballot outage"), _SEATS[2]: "Ship"}
+    )
+
+    final = results[-1]
+    assert final["type"] == "model_council_result"
+    assert final["degraded"] is False
+    assert final["answer"] == "Model Council vote result: Ship. Tally: Ship: 2, Wait: 0"
+    assert final["ballot_type"] == "single_choice"
+    assert final["options"] == ["Ship", "Wait"]
+    assert [vote["status"] for vote in final["votes"]] == ["cast", "abstained", "cast"]
+    assert final["votes"][1]["error"] == "ballot outage"
+    assert final["tally"]["winners"] == ["Ship"]
+    assert final["tally"]["abstentions"] == 1
+    assert list(final)[:12] == [
+        "type",
+        "artifact_ids",
+        "answer",
+        "degraded",
+        "cast",
+        "deliberation_style",
+        "judgment_type",
+        "orchestration_mode",
+        "max_turns",
+        "rounds_run",
+        "turns_run",
+        "turns_failed",
+    ]
+
+    phases = [r["phase"] for r in results if r.get("type") == "artifact_progress"]
+    assert phases[-5:] == ["voting", "vote_cast", "vote_cast", "vote_cast", "complete"]
+    assert update_calls[-1]["phase"] == "complete"
+    assert update_calls[-1]["answer"] == final["answer"]
+    assert "synthesis" not in update_calls[-1] or update_calls[-1]["synthesis"] != final["answer"]
+
+
+async def test_vote_with_no_valid_ballot_fails_as_partial():
+    """Every ballot failing raises VOTING_EXHAUSTED, which the tool surfaces as a partial result."""
+    results, _ = await _run_vote({_SEATS[0]: "Maybe", _SEATS[1]: RuntimeError("down"), _SEATS[2]: RuntimeError("down")})
+
+    final = results[-1]
+    assert final["type"] == "model_council_partial"
+    assert final["error"] == "Model Council voting failed: no member cast a valid vote."
+    deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
+    assert deltas[-1]["state"]["stream_status"] == "error"
+    assert results[-2]["type"] == "artifact_progress"
+    assert results[-2]["phase"] == "error"
