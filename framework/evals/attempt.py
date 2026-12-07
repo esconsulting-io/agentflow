@@ -12,6 +12,8 @@ from framework.evals.context import (
     active_eval_attempt,
     active_eval_environment,
     eval_attempt_binding_scope,
+    evaluation_prompt_active,
+    verified_metadata_egress_binding,
 )
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptPhase,
@@ -89,3 +91,25 @@ async def prepare_eval_attempt(
             # The owner sees failures while the binding is still active; uncertain writes stay quarantined.
             async with asyncio.timeout(EVAL_ATTEMPT_LIFECYCLE_TIMEOUT_SECONDS):
                 await stack.__aexit__(*sys.exc_info())
+
+
+@asynccontextmanager
+async def verified_metadata_egress_scope(*, boundary: str, operation: str) -> AsyncIterator[None]:
+    """Permit one registered producer's metadata operation on an exact verified attempt."""
+    binding = active_eval_attempt()
+    if binding is None:
+        yield
+        return
+    contribution = eval_environment_registry.require(binding.request.eval_environment)
+    if (
+        active_eval_environment() != binding.request.eval_environment
+        or contribution.verify_attempt is None
+        or contribution.resolve_metadata_subject is None
+        or evaluation_prompt_active()
+    ):
+        raise EvalEnvironmentError("metadata egress requires the active verified environment and metadata subject")
+    if not isinstance(boundary, str) or not boundary or not isinstance(operation, str) or not operation:
+        raise EvalEnvironmentError("metadata egress requires an exact boundary and operation")
+    await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
+    with verified_metadata_egress_binding(binding, boundary=boundary, operation=operation):
+        yield

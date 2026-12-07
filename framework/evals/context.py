@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Iterator, Literal
+from typing import Any, Iterator, Literal
 
 from framework.evals import dispatcher
 from framework.exceptions import ToolError
 from framework.extensions.eval_environments import (
-    EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
-    EvalEnvironmentError,
-    eval_environment_registry,
 )
 from framework.models.skill_preview import SkillPreviewDefinition
 
@@ -191,28 +188,11 @@ def live_tool_scope(tool_name: str) -> Iterator[None]:
         _active_live_tool.reset(token)
 
 
-@asynccontextmanager
-async def verified_metadata_egress_scope(*, boundary: str, operation: str) -> AsyncIterator[None]:
-    """Permit one registered producer's metadata operation on an exact verified attempt."""
-    binding = active_eval_attempt()
-    if binding is None:
-        yield
-        return
-    contribution = eval_environment_registry.require(binding.request.eval_environment)
-    if (
-        active_eval_environment() != binding.request.eval_environment
-        or contribution.verify_attempt is None
-        or contribution.resolve_metadata_subject is None
-        or evaluation_prompt_active()
-    ):
-        raise EvalEnvironmentError("metadata egress requires the active verified environment and metadata subject")
-    if not isinstance(boundary, str) or not boundary or not isinstance(operation, str) or not operation:
-        raise EvalEnvironmentError("metadata egress requires an exact boundary and operation")
-    from framework.evals.attempt import (  # noqa: PLC0415  # LAYER-1: cycle via framework.evals.attempt
-        verify_eval_attempt,
-    )
-
-    await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
+@contextmanager
+def verified_metadata_egress_binding(
+    binding: EvalEnvironmentAttemptBinding, *, boundary: str, operation: str
+) -> Iterator[None]:
+    """Mark one verified attempt's metadata operation as permitted for ``guard_business_egress``."""
     token = _verified_metadata_egress.set((binding, boundary, operation))
     try:
         yield
@@ -256,7 +236,7 @@ def guard_business_egress(*, boundary: str, operation: str | None = None) -> Non
 
 
 __all__ = [
-    "verified_metadata_egress_scope",
+    "verified_metadata_egress_binding",
     "active_eval_environment",
     "active_prompt_eval_environment",
     "evaluation_prompt_active",

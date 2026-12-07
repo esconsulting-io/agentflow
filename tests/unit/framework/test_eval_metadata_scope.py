@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.evals.attempt import verified_metadata_egress_scope
 from framework.evals.context import (
     EvalEnvironmentAttemptBinding,
     eval_attempt_binding_scope,
     eval_environment_prompt_catalog_scope,
     eval_environment_scope,
     guard_business_egress,
-    verified_metadata_egress_scope,
 )
 from framework.exceptions import ToolError
 from framework.extensions.eval_environments import (
