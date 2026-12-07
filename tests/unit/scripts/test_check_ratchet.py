@@ -162,6 +162,40 @@ def test_single_site_rules_flag_construction_outside_the_owner() -> None:
         assert rule_id not in {v.rule for v in check_ratchet.ast_violations(owner, source, rules)}
 
 
+def test_http_client_construction_counts_calls_not_annotations() -> None:
+    source = textwrap.dedent(
+        """
+        import aiohttp
+        import boto3
+        import httpx
+        from httpx import AsyncClient as C
+
+        def build(client: httpx.AsyncClient) -> httpx.Client:
+            a = httpx.AsyncClient(timeout=5)
+            b = httpx.Client()
+            c = aiohttp.ClientSession()
+            d = boto3.client("s3")
+            e = boto3.resource("s3")
+            f = C()
+            g = session.client("s3")
+            return client
+        """
+    )
+    rules = _rules("CONN-3/http-client")
+
+    found = [(v.line, v.message) for v in check_ratchet.ast_violations("framework/x.py", source, rules)]
+    assert sorted(found) == [
+        (8, "httpx.AsyncClient(...)"),
+        (9, "httpx.Client(...)"),
+        (10, "aiohttp.ClientSession(...)"),
+        (11, "boto3.client(...)"),
+        (12, "boto3.resource(...)"),
+        (13, "C(...)"),
+    ]
+    for owner in check_ratchet._HTTP_CLIENT_OWNERS:
+        assert check_ratchet.ast_violations(owner, source, rules) == []
+
+
 def test_function_length_and_module_size_limits() -> None:
     body = "\n".join(f"    x{i} = {i}" for i in range(check_ratchet.MAX_FUNCTION_LINES))
     long_function = f"def long():\n{body}\n"

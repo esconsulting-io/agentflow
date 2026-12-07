@@ -202,6 +202,14 @@ RULES: dict[str, Rule] = {
             "framework/utils/redis_pool.py:74",
         ),
         Rule(
+            "CONN-3/http-client",
+            "HTTP or AWS client built outside a factory",
+            "Get the client from a factory that sets timeouts, limits and lifetime: "
+            "framework.llm.http_client for httpx, framework.llm.providers.bedrock_identity for boto3. Do not "
+            "construct httpx.AsyncClient/httpx.Client, aiohttp.ClientSession or boto3.client/resource per call.",
+            "framework/llm/http_client.py:164",
+        ),
+        Rule(
             "ASYNC-1/asyncio-run",
             "asyncio.run outside a process entrypoint",
             "Library code is called from a running loop: make the function async and await it. Only process "
@@ -356,6 +364,12 @@ _STREAMING_RESPONSE_OWNER = "framework/streaming/response.py"
 _TABLE_OWNERS = frozenset({"framework/database/migration_models.py", "framework/database/sql_managed_schema.py"})
 _ERROR_FRAME_OWNER = "framework/streaming/event_json.py"
 _REDIS_CLIENT_OWNERS = ("framework/utils/redis_pool.py", "framework/budget/")
+# CONN-3: (module, constructor) pairs that open a network client. Type annotations are not counted, only calls.
+_HTTP_CLIENT_CONSTRUCTORS = frozenset(
+    {("httpx", "AsyncClient"), ("httpx", "Client"), ("aiohttp", "ClientSession"), ("boto3", "client")}
+    | {("boto3", "resource")}
+)
+_HTTP_CLIENT_OWNERS = ("framework/llm/http_client.py", "framework/llm/providers/bedrock_identity.py")
 _REDIS_CLIENT_CLASSES = frozenset({"Redis", "StrictRedis", "ConnectionPool", "BlockingConnectionPool"})
 _ASYNCIO_RUN_OWNERS = ("framework/database/tenant_provisioning", "framework/document_parsing/parser_worker.py")
 
@@ -378,7 +392,9 @@ def _is_error_frame(node: ast.Dict) -> bool:
     )
 
 
-def single_site_violations(relative: str, node: ast.AST, wanted: set[str], table_names: set[str]) -> list[Violation]:
+def single_site_violations(
+    relative: str, node: ast.AST, wanted: set[str], table_names: set[str], client_names: frozenset[str] = frozenset()
+) -> list[Violation]:
     found: list[Violation] = []
     if isinstance(node, ast.Dict):
         if "ERR-2/error-frame" in wanted and relative != _ERROR_FRAME_OWNER and _is_error_frame(node):
@@ -408,6 +424,11 @@ def single_site_violations(relative: str, node: ast.AST, wanted: set[str], table
         add("CONN-2/redis-client")
     if name == "run" and receiver == "asyncio" and not relative.startswith(_ASYNCIO_RUN_OWNERS):
         add("ASYNC-1/asyncio-run")
+    is_http_client = (receiver, name) in _HTTP_CLIENT_CONSTRUCTORS or (
+        isinstance(func, ast.Name) and func.id in client_names
+    )
+    if is_http_client and relative not in _HTTP_CLIENT_OWNERS:
+        add("CONN-3/http-client")
     return found
 
 
@@ -463,8 +484,16 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
         for alias in node.names
         if alias.name == "Table"
     }
+    # `from httpx import AsyncClient [as C]` makes a bare `C(...)` a client construction.
+    client_names = frozenset(
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if (node.module, alias.name) in _HTTP_CLIENT_CONSTRUCTORS
+    )
     for node in ast.walk(tree):
-        violations.extend(single_site_violations(relative, node, wanted, table_names))
+        violations.extend(single_site_violations(relative, node, wanted, table_names, client_names))
         if "ORG-1/function-length" in wanted and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             length = (node.end_lineno or node.lineno) - node.lineno + 1
             if length > MAX_FUNCTION_LINES:
