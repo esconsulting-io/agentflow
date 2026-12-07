@@ -16,6 +16,155 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.7.0rc1] - 2026-12-07
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.4.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0446_retire_gpt_image_15`, `0453_resource_author`.
+>
+> - From `0.6.0rc1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0453_resource_author`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.7.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Prevent skill usage drill-ins timing out behind bulk reports by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2774
+* Release 0.6.0rc1 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/2773
+* Release 0.4.0 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/2776
+* Avoid response payload reads and broad scans in Usage reporting by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2777
+* Read lifetime Usage reports from compact ledger indexes by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2779
+* Maintain ledger visibility for lifetime Usage reports by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2780
+* Bound lifetime Usage scans and reporting concurrency by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2781
+* ci(release): promote a qualified rc to stable automatically by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2782
+* fix(usage): preserve native thinking counts and image receipts by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2783
+* feat(usage): report estimated prompt composition and snapshot coverage by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2785
+* Unify in-chat resource authoring behind one delegated agent by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2786
+* Add reviewed drafts for agents, guardrails, and knowledge bases by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2787
+* Fix prompt authoring for chat-created agents by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2788
+* fix(load): seed and discover the icon image fixture by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2789
+* Complete knowledge-base indexing from chat authoring by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2790
+* Move ES-internal material out of core (CRD-08, -11, -12, -13) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2793
+* Remove a customer name from two migration comments (CRD-17) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2792
+* Remove hosted-customer specifics from core tests (CQ-05) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2794
+* Remove hosted-customer names from core code, docs and stack E2E config (CRD-10) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2796
+* Keep admin KB configuration independent of retrieval selection by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2797
+* chore(oss): retire shared-alpha reconciliation evidence from core (CRD-09) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2795
+* chore(app): QRY-5 reasons on S608 SQL fragment sites in app/ by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2798
+* ci(quality): shrink-only code-quality ratchet (ORG-1, QRY-5, LAYER-1, ASYNC, CFG-1, ERR-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2803
+* chore(cq): annotate ASYNC109 false positives in runtime packages (ASYNC-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2800
+* fix(services): keep the loop free in S3 upload wait, own the secrets cleanup task (ASYNC-1, ASYNC-3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2801
+* refactor(platform): clear ASYNC lint in platform packages (ASYNC-1, ASYNC-3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2804
+* chore(app): site-specific QRY-5 reasons on usage.py S608 waivers by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2807
+* ci(migrations): run the schema drift gate on every PR (MIG-1, roadmap A1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2809
+* ci(migrations): lint revisions above 0453 and fix the migration scaffold (MIG-2..5, roadmap A3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2814
+* refactor(platform): split four over-complex platform functions (ORG-1, part 1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2815
+* chore(lint): enable roadmap A2 ruff rules at zero violations by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2813
+* Upload changed-line coverage for Bugspray merge risk by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2808
+* ci(ratchet): single-site gates for streams, tables, error frames, Redis and asyncio.run (roadmap A4) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2816
+* refactor(services): bind params and allowlists for SQL text (QRY-5/S608) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2806
+* test(scripts): each AF### code is owned by one check script (roadmap A5) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2818
+* fix(database): behaviour change — hide bound parameters in engine errors and logs (ERR-4) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2820
+* refactor(platform): settle S608 in platform packages (QRY-5) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2810
+* ci(neutrality): customer-name gate with an audited allowlist (NEUT-1, roadmap A7) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2823
+* fix(docker): behaviour change — production-safe defaults for make start with an explicit dev opt-in (SEC-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2824
+* refactor(config): read the process environment only through config/ (CFG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2827
+* fix(auth): behaviour change — accept only asymmetric JWT algorithms (SEC-3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2828
+* refactor(platform): hoist inline imports in batch, budget, document_parsing (LAYER-1, part 1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2819
+* refactor(platform): LAYER-1 hoist function-level imports (part B) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2825
+* refactor(platform): split over-complex batch, MCP refresh and Slack turn functions (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2832
+* Clarify shared authoring guidance and evaluate live policy behavior by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2805
+* Fix startup and parser-worker import regressions by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2841
+* ci(ratchet): count noqa waivers and only discarded tasks by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2826
+* refactor(data): move blocking file work off async code in data packages (ASYNC-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2822
+* refactor(platform): LAYER-1 hoist function-level imports (part C) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2830
+* refactor(batch,budget): reduce C901 in processor and funder_rebuild (ORG-1, part 3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2842
+* refactor(platform): shorten six long billing, MCP, Slack and integration functions (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2836
+* ci(imports): cold-import gate with a shrink-only import-cycle baseline (LAYER-2) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2844
+* refactor(data): bind or allowlist every SQL value in data packages (QRY-5) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2821
+* ci(pyright): key the warning baseline by (file, rule, message) so ORG-1 splits pass by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2846
+* refactor(platform): shorten vision, custom API and batch recovery long functions (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2839
+* refactor(services): hoist function-level imports that close no cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2829
+* refactor(services): split timeline, goal, conversation and fence functions under ORG-1 limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2838
+* refactor(services): split cancellation and error-classifier functions under ORG-1 limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2835
+* refactor(knowledge): split prepare_render_package into named package-preparation steps (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2847
+* refactor(knowledge): split build_or_load, file source load and search_chunks into named steps (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2848
+* refactor(services): split chat stream and approval gate functions under ORG-1 limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2840
+* refactor(services): split follow-up, trace-phase and tenant LLM functions under ORG-1 limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2831
+* refactor(services): split agent catalog, resource catalog and KB validation under ORG-1 limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2833
+* refactor(services): split custom artifact, Agent Lab schema and tool re-registration under ORG-1 limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2834
+* refactor(services): split evaluation run report under ORG-1 limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2843
+* refactor(knowledge,memory): shorten reranker, multi-KB search, system KB sync and maintenance claim (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2849
+* refactor(database): split the last C901 functions in framework/database (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2850
+* refactor(knowledge): bring process_file_incrementally under 150 lines (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2852
+* refactor(database): bring four long database functions under 150 lines (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2851
+* Read closed-day Usage trends from existing cost aggregates by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2853
+* chore(cq): annotate S608 false positives in runtime packages (QRY-5) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2799
+* refactor(cq): split over-complex artifact validators into named helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2811
+* perf(usage): publish weighted durations in existing daily aggregates by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2854
+* perf(usage): group conversation and tool activity in fewer reads by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2855
+* refactor(data): hoist function-level imports in data packages (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2845
+* ci(imports): cold-import every production module and see prompt discovery's imports (LAYER-2) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2862
+* refactor(services): break the goals import cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2857
+* refactor(services): hoist two cycle-free imports and waive a cross-area cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2856
+* refactor(batch): split stale async job recovery into phase helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2864
+* refactor(batch): extract create_job_in_session and subtree cancellation helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2866
+* refactor(streaming): split SSE stream and normal-buffer processing into helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2868
+* refactor(prompts): split build_blocks into selection, cache and result helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2876
+* refactor(models): move Executable.run setup, cancellation and finalization into phase helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2870
+* refactor(mentions): break the mentions package import cycle (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2872
+* refactor(evals): move the verified metadata egress scope next to attempt verification (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2873
+* refactor(batch): split provider batch pricing and batch/submission jobs out of long functions (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2869
+* refactor(billing): split provider dispatch admission and usage recording into helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2874
+* refactor(integrations,attachments): split offer_integrations and ingest_file (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2878
+* fix(extensions): behaviour change — reject unauthenticated extension routes at mount (SEC-2, CQ-005) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2881
+* refactor(services): break the misc pairs import cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2860
+* chore(imports): enforce 'framework/app load no bundled content' as a LAYER-2 layer contract by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2884
+* refactor(first_party,mcp): split model_council, run_panel_deliberation and update_server (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2875
+* chore(ratchet): credit a new file with violations moved out of the rest of its diff by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2882
+* refactor(batch): split async-job dispatch, background job lifecycle and KB ingest steps (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2871
+* refactor(platform): hoist imports whose cycles are gone and label the lazy facade (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2883
+* docs(extensions): extension routers carry HTTP routes only by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2885
+* refactor(budget): split funder enrollment, delivery, rebuild and retirement into helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2877
+* refactor(mcp): break the mcp package import cycle (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2886
+* refactor(services): break the brand import cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2865
+* chore(ratchet): CONN-3 gate on HTTP/AWS client construction outside factories by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2892
+* chore(schema): gate schema conventions over Base.metadata with a shrink-only baseline (B13, DATA-1..6) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2890
+* ci(load): gate checkout budgets on pull requests with a serial-only run (CONN-1, A6) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2887
+* test(config): ratchet Settings field descriptions and SecretStr secrets by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2894
+* fix(secrets): no AWS credentials means Secrets Manager is absent, not down by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2897
+* refactor(batch): break the processor <-> internal_wake_jobs import cycle (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2889
+* chore(gates): error-envelope gate (ERR-1, gate only) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2895
+* refactor(models): move Executable.run streaming loop and failure path into phase helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2880
+* refactor(services): break the outbox import cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2858
+* chore(ratchet): OBS-1/OBS-2 logging gates by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2893
+* refactor(models): drop the unused framework.models lazy facade (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2891
+* chore(ratchet): CFG-1 gate on settings-module imports by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2899
+* refactor(models): import execution_service at load now that its executable edge is type-only (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2901
+* chore(ratchet): ERR-5 broad-catch gates by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2896
+* chore(ratchet): ORG-1 function-length measures the body only by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2900
+* Quickstart reads platform provider keys from the environment by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2905
+* fix(app): move blocking upload file I/O off the event loop (ASYNC-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2802
+* refactor(extensions): make the public facade lazy and hoist admitted_runtime_identity's imports (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2902
+* refactor(batch): move the subtree-cancellation job runner into its own module (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2904
+* ci: no-AWS README quickstart e2e (A6) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2898
+* refactor(batch): move parse_metadata_dict to a leaf module and drop completion_callback's lazy import (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2903
+* ci: tenant routing context-mode leg (main, nightly, tenant-routing PRs) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2888
+* refactor(evals): move the eval environment registry into its own module (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2906
+* test: bind the tenant in tests that relied on the TENANT fallback (SEC-3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2907
+* chore(decorators): label provider-runtime cold-load waivers accurately (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2908
+* refactor(cq): split provider request builders and attachment text search into helpers (ORG-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2812
+* refactor(first_party): import the extension loader at load; lazy artifacts facade and content-kind leaf break the cycle (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2909
+* refactor(services): break the approvals import cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2859
+* fix(cold-imports): never preload ddtrace in the process the worker forks from by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2911
+* refactor(models): move event models to framework.models.events so executable imports trace_phases at load (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2912
+* chore(ratchet): lock in 19 shrunk baseline entries by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2910
+* Type the five plain-str secret settings as SecretStr (behaviour change) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2914
+* refactor(services): break the root-turn/fences import cycle (LAYER-1/PLC0415) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2917
+* Report auth-path infrastructure failures as 503, not 401/403 (ERR-5, behaviour change) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2916
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.6.0rc1...v0.7.0rc1
+
 ## [0.4.0] - 2026-12-04
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
