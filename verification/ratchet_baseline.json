@@ -26,7 +26,6 @@
       "framework/agents/history_rebuilder.py": 1,
       "framework/agents/tool_executor.py": 3,
       "framework/llm/litellm_service.py": 5,
-      "framework/services/evaluation_run_service.py": 1,
       "framework/tools/tool.py": 1
     },
     "ORG-1/function-length": {
@@ -58,7 +57,6 @@
       "framework/agents/tool_executor.py": 5,
       "framework/database/postgresql.py": 2,
       "framework/llm/litellm_service.py": 7,
-      "framework/services/evaluation_run_service.py": 1,
       "framework/tools/registry.py": 1,
       "framework/tools/tool.py": 3,
       "tools/internal/retrieval.py": 1
@@ -85,7 +83,7 @@
       "framework/llm/litellm_service.py": 6264,
       "framework/mcp/service.py": 2451,
       "framework/services/conversation_service.py": 2490,
-      "framework/services/evaluation_run_service.py": 3146,
+      "framework/services/evaluation_run_service.py": 3007,
       "framework/services/goal_service.py": 3587,
       "framework/services/response_write_fences.py": 2391,
       "framework/services/tenant_llm_service.py": 3536,

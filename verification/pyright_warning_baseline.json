@@ -1488,7 +1488,7 @@
     "count": 2
   },
   {
-    "message": "Argument of type \"list[QuestionTurn] | Column[Any]\" cannot be assigned to parameter \"turns\" of type \"Sequence[QuestionTurn]\" in function \"_turn_rows\"\n\u00a0\u00a0Type \"list[QuestionTurn] | Column[Any]\" is not assignable to type \"Sequence[QuestionTurn]\"\n\u00a0\u00a0\u00a0\u00a0\"Column[Any]\" is not assignable to \"Sequence[QuestionTurn]\"",
+    "message": "Argument of type \"list[QuestionTurn] | Column[Any]\" cannot be assigned to parameter \"turns\" of type \"Sequence[QuestionTurn]\" in function \"turn_rows\"\n\u00a0\u00a0Type \"list[QuestionTurn] | Column[Any]\" is not assignable to type \"Sequence[QuestionTurn]\"\n\u00a0\u00a0\u00a0\u00a0\"Column[Any]\" is not assignable to \"Sequence[QuestionTurn]\"",
     "path": "framework/services/evaluation_run_service.py",
     "rule": "reportArgumentType",
     "count": 1
@@ -1722,12 +1722,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"Column[str]\" in function \"__getitem__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"Column[str]\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"Column[str]\"",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"__getitem__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/billing/request_price_ceiling.py",
     "rule": "reportArgumentType",
@@ -1736,12 +1730,6 @@
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"get\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/services/client_request_cancellation.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"get\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/evaluation_run_service.py",
     "rule": "reportArgumentType",
     "count": 1
   },

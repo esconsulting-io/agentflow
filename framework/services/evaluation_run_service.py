@@ -59,9 +59,21 @@ from framework.database.migration_models import (
     EvaluationRun,
     ExecutionMetric,
 )
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import EvaluationJudgeContract
 from framework.evals.question_sets import find_packaged_question_set
+from framework.evals.run_builder import (
+    build_candidate_attempts,
+    build_judge_attempts,
+    build_question_rows,
+    build_run_row,
+    lock_question_sets,
+    missing_question_set_id,
+    reject_reused_validation_questions,
+    run_request_fingerprint_fields,
+    turn_rows,
+    validate_run_request,
+)
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.extensions.eval_environment_registry import eval_environment_registry
@@ -70,7 +82,6 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import EvaluationLabRunReference
 from framework.services.evaluation_config_integrity import (
-    fingerprinted_configuration_fields,
     resolve_run_agent_configuration,
 )
 from framework.services.evaluation_dataset_sources import (
@@ -134,11 +145,6 @@ class EvaluationModelConfig:
     reasoning: ReasoningConfig
     request_overrides: dict[str, Any] | None = None
     label: str | None = None
-
-
-def _turn_rows(turns: Sequence[QuestionTurn]) -> list[dict[str, Any]]:
-    """The JSON stored for a question's turns."""
-    return [turn.model_dump(exclude_defaults=True) for turn in turns]
 
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -1293,49 +1299,18 @@ class EvaluationRunService:
         judge, including reruns; ``None`` leaves only the monthly caps.
         """
         skill_preview = preview_plan(agent_configuration)
-        if (
-            (not question_set_ids and skill_preview is None)
-            or not agent_id
-            or not candidates
-            or not judge_agent_id
-            or not judge.model_id
-        ):
-            raise ValueError("Evaluation run must contain at least one question set, one agent, and one model")
-        if type(repeat_questions) is not int or not 1 <= repeat_questions <= 5:
-            raise ValueError("Evaluation trials per question must be an integer from 1 to 5")
-        if repeat_questions > 1 and (max_cost_usd is None or max_cost_usd <= 0):
-            raise ValueError("Repeated evaluation trials require a positive shared run cap")
-        if len(set(question_set_ids)) != len(question_set_ids):
-            raise ValueError("Evaluation run question sets must not contain duplicates")
-
-        if skill_preview is not None and (
-            skill_preview.actor_user_id != execution_principal.user_id
-            or skill_preview.source.agent_id != agent_id
-            or skill_preview.max_cost_usd != max_cost_usd
-            or len(candidates) != 2
-            or repeat_questions != 1
-            or snapshot_questions is None
-            or len(snapshot_questions) != len(skill_preview.cases)
-        ):
-            raise ValueError("Skill preview work does not match its accepted source, cases, actor and cap")
-        configuration_keys = [
-            json.dumps(
-                {
-                    "model": c.model_id,
-                    "reasoning": c.reasoning.model_dump(mode="json"),
-                    "overrides": c.request_overrides,
-                    **(
-                        {"skill_preview": skill_preview.source.content_sha256}
-                        if skill_preview is not None and index == 1
-                        else {}
-                    ),
-                },
-                sort_keys=True,
-            )
-            for index, c in enumerate(candidates)
-        ]
-        if len(configuration_keys) != len(set(configuration_keys)):
-            raise ValueError("Evaluation candidates must have distinct configurations")
+        validate_run_request(
+            question_set_ids=question_set_ids,
+            agent_id=agent_id,
+            candidates=candidates,
+            judge_agent_id=judge_agent_id,
+            judge=judge,
+            execution_principal=execution_principal,
+            max_cost_usd=max_cost_usd,
+            snapshot_questions=snapshot_questions,
+            repeat_questions=repeat_questions,
+            skill_preview=skill_preview,
+        )
 
         packaged_question_sets = {
             question_set_id: question_set
@@ -1353,60 +1328,26 @@ class EvaluationRunService:
         job_id = EvaluationRunService._new_id("evaljob")
         job_key = f"evaluation:create:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint(
-            {
-                **({"name": name} if name is not None else {}),
-                "question_set_ids": list(question_set_ids),
-                "agent_id": agent_id,
-                "candidates": [
-                    {
-                        "model_id": candidate.model_id,
-                        "reasoning": candidate.reasoning.model_dump(mode="json"),
-                        **(
-                            {"request_overrides": candidate.request_overrides}
-                            if candidate.request_overrides is not None
-                            else {}
-                        ),
-                        **({"label": candidate.label} if candidate.label is not None else {}),
-                    }
-                    for candidate in candidates
-                ],
-                "judge_agent_id": judge_agent_id,
-                "judge": {
-                    "model_id": judge.model_id,
-                    "reasoning": judge.reasoning.model_dump(mode="json"),
-                    **({"request_overrides": judge.request_overrides} if judge.request_overrides is not None else {}),
-                },
-                "max_cost_usd": str(max_cost_usd) if max_cost_usd is not None else None,
-                **({"repeat_questions": repeat_questions} if repeat_questions != 1 else {}),
-                **(
-                    {"snapshot_questions": [q.model_dump(mode="json") for q in snapshot_questions]}
-                    if snapshot_questions is not None
-                    else {}
-                ),
-                **({"source_evaluation": source_evaluation} if source_evaluation is not None else {}),
-                **({"record_agent_configuration": True} if record_agent_configuration else {}),
-                **(
-                    {"agent_configuration": fingerprinted_configuration_fields(agent_configuration)}
-                    if agent_configuration is not None
-                    else {}
-                ),
-            }
+            run_request_fingerprint_fields(
+                name=name,
+                question_set_ids=question_set_ids,
+                agent_id=agent_id,
+                candidates=candidates,
+                judge_agent_id=judge_agent_id,
+                judge=judge,
+                max_cost_usd=max_cost_usd,
+                repeat_questions=repeat_questions,
+                snapshot_questions=snapshot_questions,
+                source_evaluation=source_evaluation,
+                record_agent_configuration=record_agent_configuration,
+                agent_configuration=agent_configuration,
+            )
         )
-        retained_run_id = await EvaluationRunService.find_run_by_request_key(
-            caller=execution_principal, idempotency_key=idempotency_key, request_fingerprint=fingerprint
+        replayed_run_id = await EvaluationRunService._replayed_run_id(
+            caller=execution_principal, idempotency_key=idempotency_key, job_key=job_key, fingerprint=fingerprint
         )
-        if retained_run_id is not None:
-            return retained_run_id
-        existing = await EvaluationRunService._existing_job_config(
-            caller=execution_principal,
-            idempotency_key=job_key,
-            request_fingerprint=fingerprint,
-        )
-        if existing is not None:
-            existing_run_id = existing["run_id"]
-            if not isinstance(existing_run_id, str) or not existing_run_id:
-                raise RuntimeError("Existing evaluation job is missing its run ID")
-            return existing_run_id
+        if replayed_run_id is not None:
+            return replayed_run_id
 
         agent_configuration = await resolve_run_agent_configuration(
             agent_id,
@@ -1420,168 +1361,64 @@ class EvaluationRunService:
             async with (await get_database()).async_session_factory() as session, session.begin():
                 if skill_preview is not None:
                     await accept_preview(session, run_id=run_id, plan=skill_preview)
-                question_sets = (
-                    list(
-                        await session.scalars(
-                            select(EvaluationQuestionSet)
-                            .where(EvaluationQuestionSet.id.in_(database_question_set_ids))
-                            .options(selectinload(EvaluationQuestionSet.questions))
-                            .with_for_update()
-                        )
-                    )
-                    if database_question_set_ids
-                    else []
+                question_sets_by_id = await lock_question_sets(session, database_question_set_ids)
+                missing_id = missing_question_set_id(
+                    question_set_ids,
+                    snapshot_questions=snapshot_questions,
+                    question_sets_by_id=question_sets_by_id,
+                    packaged_question_sets=packaged_question_sets,
                 )
-                question_sets_by_id = {question_set.id: question_set for question_set in question_sets}
-                missing_question_set_id = next(
-                    (
-                        question_set_id
-                        for question_set_id in question_set_ids
-                        if snapshot_questions is None
-                        and question_set_id not in question_sets_by_id
-                        and question_set_id not in packaged_question_sets
-                    ),
-                    None,
-                )
-                if missing_question_set_id is not None:
-                    raise EvaluationQuestionSetNotFoundError(missing_question_set_id)
-                run = EvaluationRun(
-                    id=run_id,
+                if missing_id is not None:
+                    raise EvaluationQuestionSetNotFoundError(missing_id)
+                run = build_run_row(
+                    run_id=run_id,
+                    job_id=job_id,
                     name=name,
-                    owner_user_id=execution_principal.user_id,
-                    status="queued",
-                    active_job_id=job_id,
-                    question_set_ids=list(question_set_ids),
+                    execution_principal=execution_principal,
+                    question_set_ids=question_set_ids,
                     source_evaluation=source_evaluation,
                     agent_configuration=agent_configuration,
                     max_cost_usd=max_cost_usd,
-                    judge_model_id=judge.model_id,
-                    judge_reasoning=judge.reasoning.model_dump(mode="json"),
-                    judge_request_overrides=judge.request_overrides,
-                    created_at=now,
-                    updated_at=now,
+                    judge=judge,
+                    now=now,
                 )
                 session.add(run)
 
-                question_rows = []
-                for question_set_id in question_set_ids if snapshot_questions is None else [None]:
-                    packaged = packaged_question_sets.get(question_set_id)
-                    if snapshot_questions is not None:
-                        eval_environment = None
-                        inputs = snapshot_questions
-                    elif packaged is not None:
-                        eval_environment = packaged.eval_environment
-                        inputs = packaged.questions
-                    else:
-                        question_set = question_sets_by_id[question_set_id]
-                        eval_environment = cast(str | None, question_set.eval_environment)
-                        inputs = [
-                            EvaluationQuestionInput(
-                                turns=item.turns,
-                                scenario_id=item.scenario_id,
-                                eval_environment=item.eval_environment,
-                                tool_mocks=item.tool_mocks,
-                                tool_effects_mode=item.tool_effects_mode,
-                            )
-                            for item in question_set.questions
-                        ]
-                    for item in inputs:
-                        environment = item.eval_environment if item.eval_environment is not None else eval_environment
-                        if environment is not None:
-                            eval_environment_registry.require(environment)
-                        question_rows.append(
-                            EvaluationQuestion(
-                                id=EvaluationRunService._new_id("question"),
-                                run_id=run_id,
-                                position=len(question_rows),
-                                turns=_turn_rows(item.turns),
-                                scenario_id=item.scenario_id,
-                                eval_environment=environment,
-                                tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
-                                tool_effects_mode=item.tool_effects_mode,
-                            )
-                        )
-                if not question_rows:
-                    raise ValueError("Selected question sets contain no questions")
-                if repeat_questions > 1:
-                    if len(question_rows) * repeat_questions * len(candidates) > 1000:
-                        raise ValueError("Repeated evaluations support at most 1000 question/model samples")
-                    question_rows = [
-                        EvaluationQuestion(
-                            id=EvaluationRunService._new_id("question"),
-                            run_id=run_id,
-                            position=position * repeat_questions + trial,
-                            turns=question.turns,
-                            scenario_id=question.scenario_id,
-                            eval_environment=question.eval_environment,
-                            tool_mocks=question.tool_mocks,
-                            tool_effects_mode=question.tool_effects_mode,
-                        )
-                        for position, question in enumerate(question_rows)
-                        for trial in range(repeat_questions)
-                    ]
-                validation_sources: set[str] = set()
-                if agent_configuration is not None and agent_configuration.get("purpose") == "validation":
-                    validation_sources.update(
-                        agent_configuration[key]
-                        for key in ("source_run_id", "baseline_run_id")
-                        if agent_configuration.get(key) is not None
-                    )
-                if source_evaluation is not None and source_evaluation.get("validation_question_set_ids"):
-                    validation_sources.add(source_evaluation["run_id"])
-                if validation_sources:
-                    previous_turns = (
-                        await session.scalars(
-                            select(EvaluationQuestion.turns).where(EvaluationQuestion.run_id.in_(validation_sources))
-                        )
-                    ).all()
-
-                    def question_texts(turns: list[dict[str, Any]]) -> tuple[str, ...]:
-                        return tuple(" ".join(turn["question"].split()).casefold() for turn in turns)
-
-                    prior_questions = {question_texts(turns) for turns in previous_turns}
-                    if any(question_texts(cast(Any, question.turns)) in prior_questions for question in question_rows):
-                        raise ValueError(
-                            "These questions were already used in this comparison; "
-                            "choose different validation questions"
-                        )
+                question_rows = build_question_rows(
+                    run_id=run_id,
+                    question_set_ids=question_set_ids,
+                    snapshot_questions=snapshot_questions,
+                    packaged_question_sets=packaged_question_sets,
+                    question_sets_by_id=question_sets_by_id,
+                    repeat_questions=repeat_questions,
+                    candidate_count=len(candidates),
+                    new_id=EvaluationRunService._new_id,
+                )
+                await reject_reused_validation_questions(
+                    session,
+                    question_rows,
+                    agent_configuration=agent_configuration,
+                    source_evaluation=source_evaluation,
+                )
                 session.add_all(question_rows)
                 await session.flush()
 
-                candidate_rows = [
-                    EvaluationCandidateAttempt(
-                        id=EvaluationRunService._new_id("attempt"),
-                        question_id=question.id,
-                        agent_id=agent_id,
-                        model_id=candidate.model_id,
-                        reasoning=candidate.reasoning.model_dump(mode="json"),
-                        request_overrides=candidate.request_overrides,
-                        label=candidate.label,
-                        candidate_position=candidate_position,
-                        attempt_number=1,
-                        status="pending",
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    for question in question_rows
-                    for candidate_position, candidate in enumerate(candidates)
-                ]
+                candidate_rows = build_candidate_attempts(
+                    question_rows,
+                    agent_id=agent_id,
+                    candidates=candidates,
+                    now=now,
+                    new_id=EvaluationRunService._new_id,
+                )
                 session.add_all(candidate_rows)
                 await session.flush()
-                judge_rows = [
-                    EvaluationJudgeAttempt(
-                        id=EvaluationRunService._new_id("judge"),
-                        candidate_attempt_id=attempt.id,
-                        judge_agent_id=judge_agent_id,
-                        model_id=judge.model_id,
-                        reasoning=judge.reasoning.model_dump(mode="json"),
-                        attempt_number=1,
-                        status="pending",
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    for attempt in candidate_rows
-                ]
+                judge_rows = build_judge_attempts(
+                    candidate_rows,
+                    judge_agent_id=judge_agent_id,
+                    judge=judge,
+                    now=now,
+                    new_id=EvaluationRunService._new_id,
+                )
                 session.add_all(judge_rows)
                 await EvaluationRunService._enqueue_work(
                     session,
@@ -1595,24 +1432,48 @@ class EvaluationRunService:
         except SkillPreviewReplay as replay:
             return replay.run_id
         except IntegrityError as exc:
-            retained_run_id = await EvaluationRunService.find_run_by_request_key(
-                caller=execution_principal, idempotency_key=idempotency_key, request_fingerprint=fingerprint
-            )
-            if retained_run_id is not None:
-                return retained_run_id
-            existing = await EvaluationRunService._existing_job_config(
+            replayed_run_id = await EvaluationRunService._replayed_run_id(
                 caller=execution_principal,
-                idempotency_key=job_key,
-                request_fingerprint=fingerprint,
+                idempotency_key=idempotency_key,
+                job_key=job_key,
+                fingerprint=fingerprint,
+                cause=exc,
             )
-            if existing is None:
+            if replayed_run_id is None:
                 raise
-            existing_run_id = existing["run_id"]
-            if not isinstance(existing_run_id, str) or not existing_run_id:
-                raise RuntimeError("Existing evaluation job is missing its run ID") from exc
-            return existing_run_id
+            return replayed_run_id
 
         return run_id
+
+    @staticmethod
+    async def _replayed_run_id(
+        *,
+        caller: AuthenticatedPrincipal,
+        idempotency_key: str,
+        job_key: str,
+        fingerprint: str,
+        cause: BaseException | None = None,
+    ) -> str | None:
+        """The run an identical earlier request created: its receipt, else its still-recorded create job."""
+        retained_run_id = await EvaluationRunService.find_run_by_request_key(
+            caller=caller, idempotency_key=idempotency_key, request_fingerprint=fingerprint
+        )
+        if retained_run_id is not None:
+            return retained_run_id
+        existing = await EvaluationRunService._existing_job_config(
+            caller=caller,
+            idempotency_key=job_key,
+            request_fingerprint=fingerprint,
+        )
+        if existing is None:
+            return None
+        existing_run_id = existing["run_id"]
+        if not isinstance(existing_run_id, str) or not existing_run_id:
+            error = RuntimeError("Existing evaluation job is missing its run ID")
+            if cause is None:
+                raise error
+            raise error from cause
+        return existing_run_id
 
     @staticmethod
     async def create_question_set(*, owner_user_id: str, question_set: EvaluationQuestionSetInput) -> str:
@@ -1646,7 +1507,7 @@ class EvaluationRunService:
                         EvaluationQuestionSetItem(
                             id=EvaluationRunService._new_id("question_set_item"),
                             position=position,
-                            turns=_turn_rows(item.turns),
+                            turns=turn_rows(item.turns),
                             scenario_id=item.scenario_id,
                             eval_environment=item.eval_environment,
                             tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
@@ -1723,7 +1584,7 @@ class EvaluationRunService:
                 if item.scenario_id is not None:
                     return "scenario", item.scenario_id
                 if isinstance(item, EvaluationQuestionInput):
-                    turns = _turn_rows(item.turns)
+                    turns = turn_rows(item.turns)
                     mocks = [mock.model_dump(mode="json") for mock in item.tool_mocks]
                 else:
                     turns = item.turns
@@ -1769,7 +1630,7 @@ class EvaluationRunService:
                 EvaluationQuestionSetItem(
                     id=EvaluationRunService._new_id("question_set_item"),
                     position=position,
-                    turns=_turn_rows(item.turns),
+                    turns=turn_rows(item.turns),
                     scenario_id=item.scenario_id,
                     eval_environment=item.eval_environment,
                     tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
@@ -1847,7 +1708,7 @@ class EvaluationRunService:
                 item.tool_effects_mode = requested_mode
             if item.tool_effects_mode == "isolated" and question.scenario_id is None:
                 raise EvaluationQuestionSetConflictError("Keep a stable scenario_id for an isolated question.")
-            item.turns = _turn_rows(question.turns)
+            item.turns = turn_rows(question.turns)
             item.scenario_id = question.scenario_id
             item.eval_environment = question.eval_environment
             item.tool_mocks = [mock.model_dump(mode="json") for mock in question.tool_mocks]
