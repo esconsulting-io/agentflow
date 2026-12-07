@@ -516,9 +516,20 @@ async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, 
     assert provider.exchanged_codes == []
 
 
-@pytest.mark.parametrize("failure", ["transport", "rejected", "malformed"])
+@pytest.mark.parametrize(
+    "failure,status,code",
+    [
+        # The provider could not answer: retryable, with its own code so the client can say "try again".
+        ("transport", 503, "mcp_oauth_temporarily_unavailable"),
+        ("timeout", 503, "mcp_oauth_temporarily_unavailable"),
+        ("provider_5xx", 503, "mcp_oauth_temporarily_unavailable"),
+        # The provider answered and refused the grant, or answered nonsense: the grant failed.
+        ("rejected", 422, "mcp_oauth_failed"),
+        ("malformed", 422, "mcp_oauth_failed"),
+    ],
+)
 async def test_claimed_provider_failure_is_observable_without_failing_a_replay(
-    browsers, oauth_server, provider, failure
+    browsers, oauth_server, provider, failure, status, code
 ):
     browser = browsers["initiator"]
     flow = await _start(browser, oauth_server.id)
@@ -527,6 +538,10 @@ async def test_claimed_provider_failure_is_observable_without_failing_a_replay(
         provider.exchanged_codes.append("failed-code")
         if failure == "transport":
             raise httpx.ConnectError("provider unavailable", request=request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("provider timed out", request=request)
+        if failure == "provider_5xx":
+            return httpx.Response(502, text="bad gateway")
         if failure == "rejected":
             return httpx.Response(400, json={"error": "invalid_grant"})
         return httpx.Response(200, json={"unexpected": "response"})
@@ -535,7 +550,7 @@ async def test_claimed_provider_failure_is_observable_without_failing_a_replay(
     rejected = await browser.client.post(
         f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "failed-code"}
     )
-    assert rejected.status_code == 422, rejected.text
+    assert (rejected.status_code, rejected.json()["code"]) == (status, code), rejected.text
     assert await _flow_status(browser, oauth_server.id, flow) == "failed"
     replay = await browser.client.post(
         f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "failed-code"}

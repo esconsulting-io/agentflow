@@ -128,6 +128,10 @@ class McpOauthFlowError(ValueError):
     """
 
 
+class McpOauthProviderUnavailableError(McpOauthFlowError):
+    """The authorization server could not answer the token exchange (unreachable, timed out or a 5xx): retryable."""
+
+
 def _redacted(message: str) -> McpOauthFlowError:
     return McpOauthFlowError(redact_text(message))
 
@@ -1247,7 +1251,10 @@ async def exchange_authorization_pending_completion(
                 )
             except httpx.HTTPError as exc:
                 await fail_claim("token_exchange_failed")
-                raise _redacted(f"OAuth token exchange request failed: {exc}") from exc
+                message = redact_text(f"OAuth token exchange request failed: {exc}")
+                if isinstance(exc, httpx.TransportError):
+                    raise McpOauthProviderUnavailableError(message) from exc
+                raise McpOauthFlowError(message) from exc
         finally:
             if owns_client:
                 await http.aclose()
@@ -1261,9 +1268,12 @@ async def exchange_authorization_pending_completion(
                     session=active_session,
                 )
             await fail_claim(safe_oauth_error_code(response) or "token_exchange_failed")
-            raise _redacted(
+            message = redact_text(
                 f"OAuth token exchange failed: HTTP {response.status_code}: {provider_oauth_error(response)}"
             )
+            if response.status_code >= 500:
+                raise McpOauthProviderUnavailableError(message)
+            raise McpOauthFlowError(message)
         try:
             token = OAuthToken.model_validate_json(response.content)
         except ValueError as exc:

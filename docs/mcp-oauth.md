@@ -57,7 +57,10 @@ client                          agentflow                             third-part
    `{"status": "completed"}` after the first user-specific discovery succeeds. Discovery has a
    ten-second deadline; a saved grant whose discovery is still pending returns `{"status": "pending"}`
    and the leased worker completes it. The client keeps polling instead of exchanging the code again.
-   A failed exchange returns `422 mcp_oauth_failed` and fails the flow. A callback
+   A failed exchange fails the flow. It returns `422 mcp_oauth_failed` when the provider refused the
+   grant or answered with an invalid response. It returns `503 mcp_oauth_temporarily_unavailable` when the
+   provider was unreachable, timed out or answered 5xx, or a service it needs was down: start the
+   connection again in a moment. A callback
    opened by anyone other than the initiating user therefore cannot store a grant.
 4. Poll `GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}` until `status` is `completed`
    or `failed`. Only the initiating user can read the flow.

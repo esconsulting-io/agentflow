@@ -11,6 +11,7 @@ from mcp.shared.auth import OAuthClientInformationFull
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
+from app.auth_failures import is_infrastructure_failure
 from app.endpoints.mcp_server_contracts import (
     CurrentUser,
     McpOauthFlow,
@@ -41,6 +42,7 @@ from framework.mcp.models import (
 from framework.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
+    McpOauthProviderUnavailableError,
     client_metadata_document,
     exchange_authorization_pending_completion,
     get_oauth_flow_status,
@@ -291,11 +293,27 @@ async def complete_direct_mcp_oauth_callback(
     )
 
 
+def _completion_failure(exc: Exception) -> ApiError:
+    """A provider or dependency that could not answer is a retryable 503; anything else failed the grant (422)."""
+    if isinstance(exc, McpOauthProviderUnavailableError) or is_infrastructure_failure(exc):
+        return ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "mcp_oauth_temporarily_unavailable",
+            "The MCP OAuth provider or a service it needs is temporarily unavailable. "
+            "Start the connection again in a moment.",
+        )
+    return ApiError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "mcp_oauth_failed",
+        "The MCP OAuth connection could not be completed. Start the connection again.",
+    )
+
+
 @router.post(
     "/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete",
     response_model=McpOauthFlowStatus,
     summary="Complete the caller's OAuth connection with the provider's authorization code",
-    responses=api_error_responses(403, 404, 409, 422),
+    responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def complete_mcp_oauth_flow(
     mcp_server_id: McpServerIdPath,
@@ -387,11 +405,7 @@ async def complete_mcp_oauth_flow(
             )
         except Exception:
             logger.exception("Failed to persist terminal MCP OAuth flow failure")
-        raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "mcp_oauth_failed",
-            "The MCP OAuth connection could not be completed. Start the connection again.",
-        ) from exc
+        raise _completion_failure(exc) from exc
     try:
         _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth completion")
     except Exception:

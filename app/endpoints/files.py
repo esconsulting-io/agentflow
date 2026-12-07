@@ -96,7 +96,7 @@ async def submit_uploaded_batch_file(
         items_raw = parse_upload_file(content_bytes.decode("utf-8-sig"), file_format=file_format)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
+    except RecursionError as exc:  # json nesting deeper than the interpreter's recursion limit: the file is at fault
         raise HTTPException(status_code=400, detail=f"Failed to parse file: {exc}") from exc
 
     if not items_raw:
