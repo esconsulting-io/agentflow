@@ -11,6 +11,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.budget.context import BudgetContext
 from framework.database.connection import get_database
 from framework.database.migration_models import IntegrationActionRequest, visible_root_message_sql
 from framework.exceptions import ToolError
@@ -18,7 +19,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.attention import record_unattended_integration_attention
-from framework.integrations.states import resolve_integration_states
+from framework.integrations.states import IntegrationEntryState, resolve_integration_states
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.execution_guard import acquire_locks
 from framework.tools.runtime_context import ToolRuntimeContext
@@ -45,15 +46,25 @@ class IntegrationOffer:
     result: dict[str, Any]
 
 
-async def offer_integrations(
+@dataclass(frozen=True, slots=True)
+class _OfferCaller:
+    """The interactive, signed-in human caller and persisted conversation an integration offer is recorded for."""
+
+    conversation_id: str
+    agent_id: str
+    root_call_id: str
+    user_id: str
+    budget_context: BudgetContext
+
+
+async def _require_interactive_caller(
     *,
     principal: AuthenticatedPrincipal,
     runtime: ToolRuntimeContext,
     entry_ids: Sequence[str],
-    topic: str,
-    trigger: Literal["user_asked", "proactive"],
     origin: Literal["suggestion", "tool_failure"],
-) -> IntegrationOffer:
+) -> _OfferCaller:
+    """The caller an offer can be shown to; an unattended human run records attention, then every refusal raises."""
     conversation_id = runtime.conversation.conversation_id
     agent_id = runtime.identity.agent_id
     root_call_id = runtime.execution.root_call_id
@@ -92,36 +103,36 @@ async def offer_integrations(
                 "Interactive suggestions require a signed-in user and a persisted conversation."
             ),
         )
+    return _OfferCaller(conversation_id, agent_id, root_call_id, user_id, principal.runtime_budget_context)
+
+
+def _validate_offer_request(*, entry_ids: Sequence[str], topic: str, trigger: str, origin: str) -> None:
+    """Refuse a malformed topic, trigger, origin or entry selection."""
     if not isinstance(topic, str) or len(topic) > 24 or not _TOPIC.fullmatch(topic):
         raise ValueError("topic must be one or two lowercase words, at most 24 characters")
     if trigger not in {"user_asked", "proactive"} or origin not in {"suggestion", "tool_failure"}:
         raise ValueError("Invalid integration action trigger or origin")
     if not 1 <= len(entry_ids) <= 3 or len(set(entry_ids)) != len(entry_ids):
         raise ValueError("Select one to three unique integration directory ids")
+
+
+def _offer_action_context(principal: AuthenticatedPrincipal, budget_context: BudgetContext) -> dict[str, Any]:
+    """The model policy, runtime scope and budget an accepted offer resumes the original request with."""
     overlay = runtime_model_policy_overlay(principal)
     scope = RuntimeScopeSnapshot.capture(principal)
-    action_context = {
+    return {
         "model_policy_overlay": overlay.to_payload() if overlay is not None else None,
         "runtime_scope_snapshot": scope.to_payload() if scope is not None else None,
-        "budget_context": principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
+        "budget_context": budget_context.model_dump(mode="json", by_alias=True),
     }
-    async with (await get_database()).async_session_factory() as session:
-        await acquire_locks(session, [f"integration-suggestion:{conversation_id}"])
-        states = await resolve_integration_states(
-            session,
-            principal=principal,
-            agent_id=agent_id,
-            entry_ids=entry_ids,
-            include_installed_alternatives=origin == "tool_failure",
-        )
-        if topic in {state.entry.service for state in states} or topic in {
-            state.display_name.lower() for state in states
-        }:
-            raise ValueError("topic must be a generic noun, not a provider name")
-        history = (
-            (
-                await session.execute(
-                    sa.text("""
+
+
+async def _offer_history(session: AsyncSession, caller: _OfferCaller, *, origin: str, entry_ids: Sequence[str]) -> Any:
+    """Whether this turn or conversation already showed a card, and each entry's last offered state."""
+    return (
+        (
+            await session.execute(
+                sa.text("""
                 SELECT EXISTS (
                     SELECT 1 FROM integration_action_requests
                     WHERE conversation_id = :conversation_id AND root_call_id = :root_call_id AND origin = :origin
@@ -143,30 +154,126 @@ async def offer_integrations(
                     ) AS latest
                 ) AS last_states
                 """),
-                    {
-                        "conversation_id": conversation_id,
-                        "root_call_id": root_call_id,
-                        "origin": origin,
-                        "user_id": user_id,
-                        "entry_ids": list(entry_ids),
-                    },
-                )
-            )
-            .mappings()
-            .one()
-        )
-        if history["same_turn"]:
-            return IntegrationOffer(
-                None, {"status": "rate_limited", "message": "An integration card was already shown this turn."}
-            )
-        if trigger == "proactive" and history["proactive"]:
-            return IntegrationOffer(
-                None,
                 {
-                    "status": "rate_limited",
-                    "message": "A proactive integration suggestion was already shown in this conversation.",
+                    "conversation_id": caller.conversation_id,
+                    "root_call_id": caller.root_call_id,
+                    "origin": origin,
+                    "user_id": caller.user_id,
+                    "entry_ids": list(entry_ids),
                 },
             )
+        )
+        .mappings()
+        .one()
+    )
+
+
+def _rate_limited_offer(history: Any, trigger: str) -> IntegrationOffer | None:
+    """The refusal when this turn, or a proactive suggestion in this conversation, already showed a card."""
+    if history["same_turn"]:
+        return IntegrationOffer(
+            None, {"status": "rate_limited", "message": "An integration card was already shown this turn."}
+        )
+    if trigger == "proactive" and history["proactive"]:
+        return IntegrationOffer(
+            None,
+            {
+                "status": "rate_limited",
+                "message": "A proactive integration suggestion was already shown in this conversation.",
+            },
+        )
+    return None
+
+
+async def _record_offer(
+    session: AsyncSession,
+    *,
+    principal: AuthenticatedPrincipal,
+    runtime: ToolRuntimeContext,
+    caller: _OfferCaller,
+    topic: str,
+    trigger: str,
+    origin: str,
+    offered: list[IntegrationEntryState],
+    action_context: dict[str, Any],
+) -> tuple[uuid.UUID, list[dict[str, Any]]]:
+    """Persist and audit the offer of ``offered``, then commit; returns the request id and its wire entries."""
+    conversation_id = caller.conversation_id
+    user_id = caller.user_id
+    original_user_seq = (
+        await session.execute(
+            sa.text(f"""
+            SELECT max(part.seq) FROM conversation_parts AS part
+            WHERE part.conversation_id = :conversation_id AND part.part_type = 'user'
+              AND {visible_root_message_sql("part")}
+        """),  # noqa: S608  # QRY-5: visible_root_message_sql('part') returns a fixed predicate for a literal alias
+            {"conversation_id": conversation_id},
+        )
+    ).scalar_one()
+    if original_user_seq is None:
+        raise ValueError("Integration suggestions require a user message in the conversation")
+    request_id = uuid.uuid4()
+    entries = [state.to_wire() for state in offered]
+    session.add(
+        IntegrationActionRequest(
+            id=request_id,
+            conversation_id=conversation_id,
+            agent_id=caller.agent_id,
+            user_id=user_id,
+            call_id=runtime.execution.call_id,
+            root_call_id=caller.root_call_id,
+            original_user_seq=original_user_seq,
+            topic=topic,
+            trigger=trigger,
+            origin=origin,
+            entries=entries,
+            action_context=action_context,
+        )
+    )
+    await record_audit_event_in_session(
+        session,
+        tenant_name=principal.tenant_name,
+        actor_user_id=user_id,
+        actor_principal_kind=principal.principal_kind,
+        action="integration.suggestion_offered",
+        resource_type="integration_action",
+        resource_id=str(request_id),
+        before=None,
+        after={"entry_ids": [state.entry_id for state in offered], "origin": origin, "trigger": trigger},
+    )
+    await session.commit()
+    return request_id, entries
+
+
+async def offer_integrations(
+    *,
+    principal: AuthenticatedPrincipal,
+    runtime: ToolRuntimeContext,
+    entry_ids: Sequence[str],
+    topic: str,
+    trigger: Literal["user_asked", "proactive"],
+    origin: Literal["suggestion", "tool_failure"],
+) -> IntegrationOffer:
+    caller = await _require_interactive_caller(principal=principal, runtime=runtime, entry_ids=entry_ids, origin=origin)
+    _validate_offer_request(entry_ids=entry_ids, topic=topic, trigger=trigger, origin=origin)
+    action_context = _offer_action_context(principal, caller.budget_context)
+    async with (await get_database()).async_session_factory() as session:
+        await acquire_locks(session, [f"integration-suggestion:{caller.conversation_id}"])
+        states = await resolve_integration_states(
+            session,
+            principal=principal,
+            agent_id=caller.agent_id,
+            entry_ids=entry_ids,
+            include_installed_alternatives=origin == "tool_failure",
+        )
+        if topic in {state.entry.service for state in states} or topic in {
+            state.display_name.lower() for state in states
+        }:
+            raise ValueError("topic must be a generic noun, not a provider name")
+        history = await _offer_history(session, caller, origin=origin, entry_ids=entry_ids)
+        rate_limited = _rate_limited_offer(history, trigger)
+        if rate_limited is not None:
+            return rate_limited
         last_states = history["last_states"]
         ready = [state.entry_id for state in states if state.state == "ready"]
         offered = [
@@ -181,57 +288,26 @@ async def offer_integrations(
                     "message": "Use the available tools." if ready else "These integrations were already offered.",
                 },
             )
-        original_user_seq = (
-            await session.execute(
-                sa.text(f"""
-            SELECT max(part.seq) FROM conversation_parts AS part
-            WHERE part.conversation_id = :conversation_id AND part.part_type = 'user'
-              AND {visible_root_message_sql("part")}
-        """),  # noqa: S608  # QRY-5: visible_root_message_sql('part') returns a fixed predicate for a literal alias
-                {"conversation_id": conversation_id},
-            )
-        ).scalar_one()
-        if original_user_seq is None:
-            raise ValueError("Integration suggestions require a user message in the conversation")
-        request_id = uuid.uuid4()
-        entries = [state.to_wire() for state in offered]
-        session.add(
-            IntegrationActionRequest(
-                id=request_id,
-                conversation_id=conversation_id,
-                agent_id=agent_id,
-                user_id=user_id,
-                call_id=runtime.execution.call_id,
-                root_call_id=root_call_id,
-                original_user_seq=original_user_seq,
-                topic=topic,
-                trigger=trigger,
-                origin=origin,
-                entries=entries,
-                action_context=action_context,
-            )
-        )
-        await record_audit_event_in_session(
+        request_id, entries = await _record_offer(
             session,
-            tenant_name=principal.tenant_name,
-            actor_user_id=user_id,
-            actor_principal_kind=principal.principal_kind,
-            action="integration.suggestion_offered",
-            resource_type="integration_action",
-            resource_id=str(request_id),
-            before=None,
-            after={"entry_ids": [state.entry_id for state in offered], "origin": origin, "trigger": trigger},
+            principal=principal,
+            runtime=runtime,
+            caller=caller,
+            topic=topic,
+            trigger=trigger,
+            origin=origin,
+            offered=offered,
+            action_context=action_context,
         )
-        await session.commit()
     payload = {
         "type": "integration_action",
         "id": action_request_id(request_id),
         "origin": origin,
         "topic": topic,
         "trigger": trigger,
-        "conversation_id": conversation_id,
+        "conversation_id": caller.conversation_id,
         "call_id": runtime.execution.call_id,
-        "agent_id": agent_id,
+        "agent_id": caller.agent_id,
         "entries": entries,
     }
     return IntegrationOffer(

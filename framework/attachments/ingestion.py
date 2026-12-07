@@ -247,6 +247,163 @@ def _conservative_attachment_token_estimate(text: str) -> int:
     return max(1, len(text.encode("utf-8")))
 
 
+async def _count_tokens_or_estimate(file_id: str, parsed_text: Any) -> int:
+    """Count parsed text with the local tokenizer; a tokenizer outage falls back to a conservative estimate."""
+    try:
+        return await count_attachment_tokens(parsed_text)
+    except Exception as token_error:  # noqa: BLE001 - preserve parsed content on tokenizer outages
+        is_token_count_failure = isinstance(token_error, AttachmentTokenCountError) or is_litellm_exception(token_error)
+        if not is_token_count_failure or not isinstance(parsed_text, str):
+            raise
+        token_count = _conservative_attachment_token_estimate(parsed_text)
+        logger.warning(
+            f"Attachment token counting failed for {file_id}; using a conservative character estimate",
+            event="attachment.ingest.token_count_fallback",
+            data={"error_type": type(token_error).__name__},
+        )
+        return token_count
+
+
+def _vision_processing_state(
+    source: str | None, file_type: FileType, file_size: int
+) -> tuple[str, str | None, str | None]:
+    """The parsed file's ``(processing_status, error_code, error)``: an image over the vision limit is unavailable."""
+    processing_status = ATTACHMENT_STATUS_READY
+    processing_error_code = None
+    processing_error = None
+    if (
+        source not in METADATA_ONLY_IMAGE_SOURCES
+        and file_type.value in VISION_FILE_TYPES
+        and file_size > MAX_IMAGE_SIZE
+    ):
+        processing_status = ATTACHMENT_STATUS_UNAVAILABLE
+        processing_error_code = ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION
+        processing_error = (
+            f"This image is larger than the {MAX_IMAGE_SIZE / 1024 / 1024:.0f}MB vision limit, "
+            "so its contents were not prepared for the agent. The original remains available by "
+            "attachment UUID and can still be downloaded."
+        )
+    return processing_status, processing_error_code, processing_error
+
+
+async def _mark_cancelled_ingest_unavailable(base_metadata: dict[str, Any], *, file_id: str, tenant: str) -> None:
+    """Best-effort: record that processing was cancelled; a failure is logged so cancellation stays the outcome."""
+    cancellation_error = (
+        "Processing was cancelled before this file could be prepared for the agent. The original remains "
+        "available by attachment UUID and can still be downloaded."
+    )
+    try:
+        await update_attachment_metadata(
+            {
+                **base_metadata,
+                "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+                "processing_error_code": ATTACHMENT_ERROR_PROCESSING_FAILED,
+                "processing_error": cancellation_error,
+            },
+            tenant=tenant,
+        )
+    except Exception:  # noqa: BLE001 - cancellation must remain the primary outcome
+        logger.error(
+            f"Could not mark cancelled attachment {file_id} unavailable",
+            event="attachment.ingest.cancellation_recovery_failed",
+            exc_info=True,
+        )
+
+
+def _parse_unavailable_metadata(
+    base_metadata: dict[str, Any], *, file_id: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The metadata and response content of a stored original whose parsing failed."""
+    # The original is already durable. Persist a safe, user-actionable
+    # unavailable state so the UUID remains visible and retrievable.
+    error_code = ATTACHMENT_ERROR_PARSE_FAILED
+    error_message = (
+        "We couldn't extract text from this file. The original remains available by attachment UUID "
+        "and can still be downloaded."
+    )
+    metadata = {
+        **base_metadata,
+        "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+        "processing_error_code": error_code,
+        "processing_error": error_message,
+    }
+    response_content = {"text": "", "summary": error_message}
+    logger.warning(
+        f"Attachment {file_id} stored but parsing was unavailable",
+        event="attachment.ingest.parse_unavailable",
+        data={"error_code": error_code},
+    )
+    return metadata, response_content
+
+
+async def _persist_processed_metadata(
+    metadata: dict[str, Any], base_metadata: dict[str, Any], *, file_id: str, tenant: str
+) -> None:
+    """Write the processed metadata; on failure mark the file unavailable (best-effort), then re-raise."""
+    # Persistence is deliberately outside the parser exception boundary. A DB
+    # failure is a failed upload, but the original row and S3 object already
+    # exist. Make a best-effort terminal state visible before returning the
+    # persistence error so a transient second write does not strand the file as
+    # permanently processing.
+    try:
+        await update_attachment_metadata(metadata, tenant=tenant)
+    except BaseException:  # noqa: BLE001 - terminal recovery must run before cancellation propagates
+        recovery_metadata = {
+            **base_metadata,
+            "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+            "processing_error_code": ATTACHMENT_ERROR_PROCESSING_FAILED,
+            "processing_error": (
+                "We couldn't finish processing this file. The original remains available by attachment UUID "
+                "and can still be downloaded."
+            ),
+        }
+        try:
+            await update_attachment_metadata(recovery_metadata, tenant=tenant)
+        except Exception:
+            logger.error(
+                f"Could not mark attachment {file_id} unavailable after metadata persistence failed",
+                event="attachment.ingest.recovery_failed",
+                exc_info=True,
+            )
+        raise
+
+
+async def _queue_slide_deck(file_id: str, *, tenant: str, user_id: str | None) -> None:
+    """Queue slide asset preparation for a ready PPTX; a failure is logged, never raised."""
+    from framework.services.slide_deck_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.slide_deck_jobs
+        enqueue_slide_deck,
+    )
+
+    try:
+        await enqueue_slide_deck(file_id, tenant=tenant, user_id=user_id)
+    except Exception:  # noqa: BLE001 - native evidence remains usable; explicit view_file can prepare a cold deck
+        logger.exception("Slide asset preparation could not be queued", event="attachment.slides.queue_failed")
+
+
+async def _validated_upload(file_path: str, original_filename: str) -> tuple[int, FileType]:
+    """The upload's size and file type; a missing, oversized or unsupported file raises ``ValueError``."""
+    # Validate file exists
+    if not await asyncio.to_thread(os.path.exists, file_path):
+        raise ValueError(f"File not found: {file_path}")
+
+    # Validate file size before allocating parser/S3 work. This is the one
+    # upload rejection boundary; parsed-content limits are represented on the
+    # persisted attachment instead of rejecting the original.
+    file_size = await asyncio.to_thread(os.path.getsize, file_path)
+    if file_size > MAX_ATTACHMENT_FILE_SIZE_BYTES:
+        raise ValueError(
+            f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_ATTACHMENT_FILE_SIZE_BYTES / 1024 / 1024}MB)"
+        )
+
+    # Detect file type
+    ext = Path(original_filename).suffix.lower()
+    if not FileType.is_supported(ext):
+        raise ValueError(f"Unsupported file type: {ext}")
+
+    file_type = FileType(ext)
+    return file_size, file_type
+
+
 async def ingest_file(
     file_path: str,
     original_filename: str,
@@ -282,25 +439,7 @@ async def ingest_file(
     if not normalized_tenant:
         raise ValueError("tenant is required for attachment ingestion")
 
-    # Validate file exists
-    if not await asyncio.to_thread(os.path.exists, file_path):
-        raise ValueError(f"File not found: {file_path}")
-
-    # Validate file size before allocating parser/S3 work. This is the one
-    # upload rejection boundary; parsed-content limits are represented on the
-    # persisted attachment instead of rejecting the original.
-    file_size = await asyncio.to_thread(os.path.getsize, file_path)
-    if file_size > MAX_ATTACHMENT_FILE_SIZE_BYTES:
-        raise ValueError(
-            f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_ATTACHMENT_FILE_SIZE_BYTES / 1024 / 1024}MB)"
-        )
-
-    # Detect file type
-    ext = Path(original_filename).suffix.lower()
-    if not FileType.is_supported(ext):
-        raise ValueError(f"Unsupported file type: {ext}")
-
-    file_type = FileType(ext)
+    file_size, file_type = await _validated_upload(file_path, original_filename)
 
     content_hash = await asyncio.to_thread(file_sha256, file_path)
 
@@ -376,36 +515,11 @@ async def ingest_file(
                 data={"parsed_chars": len(parsed_text), "limit_chars": MAX_TOKENIZER_INPUT_CHARS},
             )
         else:
-            try:
-                token_count = await count_attachment_tokens(parsed_text)
-            except Exception as token_error:  # noqa: BLE001 - preserve parsed content on tokenizer outages
-                is_token_count_failure = isinstance(token_error, AttachmentTokenCountError) or is_litellm_exception(
-                    token_error
-                )
-                if not is_token_count_failure or not isinstance(parsed_text, str):
-                    raise
-                token_count = _conservative_attachment_token_estimate(parsed_text)
-                logger.warning(
-                    f"Attachment token counting failed for {file_id}; using a conservative character estimate",
-                    event="attachment.ingest.token_count_fallback",
-                    data={"error_type": type(token_error).__name__},
-                )
+            token_count = await _count_tokens_or_estimate(file_id, parsed_text)
         text_excerpt, text_excerpt_truncated = build_attachment_excerpt(parsed_content["text"])
-        processing_status = ATTACHMENT_STATUS_READY
-        processing_error_code = None
-        processing_error = None
-        if (
-            source not in METADATA_ONLY_IMAGE_SOURCES
-            and file_type.value in VISION_FILE_TYPES
-            and file_size > MAX_IMAGE_SIZE
-        ):
-            processing_status = ATTACHMENT_STATUS_UNAVAILABLE
-            processing_error_code = ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION
-            processing_error = (
-                f"This image is larger than the {MAX_IMAGE_SIZE / 1024 / 1024:.0f}MB vision limit, "
-                "so its contents were not prepared for the agent. The original remains available by "
-                "attachment UUID and can still be downloaded."
-            )
+        processing_status, processing_error_code, processing_error = _vision_processing_state(
+            source, file_type, file_size
+        )
         metadata = {
             **base_metadata,
             "estimated_tokens": token_count,
@@ -421,74 +535,12 @@ async def ingest_file(
         }
         response_content = parsed_content
     except asyncio.CancelledError:
-        cancellation_error = (
-            "Processing was cancelled before this file could be prepared for the agent. The original remains "
-            "available by attachment UUID and can still be downloaded."
-        )
-        try:
-            await update_attachment_metadata(
-                {
-                    **base_metadata,
-                    "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
-                    "processing_error_code": ATTACHMENT_ERROR_PROCESSING_FAILED,
-                    "processing_error": cancellation_error,
-                },
-                tenant=normalized_tenant,
-            )
-        except Exception:  # noqa: BLE001 - cancellation must remain the primary outcome
-            logger.error(
-                f"Could not mark cancelled attachment {file_id} unavailable",
-                event="attachment.ingest.cancellation_recovery_failed",
-                exc_info=True,
-            )
+        await _mark_cancelled_ingest_unavailable(base_metadata, file_id=file_id, tenant=normalized_tenant)
         raise
     except Exception:  # noqa: BLE001 - preserve the original for every parser failure
-        # The original is already durable. Persist a safe, user-actionable
-        # unavailable state so the UUID remains visible and retrievable.
-        error_code = ATTACHMENT_ERROR_PARSE_FAILED
-        error_message = (
-            "We couldn't extract text from this file. The original remains available by attachment UUID "
-            "and can still be downloaded."
-        )
-        metadata = {
-            **base_metadata,
-            "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
-            "processing_error_code": error_code,
-            "processing_error": error_message,
-        }
-        response_content = {"text": "", "summary": error_message}
-        logger.warning(
-            f"Attachment {file_id} stored but parsing was unavailable",
-            event="attachment.ingest.parse_unavailable",
-            data={"error_code": error_code},
-        )
+        metadata, response_content = _parse_unavailable_metadata(base_metadata, file_id=file_id)
 
-    # Persistence is deliberately outside the parser exception boundary. A DB
-    # failure is a failed upload, but the original row and S3 object already
-    # exist. Make a best-effort terminal state visible before returning the
-    # persistence error so a transient second write does not strand the file as
-    # permanently processing.
-    try:
-        await update_attachment_metadata(metadata, tenant=normalized_tenant)
-    except BaseException:  # noqa: BLE001 - terminal recovery must run before cancellation propagates
-        recovery_metadata = {
-            **base_metadata,
-            "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
-            "processing_error_code": ATTACHMENT_ERROR_PROCESSING_FAILED,
-            "processing_error": (
-                "We couldn't finish processing this file. The original remains available by attachment UUID "
-                "and can still be downloaded."
-            ),
-        }
-        try:
-            await update_attachment_metadata(recovery_metadata, tenant=normalized_tenant)
-        except Exception:
-            logger.error(
-                f"Could not mark attachment {file_id} unavailable after metadata persistence failed",
-                event="attachment.ingest.recovery_failed",
-                exc_info=True,
-            )
-        raise
+    await _persist_processed_metadata(metadata, base_metadata, file_id=file_id, tenant=normalized_tenant)
 
     if metadata.get("processing_status") == ATTACHMENT_STATUS_READY:
         logger.info(
@@ -497,14 +549,7 @@ async def ingest_file(
         )
 
     if file_type == FileType.PPTX and metadata.get("processing_status") == ATTACHMENT_STATUS_READY:
-        from framework.services.slide_deck_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.slide_deck_jobs
-            enqueue_slide_deck,
-        )
-
-        try:
-            await enqueue_slide_deck(file_id, tenant=normalized_tenant, user_id=uploaded_by_user_id)
-        except Exception:  # noqa: BLE001 - native evidence remains usable; explicit view_file can prepare a cold deck
-            logger.exception("Slide asset preparation could not be queued", event="attachment.slides.queue_failed")
+        await _queue_slide_deck(file_id, tenant=normalized_tenant, user_id=uploaded_by_user_id)
 
     return {"file_id": file_id, "metadata": metadata, "content": response_content}
 
