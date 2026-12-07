@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.shared_registry import get_agent_registry
 from framework.database.connection import get_database
+from framework.integrations import action_completion
 from framework.integrations.directory import directory_entry_id_for_server
 from framework.integrations.failure_ledger import record_integration_success
 from framework.logging.enhanced_logger import get_logger
@@ -187,9 +188,6 @@ async def activate_projected_oauth_grant(
     session: AsyncSession, *, server: McpServerRecord, credential: McpCredentialRecord
 ) -> McpCredentialRecord:
     """Publish a fully provisioned grant and its bound card completion in the same transaction."""
-    from framework.integrations.action_completion import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.action_completion
-        complete_bound_oauth_action_in_session,
-    )
 
     if credential.oauth_grant_id is None or credential.user_id is None:
         raise McpServiceError("Projected OAuth credential has no user grant identity")
@@ -229,7 +227,7 @@ async def activate_projected_oauth_grant(
         granted_capabilities=scopes.split(" ") if scopes is not None else (),
     )
     for row in states:
-        await complete_bound_oauth_action_in_session(
+        await action_completion.complete_bound_oauth_action_in_session(
             session, flow_id=row.state, user_id=credential.user_id, credential_grant_id=credential.oauth_grant_id
         )
     return activated

@@ -55,6 +55,7 @@ from framework.connections.store import (
 )
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConnectionOauthState
+from framework.integrations import action_completion
 from framework.integrations.failure_ledger import record_integration_success
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.logging.enhanced_logger import get_logger
@@ -516,14 +517,13 @@ async def complete_connection_flow(
             "offline": record.offline,
         },
     )
-    from framework.integrations.action_completion import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.action_completion
-        complete_bound_oauth_action_in_session,
-    )
 
     await record_integration_success(
         session, user_id=consumed.user_id, entry_id=f"connection:{consumed.provider_id}", auth_succeeded=True
     )
-    await complete_bound_oauth_action_in_session(session, flow_id=state, user_id=user_id, connection_id=record.id)
+    await action_completion.complete_bound_oauth_action_in_session(
+        session, flow_id=state, user_id=user_id, connection_id=record.id
+    )
     await session.commit()
     logger.info(
         f"Connected a {manifest.display_name} account",
