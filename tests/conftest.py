@@ -7,6 +7,7 @@ while eliminating duplicate setup code across the test suite.
 
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
+import functools
 import gc
 import logging
 import os
@@ -350,6 +351,39 @@ def test_assertions():
     return TestAssertions
 
 
+_NESTED_LEASE_BASELINE_PATH = Path(__file__).resolve().parents[1] / "verification" / "nested_lease_baseline.txt"
+
+
+@functools.cache
+def _nested_lease_baseline() -> frozenset[str]:
+    lines = _NESTED_LEASE_BASELINE_PATH.read_text(encoding="utf-8").splitlines()
+    return frozenset(line for line in lines if line and not line.startswith("#"))
+
+
+def _nested_lease_baselined(key: str) -> bool:
+    """A test's own session (holder under tests/) or a listed holder; see verification/nested_lease_baseline.txt."""
+    holder = key.partition(" <- held by ")[2]
+    return holder.startswith("tests/") or f"* <- held by {holder}" in _nested_lease_baseline()
+
+
+@pytest.fixture(autouse=True)
+def _no_new_nested_leases():
+    """Fail a test whose task opens a second session on a tenant it already holds, unless the holder is listed."""
+    from framework.database.nested_leases import recorded_sites, site_key
+
+    before = recorded_sites()
+    yield
+    after = recorded_sites()
+    taken = {site_key(site) for site, count in after.items() if count > before.get(site, 0)}
+    new = sorted(key for key in taken if not _nested_lease_baselined(key))
+    if new:
+        pytest.fail(
+            "Nested tenant session (QRY-2): this task already held a session on the tenant. Pass the open session "
+            "down, or wrap a reviewed exception in allow_nested_lease(reason).\n    " + "\n    ".join(new),
+            pytrace=False,
+        )
+
+
 # Pytest configuration
 def pytest_configure(config):
     """Configure pytest settings."""
@@ -366,6 +400,12 @@ def pytest_configure(config):
     # database itself is built during collection and joined in pytest_collection_finish.
     install_connection_guard()
     provision_session_database(config)
+
+    from framework.database.nested_leases import set_nested_lease_policy
+
+    # QRY-2: record every nested lease; ``_no_new_nested_leases`` fails a test that takes one outside the baseline.
+    # ``AGENTFLOW_TEST_NESTED_LEASES=raise`` raises at the site instead, which helps when tracing one down.
+    set_nested_lease_policy(os.environ.get("AGENTFLOW_TEST_NESTED_LEASES", "record"))
 
     from agents import register_agent_implementations
 
@@ -402,6 +442,24 @@ def pytest_unconfigure(config):  # noqa: ARG001
     from tests.fixtures.session_database import drop_session_database
 
     drop_session_database()
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):  # noqa: ARG001
+    """List every call site that took a nested tenant session (QRY-2), and save them for CI."""
+    from framework.database.nested_leases import recorded_sites
+
+    sites = recorded_sites()
+    if not sites:
+        return
+    terminalreporter.section("nested tenant sessions (QRY-2)")
+    for site, count in sorted(sites.items()):
+        terminalreporter.write_line(f"NESTED-LEASE {count:5d}  {site}")
+    report_dir = os.environ.get("CI_REPORT_DIR")
+    if report_dir:
+        import json
+
+        Path(report_dir).mkdir(parents=True, exist_ok=True)
+        (Path(report_dir) / "nested_leases.json").write_text(json.dumps(sites, indent=2, sort_keys=True))
 
 
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001

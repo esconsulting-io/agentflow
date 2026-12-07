@@ -172,7 +172,8 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
 
         async def check_after_stop(*args: Any, **kwargs: Any) -> None:
             if not stopped.is_set():
-                await stop_child()
+                # The user's Stop arrives from another request, not from inside this delivery's session.
+                await asyncio.create_task(stop_child())
             await real_check(*args, **kwargs)
 
         monkeypatch.setattr(agent_message_service, "require_background_source_not_stopped", check_after_stop)

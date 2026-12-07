@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from config.tenant_database import TenantDatabaseRegistrySettings, pool_capacity
 from framework.database.errors import DatabaseBusyError
+from framework.database.nested_leases import enter_lease, exit_lease
 from framework.database.schema_readiness import require_tenant_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
@@ -327,6 +328,16 @@ class TenantDatabaseRegistry:
 
     @contextlib.asynccontextmanager
     async def session(self, entry: _TenantEntry) -> AsyncIterator[AsyncSession]:
+        # QRY-2: report a second lease on this tenant by the same task before it can wait on itself.
+        lease = enter_lease(entry.tenant_name)
+        try:
+            async with self._admitted_session(entry) as session:
+                yield session
+        finally:
+            exit_lease(lease)
+
+    @contextlib.asynccontextmanager
+    async def _admitted_session(self, entry: _TenantEntry) -> AsyncIterator[AsyncSession]:
         while True:
             async with self._lock:
                 if entry.closed_by_shutdown:
