@@ -15,6 +15,10 @@ class FeedbackCounts(BaseModel):
     negative: int = 0
 
 
+class FeedbackQuality(FeedbackCounts):
+    responses: int
+
+
 class TopicSeries(BaseModel):
     id: str
     name: str
@@ -30,6 +34,7 @@ class TopicAnalytics(BaseModel):
     classified: list[int]
     topics: list[TopicSeries]
     unclassified_feedback: FeedbackCounts
+    feedback_quality: FeedbackQuality
 
 
 async def analytics(start: date, end: date) -> TopicAnalytics:
@@ -58,23 +63,27 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
                     SELECT DISTINCT conversation_id FROM assignments
                 ), feedback AS (
                     SELECT cp.conversation_id,
+                        count(*) AS responses,
                         count(*) FILTER (WHERE cp.feedback = 'thumbs_up') AS positive,
                         count(*) FILTER (WHERE cp.feedback = 'thumbs_down') AS negative
                     FROM conversation_parts cp JOIN selected c ON c.id = cp.conversation_id
                     WHERE cp.part_type = 'agent_text' AND {visible_root_message_sql("cp")}
-                        AND cp.feedback IN ('thumbs_up', 'thumbs_down')
                     GROUP BY cp.conversation_id
                 )
                 SELECT 'total' AS row_type, NULL::text AS id, NULL::text AS name, NULL::text AS color,
                     NULL::boolean AS active, c.week, count(*) AS count,
                     count(a.conversation_id) AS classified,
                     coalesce(sum(f.positive) FILTER (WHERE a.conversation_id IS NULL), 0)::bigint AS positive,
-                    coalesce(sum(f.negative) FILTER (WHERE a.conversation_id IS NULL), 0)::bigint AS negative
+                    coalesce(sum(f.negative) FILTER (WHERE a.conversation_id IS NULL), 0)::bigint AS negative,
+                    coalesce(sum(f.responses), 0)::bigint AS responses,
+                    coalesce(sum(f.positive), 0)::bigint AS all_positive,
+                    coalesce(sum(f.negative), 0)::bigint AS all_negative
                 FROM selected c LEFT JOIN classified a ON a.conversation_id = c.id
                 LEFT JOIN feedback f ON f.conversation_id = c.id GROUP BY c.week
                 UNION ALL
                 SELECT 'topic', t.id, t.name, t.color, t.active, a.week, count(*), NULL::bigint,
-                    coalesce(sum(f.positive), 0)::bigint, coalesce(sum(f.negative), 0)::bigint
+                    coalesce(sum(f.positive), 0)::bigint, coalesce(sum(f.negative), 0)::bigint,
+                    NULL::bigint, NULL::bigint, NULL::bigint
                 FROM assignments a JOIN conversation_topics t ON t.id = a.topic_id
                 LEFT JOIN feedback f ON f.conversation_id = a.conversation_id
                 GROUP BY t.id, t.name, t.color, t.active, a.week
@@ -106,5 +115,10 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
         unclassified_feedback=FeedbackCounts(
             positive=sum(row["positive"] for row in totals),
             negative=sum(row["negative"] for row in totals),
+        ),
+        feedback_quality=FeedbackQuality(
+            responses=sum(row["responses"] for row in totals),
+            positive=sum(row["all_positive"] for row in totals),
+            negative=sum(row["all_negative"] for row in totals),
         ),
     )

@@ -72,7 +72,8 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
         await session.execute(
             text("""
             INSERT INTO conversation_topics(id,name,description,source,active,color)
-            VALUES ('feedback-topic','Feedback','Test','admin',true,'#4285F4');
+            VALUES ('feedback-topic','Feedback','Test','admin',true,'#4285F4'),
+                   ('feedback-second','Second topic','Test','admin',true,'#8E24AA');
         """)
         )
         for cid in ("positive", "negative", "mixed", "unrated", "unclassified"):
@@ -96,6 +97,7 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
             ("positive", ["thumbs_up", "thumbs_up"]),
             ("negative", ["thumbs_down"]),
             ("mixed", ["thumbs_up", "thumbs_down"]),
+            ("unrated", [None]),
             ("unclassified", ["thumbs_up", "thumbs_down", "thumbs_up"]),
         ):
             for seq, vote in enumerate(votes):
@@ -106,6 +108,24 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
                 """),
                     {"id": f"{cid}-{seq}", "cid": cid, "seq": seq, "vote": vote},
                 )
+        await session.execute(
+            text("""
+            INSERT INTO conversation_topic_assignments(conversation_id,topic_id)
+            VALUES ('positive','feedback-second')
+        """)
+        )
+        await session.execute(
+            text("""
+            INSERT INTO conversations(id,created_at,is_active,origin_type,owner_user_id)
+            VALUES ('outside','2026-01-12',true,'user_chat','analytics-owner')
+        """)
+        )
+        await session.execute(
+            text("""
+            INSERT INTO conversation_parts(id,conversation_id,part_type,seq,content,feedback)
+            VALUES ('outside-rated','outside','agent_text',0,'Later answer','thumbs_down')
+        """)
+        )
         await session.execute(
             text("""
             INSERT INTO conversation_parts(id,conversation_id,part_type,seq,content,feedback,parent_call_id)
@@ -123,6 +143,7 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
     assert result.conversations == [5]
     assert result.classified == [4]
     assert result.unclassified_feedback.model_dump() == {"positive": 2, "negative": 1}
+    assert result.feedback_quality.model_dump() == {"responses": 9, "positive": 5, "negative": 3}
     db = await get_database()
     for feedback, expected in {
         "positive": {"positive", "mixed"},
