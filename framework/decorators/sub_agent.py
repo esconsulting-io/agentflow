@@ -89,7 +89,7 @@ def sub_agent(
     """
 
     def decorator(cls: SubAgentClass) -> SubAgentClass:
-        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.sub_agent
+        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
             SubAgent,
             SubAgentDefinition,
         )
@@ -134,7 +134,9 @@ def sub_agent(
             )
         except (ValueError, TypeError) as exc:
             raise InvalidDefinitionError("sub-agent", agent_name, str(exc)) from exc
-        from framework.agents.agent import AgentDefinition  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent
+        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
+            AgentDefinition,
+        )
 
         cls._agent_definition = AgentDefinition(admin_only=admin_only)
         cls._sub_agent_definition = definition

@@ -31,7 +31,7 @@ def __getattr__(name: str) -> object:
 
 def get_llm_service() -> "LiteLLMService":
     """Resolve the installation's dispatcher when an extension needs to call a model."""
-    from framework.llm.litellm_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.llm.litellm_service
+    from framework.llm.litellm_service import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
         get_llm_service as resolve_service,
     )
 

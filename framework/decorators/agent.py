@@ -100,11 +100,11 @@ def agent(
     """
 
     def decorator(cls: AgentClass) -> AgentClass:
-        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent
+        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
             Agent,
             AgentDefinition,
         )
-        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.sub_agent
+        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
             SubAgent,
         )
 
