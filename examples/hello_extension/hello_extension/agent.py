@@ -1,7 +1,6 @@
 """HelloAgent: a sub-agent of MainAgent that greets people in the language they ask for."""
 
-from config.settings import MAIN_AGENT_NAME
-from framework.extensions.api.agents import SubAgent, sub_agent
+from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
 
 
 @sub_agent(

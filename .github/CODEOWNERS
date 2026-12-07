@@ -3,3 +3,9 @@
 # MIG-2: merged migration history is append-only (migrations/versions.lock, scripts/check_migration_lock.py).
 /migrations/ @esconsulting-io/engineers
 /scripts/check_migration_lock.py @esconsulting-io/engineers
+
+# LAYER-3: the public extension API surface. Removing or breaking an entry needs a major EXTENSION_API_VERSION bump.
+/verification/extension_api_v1.json @esconsulting-io/engineers
+/framework/extensions/api/ @esconsulting-io/engineers
+/app/extension_api.py @esconsulting-io/engineers
+/app/extension_artifacts.py @esconsulting-io/engineers

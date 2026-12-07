@@ -49,7 +49,7 @@ Artifact `get_artifact(id_or_name, ...)` and `list_artifacts(...)` acquire their
 
 Use `async with get_async_session() as session, session.begin():` for a transaction. The session uses the active tenant and the caller owns the transaction boundary.
 
-Version 1 includes the current `register_*` names and the capability modules above. Set a literal `api_version=1` on a descriptor to declare the version it was written for. Omitted versions retain the v1 contract when installed on a later host. Public renames and removals require a new API version and documented consumer migration. These capability imports are additive in version 1. The example below imports its declarations from these modules. Consumer packages can adopt them with a Core pin that includes the authoring API.
+Version 1 includes the current `register_*` names and the capability modules above. Set a literal `api_version=1` on a descriptor to declare the version it was written for. Omitted versions retain the v1 contract when installed on a later host. Public renames and removals require a new API version and documented consumer migration. `verification/extension_api_v1.json` snapshots every public name (with its kind and parameter shape); CI (`scripts/check_extension_api.py`) fails on any drift, and `--update` refuses a breaking change unless `EXTENSION_API_VERSION` was bumped. The same check requires Python in `examples/` and in these docs to import only the public roots. These capability imports are additive in version 1. The example below imports its declarations from these modules. Consumer packages can adopt them with a Core pin that includes the authoring API.
 
 The [v1 candidate API notes](extension-api-v1.md) record additive authoring exports, package adoption requirements,
 and the distinction between curated authoring contracts and explicitly qualified advanced host-service imports.
@@ -150,8 +150,7 @@ more parent agents delegate to; sub-agents can also be chat roots). Core registe
 `agents/`; an extension registers its own in `register()`:
 
 ```python
-from config.settings import MAIN_AGENT_NAME
-from framework.extensions.api.agents import SubAgent, sub_agent
+from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
 
 
 @sub_agent(
@@ -410,7 +409,7 @@ remain as listed below. Revisit this explicit contract when introducing a tool t
 Decorate a function under `tools/<domain>/`:
 
 ```python
-from framework import tool
+from framework.extensions.api.tools import tool
 
 
 @tool(auth="service", supports_async=True)

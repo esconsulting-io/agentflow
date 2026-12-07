@@ -1,0 +1,62 @@
+from pathlib import Path
+
+from scripts import check_extension_api as api
+
+
+def _sym(kind: str, *params: str) -> dict[str, object]:
+    return {"kind": kind, "params": list(params)}
+
+
+def test_additive_changes_are_not_breaking() -> None:
+    old = {"m.f": _sym("callable", "a:positional_or_keyword")}
+    new = {
+        "m.f": _sym("callable", "a:positional_or_keyword", "b:keyword_only?"),
+        "m.g": _sym("callable"),
+    }
+
+    assert api.breaking_changes(old, new) == []
+
+
+def test_removals_and_tightening_are_breaking() -> None:
+    old = {
+        "m.gone": _sym("callable"),
+        "m.kind": _sym("class"),
+        "m.f": _sym("callable", "a:positional_or_keyword", "b:keyword_only?", "c:keyword_only?"),
+    }
+    new = {
+        "m.kind": _sym("callable"),
+        "m.f": _sym("callable", "a:keyword_only", "b:keyword_only", "d:keyword_only"),
+    }
+
+    assert api.breaking_changes(old, new) == [
+        "m.f: parameter 'a' kind changed",
+        "m.f: parameter 'b' became required",
+        "m.f: parameter 'c' removed",
+        "m.f: new required parameter 'd'",
+        "m.gone: removed",
+        "m.kind: kind class -> callable",
+    ]
+
+
+def test_examples_and_doc_blocks_must_import_public_roots(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text(
+        "text\n\n```python\nfrom framework.extensions.api.tools import tool\nfrom config.settings import X\n```\n"
+        "```python\n... not python ...\n```\n",
+        encoding="utf-8",
+    )
+    package = tmp_path / "examples" / "demo" / "demo"
+    package.mkdir(parents=True)
+    (package / "agent.py").write_text(
+        "from demo.tools import helper\nfrom app.extension_api import get_current_user\nimport framework.plugins\n",
+        encoding="utf-8",
+    )
+
+    assert sorted(api.private_imports(tmp_path)) == [
+        ("docs/guide.md", 5, "config.settings"),
+        ("examples/demo/demo/agent.py", 3, "framework.plugins"),
+    ]
+
+
+def test_repository_surface_matches_snapshot() -> None:
+    assert api.main([]) == 0
