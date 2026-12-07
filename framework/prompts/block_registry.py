@@ -514,6 +514,16 @@ def _warn_local_only_cache(*, reason: str, operation: str, detail: str) -> None:
     )
 
 
+def _ordered_block_content(
+    candidate_overrides: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]],
+    content_by_name: dict[str, str],
+) -> dict[str, str]:
+    """Return built block content keyed by name, in candidate order."""
+    return {
+        reg.name: content_by_name[reg.name] for reg, _override in candidate_overrides if reg.name in content_by_name
+    }
+
+
 class PromptBlockRegistry:
     """Global registry for all prompt blocks.
 
@@ -941,13 +951,91 @@ class PromptBlockRegistry:
         that raises ``PromptBlockEmpty`` renders nothing and is never an error.
         ``message`` restricts the build to blocks placed in that message.
         """
-        overrides = metadata_overrides or {}
+        candidate_overrides, requested_order = self._build_candidates(
+            agent_name,
+            names=names,
+            overrides=metadata_overrides or {},
+            message=message,
+        )
 
+        if not candidate_overrides:
+            return {}
+
+        self._evict_expired()
+        if requested_order is None:
+            candidate_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
+        else:
+            candidate_overrides.sort(key=lambda item: requested_order[item[0].name])
+
+        content_by_name: dict[str, str] = {}
+        to_build: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]] = []
+
+        conversation_metadata = (
+            get_conversation_metadata() if any(reg.snapshot for reg, _ in candidate_overrides) else {}
+        )
+        cache_keys = await self._candidate_cache_keys(candidate_overrides, agent_name, user_timezone)
+        now = time.monotonic()
+
+        for reg, override in candidate_overrides:
+            if not self._serve_block_without_build(
+                reg,
+                override,
+                conversation_metadata=conversation_metadata,
+                cache_keys=cache_keys,
+                content_by_name=content_by_name,
+                now=now,
+                agent_name=agent_name,
+                user_timezone=user_timezone,
+                raise_on_error=raise_on_error,
+            ):
+                to_build.append((reg, override))
+
+        if not to_build:
+            return _ordered_block_content(candidate_overrides, content_by_name)
+
+        built = await asyncio.gather(
+            *(
+                self._run_builder_with_timeout(
+                    reg,
+                    agent_name,
+                    user_timezone,
+                    # A caller that raises on block errors bounds the whole build with its own deadline; a per-block
+                    # cap would fail that build before its deadline.
+                    timeout=None if raise_on_error else _PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
+                )
+                for reg, _override in to_build
+            ),
+            return_exceptions=True,
+        )
+
+        for (reg, override), result in zip(to_build, built, strict=True):
+            self._apply_built_block(
+                reg,
+                override,
+                result,
+                cache_keys=cache_keys,
+                content_by_name=content_by_name,
+                raise_on_error=raise_on_error,
+            )
+
+        self._evict_expired()
+        self._evict_if_oversized()
+        return _ordered_block_content(candidate_overrides, content_by_name)
+
+    def _build_candidates(
+        self,
+        agent_name: str,
+        *,
+        names: list[str] | None,
+        overrides: Mapping[str, PromptBlockDefinition],
+        message: PromptMessage | None,
+    ) -> tuple[list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]], dict[str, int] | None]:
+        """Select the dynamic blocks to build and the caller's requested order, if any."""
         candidates = self.list(
             None if overrides else agent_name,
             block_type="dynamic",
         )
-        candidate_overrides = (
+        candidate_overrides: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]] = (
             prompt_block_registrations_with_overrides(
                 agent_name=agent_name,
                 registrations=candidates,
@@ -969,24 +1057,17 @@ class PromptBlockRegistry:
             requested_order = {name: index for index, name in enumerate(names)}
             name_set = set(names)
             candidate_overrides = [(reg, override) for reg, override in candidate_overrides if reg.name in name_set]
+        return candidate_overrides, requested_order
 
-        if not candidate_overrides:
-            return {}
-
-        self._evict_expired()
-        if requested_order is None:
-            candidate_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
-        else:
-            candidate_overrides.sort(key=lambda item: requested_order[item[0].name])
-
-        content_by_name: dict[str, str] = {}
+    async def _candidate_cache_keys(
+        self,
+        candidate_overrides: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]],
+        agent_name: str,
+        user_timezone: str | None,
+    ) -> dict[str, PromptBlockCacheKey | None]:
+        """Resolve cache keys for cacheable candidates; uncacheable blocks have no entry."""
         cache_keys: dict[str, PromptBlockCacheKey | None] = {}
-        to_build: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]] = []
         local_cache_keys: dict[str, PromptBlockCacheKey] = {}
-
-        conversation_metadata = (
-            get_conversation_metadata() if any(reg.snapshot for reg, _ in candidate_overrides) else {}
-        )
         for reg, override in candidate_overrides:
             effective_mode = registration_placement(reg, override).mode
             if reg.snapshot or reg.no_cache or effective_mode == "real_time":
@@ -999,144 +1080,165 @@ class PromptBlockRegistry:
 
         if local_cache_keys:
             cache_keys.update(await self._distributed_cache_keys(local_cache_keys))
-        now = time.monotonic()
+        return cache_keys
 
-        for reg, override in candidate_overrides:
-            if override is not None and override.body is not None and override.body.strip():
-                wrapped = _wrap_prompt_block_output(reg, override.body, raise_on_error=raise_on_error)
+    def _serve_block_without_build(
+        self,
+        reg: PromptBlockRegistration,
+        override: PromptBlockDefinition | None,
+        *,
+        conversation_metadata: Mapping[str, Any],
+        cache_keys: dict[str, PromptBlockCacheKey | None],
+        content_by_name: dict[str, str],
+        now: float,
+        agent_name: str,
+        user_timezone: str | None,
+        raise_on_error: bool,
+    ) -> bool:
+        """Serve a block from its override body, snapshot or cache; return False when it must be built."""
+        if override is not None and override.body is not None and override.body.strip():
+            wrapped = _wrap_prompt_block_output(reg, override.body, raise_on_error=raise_on_error)
+            if wrapped:
+                content_by_name[reg.name] = wrapped
+            return True
+
+        snapshot_key = reg.snapshot_metadata_key
+        if snapshot_key is not None and snapshot_key in conversation_metadata:
+            stored = conversation_metadata[snapshot_key]
+            if not isinstance(stored, str) or not stored or stored != stored.strip():
+                raise PromptBlockContractError(f"Invalid stored conversation snapshot for {reg.name!r}")
+            content_by_name[reg.name] = stored
+            return True
+
+        effective_mode = registration_placement(reg, override).mode
+        if reg.snapshot or reg.no_cache or effective_mode == "real_time":
+            self._emit_cache_metric("skip_no_cache", reg.name)
+            return False
+
+        cache_key = cache_keys.get(reg.name)
+        cache_keys[reg.name] = cache_key
+        if not cache_key:
+            self._emit_cache_metric("skip_no_user", reg.name)
+            return False
+        if self._serve_block_from_cache(
+            reg,
+            override,
+            cache_key,
+            content_by_name=content_by_name,
+            now=now,
+            agent_name=agent_name,
+            user_timezone=user_timezone,
+            raise_on_error=raise_on_error,
+        ):
+            return True
+        self._emit_cache_metric("miss", reg.name)
+        return False
+
+    def _serve_block_from_cache(
+        self,
+        reg: PromptBlockRegistration,
+        override: PromptBlockDefinition | None,
+        cache_key: PromptBlockCacheKey,
+        *,
+        content_by_name: dict[str, str],
+        now: float,
+        agent_name: str,
+        user_timezone: str | None,
+        raise_on_error: bool,
+    ) -> bool:
+        """Serve a fresh or stale-while-revalidate cache entry; return False on a miss."""
+        cached = self._cache.get(cache_key)
+        if cached is None:
+            return False
+        content, write_ts, _ = cached
+        effective_ttl = prompt_block_ttl(reg, override)
+        block_ttl = effective_ttl if effective_ttl is not None else self.DEFAULT_TTL_SEC
+        if now - write_ts < block_ttl:
+            self._cache[cache_key] = (content, write_ts, now)
+            self._emit_cache_metric("hit", reg.name)
+            if content:
+                content_by_name[reg.name] = content
+            return True
+        if not raise_on_error and now - write_ts < 2 * block_ttl:
+            self._cache[cache_key] = (content, write_ts, now)
+            self._schedule_cache_refresh(
+                cache_key=cache_key,
+                reg=reg,
+                agent_name=agent_name,
+                user_timezone=user_timezone,
+            )
+            self._emit_cache_metric("stale", reg.name)
+            if content:
+                content_by_name[reg.name] = content
+            return True
+        return False
+
+    def _apply_built_block(
+        self,
+        reg: PromptBlockRegistration,
+        override: PromptBlockDefinition | None,
+        result: Any,
+        *,
+        cache_keys: dict[str, PromptBlockCacheKey | None],
+        content_by_name: dict[str, str],
+        raise_on_error: bool,
+    ) -> None:
+        """Record one builder result: wrap and cache its content, or handle its skip, empty or failure signal."""
+        if isinstance(result, SkipPromptBlockCache):
+            if raise_on_error:
+                raise PromptBlockContractError(
+                    f"Prompt block {reg.name!r} is temporarily unavailable: {result.reason}"
+                ) from result
+            self._emit_cache_metric("skip_signal", reg.name)
+            if isinstance(result.content, str) and result.content.strip():
+                wrapped = _wrap_prompt_block_output(reg, result.content, raise_on_error=raise_on_error)
                 if wrapped:
                     content_by_name[reg.name] = wrapped
-                continue
-
-            snapshot_key = reg.snapshot_metadata_key
-            if snapshot_key is not None and snapshot_key in conversation_metadata:
-                stored = conversation_metadata[snapshot_key]
-                if not isinstance(stored, str) or not stored or stored != stored.strip():
-                    raise PromptBlockContractError(f"Invalid stored conversation snapshot for {reg.name!r}")
-                content_by_name[reg.name] = stored
-                continue
-
-            effective_mode = registration_placement(reg, override).mode
-            if reg.snapshot or reg.no_cache or effective_mode == "real_time":
-                self._emit_cache_metric("skip_no_cache", reg.name)
-                to_build.append((reg, override))
-                continue
-
+            return
+        if isinstance(result, PromptBlockEmpty):
+            # Treat the block as omitted from the rendered prompt. Cacheable
+            # blocks still write an empty entry so the next request can
+            # short-circuit before re-running the builder.
             cache_key = cache_keys.get(reg.name)
-            cache_keys[reg.name] = cache_key
             if cache_key:
-                cached = self._cache.get(cache_key)
-                if cached is not None:
-                    content, write_ts, _ = cached
-                    effective_ttl = prompt_block_ttl(reg, override)
-                    block_ttl = effective_ttl if effective_ttl is not None else self.DEFAULT_TTL_SEC
-                    if now - write_ts < block_ttl:
-                        self._cache[cache_key] = (content, write_ts, now)
-                        self._emit_cache_metric("hit", reg.name)
-                        if content:
-                            content_by_name[reg.name] = content
-                        continue
-                    if not raise_on_error and now - write_ts < 2 * block_ttl:
-                        self._cache[cache_key] = (content, write_ts, now)
-                        self._schedule_cache_refresh(
-                            cache_key=cache_key,
-                            reg=reg,
-                            agent_name=agent_name,
-                            user_timezone=user_timezone,
-                        )
-                        self._emit_cache_metric("stale", reg.name)
-                        if content:
-                            content_by_name[reg.name] = content
-                        continue
-                self._emit_cache_metric("miss", reg.name)
-            else:
-                self._emit_cache_metric("skip_no_user", reg.name)
-            to_build.append((reg, override))
-
-        if not to_build:
-            return {
-                reg.name: content_by_name[reg.name]
-                for reg, _override in candidate_overrides
-                if reg.name in content_by_name
-            }
-
-        built = await asyncio.gather(
-            *(
-                self._run_builder_with_timeout(
-                    reg,
-                    agent_name,
-                    user_timezone,
-                    # A caller that raises on block errors bounds the whole build with its own deadline; a per-block
-                    # cap would fail that build before its deadline.
-                    timeout=None if raise_on_error else _PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
-                )
-                for reg, _override in to_build
-            ),
-            return_exceptions=True,
-        )
-
-        for (reg, override), result in zip(to_build, built, strict=True):
-            if isinstance(result, SkipPromptBlockCache):
-                if raise_on_error:
-                    raise PromptBlockContractError(
-                        f"Prompt block {reg.name!r} is temporarily unavailable: {result.reason}"
-                    ) from result
-                self._emit_cache_metric("skip_signal", reg.name)
-                if isinstance(result.content, str) and result.content.strip():
-                    wrapped = _wrap_prompt_block_output(reg, result.content, raise_on_error=raise_on_error)
-                    if wrapped:
-                        content_by_name[reg.name] = wrapped
-                continue
-            if isinstance(result, PromptBlockEmpty):
-                # Treat the block as omitted from the rendered prompt. Cacheable
-                # blocks still write an empty entry so the next request can
-                # short-circuit before re-running the builder.
-                cache_key = cache_keys.get(reg.name)
-                if cache_key:
-                    write_now = time.monotonic()
-                    self._cache[cache_key] = ("", write_now, write_now)
-                continue
-            if isinstance(result, BaseException):
-                if raise_on_error:
-                    raise result
-                if isinstance(result, TimeoutError):
-                    logger.warning(
-                        f"Prompt block '{reg.name}' timed out after {_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS:.1f}s"
-                    )
-                else:
-                    logger.warning(f"Prompt block '{reg.name}' failed: {result}")
-                continue
-            content, _ = result
-            if content is not None and not isinstance(content, str):
-                if raise_on_error:
-                    raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
-                logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
-                continue
-            effective_mode = registration_placement(reg, override).mode
-            if reg.snapshot or reg.no_cache or effective_mode == "real_time":
-                if isinstance(content, str) and content.strip():
-                    wrapped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)
-                    if wrapped:
-                        content_by_name[reg.name] = wrapped
-                continue
-            cache_key = cache_keys.get(reg.name)
-            if isinstance(content, str) and content.strip():
-                stripped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)
-                if not stripped:
-                    continue
-                content_by_name[reg.name] = stripped
-                if cache_key:
-                    write_now = time.monotonic()
-                    self._cache[cache_key] = (stripped, write_now, write_now)
-            elif cache_key:
                 write_now = time.monotonic()
                 self._cache[cache_key] = ("", write_now, write_now)
-
-        self._evict_expired()
-        self._evict_if_oversized()
-        return {
-            reg.name: content_by_name[reg.name] for reg, _override in candidate_overrides if reg.name in content_by_name
-        }
+            return
+        if isinstance(result, BaseException):
+            if raise_on_error:
+                raise result
+            if isinstance(result, TimeoutError):
+                logger.warning(
+                    f"Prompt block '{reg.name}' timed out after {_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS:.1f}s"
+                )
+            else:
+                logger.warning(f"Prompt block '{reg.name}' failed: {result}")
+            return
+        content, _ = result
+        if content is not None and not isinstance(content, str):
+            if raise_on_error:
+                raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
+            logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
+            return
+        effective_mode = registration_placement(reg, override).mode
+        if reg.snapshot or reg.no_cache or effective_mode == "real_time":
+            if isinstance(content, str) and content.strip():
+                wrapped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)
+                if wrapped:
+                    content_by_name[reg.name] = wrapped
+            return
+        cache_key = cache_keys.get(reg.name)
+        if isinstance(content, str) and content.strip():
+            stripped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)
+            if not stripped:
+                return
+            content_by_name[reg.name] = stripped
+            if cache_key:
+                write_now = time.monotonic()
+                self._cache[cache_key] = (stripped, write_now, write_now)
+        elif cache_key:
+            write_now = time.monotonic()
+            self._cache[cache_key] = ("", write_now, write_now)
 
     @staticmethod
     async def _run_builder_with_timeout(
