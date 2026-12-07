@@ -35,6 +35,7 @@ from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
 from framework.conversation_topics.runner import run as run_conversation_topics
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
+from framework.database.batched_reaper import reap_in_batches
 from framework.database.connection import get_async_session, get_database
 from framework.extensions.contributions import (
     ExtensionContributionError,
@@ -220,23 +221,16 @@ async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, 
 async def handle_runtime_scope_policy_snapshot_reaper(tenant_id: str, _config: dict[str, Any]) -> dict[str, int | bool]:
     """Prune several bounded transactions and signal when the run ceiling may leave backlog."""
     service = RuntimeScopePolicySnapshotService()
-    deleted_total = 0
-    batches = 0
-    backlog_may_remain = False
-    while deleted_total < RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT:
-        requested = min(
-            RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
-            RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT - deleted_total,
-        )
-        deleted = await service.cleanup_expired(tenant_name=tenant_id, limit=requested)
-        if deleted < 0 or deleted > requested:
-            raise RuntimeError("Runtime scope policy snapshot cleanup returned an invalid batch count.")
-        batches += 1
-        deleted_total += deleted
-        if deleted < requested:
-            break
-    else:
-        backlog_may_remain = True
+
+    async def delete_batch(limit: int) -> int:
+        return await service.cleanup_expired(tenant_name=tenant_id, limit=limit)
+
+    result = await reap_in_batches(
+        delete_batch,
+        batch_size=RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
+        run_limit=RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
+    )
+    deleted_total, batches, backlog_may_remain = result.deleted, result.batches, result.backlog_may_remain
 
     logger.info(
         f"runtime_scope_policy_snapshot_reaper deleted {deleted_total} snapshot(s) "

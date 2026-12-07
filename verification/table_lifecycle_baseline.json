@@ -1,0 +1,15 @@
+{
+  "_comment": "Tables that grow with traffic and have no reaper yet (rulebook DATA-7, scripts/check_table_lifecycle.py). Shrink-only: `--update` drops tables that gained a lifecycle. Never add one by hand.",
+  "unbounded": [
+    "agent_mcp_grants",
+    "attachments",
+    "batch_jobs",
+    "client_request_cancellation_fences",
+    "client_request_execution_admissions",
+    "evaluation_runs",
+    "execution_metrics",
+    "scheduled_job_executions",
+    "slack_event_receipts",
+    "teams_threads"
+  ]
+}

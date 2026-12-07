@@ -140,6 +140,8 @@ jobs:
         run: uv run python scripts/af_rules.py
       - name: Schema conventions over Base.metadata (DATA-1 to DATA-6; baseline only shrinks)
         run: uv run python scripts/check_schema_conventions.py
+      - name: Every table declares how it stops growing (DATA-7; unbounded tables only shrink)
+        run: uv run python scripts/check_table_lifecycle.py
 
       - name: Lint and format all Python files
         run: |

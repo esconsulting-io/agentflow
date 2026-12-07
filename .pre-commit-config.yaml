@@ -127,6 +127,13 @@ repos:
         pass_filenames: false
         files: ^(framework/database/migration_models\.py|framework/.*models.*\.py|migrations/schema_contract\.py|scripts/check_schema_conventions\.py|verification/schema_conventions_baseline\.json)$
 
+      - id: check-table-lifecycle
+        name: Every table declares how it stops growing (DATA-7)
+        entry: uv run --locked python scripts/check_table_lifecycle.py
+        language: system
+        pass_filenames: false
+        files: ^(framework/database/(migration_models|sql_managed_schema|table_lifecycle)\.py|framework/workers/scheduled_job_handlers\.py|app/lifespan\.py|scripts/check_table_lifecycle\.py|verification/table_lifecycle_baseline\.json|docs/table-retention\.md)$
+
       - id: check-migrations
         name: Lint migrations above the frozen watermark (MIG-2 to MIG-5)
         entry: python scripts/check_migrations.py

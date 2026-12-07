@@ -38,6 +38,7 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 ## Running AgentFlow
 
 - [Deployment](deployment.md): Docker and container deployments, process roles, environment matrix, readiness.
+- [Table retention](table-retention.md): how each tenant table stops growing, for sizing self-hosted storage (generated).
 - [Troubleshooting](troubleshooting.md): common startup, migration, auth, and streaming failures.
 - [Admin authentication providers](admin-auth-providers.md).
 - [Packaging and releases](releasing.md).
