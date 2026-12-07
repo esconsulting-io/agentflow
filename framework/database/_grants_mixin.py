@@ -35,6 +35,118 @@ from framework.utils.db_session import session_scope
 logger = get_logger()
 
 
+# Revoke managed grants no longer desired and upsert the desired ones; see reconcile_managed_conversation_grants.
+_RECONCILE_MANAGED_GRANTS_SQL = """
+                        WITH desired_grants AS (
+                            SELECT *
+                            FROM jsonb_to_recordset(CAST(:desired_grants_json AS jsonb)) AS desired(
+                                id text,
+                                grantee_type text,
+                                grantee_id text,
+                                access_level text,
+                                grant_source text,
+                                granted_by_user_id text,
+                                created_at timestamp,
+                                updated_at timestamp
+                            )
+                        ),
+                        revoked_grants AS (
+                            UPDATE conversation_grants AS stored
+                            SET revoked_at = :now,
+                                updated_at = :now
+                            WHERE stored.conversation_id = :conversation_id
+                              AND stored.revoked_at IS NULL
+                              AND stored.grant_source = ANY(CAST(:managed_sources AS text[]))
+                              AND stored.grant_source IS DISTINCT FROM :owner_source
+                              AND stored.access_level IS DISTINCT FROM 'owner'
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM desired_grants AS desired
+                                  WHERE desired.grantee_type = stored.grantee_type
+                                    AND desired.grantee_id = stored.grantee_id
+                              )
+                            RETURNING stored.id
+                        ),
+                        upserted_grants AS (
+                            INSERT INTO conversation_grants (
+                                id,
+                                conversation_id,
+                                grantee_type,
+                                grantee_id,
+                                access_level,
+                                grant_source,
+                                granted_by_user_id,
+                                created_at,
+                                updated_at,
+                                revoked_at
+                            )
+                            SELECT
+                                COALESCE(active_grant.id, desired.id),
+                                :conversation_id,
+                                desired.grantee_type,
+                                desired.grantee_id,
+                                desired.access_level,
+                                desired.grant_source,
+                                desired.granted_by_user_id,
+                                COALESCE(desired.created_at, :now),
+                                COALESCE(desired.updated_at, :now),
+                                NULL
+                            FROM desired_grants AS desired
+                            LEFT JOIN conversation_grants AS active_grant
+                              ON active_grant.conversation_id = :conversation_id
+                             AND active_grant.grantee_type = desired.grantee_type
+                             AND active_grant.grantee_id = desired.grantee_id
+                             AND active_grant.revoked_at IS NULL
+                            WHERE NOT EXISTS (
+                                SELECT 1
+                                FROM conversation_grants AS protected_grant
+                                WHERE protected_grant.conversation_id = :conversation_id
+                                  AND protected_grant.grantee_type = desired.grantee_type
+                                  AND protected_grant.grantee_id = desired.grantee_id
+                                  AND protected_grant.revoked_at IS NULL
+                                  AND (
+                                      protected_grant.grant_source = :owner_source
+                                      OR protected_grant.access_level = 'owner'
+                                      OR protected_grant.grant_source IS NULL
+                                      OR NOT (
+                                          protected_grant.grant_source = ANY(CAST(:managed_sources AS text[]))
+                                      )
+                                  )
+                            )
+                            ON CONFLICT (id) DO UPDATE
+                            SET access_level = EXCLUDED.access_level,
+                                grant_source = EXCLUDED.grant_source,
+                                granted_by_user_id = EXCLUDED.granted_by_user_id,
+                                revoked_at = NULL,
+                                updated_at = :now
+                            WHERE conversation_grants.conversation_id = EXCLUDED.conversation_id
+                              AND conversation_grants.grantee_type = EXCLUDED.grantee_type
+                              AND conversation_grants.grantee_id = EXCLUDED.grantee_id
+                              AND conversation_grants.grant_source IS DISTINCT FROM :owner_source
+                              AND conversation_grants.access_level IS DISTINCT FROM 'owner'
+                              AND (
+                                  conversation_grants.revoked_at IS NOT NULL
+                                  OR conversation_grants.grant_source = ANY(CAST(:managed_sources AS text[]))
+                              )
+                              AND ROW(
+                                  conversation_grants.access_level,
+                                  conversation_grants.grant_source,
+                                  conversation_grants.granted_by_user_id,
+                                  conversation_grants.revoked_at
+                              ) IS DISTINCT FROM ROW(
+                                  EXCLUDED.access_level,
+                                  EXCLUDED.grant_source,
+                                  EXCLUDED.granted_by_user_id,
+                                  NULL
+                              )
+                            RETURNING id
+                        )
+                        SELECT
+                            (SELECT count(*) FROM revoked_grants) AS revoked_count,
+                            (SELECT count(*) FROM upserted_grants) AS upserted_count
+                        """
+
+
 class _GrantsMixin(SessionHost):
     @staticmethod
     def _levels_satisfying(required_access_level: str) -> list[str]:
@@ -234,117 +346,7 @@ class _GrantsMixin(SessionHost):
                     select(Conversation.id).where(Conversation.id == conversation_id).with_for_update()
                 )
                 await session.execute(
-                    text(
-                        """
-                        WITH desired_grants AS (
-                            SELECT *
-                            FROM jsonb_to_recordset(CAST(:desired_grants_json AS jsonb)) AS desired(
-                                id text,
-                                grantee_type text,
-                                grantee_id text,
-                                access_level text,
-                                grant_source text,
-                                granted_by_user_id text,
-                                created_at timestamp,
-                                updated_at timestamp
-                            )
-                        ),
-                        revoked_grants AS (
-                            UPDATE conversation_grants AS stored
-                            SET revoked_at = :now,
-                                updated_at = :now
-                            WHERE stored.conversation_id = :conversation_id
-                              AND stored.revoked_at IS NULL
-                              AND stored.grant_source = ANY(CAST(:managed_sources AS text[]))
-                              AND stored.grant_source IS DISTINCT FROM :owner_source
-                              AND stored.access_level IS DISTINCT FROM 'owner'
-                              AND NOT EXISTS (
-                                  SELECT 1
-                                  FROM desired_grants AS desired
-                                  WHERE desired.grantee_type = stored.grantee_type
-                                    AND desired.grantee_id = stored.grantee_id
-                              )
-                            RETURNING stored.id
-                        ),
-                        upserted_grants AS (
-                            INSERT INTO conversation_grants (
-                                id,
-                                conversation_id,
-                                grantee_type,
-                                grantee_id,
-                                access_level,
-                                grant_source,
-                                granted_by_user_id,
-                                created_at,
-                                updated_at,
-                                revoked_at
-                            )
-                            SELECT
-                                COALESCE(active_grant.id, desired.id),
-                                :conversation_id,
-                                desired.grantee_type,
-                                desired.grantee_id,
-                                desired.access_level,
-                                desired.grant_source,
-                                desired.granted_by_user_id,
-                                COALESCE(desired.created_at, :now),
-                                COALESCE(desired.updated_at, :now),
-                                NULL
-                            FROM desired_grants AS desired
-                            LEFT JOIN conversation_grants AS active_grant
-                              ON active_grant.conversation_id = :conversation_id
-                             AND active_grant.grantee_type = desired.grantee_type
-                             AND active_grant.grantee_id = desired.grantee_id
-                             AND active_grant.revoked_at IS NULL
-                            WHERE NOT EXISTS (
-                                SELECT 1
-                                FROM conversation_grants AS protected_grant
-                                WHERE protected_grant.conversation_id = :conversation_id
-                                  AND protected_grant.grantee_type = desired.grantee_type
-                                  AND protected_grant.grantee_id = desired.grantee_id
-                                  AND protected_grant.revoked_at IS NULL
-                                  AND (
-                                      protected_grant.grant_source = :owner_source
-                                      OR protected_grant.access_level = 'owner'
-                                      OR protected_grant.grant_source IS NULL
-                                      OR NOT (
-                                          protected_grant.grant_source = ANY(CAST(:managed_sources AS text[]))
-                                      )
-                                  )
-                            )
-                            ON CONFLICT (id) DO UPDATE
-                            SET access_level = EXCLUDED.access_level,
-                                grant_source = EXCLUDED.grant_source,
-                                granted_by_user_id = EXCLUDED.granted_by_user_id,
-                                revoked_at = NULL,
-                                updated_at = :now
-                            WHERE conversation_grants.conversation_id = EXCLUDED.conversation_id
-                              AND conversation_grants.grantee_type = EXCLUDED.grantee_type
-                              AND conversation_grants.grantee_id = EXCLUDED.grantee_id
-                              AND conversation_grants.grant_source IS DISTINCT FROM :owner_source
-                              AND conversation_grants.access_level IS DISTINCT FROM 'owner'
-                              AND (
-                                  conversation_grants.revoked_at IS NOT NULL
-                                  OR conversation_grants.grant_source = ANY(CAST(:managed_sources AS text[]))
-                              )
-                              AND ROW(
-                                  conversation_grants.access_level,
-                                  conversation_grants.grant_source,
-                                  conversation_grants.granted_by_user_id,
-                                  conversation_grants.revoked_at
-                              ) IS DISTINCT FROM ROW(
-                                  EXCLUDED.access_level,
-                                  EXCLUDED.grant_source,
-                                  EXCLUDED.granted_by_user_id,
-                                  NULL
-                              )
-                            RETURNING id
-                        )
-                        SELECT
-                            (SELECT count(*) FROM revoked_grants) AS revoked_count,
-                            (SELECT count(*) FROM upserted_grants) AS upserted_count
-                        """
-                    ),
+                    text(_RECONCILE_MANAGED_GRANTS_SQL),
                     {
                         "conversation_id": conversation_id,
                         "desired_grants_json": json.dumps(desired_payload, separators=(",", ":")),

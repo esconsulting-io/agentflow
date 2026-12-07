@@ -8,6 +8,17 @@ from sqlalchemy.dialects import postgresql
 
 
 def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
+    """Declare every SQL-managed table on ``metadata``, in a fixed order."""
+    _declare_budget_and_catalog_tables(metadata)
+    _declare_funder_authority_tables(metadata)
+    _declare_funder_event_tables(metadata)
+    _declare_funder_policy_tables(metadata)
+    _declare_backfill_and_exposure_tables(metadata)
+    _declare_retained_evidence_tables(metadata)
+
+
+def _declare_budget_and_catalog_tables(metadata: sa.MetaData) -> None:
+    """Budget audit, funding provider and catalog origin receipts."""
     sa.Table(
         "budget_change_audit",
         metadata,
@@ -84,6 +95,10 @@ def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
         ),
         sa.Index("catalog_origin_receipts_resource", "resource_kind", "resource_id", sa.column("id").desc()),
     )
+
+
+def _declare_funder_authority_tables(metadata: sa.MetaData) -> None:
+    """Funder attempt bindings and authorities."""
     sa.Table(
         "funder_attempt_bindings",
         metadata,
@@ -174,6 +189,10 @@ def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
             postgresql_where=sa.text("((NOT has_cap_override) AND (status <> 'retired'::text))"),
         ),
     )
+
+
+def _declare_funder_event_tables(metadata: sa.MetaData) -> None:
+    """Funder delivery events, enrollment requests and period retirements."""
     sa.Table(
         "funder_delivery_events",
         metadata,
@@ -304,6 +323,10 @@ def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
             postgresql_where=sa.text("(completed_at IS NOT NULL AND member_compacted_at IS NULL)"),
         ),
     )
+
+
+def _declare_funder_policy_tables(metadata: sa.MetaData) -> None:
+    """Funder policy changes and rebuild runs."""
     sa.Table(
         "funder_policy_changes",
         metadata,
@@ -397,6 +420,10 @@ def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
         sa.CheckConstraint("checksum ~ '^[0-9a-f]{64}$'::text", name="funder_rebuild_runs_checksum_check"),
         sa.CheckConstraint("reason <> ''::text AND reason = btrim(reason)", name="funder_rebuild_runs_reason_check"),
     )
+
+
+def _declare_backfill_and_exposure_tables(metadata: sa.MetaData) -> None:
+    """Guardrail backfill markers and historical exposure exclusions/holds."""
     sa.Table(
         "guardrail_assignment_runtime_backfill",
         metadata,
@@ -497,6 +524,10 @@ def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
         ),
         sa.Index("historical_exposure_scope_idx", "subject_key", "period_start"),
     )
+
+
+def _declare_retained_evidence_tables(metadata: sa.MetaData) -> None:
+    """Legacy cutoff, rejected-admission archive and system catalog state."""
     sa.Table(
         "legacy_attempt_cutoff",
         metadata,

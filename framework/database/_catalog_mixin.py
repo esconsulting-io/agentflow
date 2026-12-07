@@ -118,6 +118,142 @@ _CATALOG_UPSERT_COLUMNS: dict[str, frozenset[str]] = {
 }
 
 
+# Upsert the code-declared guardrails and move untouched agent instances to the new defaults; see upsert_db_guardrails.
+_UPSERT_GUARDRAILS_SQL = """
+                        WITH previous AS (
+                            SELECT id, default_policy, default_model, default_config, default_replacement_message,
+                                   default_cadence, default_check_every_n_messages, default_on_violation
+                            FROM guardrails
+                            WHERE id IN (
+                                SELECT CAST(entry->>'id' AS uuid)
+                                FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS entry
+                            )
+                        ),
+                        upserted AS (
+                        INSERT INTO guardrails (
+                            id, slug, label, description, stage, execution_mode, evaluator_type,
+                            policy, model, config, replacement_message, cadence, check_every_n_messages, on_violation,
+                            available, customized,
+                            default_policy, default_model, default_config, default_replacement_message,
+                            default_cadence, default_check_every_n_messages, default_on_violation,
+                            is_active
+                        )
+                        SELECT
+                            s.id, s.slug, s.label, s.description, s.stage, s.execution_mode, s.evaluator_type,
+                            s.default_policy, s.default_model, s.default_config, s.default_replacement_message,
+                            s.default_cadence, s.default_check_every_n_messages, s.default_on_violation,
+                            true, false,
+                            s.default_policy, s.default_model, s.default_config, s.default_replacement_message,
+                            s.default_cadence, s.default_check_every_n_messages, s.default_on_violation,
+                            true
+                        FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS s(
+                            id uuid, slug text, label text, description text, stage text, execution_mode text,
+                            evaluator_type text, default_policy text, default_model text, default_config jsonb,
+                            default_replacement_message text, default_cadence text,
+                            default_check_every_n_messages integer, default_on_violation text
+                        )
+                        ON CONFLICT (id) DO UPDATE SET
+                            slug = EXCLUDED.slug,
+                            label = EXCLUDED.label,
+                            description = EXCLUDED.description,
+                            stage = EXCLUDED.stage,
+                            execution_mode = EXCLUDED.execution_mode,
+                            evaluator_type = EXCLUDED.evaluator_type,
+                            default_policy = EXCLUDED.default_policy,
+                            default_model = EXCLUDED.default_model,
+                            default_config = EXCLUDED.default_config,
+                            default_replacement_message = EXCLUDED.default_replacement_message,
+                            default_cadence = EXCLUDED.default_cadence,
+                            default_check_every_n_messages = EXCLUDED.default_check_every_n_messages,
+                            default_on_violation = EXCLUDED.default_on_violation,
+                            policy = CASE WHEN guardrails.customized
+                                THEN guardrails.policy ELSE EXCLUDED.default_policy END,
+                            model = CASE WHEN guardrails.customized
+                                THEN guardrails.model ELSE EXCLUDED.default_model END,
+                            config = CASE WHEN guardrails.customized
+                                THEN guardrails.config ELSE EXCLUDED.default_config END,
+                            replacement_message = CASE WHEN guardrails.customized
+                                THEN guardrails.replacement_message ELSE EXCLUDED.default_replacement_message END,
+                            cadence = CASE WHEN guardrails.customized
+                                THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
+                            check_every_n_messages = CASE WHEN guardrails.customized
+                                THEN guardrails.check_every_n_messages ELSE EXCLUDED.default_check_every_n_messages END,
+                            on_violation = CASE WHEN guardrails.customized
+                                THEN guardrails.on_violation ELSE EXCLUDED.default_on_violation END,
+                            is_active = true,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE (guardrails.slug, guardrails.label, guardrails.description,
+                               guardrails.stage, guardrails.execution_mode, guardrails.evaluator_type,
+                               guardrails.default_policy, guardrails.default_model,
+                               guardrails.default_config, guardrails.default_replacement_message,
+                               guardrails.default_cadence, guardrails.default_check_every_n_messages,
+                               guardrails.default_on_violation, guardrails.is_active)
+                            IS DISTINCT FROM
+                              (EXCLUDED.slug, EXCLUDED.label, EXCLUDED.description,
+                               EXCLUDED.stage, EXCLUDED.execution_mode, EXCLUDED.evaluator_type,
+                               EXCLUDED.default_policy, EXCLUDED.default_model,
+                               EXCLUDED.default_config, EXCLUDED.default_replacement_message,
+                               EXCLUDED.default_cadence, EXCLUDED.default_check_every_n_messages,
+                               EXCLUDED.default_on_violation, true)
+                           OR (NOT guardrails.customized AND
+                               (guardrails.policy, guardrails.model, guardrails.config,
+                                guardrails.replacement_message, guardrails.cadence,
+                                guardrails.check_every_n_messages, guardrails.on_violation)
+                               IS DISTINCT FROM
+                               (EXCLUDED.default_policy, EXCLUDED.default_model, EXCLUDED.default_config,
+                                EXCLUDED.default_replacement_message, EXCLUDED.default_cadence,
+                                EXCLUDED.default_check_every_n_messages, EXCLUDED.default_on_violation))
+                        RETURNING id, default_policy, default_model, default_config, default_replacement_message,
+                                  default_cadence, default_check_every_n_messages, default_on_violation
+                        )
+                        UPDATE agent_guardrails AS instance
+                        SET policy = upserted.default_policy,
+                            model = upserted.default_model,
+                            config = upserted.default_config,
+                            replacement_message = upserted.default_replacement_message,
+                            cadence = upserted.default_cadence,
+                            check_every_n_messages = upserted.default_check_every_n_messages,
+                            on_violation = upserted.default_on_violation,
+                            updated_at = CURRENT_TIMESTAMP
+                        FROM previous JOIN upserted ON upserted.id = previous.id
+                        WHERE instance.guardrail_id = previous.id
+                          AND instance.is_active
+                          AND (instance.policy, instance.model, instance.config, instance.replacement_message,
+                               instance.cadence, instance.check_every_n_messages, instance.on_violation)
+                              IS NOT DISTINCT FROM
+                              (previous.default_policy, previous.default_model, previous.default_config,
+                               previous.default_replacement_message, previous.default_cadence,
+                               previous.default_check_every_n_messages, previous.default_on_violation)
+                          AND (previous.default_policy, previous.default_model, previous.default_config,
+                               previous.default_replacement_message, previous.default_cadence,
+                               previous.default_check_every_n_messages, previous.default_on_violation)
+                              IS DISTINCT FROM
+                              (upserted.default_policy, upserted.default_model, upserted.default_config,
+                               upserted.default_replacement_message, upserted.default_cadence,
+                               upserted.default_check_every_n_messages, upserted.default_on_violation)
+                        """
+
+
+def _guardrail_catalog_row(definition: GuardrailDefinition, default_model: str | None) -> dict[str, Any]:
+    """One ``jsonb_to_recordset`` entry for the guardrail catalog upsert."""
+    return {
+        "id": definition.id,
+        "slug": definition.slug,
+        "label": definition.label,
+        "description": definition.description,
+        "stage": definition.stage,
+        "execution_mode": definition.execution_mode,
+        "evaluator_type": definition.evaluator_type,
+        "default_policy": definition.default_policy,
+        "default_model": default_model,
+        "default_config": definition.default_config,
+        "default_replacement_message": definition.default_replacement_message,
+        "default_cadence": definition.cadence,
+        "default_check_every_n_messages": definition.default_check_every_n_messages,
+        "default_on_violation": definition.default_on_violation,
+    }
+
+
 class _ContentCatalogMixin:
     @staticmethod
     async def _lock_catalog_resource_agents_in_session(
@@ -783,143 +919,11 @@ class _ContentCatalogMixin:
         """
         if not definitions:
             return
-        rows = [
-            {
-                "id": definition.id,
-                "slug": definition.slug,
-                "label": definition.label,
-                "description": definition.description,
-                "stage": definition.stage,
-                "execution_mode": definition.execution_mode,
-                "evaluator_type": definition.evaluator_type,
-                "default_policy": definition.default_policy,
-                "default_model": default_model,
-                "default_config": definition.default_config,
-                "default_replacement_message": definition.default_replacement_message,
-                "default_cadence": definition.cadence,
-                "default_check_every_n_messages": definition.default_check_every_n_messages,
-                "default_on_violation": definition.default_on_violation,
-            }
-            for definition, default_model in definitions
-        ]
+        rows = [_guardrail_catalog_row(definition, default_model) for definition, default_model in definitions]
         try:
             async with self.async_session_factory() as session:
                 await session.execute(
-                    text(
-                        """
-                        WITH previous AS (
-                            SELECT id, default_policy, default_model, default_config, default_replacement_message,
-                                   default_cadence, default_check_every_n_messages, default_on_violation
-                            FROM guardrails
-                            WHERE id IN (
-                                SELECT CAST(entry->>'id' AS uuid)
-                                FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS entry
-                            )
-                        ),
-                        upserted AS (
-                        INSERT INTO guardrails (
-                            id, slug, label, description, stage, execution_mode, evaluator_type,
-                            policy, model, config, replacement_message, cadence, check_every_n_messages, on_violation,
-                            available, customized,
-                            default_policy, default_model, default_config, default_replacement_message,
-                            default_cadence, default_check_every_n_messages, default_on_violation,
-                            is_active
-                        )
-                        SELECT
-                            s.id, s.slug, s.label, s.description, s.stage, s.execution_mode, s.evaluator_type,
-                            s.default_policy, s.default_model, s.default_config, s.default_replacement_message,
-                            s.default_cadence, s.default_check_every_n_messages, s.default_on_violation,
-                            true, false,
-                            s.default_policy, s.default_model, s.default_config, s.default_replacement_message,
-                            s.default_cadence, s.default_check_every_n_messages, s.default_on_violation,
-                            true
-                        FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS s(
-                            id uuid, slug text, label text, description text, stage text, execution_mode text,
-                            evaluator_type text, default_policy text, default_model text, default_config jsonb,
-                            default_replacement_message text, default_cadence text,
-                            default_check_every_n_messages integer, default_on_violation text
-                        )
-                        ON CONFLICT (id) DO UPDATE SET
-                            slug = EXCLUDED.slug,
-                            label = EXCLUDED.label,
-                            description = EXCLUDED.description,
-                            stage = EXCLUDED.stage,
-                            execution_mode = EXCLUDED.execution_mode,
-                            evaluator_type = EXCLUDED.evaluator_type,
-                            default_policy = EXCLUDED.default_policy,
-                            default_model = EXCLUDED.default_model,
-                            default_config = EXCLUDED.default_config,
-                            default_replacement_message = EXCLUDED.default_replacement_message,
-                            default_cadence = EXCLUDED.default_cadence,
-                            default_check_every_n_messages = EXCLUDED.default_check_every_n_messages,
-                            default_on_violation = EXCLUDED.default_on_violation,
-                            policy = CASE WHEN guardrails.customized
-                                THEN guardrails.policy ELSE EXCLUDED.default_policy END,
-                            model = CASE WHEN guardrails.customized
-                                THEN guardrails.model ELSE EXCLUDED.default_model END,
-                            config = CASE WHEN guardrails.customized
-                                THEN guardrails.config ELSE EXCLUDED.default_config END,
-                            replacement_message = CASE WHEN guardrails.customized
-                                THEN guardrails.replacement_message ELSE EXCLUDED.default_replacement_message END,
-                            cadence = CASE WHEN guardrails.customized
-                                THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
-                            check_every_n_messages = CASE WHEN guardrails.customized
-                                THEN guardrails.check_every_n_messages ELSE EXCLUDED.default_check_every_n_messages END,
-                            on_violation = CASE WHEN guardrails.customized
-                                THEN guardrails.on_violation ELSE EXCLUDED.default_on_violation END,
-                            is_active = true,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE (guardrails.slug, guardrails.label, guardrails.description,
-                               guardrails.stage, guardrails.execution_mode, guardrails.evaluator_type,
-                               guardrails.default_policy, guardrails.default_model,
-                               guardrails.default_config, guardrails.default_replacement_message,
-                               guardrails.default_cadence, guardrails.default_check_every_n_messages,
-                               guardrails.default_on_violation, guardrails.is_active)
-                            IS DISTINCT FROM
-                              (EXCLUDED.slug, EXCLUDED.label, EXCLUDED.description,
-                               EXCLUDED.stage, EXCLUDED.execution_mode, EXCLUDED.evaluator_type,
-                               EXCLUDED.default_policy, EXCLUDED.default_model,
-                               EXCLUDED.default_config, EXCLUDED.default_replacement_message,
-                               EXCLUDED.default_cadence, EXCLUDED.default_check_every_n_messages,
-                               EXCLUDED.default_on_violation, true)
-                           OR (NOT guardrails.customized AND
-                               (guardrails.policy, guardrails.model, guardrails.config,
-                                guardrails.replacement_message, guardrails.cadence,
-                                guardrails.check_every_n_messages, guardrails.on_violation)
-                               IS DISTINCT FROM
-                               (EXCLUDED.default_policy, EXCLUDED.default_model, EXCLUDED.default_config,
-                                EXCLUDED.default_replacement_message, EXCLUDED.default_cadence,
-                                EXCLUDED.default_check_every_n_messages, EXCLUDED.default_on_violation))
-                        RETURNING id, default_policy, default_model, default_config, default_replacement_message,
-                                  default_cadence, default_check_every_n_messages, default_on_violation
-                        )
-                        UPDATE agent_guardrails AS instance
-                        SET policy = upserted.default_policy,
-                            model = upserted.default_model,
-                            config = upserted.default_config,
-                            replacement_message = upserted.default_replacement_message,
-                            cadence = upserted.default_cadence,
-                            check_every_n_messages = upserted.default_check_every_n_messages,
-                            on_violation = upserted.default_on_violation,
-                            updated_at = CURRENT_TIMESTAMP
-                        FROM previous JOIN upserted ON upserted.id = previous.id
-                        WHERE instance.guardrail_id = previous.id
-                          AND instance.is_active
-                          AND (instance.policy, instance.model, instance.config, instance.replacement_message,
-                               instance.cadence, instance.check_every_n_messages, instance.on_violation)
-                              IS NOT DISTINCT FROM
-                              (previous.default_policy, previous.default_model, previous.default_config,
-                               previous.default_replacement_message, previous.default_cadence,
-                               previous.default_check_every_n_messages, previous.default_on_violation)
-                          AND (previous.default_policy, previous.default_model, previous.default_config,
-                               previous.default_replacement_message, previous.default_cadence,
-                               previous.default_check_every_n_messages, previous.default_on_violation)
-                              IS DISTINCT FROM
-                              (upserted.default_policy, upserted.default_model, upserted.default_config,
-                               upserted.default_replacement_message, upserted.default_cadence,
-                               upserted.default_check_every_n_messages, upserted.default_on_violation)
-                        """
-                    ),
+                    text(_UPSERT_GUARDRAILS_SQL),
                     {"rows": json.dumps(rows)},
                 )
                 await session.commit()

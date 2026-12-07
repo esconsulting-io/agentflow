@@ -37,6 +37,44 @@ logger = get_logger()
 _SNIPPET_HEADLINE_OPTIONS = 'MaxFragments=2, MaxWords=60, MinWords=20, FragmentDelimiter=" … ", StartSel=«, StopSel=»'
 
 
+# Part types an exact current-conversation search may anchor on.
+_CURRENT_SEARCH_PART_TYPES = sorted(
+    {
+        "user",
+        AGENT_TEXT_PART_TYPE,
+        *EXECUTION_REQUEST_PART_TYPES,
+        *EXECUTION_RESPONSE_PART_TYPES,
+    }
+)
+
+
+def _fts_scope_sql(conversation_id: str | None) -> tuple[str, str, str, str, str]:
+    """Literal SQL fragments for past search (best part per conversation) or exact current-conversation search.
+
+    Returns ``(part_scope, search_vector, document_join, distinct, inner_order)``.
+    """
+    if conversation_id is None:
+        return (
+            visible_root_message_sql("cp"),
+            "cp.content_tsvector",
+            "",
+            "DISTINCT ON (cp.conversation_id)",
+            "cp.conversation_id, all_terms DESC, score DESC, cp.seq ASC",
+        )
+    part_scope_sql = (
+        "cp.replaced_at IS NULL\n"
+        "AND cp.part_type = ANY(CAST(:current_part_types AS TEXT[]))\n"
+        f"{visible_message_flag_sql('cp')}\n"
+        "AND (CAST(:parent_call_id AS TEXT) IS NULL OR cp.parent_call_id = :parent_call_id)"
+    )
+    # Tool args/results have no stored vector; compute it once per row.
+    document_join_sql = (
+        "CROSS JOIN LATERAL (SELECT to_tsvector('english', "
+        "concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text)) AS vector) doc"
+    )
+    return part_scope_sql, "doc.vector", document_join_sql, "", "all_terms DESC, score DESC, cp.seq ASC"
+
+
 class _ConversationSearchMixin:
     async def search_conversations(
         self,
@@ -288,35 +326,10 @@ class _ConversationSearchMixin:
         be rendered.
         """
         excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
-        current_part_types = sorted(
-            {
-                "user",
-                AGENT_TEXT_PART_TYPE,
-                *EXECUTION_REQUEST_PART_TYPES,
-                *EXECUTION_RESPONSE_PART_TYPES,
-            }
+        current_part_types = _CURRENT_SEARCH_PART_TYPES
+        part_scope_sql, search_vector_sql, document_join_sql, distinct_sql, inner_order_sql = _fts_scope_sql(
+            conversation_id
         )
-        if conversation_id is None:
-            part_scope_sql = visible_root_message_sql("cp")
-            search_vector_sql = "cp.content_tsvector"
-            document_join_sql = ""
-            distinct_sql = "DISTINCT ON (cp.conversation_id)"
-            inner_order_sql = "cp.conversation_id, all_terms DESC, score DESC, cp.seq ASC"
-        else:
-            part_scope_sql = (
-                "cp.replaced_at IS NULL\n"
-                "AND cp.part_type = ANY(CAST(:current_part_types AS TEXT[]))\n"
-                f"{visible_message_flag_sql('cp')}\n"
-                "AND (CAST(:parent_call_id AS TEXT) IS NULL OR cp.parent_call_id = :parent_call_id)"
-            )
-            # Tool args/results have no stored vector; compute it once per row.
-            search_vector_sql = "doc.vector"
-            document_join_sql = (
-                "CROSS JOIN LATERAL (SELECT to_tsvector('english', "
-                "concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text)) AS vector) doc"
-            )
-            distinct_sql = ""
-            inner_order_sql = "all_terms DESC, score DESC, cp.seq ASC"
         result = await session.execute(
             text(
                 f"""
