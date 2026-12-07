@@ -47,6 +47,11 @@ from framework.artifacts.specs import normalize_artifact_state
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
+from framework.database._conversation_list_predicates import (
+    context_ref_filter_clause,
+    feedback_filter,
+    origin_type_filters,
+)
 from framework.database._conversation_pages_mixin import _ConversationPagesMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin, _fence_root_turn
 from framework.database._conversation_recovery_mixin import _ConversationRecoveryMixin
@@ -59,12 +64,18 @@ from framework.database._postgresql_helpers import (
     _attachment_link_conflicts,
     _escape_like_pattern,
 )
+from framework.database._root_memory_checkpoint_source import (
+    checkpoint_source_inputs_unverifiable,
+    compaction_events,
+    is_message_list,
+    match_summary_source_messages,
+    write_compaction_events,
+)
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.asyncpg_dialect import pooled_asyncpg_url
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
-    AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_LEVELS,
@@ -100,7 +111,6 @@ from framework.database.base import (
     UserSettingsData,
     asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
-    is_user_visible_part,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
@@ -125,7 +135,6 @@ from framework.database.migration_models import (
     PromptConfig,
     UserSettings,
     foreground_run_filter,
-    visible_root_message_part_filter,
 )
 from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
@@ -512,31 +521,9 @@ class PostgreSQLDatabase(
             )
 
         if feedback is not None:
-            positive_feedback = exists().where(
-                ConversationPart.conversation_id == Conversation.id,
-                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
-                *visible_root_message_part_filter(),
-                ConversationPart.feedback == "thumbs_up",
-            )
-            negative_feedback = exists().where(
-                ConversationPart.conversation_id == Conversation.id,
-                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
-                *visible_root_message_part_filter(),
-                ConversationPart.feedback == "thumbs_down",
-            )
-            if feedback == "positive":
-                filters.append(positive_feedback)
-            elif feedback == "negative":
-                filters.append(negative_feedback)
-            elif feedback == "none":
-                filters.append(and_(~positive_feedback, ~negative_feedback))
-            else:
-                raise ValueError(f"Unsupported conversation feedback filter: {feedback}")
+            filters.append(feedback_filter(feedback))
 
-        if len(included_origin_types) == 1:
-            filters.append(Conversation.origin_type == included_origin_types[0])
-        elif included_origin_types:
-            filters.append(Conversation.origin_type.in_(included_origin_types))
+        filters.extend(origin_type_filters(included_origin_types, exclude=False))
 
         if metadata_key:
             filters.append(Conversation.extra_metadata.op("?")(metadata_key))
@@ -545,20 +532,9 @@ class PostgreSQLDatabase(
             filters.append(Conversation.extra_metadata.contains(metadata_contains))
 
         if context_ref_filter:
-            ref_conditions = [
-                ConversationContextRef.conversation_id == Conversation.id,
-                ConversationContextRef.ref_system == context_ref_filter["ref_system"],
-                ConversationContextRef.ref_type == context_ref_filter["ref_type"],
-                ConversationContextRef.ref_id == context_ref_filter["ref_id"],
-            ]
-            if context_ref_filter.get("relationship"):
-                ref_conditions.append(ConversationContextRef.relationship == context_ref_filter["relationship"])
-            filters.append(exists().where(*ref_conditions))
+            filters.append(context_ref_filter_clause(context_ref_filter))
 
-        if len(excluded_origin_types) == 1:
-            filters.append(Conversation.origin_type != excluded_origin_types[0])
-        elif excluded_origin_types:
-            filters.append(~Conversation.origin_type.in_(excluded_origin_types))
+        filters.extend(origin_type_filters(excluded_origin_types, exclude=True))
 
         if attention_status:
             filters.append(
@@ -1201,19 +1177,16 @@ class PostgreSQLDatabase(
         from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
         from framework.services.conversation_service import ConversationService
         from framework.services.response_write_fences import guard_root_memory_checkpoint_source_in_session
-        from framework.services.system_events import SystemEventKind, build_system_event
 
-        if parent_call_id is not None or compacted_count < 0:
-            return "source_unverifiable"
-        native_compaction = checkpoint.get("native_compaction") is not None
-        if summary_material.get("messages") is None or (
-            not isinstance(summary_material.get("request_input_sha256"), str)
-            if native_compaction
-            else not isinstance(summary_material.get("formatted_messages"), list)
+        if checkpoint_source_inputs_unverifiable(
+            checkpoint=checkpoint,
+            summary_material=summary_material,
+            compacted_count=compacted_count,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
         ):
             return "source_unverifiable"
-        if root_call_id is None:
-            return "source_unverifiable"
+        native_compaction = checkpoint.get("native_compaction") is not None
 
         try:
             async with self.async_session_factory() as session:
@@ -1284,30 +1257,19 @@ class PostgreSQLDatabase(
                     return "source_unverifiable"
 
                 source_messages = summary_material["messages"]
-                if not isinstance(source_messages, list):
-                    return "source_unverifiable"
-                if not all(isinstance(message, dict) for message in source_messages):
+                if not is_message_list(source_messages):
                     return "source_unverifiable"
                 expanded_prefix = await expand_owned_citation_messages(
                     actual_prefix, surface="history_compaction", session=session
                 )
-                candidates: list[dict[str, Any]] = []
-                cursor = 0
-                for message in source_messages:
-                    # Private seq/provenance keys are not part of the summarizer's input.
-                    expected = self._checkpoint_source_json(strip_seq_keys([message]))
-                    index = next(
-                        (
-                            index
-                            for index in range(cursor, len(expanded_prefix))
-                            if self._checkpoint_source_json(strip_seq_keys([expanded_prefix[index]])) == expected
-                        ),
-                        None,
-                    )
-                    if index is None:
-                        return "source_unverifiable"
-                    candidates.append(expanded_prefix[index])
-                    cursor = index + 1
+                # Private seq/provenance keys are not part of the summarizer's input.
+                candidates = match_summary_source_messages(
+                    source_messages,
+                    expanded_prefix,
+                    lambda message: self._checkpoint_source_json(strip_seq_keys([message])),
+                )
+                if candidates is None:
+                    return "source_unverifiable"
                 if native_compaction:
                     # The provider compacted exactly the history the request carried: re-derive it from the
                     # rebuilt history and compare digests.
@@ -1329,57 +1291,16 @@ class PostgreSQLDatabase(
                     if formatted != summary_material["formatted_messages"]:
                         return "source_unverifiable"
 
-                prior_covered_seq = previous.get("covered_until_seq", -1) if isinstance(previous, dict) else -1
-                events: list[dict[str, Any]] = []
-                if covered_until_seq > prior_covered_seq:
-                    hidden = build_system_event(
-                        kind=SystemEventKind.HISTORY_COMPACTION_CONTEXT,
-                        trigger_display="History summarized",
-                        body="History summary checkpoint recorded.",
-                        metadata={
-                            "covered_until_seq": covered_until_seq,
-                            "compacted_count": compacted_count,
-                            "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
-                        },
-                    )
-                    events.append(
-                        {
-                            "part_id": f"ctx_compaction_{conversation_id}_{covered_until_seq}",
-                            "content": hidden.content,
-                            "extra_metadata": hidden.extra_metadata,
-                            "parent_call_id": None,
-                            "root_call_id": None,
-                        }
-                    )
-                if compacted_count > 0:
-                    visible_metadata: dict[str, Any] = {
-                        "compacted_count": compacted_count,
-                        "covered_until_seq": covered_until_seq,
-                    }
-                    summary_text = checkpoint.get("summary_text")
-                    if isinstance(summary_text, str) and summary_text.strip():
-                        visible_metadata["summary_text"] = summary_text.strip()
-                    if trigger_reason:
-                        visible_metadata["trigger_reason"] = trigger_reason
-                    visible = build_system_event(
-                        kind=SystemEventKind.HISTORY_COMPACTION_VISIBLE,
-                        trigger_display=f"Compacted {compacted_count} earlier messages into a summary",
-                        body=(
-                            f"A history summary checkpoint was created here covering the preceding "
-                            f"{compacted_count} messages."
-                        ),
-                        metadata=visible_metadata,
-                    )
-                    scope = parent_call_id or "root"
-                    events.append(
-                        {
-                            "part_id": f"ctx_compaction_visible_{conversation_id}_{scope}_{covered_until_seq}",
-                            "content": visible.content,
-                            "extra_metadata": visible.extra_metadata,
-                            "parent_call_id": parent_call_id,
-                            "root_call_id": root_call_id,
-                        }
-                    )
+                events = compaction_events(
+                    conversation_id=conversation_id,
+                    checkpoint=checkpoint,
+                    covered_until_seq=covered_until_seq,
+                    prior_covered_seq=(previous.get("covered_until_seq", -1) if isinstance(previous, dict) else -1),
+                    compacted_count=compacted_count,
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    trigger_reason=trigger_reason,
+                )
 
                 result = await session.execute(
                     text("""
@@ -1403,87 +1324,13 @@ class PostgreSQLDatabase(
                 if result.first() is None:
                     return "checkpoint_compare_lost"
 
-                existing_parts: dict[str, Any] = {}
-                new_events: list[dict[str, Any]] = []
-                for event in events:
-                    existing = await session.get(ConversationPart, event["part_id"])
-                    if existing is None:
-                        new_events.append(event)
-                    else:
-                        if (
-                            typing_cast(str, existing.conversation_id) != conversation_id
-                            or typing_cast(str, existing.part_type) != SYSTEM_EVENT_PART_TYPE
-                        ):
-                            raise ValueError("Deterministic compaction event ID belongs to another part")
-                        existing_parts[event["part_id"]] = event
-
-                start_seq = None
-                if new_events:
-                    block_size = len(new_events)
-                    reserved = await session.execute(
-                        text("""
-                        UPDATE conversations
-                        SET next_conversation_part_seq = GREATEST(
-                            next_conversation_part_seq,
-                            (SELECT COALESCE(MAX(seq), -1) + 1 FROM conversation_parts
-                             WHERE conversation_id = :conversation_id)
-                        ) + :block_size
-                        WHERE id = :conversation_id
-                        RETURNING next_conversation_part_seq - :block_size AS start_seq
-                        """),
-                        {"conversation_id": conversation_id, "block_size": block_size},
-                    )
-                    start_seq = int(reserved.scalar_one())
-
-                for event in existing_parts.values():
-                    existing = await session.get(ConversationPart, event["part_id"], with_for_update=True)
-                    if existing is None:
-                        raise RuntimeError("Existing compaction event disappeared during checkpoint write")
-                    self._apply_part_updates(
-                        existing,
-                        {
-                            "content": event["content"],
-                            "extra_metadata": event["extra_metadata"],
-                            "completed_at": utc_now_naive(),
-                            "replaced_at": None,
-                            "parent_call_id": event["parent_call_id"],
-                            "root_call_id": event["root_call_id"],
-                        },
-                    )
-                    # Match the canonical system-event upsert's visible activity bookkeeping.
-                    await session.execute(
-                        text("""
-                        UPDATE conversations
-                        SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now),
-                            last_message_at = CASE WHEN :is_visible
-                                THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)
-                                ELSE last_message_at END,
-                            replay_version = replay_version + 1,
-                            structural_version = structural_version + 1
-                        WHERE id = :conversation_id
-                        """),
-                        {
-                            "now": utc_now_naive(),
-                            "is_visible": is_user_visible_part(
-                                part_type=existing.part_type,
-                                parent_call_id=existing.parent_call_id,
-                                extra_metadata=existing.extra_metadata,
-                            ),
-                            "conversation_id": conversation_id,
-                        },
-                    )
-
-                for offset, event in enumerate(new_events):
-                    part = ConversationService._system_event_part_data(
-                        conversation_id=conversation_id,
-                        content=event["content"],
-                        part_id=event["part_id"],
-                        extra_metadata=event["extra_metadata"],
-                        parent_call_id=event["parent_call_id"],
-                        root_call_id=event["root_call_id"],
-                        seq=typing_cast(int, start_seq) + offset,
-                    )
-                    await self._insert_conversation_part_in_session(session, part, commit=False)
+                await write_compaction_events(
+                    self,
+                    session,
+                    conversation_id=conversation_id,
+                    events=events,
+                    system_event_part_data=ConversationService._system_event_part_data,
+                )
 
                 await session.commit()
             await notify_conversation_stream_changed(conversation_id)

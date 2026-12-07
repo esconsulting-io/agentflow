@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Sequence
-from datetime import datetime
 from inspect import isawaitable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -15,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
+from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -53,7 +53,6 @@ from framework.services.execution_contract import (
     PENDING_EXECUTION_STATUSES,
     is_execution_request_part_type,
     is_terminal_status,
-    response_part_type_for_request,
 )
 from framework.streaming.conversation_stream_notifications import (
     notify_conversation_stream_changed,
@@ -885,24 +884,7 @@ class _ConversationPartsMixin:
             request_values = dict(request_updates)
             response_values = dict(response_updates)
 
-            completed_at = response_values.get("completed_at") or request_values.get("completed_at")
-            if completed_at is None:
-                completed_at = utc_now_naive()
-            elif not isinstance(completed_at, datetime):
-                raise ValueError("Execution completion completed_at must be a datetime")
-
-            if "completed_at" not in request_values:
-                request_values["completed_at"] = completed_at
-            if "completed_at" not in response_values:
-                response_values["completed_at"] = completed_at
-
-            duration_ms = response_values.get("duration_ms", request_values.get("duration_ms"))
-            started_at = request_row.started_at
-            if duration_ms is None and isinstance(started_at, datetime):
-                duration_ms = int((completed_at - started_at).total_seconds() * 1000)
-            if duration_ms is not None:
-                request_values["duration_ms"] = duration_ms
-                response_values["duration_ms"] = duration_ms
+            completed_at = stamp_completion_timing(request_values, response_values, request_row.started_at)
 
             response_row = await active_session.get(ConversationPart, response_part_id)
             if "seq" in response_values:
@@ -939,31 +921,12 @@ class _ConversationPartsMixin:
                 if response_terminal_status and response_row.completed_at is None:
                     response_row.completed_at = completed_at
             else:
-                if not isinstance(response_seq, int):
-                    raise ValueError("Execution response seq must be an int")
-                response_row = ConversationPart(
-                    id=response_part_id,
-                    conversation_id=request_row.conversation_id,
-                    part_type=response_part_type_for_request(request_row.part_type),
-                    seq=response_seq,
-                    content=None,
-                    enrichment_data=None,
-                    call_id=request_row.call_id,
-                    parent_call_id=request_row.parent_call_id,
-                    root_call_id=request_row.root_call_id,
-                    tool_name=request_row.tool_name,
-                    input_data=None,
-                    output_data=None,
-                    error_info=None,
+                response_row = new_execution_response_row(
+                    request_row,
+                    response_part_id=response_part_id,
+                    response_seq=response_seq,
                     status=response_values.get("status"),
-                    started_at=completed_at,
-                    completed_at=None,
-                    duration_ms=None,
-                    replaced_at=request_row.replaced_at,
-                    display_metadata={},
-                    extra_metadata={},
-                    feedback=None,
-                    feedback_updated_at=None,
+                    completed_at=completed_at,
                 )
                 self._apply_part_updates(response_row, response_values)
                 if response_terminal_status and response_row.completed_at is None:

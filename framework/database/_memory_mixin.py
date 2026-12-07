@@ -1006,52 +1006,10 @@ class _MemoryMixin:
         """
         try:
             async with self.async_session_factory() as session, session.begin():
-                # Exact-duplicate lookups and every archival write in a scope take
-                # the same advisory lock, so concurrent writers of one new fact
-                # resolve to one row.
-                archival_write_scopes = [
-                    (operation.scope, operation.agent_id)
-                    for operation in operations
-                    if operation.action in {"update", "delete"} or operation.kind == "archival"
-                ]
-                if archival_write_scopes:
-                    await self._lock_archival_scopes(session, owner_user_id, archival_write_scopes, scope_partition_key)
-                if any(
-                    operation.kind == "core"
-                    or operation.action in {"update", "delete"}
-                    or (operation.content is not None and operation.content.startswith(SHORTHAND_MEMORY_PREFIX))
-                    for operation in operations
-                ):
-                    await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
-                target_ids = sorted({operation.id for operation in operations if operation.id is not None})
-                existing_by_id: dict[str, Memory] = {}
-                if target_ids:
-                    stmt = (
-                        select(Memory)
-                        .prefix_with("/* memory_target_lock */")
-                        .where(
-                            Memory.owner_user_id == owner_user_id,
-                            Memory.id.in_([uuid.UUID(target_id) for target_id in target_ids]),
-                            Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
-                        )
-                        # Deterministic lock-acquisition order: concurrent same-user
-                        # consolidations that touch overlapping rows would otherwise
-                        # take FOR UPDATE locks in arbitrary order and risk a
-                        # Postgres deadlock (which aborts the whole cycle).
-                        .order_by(Memory.id)
-                        .with_for_update()
-                    )
-                    result = await session.execute(stmt)
-                    existing_by_id = {str(row.id): row for row in result.scalars().all()}
-                    missing_ids = [target_id for target_id in target_ids if target_id not in existing_by_id]
-                    if missing_ids:
-                        raise ValueError(f"memory operation target not found: {', '.join(missing_ids)}")
-                    for operation in operations:
-                        if operation.id is not None and (
-                            typing_cast(datetime, existing_by_id[operation.id].updated_at)
-                            != operation.expected_updated_at
-                        ):
-                            raise MemoryContentConflict("Memory changed since review; review it again before retrying.")
+                await self._lock_memory_write_scopes(session, owner_user_id, operations, scope_partition_key)
+                target_ids, existing_by_id = await self._lock_memory_targets(
+                    session, owner_user_id, operations, scope_partition_key
+                )
 
                 rejections = await self._shorthand_rejections(
                     session,
@@ -1074,43 +1032,7 @@ class _MemoryMixin:
                     raise ShorthandMemoryError("; ".join(rejections[index] for index in sorted(rejections)))
                 accepted = [operation for index, operation in enumerate(operations) if index not in rejections]
 
-                core_scope_keys: set[CoreScopeKey] = set()
-                add_keys: list[MemoryDuplicateKey] = []
-                core_updates: list[MemoryDuplicateKey] = []
-                for operation in accepted:
-                    if operation.action == "add":
-                        add_keys.append(
-                            _memory_duplicate_key(
-                                operation.scope,
-                                operation.agent_id,
-                                typing_cast(str, operation.kind),
-                                typing_cast(str, operation.content),
-                                operation.valid_until,
-                                operation.content_embedding_model,
-                            )
-                        )
-                        if operation.kind == "core":
-                            core_scope_keys.add((operation.scope, operation.agent_id))
-                        continue
-                    existing = existing_by_id[typing_cast(str, operation.id)]
-                    existing_kind = typing_cast(str, existing.kind)
-                    if existing_kind == "core" or operation.kind == "core":
-                        core_scope_keys.add((operation.scope, operation.agent_id))
-                    if operation.action == "update" and (operation.kind or existing_kind) == "core":
-                        core_updates.append(
-                            _memory_duplicate_key(
-                                operation.scope,
-                                operation.agent_id,
-                                "core",
-                                operation.content if operation.content is not None else existing.content,
-                                None,
-                                None,
-                            )
-                        )
-                if len(core_updates) != len(set(core_updates)):
-                    raise ValueError("multiple core updates would produce identical memory rows")
-                if set(add_keys).intersection(core_updates):
-                    raise ValueError("core add and update would produce identical memory rows")
+                core_scope_keys, add_keys, core_updates = _plan_core_memory_checks(accepted, existing_by_id)
                 duplicates = await self._find_memory_duplicates(
                     session,
                     owner_user_id,
@@ -1125,104 +1047,17 @@ class _MemoryMixin:
                     scope_partition_key=scope_partition_key,
                 )
 
-                now = utc_now_naive()
-                result_rows: list[Memory] = []
-                # Rows this batch inserts, so an exact duplicate later in the batch shares one row.
-                new_rows: dict[MemoryDuplicateKey, Memory] = {}
-                # (row, final-state embedding) to write once ids exist after flush.
-                # Adds only enqueue when they carry a vector (archival); updates
-                # always enqueue so the stored vector tracks the new state
-                # (set for archival, cleared for core / archival→core).
-                embedding_writes: list[tuple[Memory, list[float] | None, str | None]] = []
-                for operation in accepted:
-                    if operation.action == "add":
-                        kind = typing_cast(str, operation.kind)
-                        content = typing_cast(str, operation.content)
-                        key = _memory_duplicate_key(
-                            operation.scope,
-                            operation.agent_id,
-                            kind,
-                            content,
-                            operation.valid_until,
-                            operation.content_embedding_model,
-                        )
-                        duplicate = duplicates.get(key) or new_rows.get(key)
-                        if duplicate is not None:
-                            if kind == "core":
-                                duplicate.updated_at = now
-                                if operation.source_conversation_id is not None:
-                                    duplicate.source_conversation_id = operation.source_conversation_id
-                            result_rows.append(duplicate)
-                            continue
-                        row = Memory(
-                            id=uuid.uuid4(),
-                            owner_user_id=owner_user_id,
-                            scope=operation.scope,
-                            agent_id=operation.agent_id,
-                            kind=kind,
-                            content=content,
-                            source_conversation_id=operation.source_conversation_id,
-                            scope_partition_key=scope_partition_key,
-                            valid_until=operation.valid_until,
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        result_rows.append(row)
-                        new_rows[key] = row
-                        if operation.content_embedding is not None:
-                            embedding_writes.append(
-                                (row, operation.content_embedding, operation.content_embedding_model)
-                            )
-                        continue
-                    row = existing_by_id[typing_cast(str, operation.id)]
-                    if operation.action == "delete":
-                        await session.delete(row)
-                        continue
-                    final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
-                    if final_kind == "core":
-                        final_content = operation.content if operation.content is not None else row.content
-                        duplicate = duplicates.get(
-                            _memory_duplicate_key(
-                                operation.scope, operation.agent_id, "core", final_content, None, None
-                            )
-                        )
-                        if duplicate is not None:
-                            await session.delete(duplicate)
-                    if operation.content is not None:
-                        row.content = operation.content
-                    if operation.kind is not None:
-                        row.kind = operation.kind
-                    if operation.source_conversation_id is not None:
-                        row.source_conversation_id = operation.source_conversation_id
-                    if operation.set_valid_until:
-                        row.valid_until = operation.valid_until
-                    row.updated_at = now
-                    result_rows.append(row)
-                    if operation.content is not None or operation.kind is not None:
-                        embedding_writes.append((row, operation.content_embedding, operation.content_embedding_model))
+                result_rows, new_rows, embedding_writes = await self._apply_accepted_memory_operations(
+                    session,
+                    owner_user_id,
+                    accepted,
+                    existing_by_id=existing_by_id,
+                    duplicates=duplicates,
+                    scope_partition_key=scope_partition_key,
+                )
 
                 if new_rows:
-                    # One INSERT for every new row, however many adds the batch carries.
-                    await session.execute(
-                        pg_insert(Memory).values(
-                            [
-                                {
-                                    "id": row.id,
-                                    "owner_user_id": row.owner_user_id,
-                                    "scope": row.scope,
-                                    "agent_id": row.agent_id,
-                                    "kind": row.kind,
-                                    "content": row.content,
-                                    "source_conversation_id": row.source_conversation_id,
-                                    "scope_partition_key": row.scope_partition_key,
-                                    "valid_until": row.valid_until,
-                                    "created_at": row.created_at,
-                                    "updated_at": row.updated_at,
-                                }
-                                for row in new_rows.values()
-                            ]
-                        )
-                    )
+                    await _insert_new_memories(session, new_rows)
                 await session.flush()
                 core_rows_after = await self._core_scope_rows(
                     session,
@@ -1249,6 +1084,154 @@ class _MemoryMixin:
         except SQLAlchemyError as e:
             _log_memory_db_error("apply_operations", e)
             raise
+
+    async def _lock_memory_write_scopes(
+        self,
+        session: AsyncSession,
+        owner_user_id: str,
+        operations: Sequence[MemoryMutationData],
+        scope_partition_key: str | None,
+    ) -> None:
+        """Take the archival-scope and core-budget advisory locks the batch's writes need."""
+        # Exact-duplicate lookups and every archival write in a scope take
+        # the same advisory lock, so concurrent writers of one new fact
+        # resolve to one row.
+        archival_write_scopes = [
+            (operation.scope, operation.agent_id)
+            for operation in operations
+            if operation.action in {"update", "delete"} or operation.kind == "archival"
+        ]
+        if archival_write_scopes:
+            await self._lock_archival_scopes(session, owner_user_id, archival_write_scopes, scope_partition_key)
+        if any(
+            operation.kind == "core"
+            or operation.action in {"update", "delete"}
+            or (operation.content is not None and operation.content.startswith(SHORTHAND_MEMORY_PREFIX))
+            for operation in operations
+        ):
+            await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
+
+    async def _lock_memory_targets(
+        self,
+        session: AsyncSession,
+        owner_user_id: str,
+        operations: Sequence[MemoryMutationData],
+        scope_partition_key: str | None,
+    ) -> tuple[list[str], dict[str, Memory]]:
+        """Lock every targeted row in id order; refuse missing targets and rows changed since review."""
+        target_ids = sorted({operation.id for operation in operations if operation.id is not None})
+        existing_by_id: dict[str, Memory] = {}
+        if target_ids:
+            stmt = (
+                select(Memory)
+                .prefix_with("/* memory_target_lock */")
+                .where(
+                    Memory.owner_user_id == owner_user_id,
+                    Memory.id.in_([uuid.UUID(target_id) for target_id in target_ids]),
+                    Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+                )
+                # Deterministic lock-acquisition order: concurrent same-user
+                # consolidations that touch overlapping rows would otherwise
+                # take FOR UPDATE locks in arbitrary order and risk a
+                # Postgres deadlock (which aborts the whole cycle).
+                .order_by(Memory.id)
+                .with_for_update()
+            )
+            result = await session.execute(stmt)
+            existing_by_id = {str(row.id): row for row in result.scalars().all()}
+            missing_ids = [target_id for target_id in target_ids if target_id not in existing_by_id]
+            if missing_ids:
+                raise ValueError(f"memory operation target not found: {', '.join(missing_ids)}")
+            for operation in operations:
+                if operation.id is not None and (
+                    typing_cast(datetime, existing_by_id[operation.id].updated_at) != operation.expected_updated_at
+                ):
+                    raise MemoryContentConflict("Memory changed since review; review it again before retrying.")
+        return target_ids, existing_by_id
+
+    async def _apply_accepted_memory_operations(
+        self,
+        session: AsyncSession,
+        owner_user_id: str,
+        accepted: list[MemoryMutationData],
+        *,
+        existing_by_id: dict[str, Memory],
+        duplicates: dict[MemoryDuplicateKey, Memory],
+        scope_partition_key: str | None,
+    ) -> tuple[list[Memory], dict[MemoryDuplicateKey, Memory], list[tuple[Memory, list[float] | None, str | None]]]:
+        """Stage adds (reusing exact duplicates), updates and deletes; return rows, new rows and embedding writes."""
+        now = utc_now_naive()
+        result_rows: list[Memory] = []
+        # Rows this batch inserts, so an exact duplicate later in the batch shares one row.
+        new_rows: dict[MemoryDuplicateKey, Memory] = {}
+        # (row, final-state embedding) to write once ids exist after flush.
+        # Adds only enqueue when they carry a vector (archival); updates
+        # always enqueue so the stored vector tracks the new state
+        # (set for archival, cleared for core / archival→core).
+        embedding_writes: list[tuple[Memory, list[float] | None, str | None]] = []
+        for operation in accepted:
+            if operation.action == "add":
+                kind = typing_cast(str, operation.kind)
+                content = typing_cast(str, operation.content)
+                key = _memory_duplicate_key(
+                    operation.scope,
+                    operation.agent_id,
+                    kind,
+                    content,
+                    operation.valid_until,
+                    operation.content_embedding_model,
+                )
+                duplicate = duplicates.get(key) or new_rows.get(key)
+                if duplicate is not None:
+                    if kind == "core":
+                        duplicate.updated_at = now
+                        if operation.source_conversation_id is not None:
+                            duplicate.source_conversation_id = operation.source_conversation_id
+                    result_rows.append(duplicate)
+                    continue
+                row = Memory(
+                    id=uuid.uuid4(),
+                    owner_user_id=owner_user_id,
+                    scope=operation.scope,
+                    agent_id=operation.agent_id,
+                    kind=kind,
+                    content=content,
+                    source_conversation_id=operation.source_conversation_id,
+                    scope_partition_key=scope_partition_key,
+                    valid_until=operation.valid_until,
+                    created_at=now,
+                    updated_at=now,
+                )
+                result_rows.append(row)
+                new_rows[key] = row
+                if operation.content_embedding is not None:
+                    embedding_writes.append((row, operation.content_embedding, operation.content_embedding_model))
+                continue
+            row = existing_by_id[typing_cast(str, operation.id)]
+            if operation.action == "delete":
+                await session.delete(row)
+                continue
+            final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
+            if final_kind == "core":
+                final_content = operation.content if operation.content is not None else row.content
+                duplicate = duplicates.get(
+                    _memory_duplicate_key(operation.scope, operation.agent_id, "core", final_content, None, None)
+                )
+                if duplicate is not None:
+                    await session.delete(duplicate)
+            if operation.content is not None:
+                row.content = operation.content
+            if operation.kind is not None:
+                row.kind = operation.kind
+            if operation.source_conversation_id is not None:
+                row.source_conversation_id = operation.source_conversation_id
+            if operation.set_valid_until:
+                row.valid_until = operation.valid_until
+            row.updated_at = now
+            result_rows.append(row)
+            if operation.content is not None or operation.kind is not None:
+                embedding_writes.append((row, operation.content_embedding, operation.content_embedding_model))
+        return result_rows, new_rows, embedding_writes
 
     async def has_recallable_archival_memories(
         self,
@@ -1548,3 +1531,71 @@ class _MemoryMixin:
         except SQLAlchemyError as e:
             _log_memory_db_error("store_archival_embeddings", e)
             raise
+
+
+def _plan_core_memory_checks(
+    accepted: list[MemoryMutationData], existing_by_id: dict[str, Memory]
+) -> tuple[set[CoreScopeKey], list[MemoryDuplicateKey], list[MemoryDuplicateKey]]:
+    """Collect core scopes to re-check, add keys and core update keys; refuse updates that collide."""
+    core_scope_keys: set[CoreScopeKey] = set()
+    add_keys: list[MemoryDuplicateKey] = []
+    core_updates: list[MemoryDuplicateKey] = []
+    for operation in accepted:
+        if operation.action == "add":
+            add_keys.append(
+                _memory_duplicate_key(
+                    operation.scope,
+                    operation.agent_id,
+                    typing_cast(str, operation.kind),
+                    typing_cast(str, operation.content),
+                    operation.valid_until,
+                    operation.content_embedding_model,
+                )
+            )
+            if operation.kind == "core":
+                core_scope_keys.add((operation.scope, operation.agent_id))
+            continue
+        existing = existing_by_id[typing_cast(str, operation.id)]
+        existing_kind = typing_cast(str, existing.kind)
+        if existing_kind == "core" or operation.kind == "core":
+            core_scope_keys.add((operation.scope, operation.agent_id))
+        if operation.action == "update" and (operation.kind or existing_kind) == "core":
+            core_updates.append(
+                _memory_duplicate_key(
+                    operation.scope,
+                    operation.agent_id,
+                    "core",
+                    operation.content if operation.content is not None else existing.content,
+                    None,
+                    None,
+                )
+            )
+    if len(core_updates) != len(set(core_updates)):
+        raise ValueError("multiple core updates would produce identical memory rows")
+    if set(add_keys).intersection(core_updates):
+        raise ValueError("core add and update would produce identical memory rows")
+    return core_scope_keys, add_keys, core_updates
+
+
+async def _insert_new_memories(session: AsyncSession, new_rows: dict[MemoryDuplicateKey, Memory]) -> None:
+    """Insert every new row in one statement, however many adds the batch carries."""
+    await session.execute(
+        pg_insert(Memory).values(
+            [
+                {
+                    "id": row.id,
+                    "owner_user_id": row.owner_user_id,
+                    "scope": row.scope,
+                    "agent_id": row.agent_id,
+                    "kind": row.kind,
+                    "content": row.content,
+                    "source_conversation_id": row.source_conversation_id,
+                    "scope_partition_key": row.scope_partition_key,
+                    "valid_until": row.valid_until,
+                    "created_at": row.created_at,
+                    "updated_at": row.updated_at,
+                }
+                for row in new_rows.values()
+            ]
+        )
+    )
