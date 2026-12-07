@@ -10,6 +10,7 @@ next attempt fences, signals and waits again.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -342,6 +343,62 @@ def _owned_response_fence(row: Any, *, conversation_id: str, user_id: str, tenan
     return fence
 
 
+def _require_admitted_response_stop_intent(intent: Any) -> None:
+    """Require a saved response Stop intent to have exactly the admitted editor-issued shape."""
+    if (
+        not isinstance(intent, dict)
+        or set(intent)
+        not in (
+            {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key"},
+            {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key", "started_at"},
+        )
+        or intent["authority"] != "conversation_editor"
+    ):
+        raise PermissionError("Response Stop has an invalid admitted intent")
+    parse_canonical_principal_id(intent["requested_by"])
+
+
+async def _response_stop_backlink(
+    session: Any,
+    intent: dict[str, Any],
+    *,
+    actor_id: str,
+    tenant_id: str,
+    scope_partition_key: str | None,
+    expected: dict[str, Any],
+) -> RowMapping:
+    """Load the durable Stop job a saved response intent names and require it to match the selection exactly."""
+    previous = (
+        (
+            await session.execute(
+                sa.text("""
+                    SELECT id, status, metadata FROM batch_jobs
+                    WHERE id=:job_id AND created_by_user_id=:actor_id
+                      AND metadata->>'tenant_id'=:tenant_id
+                      AND metadata->>'operation'=:operation
+                """),
+                {
+                    "job_id": intent["job_id"],
+                    "actor_id": actor_id,
+                    "tenant_id": tenant_id,
+                    "operation": SUBTREE_CANCELLATION_OPERATION,
+                },
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if (
+        previous is None
+        or previous["status"] not in {"queued", "processing", "completed", "failed", "cancelled"}
+        or intent["tenant_id"] != tenant_id
+        or intent["scope_partition_key"] != scope_partition_key
+        or not json_values_equal(previous["metadata"].get("config"), expected)
+    ):
+        raise PermissionError("Response Stop lost its exact durable job backlink")
+    return previous
+
+
 async def enqueue_response_stops_in_session(
     session: Any,
     *,
@@ -414,47 +471,17 @@ async def enqueue_response_stops_in_session(
         previous = None
         if root in stops:
             intent = stops[root]
-            if (
-                not isinstance(intent, dict)
-                or set(intent)
-                not in (
-                    {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key"},
-                    {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key", "started_at"},
-                )
-                or intent["authority"] != "conversation_editor"
-            ):
-                raise PermissionError("Response Stop has an invalid admitted intent")
-            parse_canonical_principal_id(intent["requested_by"])
+            _require_admitted_response_stop_intent(intent)
             if "started_at" in intent:
                 clocks[root] = parse_stop_intent_started_at(intent["started_at"])
-            previous = (
-                (
-                    await session.execute(
-                        sa.text("""
-                    SELECT id, status, metadata FROM batch_jobs
-                    WHERE id=:job_id AND created_by_user_id=:actor_id
-                      AND metadata->>'tenant_id'=:tenant_id
-                      AND metadata->>'operation'=:operation
-                """),
-                        {
-                            "job_id": intent["job_id"],
-                            "actor_id": selected.actor_id,
-                            "tenant_id": tenant_id,
-                            "operation": SUBTREE_CANCELLATION_OPERATION,
-                        },
-                    )
-                )
-                .mappings()
-                .one_or_none()
+            previous = await _response_stop_backlink(
+                session,
+                intent,
+                actor_id=selected.actor_id,
+                tenant_id=tenant_id,
+                scope_partition_key=scope_partition_key,
+                expected=expected,
             )
-            if (
-                previous is None
-                or previous["status"] not in {"queued", "processing", "completed", "failed", "cancelled"}
-                or intent["tenant_id"] != tenant_id
-                or intent["scope_partition_key"] != scope_partition_key
-                or not json_values_equal(previous["metadata"].get("config"), expected)
-            ):
-                raise PermissionError("Response Stop lost its exact durable job backlink")
             if "started_at" not in intent:
                 clock_jobs[root] = previous["id"]
             if previous["status"] not in {"failed", "cancelled"}:
@@ -1053,6 +1080,221 @@ async def process_subtree_cancellation_job(
     )
 
 
+async def _background_stop_started_at(
+    session: Any,
+    source: BackgroundCancellationSource,
+    *,
+    stop_job_id: str,
+    conversation_id: str,
+    parent_call_id: str,
+    root_scope: RootCancellationScope | None,
+    tenant_id: str,
+    user_id: str,
+) -> Any:
+    """Prove a native sub-agent Stop against its terminal source job and return the recorded Stop start."""
+    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
+        sub_agent_async_job_id,
+    )
+
+    if root_scope is not None or source.task_id != sub_agent_async_job_id(conversation_id, parent_call_id):
+        raise PermissionError("Retained cancellation source does not match its invocation")
+    row = (
+        await session.execute(
+            sa.text("""
+                    SELECT created_at, metadata->'config'->'event_wait'->>'cancellation_requested_at' AS stop_started_at
+                    FROM batch_jobs
+                    WHERE id = :task_id AND created_by_user_id = :user_id
+                      AND metadata->>'tenant_id' = :tenant_id
+                      AND metadata->>'operation' = 'sub_agent_async'
+                      AND status IN ('cancelled', 'completed', 'failed')
+                      AND metadata->'config'->>'conversation_id' = :conversation_id
+                      AND metadata->'config'->>'tool_call_id' = :parent_call_id
+                      AND metadata->'config'->'event_wait'->>'cancellation_job_id' = :stop_job_id
+                      AND metadata->'config'->'event_wait'->>'state' = 'cancelled'
+                      AND metadata->'config'->'event_wait'->>'cancellation_authority' IN ('owner', 'tenant_admin')
+                      AND jsonb_typeof(metadata->'config'->'event_wait'->'cancellation_requested_by') = 'string'
+                      AND metadata->'config'->'event_wait'->>'cancellation_requested_by' <> ''
+                      AND (metadata->'config'->'event_wait'->>'cancellation_authority' = 'tenant_admin'
+                           OR metadata->'config'->'event_wait'->>'cancellation_requested_by' = created_by_user_id)
+                      AND metadata->'config'->'event_wait' ? 'cancellation_scope_partition_key'
+                      AND metadata->'config'->'event_wait'->>'cancellation_scope_partition_key'
+                          IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
+                """),
+            {
+                "task_id": source.task_id,
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "conversation_id": conversation_id,
+                "parent_call_id": parent_call_id,
+                "stop_job_id": stop_job_id,
+                "scope_partition_key": current_runtime_scope_partition(),
+            },
+        )
+    ).one_or_none()
+    if row is None or not isinstance(row.created_at, datetime):
+        raise PermissionError("Native cancellation lost its actual source job")
+    return parse_stop_intent_started_at(row.stop_started_at)
+
+
+async def _admission_stop_started_at(
+    session: Any,
+    source: AdmissionCancellationSource,
+    *,
+    stop_job_id: str,
+    conversation_id: str,
+    parent_call_id: str,
+    root_scope: RootCancellationScope,
+    tenant_id: str,
+    user_id: str,
+) -> tuple[Any, bool]:
+    """Prove an admission Stop against its owned fence; return the Stop start and whether its producer settled."""
+    row = (
+        await session.execute(
+            sa.text("""
+                        SELECT admission.created_at, admission.drained_at, admission.producer_recovered_at,
+                               fence.stop_requested_at
+                        FROM client_request_execution_admissions admission
+                        JOIN client_request_cancellation_fences fence ON fence.id = admission.fence_id
+                        WHERE admission.id = CAST(:admission_id AS uuid)
+                          AND admission.conversation_id = :conversation_id
+                          AND admission.root_call_id = :parent_call_id AND admission.agent_id = :agent_id
+                          AND admission.stop_job_id = :stop_job_id
+                          AND admission.execution_started_at IS NOT NULL
+                          AND fence.user_id = :user_id AND fence.tenant_id = :tenant_id
+                          AND fence.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
+                          AND fence.stop_requested_at IS NOT NULL
+                    """),
+            {
+                "admission_id": source.admission_id,
+                "conversation_id": conversation_id,
+                "parent_call_id": parent_call_id,
+                "stop_job_id": stop_job_id,
+                "agent_id": root_scope.agent_id,
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "scope_partition_key": root_scope.scope_partition_key,
+            },
+        )
+    ).one_or_none()
+    if row is None:
+        raise PermissionError("Retained cancellation admission was not found in its owned scope")
+    producer_settled = row.drained_at is not None or row.producer_recovered_at is not None
+    return row.stop_requested_at, producer_settled
+
+
+async def _run_stop_started_at(
+    session: Any,
+    source: ConversationRunCancellationSource,
+    *,
+    stop_job_id: str,
+    conversation_id: str,
+    parent_call_id: str,
+    root_scope: RootCancellationScope,
+    tenant_id: str,
+    user_id: str,
+) -> Any:
+    """Prove a retained run Stop against its terminal run and return the original Stop start."""
+    row = (
+        await session.execute(
+            sa.text("""
+                    SELECT run.started_at,
+                           (run.extra_metadata->'retained_stop') ? 'started_at' AS has_stop_started_at,
+                           run.extra_metadata->'retained_stop'->>'started_at' AS stop_started_at
+                    FROM conversation_runs run
+                    JOIN conversations conversation ON conversation.id = run.conversation_id
+                    WHERE run.id = :run_id AND run.conversation_id = :conversation_id
+                      AND run.root_call_id = :parent_call_id AND run.user_id = :user_id
+                      AND run.extra_metadata->>'agent_id' = :agent_id
+                      AND run.status IN ('completed', 'failed', 'cancelled')
+                      AND conversation.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
+                      AND run.extra_metadata->'retained_stop'->>'job_id' = :stop_job_id
+                      AND run.extra_metadata->'retained_stop'->>'tenant_id' = :tenant_id
+                      AND run.extra_metadata->'retained_stop'->>'authority' IN ('owner', 'tenant_admin')
+                      AND run.extra_metadata->'retained_stop'->>'requested_by' <> ''
+                      AND (run.extra_metadata->'retained_stop'->>'authority' = 'tenant_admin'
+                           OR run.extra_metadata->'retained_stop'->>'requested_by' = run.user_id)
+                      AND run.extra_metadata->'retained_stop' ? 'scope_partition_key'
+                      AND run.extra_metadata->'retained_stop'->>'scope_partition_key'
+                          IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
+                """),
+            {
+                "run_id": source.run_id,
+                "conversation_id": conversation_id,
+                "parent_call_id": parent_call_id,
+                "agent_id": root_scope.agent_id,
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "scope_partition_key": root_scope.scope_partition_key,
+                "stop_job_id": stop_job_id,
+            },
+        )
+    ).one_or_none()
+    if row is None or not isinstance(row.started_at, datetime):
+        raise PermissionError("Retained Stop lost its actual source run")
+    return (
+        parse_stop_intent_started_at(row.stop_started_at)
+        if row.has_stop_started_at
+        else (await load_original_stop_timestamps(session, [stop_job_id]))[stop_job_id]
+    )
+
+
+async def _retained_run_writer_revocation(
+    session: Any,
+    source: AdmissionCancellationSource | ConversationRunCancellationSource,
+    *,
+    conversation_id: str,
+    parent_call_id: str,
+    root_scope: RootCancellationScope | None,
+    tenant_id: str,
+    user_id: str,
+) -> tuple[tuple[str, ...], RowMapping | None]:
+    """Return the revoked response handles and recovery run when the actual run carries a writer fence."""
+    actual_runs = (
+        (
+            await session.execute(
+                sa.text("""
+                    SELECT id, conversation_id, root_call_id, root_turn_generation, user_id, status, extra_metadata
+                    FROM conversation_runs WHERE conversation_id=:conversation_id AND root_call_id=:root_call_id
+                      AND user_id=:user_id AND extra_metadata->>'agent_id'=:agent_id
+                      AND (CAST(:run_id AS text) IS NULL OR id=:run_id)
+                    ORDER BY id LIMIT 2 FOR SHARE
+                """),
+                {
+                    "conversation_id": conversation_id,
+                    "root_call_id": parent_call_id,
+                    "user_id": user_id,
+                    "agent_id": root_scope.agent_id,
+                    "run_id": source.run_id if isinstance(source, ConversationRunCancellationSource) else None,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if len(actual_runs) > 1:
+        raise PermissionError("Retained admission does not identify one actual run")
+    if not actual_runs or "_writer_fence" not in actual_runs[0]["extra_metadata"]:
+        return (), None
+    run = actual_runs[0]
+    fence = _owned_response_fence(run, conversation_id=conversation_id, user_id=user_id, tenant_id=tenant_id)
+    if run["extra_metadata"].get("background_cancelled") is not True or set(
+        fence["revoked_response_root_call_ids"]
+    ) != set(fence["response_root_call_ids"]):
+        raise PermissionError("Retained Stop has no admitted whole-run writer revocation")
+    return tuple(fence["response_cancellation_handles"].values()), run
+
+
+async def _stop_retained_producers(producer_call_ids: Iterable[str], *, tenant_id: str, user_id: str) -> None:
+    """Signal each actual producer to stop and require it to be visibly inactive before the census."""
+    for actual_handle in producer_call_ids:
+        if not config_settings.REDIS_URL or not await deliver_call_cancellation(
+            actual_handle, tenant=tenant_id, user_id=user_id
+        ):
+            raise OperationCancelled(actual_handle, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
+        if not await wait_for_call_inactive(actual_handle, timeout=0, require_visibility=True):
+            raise OperationCancelled(actual_handle, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
+
+
 async def _retained_scope_started_at(
     source: BackgroundCancellationSource
     | AdmissionCancellationSource
@@ -1087,164 +1329,52 @@ async def _retained_scope_started_at(
                 user_id=user_id,
             )
         elif isinstance(source, BackgroundCancellationSource):
-            from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
-                sub_agent_async_job_id,
+            created_at = await _background_stop_started_at(
+                session,
+                source,
+                stop_job_id=stop_job_id,
+                conversation_id=conversation_id,
+                parent_call_id=parent_call_id,
+                root_scope=root_scope,
+                tenant_id=tenant_id,
+                user_id=user_id,
             )
-
-            if root_scope is not None or source.task_id != sub_agent_async_job_id(conversation_id, parent_call_id):
-                raise PermissionError("Retained cancellation source does not match its invocation")
-            row = (
-                await session.execute(
-                    sa.text("""
-                    SELECT created_at, metadata->'config'->'event_wait'->>'cancellation_requested_at' AS stop_started_at
-                    FROM batch_jobs
-                    WHERE id = :task_id AND created_by_user_id = :user_id
-                      AND metadata->>'tenant_id' = :tenant_id
-                      AND metadata->>'operation' = 'sub_agent_async'
-                      AND status IN ('cancelled', 'completed', 'failed')
-                      AND metadata->'config'->>'conversation_id' = :conversation_id
-                      AND metadata->'config'->>'tool_call_id' = :parent_call_id
-                      AND metadata->'config'->'event_wait'->>'cancellation_job_id' = :stop_job_id
-                      AND metadata->'config'->'event_wait'->>'state' = 'cancelled'
-                      AND metadata->'config'->'event_wait'->>'cancellation_authority' IN ('owner', 'tenant_admin')
-                      AND jsonb_typeof(metadata->'config'->'event_wait'->'cancellation_requested_by') = 'string'
-                      AND metadata->'config'->'event_wait'->>'cancellation_requested_by' <> ''
-                      AND (metadata->'config'->'event_wait'->>'cancellation_authority' = 'tenant_admin'
-                           OR metadata->'config'->'event_wait'->>'cancellation_requested_by' = created_by_user_id)
-                      AND metadata->'config'->'event_wait' ? 'cancellation_scope_partition_key'
-                      AND metadata->'config'->'event_wait'->>'cancellation_scope_partition_key'
-                          IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
-                """),
-                    {
-                        "task_id": source.task_id,
-                        "user_id": user_id,
-                        "tenant_id": tenant_id,
-                        "conversation_id": conversation_id,
-                        "parent_call_id": parent_call_id,
-                        "stop_job_id": stop_job_id,
-                        "scope_partition_key": current_runtime_scope_partition(),
-                    },
-                )
-            ).one_or_none()
-            if row is None or not isinstance(row.created_at, datetime):
-                raise PermissionError("Native cancellation lost its actual source job")
-            created_at = parse_stop_intent_started_at(row.stop_started_at)
         elif isinstance(source, AdmissionCancellationSource):
             if root_scope is None or root_scope.root_call_id != parent_call_id:
                 raise PermissionError("Retained cancellation source requires its exact root scope")
-            row = (
-                await session.execute(
-                    sa.text("""
-                        SELECT admission.created_at, admission.drained_at, admission.producer_recovered_at,
-                               fence.stop_requested_at
-                        FROM client_request_execution_admissions admission
-                        JOIN client_request_cancellation_fences fence ON fence.id = admission.fence_id
-                        WHERE admission.id = CAST(:admission_id AS uuid)
-                          AND admission.conversation_id = :conversation_id
-                          AND admission.root_call_id = :parent_call_id AND admission.agent_id = :agent_id
-                          AND admission.stop_job_id = :stop_job_id
-                          AND admission.execution_started_at IS NOT NULL
-                          AND fence.user_id = :user_id AND fence.tenant_id = :tenant_id
-                          AND fence.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
-                          AND fence.stop_requested_at IS NOT NULL
-                    """),
-                    {
-                        "admission_id": source.admission_id,
-                        "conversation_id": conversation_id,
-                        "parent_call_id": parent_call_id,
-                        "stop_job_id": stop_job_id,
-                        "agent_id": root_scope.agent_id,
-                        "user_id": user_id,
-                        "tenant_id": tenant_id,
-                        "scope_partition_key": root_scope.scope_partition_key,
-                    },
-                )
-            ).one_or_none()
-            if row is None:
-                raise PermissionError("Retained cancellation admission was not found in its owned scope")
-            producer_settled = row.drained_at is not None or row.producer_recovered_at is not None
-            created_at = row.stop_requested_at
+            created_at, producer_settled = await _admission_stop_started_at(
+                session,
+                source,
+                stop_job_id=stop_job_id,
+                conversation_id=conversation_id,
+                parent_call_id=parent_call_id,
+                root_scope=root_scope,
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
         else:
             if root_scope is None or root_scope.root_call_id != parent_call_id:
                 raise PermissionError("Retained run cancellation requires its exact root scope")
-            row = (
-                await session.execute(
-                    sa.text("""
-                    SELECT run.started_at,
-                           (run.extra_metadata->'retained_stop') ? 'started_at' AS has_stop_started_at,
-                           run.extra_metadata->'retained_stop'->>'started_at' AS stop_started_at
-                    FROM conversation_runs run
-                    JOIN conversations conversation ON conversation.id = run.conversation_id
-                    WHERE run.id = :run_id AND run.conversation_id = :conversation_id
-                      AND run.root_call_id = :parent_call_id AND run.user_id = :user_id
-                      AND run.extra_metadata->>'agent_id' = :agent_id
-                      AND run.status IN ('completed', 'failed', 'cancelled')
-                      AND conversation.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
-                      AND run.extra_metadata->'retained_stop'->>'job_id' = :stop_job_id
-                      AND run.extra_metadata->'retained_stop'->>'tenant_id' = :tenant_id
-                      AND run.extra_metadata->'retained_stop'->>'authority' IN ('owner', 'tenant_admin')
-                      AND run.extra_metadata->'retained_stop'->>'requested_by' <> ''
-                      AND (run.extra_metadata->'retained_stop'->>'authority' = 'tenant_admin'
-                           OR run.extra_metadata->'retained_stop'->>'requested_by' = run.user_id)
-                      AND run.extra_metadata->'retained_stop' ? 'scope_partition_key'
-                      AND run.extra_metadata->'retained_stop'->>'scope_partition_key'
-                          IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
-                """),
-                    {
-                        "run_id": source.run_id,
-                        "conversation_id": conversation_id,
-                        "parent_call_id": parent_call_id,
-                        "agent_id": root_scope.agent_id,
-                        "user_id": user_id,
-                        "tenant_id": tenant_id,
-                        "scope_partition_key": root_scope.scope_partition_key,
-                        "stop_job_id": stop_job_id,
-                    },
-                )
-            ).one_or_none()
-            if row is None or not isinstance(row.started_at, datetime):
-                raise PermissionError("Retained Stop lost its actual source run")
-            created_at = (
-                parse_stop_intent_started_at(row.stop_started_at)
-                if row.has_stop_started_at
-                else (await load_original_stop_timestamps(session, [stop_job_id]))[stop_job_id]
+            created_at = await _run_stop_started_at(
+                session,
+                source,
+                stop_job_id=stop_job_id,
+                conversation_id=conversation_id,
+                parent_call_id=parent_call_id,
+                root_scope=root_scope,
+                tenant_id=tenant_id,
+                user_id=user_id,
             )
         if isinstance(source, AdmissionCancellationSource | ConversationRunCancellationSource):
-            actual_runs = (
-                (
-                    await session.execute(
-                        sa.text("""
-                    SELECT id, conversation_id, root_call_id, root_turn_generation, user_id, status, extra_metadata
-                    FROM conversation_runs WHERE conversation_id=:conversation_id AND root_call_id=:root_call_id
-                      AND user_id=:user_id AND extra_metadata->>'agent_id'=:agent_id
-                      AND (CAST(:run_id AS text) IS NULL OR id=:run_id)
-                    ORDER BY id LIMIT 2 FOR SHARE
-                """),
-                        {
-                            "conversation_id": conversation_id,
-                            "root_call_id": parent_call_id,
-                            "user_id": user_id,
-                            "agent_id": root_scope.agent_id,
-                            "run_id": source.run_id if isinstance(source, ConversationRunCancellationSource) else None,
-                        },
-                    )
-                )
-                .mappings()
-                .all()
+            response_handles, recovery_run = await _retained_run_writer_revocation(
+                session,
+                source,
+                conversation_id=conversation_id,
+                parent_call_id=parent_call_id,
+                root_scope=root_scope,
+                tenant_id=tenant_id,
+                user_id=user_id,
             )
-            if len(actual_runs) > 1:
-                raise PermissionError("Retained admission does not identify one actual run")
-            if actual_runs and "_writer_fence" in actual_runs[0]["extra_metadata"]:
-                run = actual_runs[0]
-                fence = _owned_response_fence(
-                    run, conversation_id=conversation_id, user_id=user_id, tenant_id=tenant_id
-                )
-                if run["extra_metadata"].get("background_cancelled") is not True or set(
-                    fence["revoked_response_root_call_ids"]
-                ) != set(fence["response_root_call_ids"]):
-                    raise PermissionError("Retained Stop has no admitted whole-run writer revocation")
-                response_handles = tuple(fence["response_cancellation_handles"].values())
-                recovery_run = run
     if not isinstance(created_at, datetime) or created_at.tzinfo is None:
         raise PermissionError("Retained cancellation source has no canonical creation time")
     # A durable Stop must itself stop and settle the real producer before its
@@ -1253,13 +1383,9 @@ async def _retained_scope_started_at(
     producer_call_id = response_handle or (
         source.task_id if isinstance(source, BackgroundCancellationSource) else parent_call_id
     )
-    for actual_handle in dict.fromkeys((producer_call_id, *response_handles)):
-        if not config_settings.REDIS_URL or not await deliver_call_cancellation(
-            actual_handle, tenant=tenant_id, user_id=user_id
-        ):
-            raise OperationCancelled(actual_handle, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
-        if not await wait_for_call_inactive(actual_handle, timeout=0, require_visibility=True):
-            raise OperationCancelled(actual_handle, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
+    await _stop_retained_producers(
+        dict.fromkeys((producer_call_id, *response_handles)), tenant_id=tenant_id, user_id=user_id
+    )
     if producer_settled is False and (
         not isinstance(source, AdmissionCancellationSource)
         or recovery_run is None

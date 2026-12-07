@@ -643,90 +643,94 @@ async def create_maintenance_job_on_connection(connection: Any, *, job_id: str, 
         raise ValueError("Maintenance job identity is already in use")
 
 
-async def create_job_in_session(
+async def _require_owned_conversation_input_in_session(
+    session: Any,
+    *,
+    user_id: str | None,
+    metadata: JobMetadata,
+    config: dict[str, Any],
+    conversation_input: ConversationPartData,
+) -> None:
+    """Lock the delegated recipient a conversation input continues and require it to match exactly."""
+    previous = (
+        await session.execute(
+            sa.text("SELECT id, created_by_user_id, status, metadata FROM batch_jobs WHERE id=:id FOR UPDATE"),
+            {"id": config.get("continued_from_task_id")},
+        )
+    ).first()
+    if previous is None or metadata.operation != "sub_agent_async":
+        raise ValueError("Conversation input requires its existing delegated recipient")
+    previous_config = previous.metadata["config"]
+    if (
+        previous.created_by_user_id != user_id
+        or previous.metadata["tenant_id"] != metadata.tenant_id
+        or metadata.tenant_id != get_current_tenant()
+        or previous.metadata["operation"] != metadata.operation
+        or any(previous_config[key] != config[key] for key in ("agent_id", "conversation_id", "tool_name"))
+        or previous_config.get("delegation_task_id", previous.id) != config["delegation_task_id"]
+        or not (previous.status in {"completed", "failed"} or previous_config.get("input_closed") is True)
+        or conversation_input.part_type != "user"
+        or conversation_input.id != config["message_id"]
+        or conversation_input.conversation_id != config["conversation_id"]
+        or conversation_input.content != config["continuation_message"]
+        or conversation_input.parent_call_id != config["tool_call_id"]
+        or conversation_input.root_call_id != config["root_call_id"]
+    ):
+        raise ValueError("Conversation input does not match its owned recipient and next turn")
+    await fence_run_admission_in_session(session, conversation_input.conversation_id)
+
+
+async def _fence_generated_dispatch_in_session(session: Any, metadata_payload: dict[str, Any]) -> None:
+    """Fence an async dispatch generated inside a root turn or claimed job to its current writer."""
+    check_current_root_turn()
+    if conversation_root_turn_service.current_root_turn() is not None or current_job_claim() is not None:
+        config = metadata_payload["config"]
+        conversation_id = config.get("conversation_id")
+        if not isinstance(conversation_id, str) or not conversation_id:
+            raise ValueError("Generated async dispatch requires its conversation_id")
+        await fence_generated_writer_in_session(
+            session,
+            conversation_id,
+            call_id=config.get("tool_call_id"),
+            root_call_id=config.get("root_call_id"),
+            parent_call_id=config.get("parent_call_id"),
+            required=True,
+        )
+
+
+def _require_reusable_existing_metadata(existing_metadata: Any, metadata_payload: dict[str, Any]) -> None:
+    """Reject reusing an existing job whose pinned runtime snapshots differ from the new request."""
+    if "model_policy_overlay" in metadata_payload and (
+        existing_metadata.get("model_policy_overlay", _UNSET_MODEL_POLICY_OVERLAY)
+        != metadata_payload["model_policy_overlay"]
+    ):
+        raise ValueError("An existing queued job has a different model_policy_overlay and cannot be reused safely")
+    if "budget_context" in metadata_payload and (
+        "budget_context" not in existing_metadata
+        or existing_metadata["budget_context"] != metadata_payload["budget_context"]
+    ):
+        raise ValueError("An existing queued job has a different budget_context and cannot be reused safely")
+    if "runtime_scope_snapshot" in metadata_payload and (
+        "runtime_scope_snapshot" not in existing_metadata
+        or existing_metadata["runtime_scope_snapshot"] != metadata_payload["runtime_scope_snapshot"]
+    ):
+        raise ValueError("An existing queued job has a different runtime_scope_snapshot and cannot be reused safely")
+
+
+async def _existing_job_in_session(
     session: Any,
     *,
     job_id: str,
     user_id: str | None,
-    items: Iterable[dict[str, Any]],
+    item_list: list[dict[str, Any]],
     metadata: JobMetadata,
-    run_after: datetime | None = None,
-    retry_failed: bool = False,
-    conversation_input: ConversationPartData | None = None,
+    metadata_payload: dict[str, Any],
+    retry_failed: bool,
 ) -> dict[str, Any] | None:
-    """Insert a job row using the caller's transaction."""
-    item_list = list(items)
-    metadata_payload = json.loads(metadata.to_json())
-    if "_writer_intents" in metadata_payload:
-        raise ValueError("Job metadata cannot supply private writer intents")
-    metadata_json = json.dumps(metadata_payload)
-
-    if metadata.operation == "evaluation_run":
-        config = metadata_payload.get("config")
-        if not isinstance(config, dict) or not isinstance(config.get("run_id"), str) or not config["run_id"]:
-            raise ValueError("An evaluation_run job requires config.run_id")
-
-    if conversation_input is not None:
-        config = metadata_payload["config"]
-        previous = (
-            await session.execute(
-                sa.text("SELECT id, created_by_user_id, status, metadata FROM batch_jobs WHERE id=:id FOR UPDATE"),
-                {"id": config.get("continued_from_task_id")},
-            )
-        ).first()
-        if previous is None or metadata.operation != "sub_agent_async":
-            raise ValueError("Conversation input requires its existing delegated recipient")
-        previous_config = previous.metadata["config"]
-        if (
-            previous.created_by_user_id != user_id
-            or previous.metadata["tenant_id"] != metadata.tenant_id
-            or metadata.tenant_id != get_current_tenant()
-            or previous.metadata["operation"] != metadata.operation
-            or any(previous_config[key] != config[key] for key in ("agent_id", "conversation_id", "tool_name"))
-            or previous_config.get("delegation_task_id", previous.id) != config["delegation_task_id"]
-            or not (previous.status in {"completed", "failed"} or previous_config.get("input_closed") is True)
-            or conversation_input.part_type != "user"
-            or conversation_input.id != config["message_id"]
-            or conversation_input.conversation_id != config["conversation_id"]
-            or conversation_input.content != config["continuation_message"]
-            or conversation_input.parent_call_id != config["tool_call_id"]
-            or conversation_input.root_call_id != config["root_call_id"]
-        ):
-            raise ValueError("Conversation input does not match its owned recipient and next turn")
-        await fence_run_admission_in_session(session, conversation_input.conversation_id)
-    elif metadata.operation in {"sub_agent_async", "tool_async"} or (
-        metadata.operation == "decision" and metadata_payload["config"].get("conversation_id") is not None
-    ):
-        check_current_root_turn()
-        if conversation_root_turn_service.current_root_turn() is not None or current_job_claim() is not None:
-            config = metadata_payload["config"]
-            conversation_id = config.get("conversation_id")
-            if not isinstance(conversation_id, str) or not conversation_id:
-                raise ValueError("Generated async dispatch requires its conversation_id")
-            await fence_generated_writer_in_session(
-                session,
-                conversation_id,
-                call_id=config.get("tool_call_id"),
-                root_call_id=config.get("root_call_id"),
-                parent_call_id=config.get("parent_call_id"),
-                required=True,
-            )
-
-    inserted = await session.execute(
-        _INSERT_JOB_HEADER,
-        {
-            "job_id": job_id,
-            "user_id": user_id,
-            "status": "queued",
-            "total": len(item_list),
-            "metadata": metadata_json,
-            "run_after": run_after,
-        },
-    )
-    if inserted.first() is None:
-        existing = await session.execute(
-            sa.text(
-                """
+    """Resolve an id collision: reuse the identical existing job, or reset a retried failed one."""
+    existing = await session.execute(
+        sa.text(
+            """
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
                        run_after, started_at, claim_started_at, heartbeat_at,
@@ -734,56 +738,43 @@ async def create_job_in_session(
                 FROM batch_jobs
                 WHERE id = :job_id
                 """  # noqa: S608  # QRY-5: only the literal ` FOR UPDATE` is appended, chosen by the `retry_failed` bool
-                + (" FOR UPDATE" if retry_failed else "")
-            ),
-            {"job_id": job_id},
-        )
-        row = existing.first()
-        if row is None:
-            return None
-        existing_job = dict(row._mapping)
-        existing_metadata: Any = existing_job.get("metadata")
+            + (" FOR UPDATE" if retry_failed else "")
+        ),
+        {"job_id": job_id},
+    )
+    row = existing.first()
+    if row is None:
+        return None
+    existing_job = dict(row._mapping)
+    existing_metadata: Any = existing_job.get("metadata")
+    if (
+        retry_failed
+        or "model_policy_overlay" in metadata_payload
+        or "budget_context" in metadata_payload
+        or "runtime_scope_snapshot" in metadata_payload
+    ):
+        if isinstance(existing_metadata, str):
+            existing_metadata = json.loads(existing_metadata)
+        if not isinstance(existing_metadata, dict):
+            raise ValueError("Existing queued job metadata must be a JSON object")
+    _require_reusable_existing_metadata(existing_metadata, metadata_payload)
+    if retry_failed and existing_job["status"] == "failed":
         if (
-            retry_failed
-            or "model_policy_overlay" in metadata_payload
-            or "budget_context" in metadata_payload
-            or "runtime_scope_snapshot" in metadata_payload
+            existing_job["created_by_user_id"] != user_id
+            or existing_metadata.get("operation") != metadata.operation
+            or existing_metadata.get("config") != metadata_payload["config"]
+            or existing_metadata.get("idempotency_key") != metadata.idempotency_key
         ):
-            if isinstance(existing_metadata, str):
-                existing_metadata = json.loads(existing_metadata)
-            if not isinstance(existing_metadata, dict):
-                raise ValueError("Existing queued job metadata must be a JSON object")
-        if "model_policy_overlay" in metadata_payload and (
-            existing_metadata.get("model_policy_overlay", _UNSET_MODEL_POLICY_OVERLAY)
-            != metadata_payload["model_policy_overlay"]
-        ):
-            raise ValueError("An existing queued job has a different model_policy_overlay and cannot be reused safely")
-        if "budget_context" in metadata_payload and (
-            "budget_context" not in existing_metadata
-            or existing_metadata["budget_context"] != metadata_payload["budget_context"]
-        ):
-            raise ValueError("An existing queued job has a different budget_context and cannot be reused safely")
-        if "runtime_scope_snapshot" in metadata_payload and (
-            "runtime_scope_snapshot" not in existing_metadata
-            or existing_metadata["runtime_scope_snapshot"] != metadata_payload["runtime_scope_snapshot"]
-        ):
-            raise ValueError(
-                "An existing queued job has a different runtime_scope_snapshot and cannot be reused safely"
-            )
-        if retry_failed and existing_job["status"] == "failed":
-            if (
-                existing_job["created_by_user_id"] != user_id
-                or existing_metadata.get("operation") != metadata.operation
-                or existing_metadata.get("config") != metadata_payload["config"]
-                or existing_metadata.get("idempotency_key") != metadata.idempotency_key
-            ):
-                raise ValueError("Cannot retry a failed job with different ownership or request parameters")
-            await reset_failed_job_to_queued_in_session(
-                session, job_id=job_id, user_id=user_id, items=item_list, metadata=metadata
-            )
-            return None
-        return existing_job
+            raise ValueError("Cannot retry a failed job with different ownership or request parameters")
+        await reset_failed_job_to_queued_in_session(
+            session, job_id=job_id, user_id=user_id, items=item_list, metadata=metadata
+        )
+        return None
+    return existing_job
 
+
+async def _insert_job_items_in_session(session: Any, *, job_id: str, item_list: list[dict[str, Any]]) -> None:
+    """Insert a new job's pending items in bounded chunks."""
     item_insert = sa.text(
         """
         INSERT INTO batch_job_items (
@@ -813,6 +804,67 @@ async def create_job_in_session(
             item_insert,
             item_params,
         )
+
+
+async def create_job_in_session(
+    session: Any,
+    *,
+    job_id: str,
+    user_id: str | None,
+    items: Iterable[dict[str, Any]],
+    metadata: JobMetadata,
+    run_after: datetime | None = None,
+    retry_failed: bool = False,
+    conversation_input: ConversationPartData | None = None,
+) -> dict[str, Any] | None:
+    """Insert a job row using the caller's transaction."""
+    item_list = list(items)
+    metadata_payload = json.loads(metadata.to_json())
+    if "_writer_intents" in metadata_payload:
+        raise ValueError("Job metadata cannot supply private writer intents")
+    metadata_json = json.dumps(metadata_payload)
+
+    if metadata.operation == "evaluation_run":
+        config = metadata_payload.get("config")
+        if not isinstance(config, dict) or not isinstance(config.get("run_id"), str) or not config["run_id"]:
+            raise ValueError("An evaluation_run job requires config.run_id")
+
+    if conversation_input is not None:
+        await _require_owned_conversation_input_in_session(
+            session,
+            user_id=user_id,
+            metadata=metadata,
+            config=metadata_payload["config"],
+            conversation_input=conversation_input,
+        )
+    elif metadata.operation in {"sub_agent_async", "tool_async"} or (
+        metadata.operation == "decision" and metadata_payload["config"].get("conversation_id") is not None
+    ):
+        await _fence_generated_dispatch_in_session(session, metadata_payload)
+
+    inserted = await session.execute(
+        _INSERT_JOB_HEADER,
+        {
+            "job_id": job_id,
+            "user_id": user_id,
+            "status": "queued",
+            "total": len(item_list),
+            "metadata": metadata_json,
+            "run_after": run_after,
+        },
+    )
+    if inserted.first() is None:
+        return await _existing_job_in_session(
+            session,
+            job_id=job_id,
+            user_id=user_id,
+            item_list=item_list,
+            metadata=metadata,
+            metadata_payload=metadata_payload,
+            retry_failed=retry_failed,
+        )
+
+    await _insert_job_items_in_session(session, job_id=job_id, item_list=item_list)
     return None
 
 
