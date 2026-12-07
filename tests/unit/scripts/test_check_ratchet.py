@@ -285,8 +285,21 @@ def test_broad_catch_rules_count_4xx_and_missing_tracebacks() -> None:
     ]
 
 
+def test_function_length_counts_the_body_without_signature_or_docstring() -> None:
+    limit = check_ratchet.MAX_FUNCTION_LINES
+    params = "\n".join(f"    p{i}: int = {i}," for i in range(limit))
+    doc = "\n".join("    text" for _ in range(limit))
+    documented = f'def documented(\n{params}\n):\n    """Doc.\n{doc}\n    """\n    return 1\n'
+    body = "\n".join(f"    x{i} = {i}" for i in range(limit + 1))
+    long_body = f'def long_body():\n    """Doc."""\n{body}\n'
+    rules = _rules("ORG-1/function-length")
+
+    violations = check_ratchet.ast_violations("framework/x.py", documented + long_body, rules)
+    assert [v.message for v in violations] == [f"long_body() is {limit + 1} lines"]
+
+
 def test_function_length_and_module_size_limits() -> None:
-    body = "\n".join(f"    x{i} = {i}" for i in range(check_ratchet.MAX_FUNCTION_LINES))
+    body = "\n".join(f"    x{i} = {i}" for i in range(check_ratchet.MAX_FUNCTION_LINES + 1))
     long_function = f"def long():\n{body}\n"
     short_function = "def short():\n    return 1\n"
     rules = _rules("ORG-1/function-length", "ORG-1/module-size")

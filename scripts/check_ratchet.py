@@ -97,8 +97,9 @@ RULES: dict[str, Rule] = {
         ),
         Rule(
             "ORG-1/function-length",
-            f"function longer than {MAX_FUNCTION_LINES} lines",
-            f"Extract cohesive steps into named helpers until the function is at most {MAX_FUNCTION_LINES} lines.",
+            f"function body longer than {MAX_FUNCTION_LINES} lines",
+            f"Extract cohesive steps into named helpers until the body is at most {MAX_FUNCTION_LINES} lines. The "
+            "signature, decorators and docstring do not count.",
             "framework/tenant_discovery.py:130",
         ),
         Rule(
@@ -589,6 +590,21 @@ def waiver_violations(relative: str, source: str, wanted: set[str]) -> list[Viol
     return found
 
 
+def function_body_lines(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """Lines from the first statement after the docstring to the end of the body (ORG-1/function-length)."""
+    body = node.body
+    if (
+        len(body) > 1
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
+    first = body[0]
+    start = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", ()))])
+    return (node.end_lineno or first.lineno) - start + 1
+
+
 def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violation]:
     wanted = {rule.id for rule in rules}
     violations: list[Violation] = []
@@ -643,7 +659,7 @@ def ast_violations(relative: str, source: str, rules: list[Rule]) -> list[Violat
         if isinstance(node, ast.ExceptHandler):
             violations.extend(broad_catch_violations(relative, node, wanted))
         if "ORG-1/function-length" in wanted and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            length = (node.end_lineno or node.lineno) - node.lineno + 1
+            length = function_body_lines(node)
             if length > MAX_FUNCTION_LINES:
                 violations.append(
                     Violation("ORG-1/function-length", relative, node.lineno, f"{node.name}() is {length} lines")
