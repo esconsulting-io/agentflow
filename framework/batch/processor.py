@@ -56,8 +56,13 @@ from framework.batch.background_follow_up import (
     background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
-    enqueue_cancelled_child_notice_in_session,
     is_cancelled_background_result,
+)
+from framework.batch.background_job_steps import (
+    _background_display_label,
+    _close_runner_quietly,
+    _enqueue_unfinished_manager_subtree_stop,
+    _log_background_finalize_failure,
 )
 from framework.batch.job_store import (
     BatchJobClaimLost,
@@ -86,11 +91,11 @@ from framework.batch.job_store import (
     refresh_processing_lease,
     release_provider_poll_lease,
     retry_processing_job,
-    run_with_processing_lease,
     run_with_provider_poll_lease,
     save_results,
     verify_provider_poll_ownership,
 )
+from framework.batch.kb_ingest_steps import _begin_kb_source_records, _ingest_kb_source
 from framework.batch.models import CompletionRequest
 from framework.batch.payloads import AsyncJobTarget, GoalProgressPayload, GoalVersionPayload
 from framework.batch.provider_batch_pricing import (
@@ -124,7 +129,6 @@ from framework.batch.provider_batches import (
 )
 from framework.batch.subtree_cancellation import (
     SUBTREE_CANCELLATION_OPERATION,
-    enqueue_subtree_cancellation_job_in_session,
     process_subtree_cancellation_job,
     schedule_subtree_cancellation,
 )
@@ -174,14 +178,10 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, req
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.knowledge import refresh
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.knowledge.source_files import (
-    SourceGenerationConflict,
-    SourceIngestItem,
     SourceProcessingFailure,
-    begin_source_processing,
     fail_source_processing,
 )
 from framework.llm.providers.errors import ProviderRequestNotSent
@@ -1780,6 +1780,192 @@ async def _dispatch_internal_async_operation(
     return False
 
 
+async def _dispatch_sub_agent_async_job(
+    *,
+    job_id: str,
+    request_payload: dict[str, Any],
+    parent_agent: Any,
+    parent_agent_id: Any,
+    expected_relationship_fingerprints: Any,
+    tool_call_id: str,
+    tool_name: str,
+    raw_args: str,
+    conversation_id: str | None,
+    parent_call_id: str,
+    root_call_id: str | None,
+    timeout_seconds: float,
+) -> None:
+    """Validate a persisted ``sub_agent_async`` job against its parent agent and run it."""
+    overlay = require_runtime_model_policy_overlay(request_payload, owner="sub-agent job")
+    request_context = RuntimeContext.from_payload(_runtime_context_payload(request_payload.get("request_context")))
+    approval_config_payload = request_payload.get("approval_config")
+    approval_config = (
+        ApprovalConfig.model_validate(approval_config_payload) if approval_config_payload is not None else None
+    )
+    entry = parent_agent.tool_manager.get_tool(tool_name)
+    if entry is None or entry.role != ExecutionType.SUB_AGENT:
+        raise ValueError(f"Sub-agent '{tool_name}' not found on parent agent '{parent_agent.name}'")
+    sub_agent = entry
+    if "continued_from_task_id" in request_payload:
+        approval_config = apply_tool_approval_policy(
+            tool_name,
+            parent_agent.tool_manager.get_effective_approval_config(tool_name),
+            policy=request_payload["continuation_approval_policy"],
+            declared_approval_config=sub_agent.approval_config,
+        )
+    scoped_history = request_payload.get("scoped_history")
+    if scoped_history is None:
+        scoped_history = []
+    if not isinstance(scoped_history, list):
+        raise ValueError("scoped_history must be a list when provided")
+    sub_agent_guard_kwargs: dict[str, Any] = {}
+    if parent_agent_id is not None:
+        sub_agent_guard_kwargs = {
+            "parent_agent_id": parent_agent_id,
+            "expected_relationship_fingerprints": expected_relationship_fingerprints,
+        }
+    depth = request_payload.get("depth")
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
+        raise ValueError(
+            "sub_agent_async job requires an integer 'depth' >= 1 — a delegated "
+            "sub-agent never runs at the conversation-root position (depth 0)"
+        )
+    with runtime_model_policy_overlay_scope(overlay):
+        await process_sub_agent_job(
+            job_id=job_id,
+            sub_agent=sub_agent,
+            raw_args=raw_args,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            conversation_id=conversation_id,
+            message_id=request_payload.get("message_id"),
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            scoped_history=scoped_history,
+            selected_tools=validate_selected_tools(request_payload.get("selected_tools")),
+            depth=depth,
+            initial_seq=request_payload.get("initial_seq"),
+            seq_block_end=request_payload.get("seq_block_end"),
+            temperature=request_payload.get("temperature"),
+            max_tokens=request_payload.get("max_tokens"),
+            top_p=request_payload.get("top_p"),
+            frequency_penalty=request_payload.get("frequency_penalty"),
+            presence_penalty=request_payload.get("presence_penalty"),
+            include_reasoning=(
+                _optional_bool_from_payload(request_payload["include_reasoning"], "include_reasoning")
+                if request_payload.get("include_reasoning") is not None
+                else None
+            ),
+            show_reasoning=_nullable_bool_from_payload(request_payload.get("show_reasoning"), "show_reasoning"),
+            voice=request_payload.get("voice"),
+            style=request_payload.get("style"),
+            verbosity=request_payload.get("verbosity"),
+            skip_initial_pending_injection_check=_optional_bool_from_payload(
+                request_payload.get("skip_initial_pending_injection_check"),
+                "skip_initial_pending_injection_check",
+            ),
+            continuation_message=request_payload.get("continuation_message"),
+            user_turn_started_at=_delegated_started_at_from_payload(request_payload.get("user_turn_started_at")),
+            persist_trace_phases=_optional_bool_from_payload(
+                request_payload.get("persist_trace_phases"),
+                "persist_trace_phases",
+            ),
+            request_context=request_context,
+            approval_config=approval_config,
+            approval_wait_id=request_payload.get("approval_wait_id"),
+            timeout_seconds=timeout_seconds,
+            **sub_agent_guard_kwargs,
+        )
+
+
+async def _dispatch_tool_async_job(
+    *,
+    job_id: str,
+    request_payload: dict[str, Any],
+    parent_agent: Any,
+    tool_assignment_agent_id: Any,
+    expected_tool_fingerprints: Any,
+    tool_call_id: str,
+    tool_name: str,
+    raw_args: str,
+    conversation_id: str | None,
+    parent_call_id: str,
+    root_call_id: str | None,
+    timeout_seconds: float,
+) -> None:
+    """Validate a persisted ``tool_async`` job against its parent agent's tool policy and run it."""
+    overlay = require_runtime_model_policy_overlay(request_payload, owner="tool job")
+    executing_agent_id = request_payload.get("executing_agent_id")
+    if executing_agent_id is not None:
+        executing_agent_id = require_non_empty_str(executing_agent_id, "executing_agent_id")
+    runtime_snapshot = ToolRuntimeSnapshot.from_payload(request_payload.get("tool_runtime"))
+    tool_obj = parent_agent.tool_manager.get_tool(tool_name)
+    if tool_obj is None:
+        raise ValueError(f"Tool '{tool_name}' not found on parent agent '{parent_agent.name}'")
+    _require_async_tool_policy(request_payload=request_payload, tool_obj=tool_obj, tool_name=tool_name)
+    has_approval_override = parent_agent.tool_manager.has_approval_override(tool_name)
+    tool_guard_kwargs: dict[str, Any] = {}
+    if tool_assignment_agent_id is not None:
+        tool_guard_kwargs = {
+            "tool_assignment_agent_id": tool_assignment_agent_id,
+            "expected_tool_fingerprints": expected_tool_fingerprints,
+        }
+    with runtime_model_policy_overlay_scope(overlay):
+        await process_tool_job(
+            job_id=job_id,
+            tool_obj=tool_obj,
+            executing_agent_id=executing_agent_id,
+            raw_args=raw_args,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            conversation_id=conversation_id,
+            message_id=request_payload.get("message_id"),
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            persist_trace_phases=_optional_bool_from_payload(
+                request_payload.get("persist_trace_phases"),
+                "persist_trace_phases",
+            ),
+            runtime_snapshot=runtime_snapshot,
+            approval_config_override=(
+                parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
+            ),
+            has_approval_config_override=has_approval_override,
+            locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
+            filled_arguments=request_payload.get("filled_arguments"),
+            timeout_seconds=timeout_seconds,
+            **tool_guard_kwargs,
+        )
+
+
+async def _resolve_async_job_target(
+    operation: str, request_payload: dict[str, Any]
+) -> tuple[ConversationData | None, str | None, str | None]:
+    """Resolve the job's conversation (when loaded), conversation id and the agent it runs as."""
+    conversation: ConversationData | None = None
+    if operation == SUBTREE_CANCELLATION_OPERATION:
+        # Retained cancellations drain recorded work even after the agent is deleted.
+        conversation_id = request_payload.get("conversation_id")
+        resolved_agent_id = None
+    else:
+        target = AsyncJobTarget(
+            agent_id=request_payload.get("agent_id"), conversation_id=request_payload.get("conversation_id")
+        )
+        conversation_id, agent_id = target.conversation_id, target.agent_id
+        if agent_id is not None:
+            resolved_agent_id = agent_id
+        else:
+            # The shared target contract requires at least one identity.
+            assert conversation_id is not None
+            conversation = await ConversationService.get_conversation(conversation_id)
+            if not conversation or not conversation.agent_id:
+                raise ValueError(
+                    f"Conversation '{conversation_id}' is missing an agent_id required for async job dispatch."
+                )
+            resolved_agent_id = conversation.agent_id
+    return conversation, conversation_id, resolved_agent_id
+
+
 async def process_async_job(
     job_id: str,
     *,
@@ -1822,27 +2008,7 @@ async def process_async_job(
         _require_async_job_internal_auth_marker(request_payload)
     else:
         _require_async_job_internal_auth(request_payload)
-    conversation: ConversationData | None = None
-    if operation == SUBTREE_CANCELLATION_OPERATION:
-        # Retained cancellations drain recorded work even after the agent is deleted.
-        conversation_id = request_payload.get("conversation_id")
-        resolved_agent_id = None
-    else:
-        target = AsyncJobTarget(
-            agent_id=request_payload.get("agent_id"), conversation_id=request_payload.get("conversation_id")
-        )
-        conversation_id, agent_id = target.conversation_id, target.agent_id
-        if agent_id is not None:
-            resolved_agent_id = agent_id
-        else:
-            # The shared target contract requires at least one identity.
-            assert conversation_id is not None
-            conversation = await ConversationService.get_conversation(conversation_id)
-            if not conversation or not conversation.agent_id:
-                raise ValueError(
-                    f"Conversation '{conversation_id}' is missing an agent_id required for async job dispatch."
-                )
-            resolved_agent_id = conversation.agent_id
+    conversation, conversation_id, resolved_agent_id = await _resolve_async_job_target(operation, request_payload)
 
     resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
     resolved_user_id = require_non_empty_str(user_id, "user_id")
@@ -1900,135 +2066,37 @@ async def process_async_job(
         root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
         if operation == "sub_agent_async":
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="sub-agent job")
-            request_context = RuntimeContext.from_payload(
-                _runtime_context_payload(request_payload.get("request_context"))
+            await _dispatch_sub_agent_async_job(
+                job_id=job_id,
+                request_payload=request_payload,
+                parent_agent=parent_agent,
+                parent_agent_id=parent_agent_id,
+                expected_relationship_fingerprints=expected_relationship_fingerprints,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                raw_args=raw_args,
+                conversation_id=conversation_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                timeout_seconds=timeout_seconds,
             )
-            approval_config_payload = request_payload.get("approval_config")
-            approval_config = (
-                ApprovalConfig.model_validate(approval_config_payload) if approval_config_payload is not None else None
-            )
-            entry = parent_agent.tool_manager.get_tool(tool_name)
-            if entry is None or entry.role != ExecutionType.SUB_AGENT:
-                raise ValueError(f"Sub-agent '{tool_name}' not found on parent agent '{parent_agent.name}'")
-            sub_agent = entry
-            if "continued_from_task_id" in request_payload:
-                approval_config = apply_tool_approval_policy(
-                    tool_name,
-                    parent_agent.tool_manager.get_effective_approval_config(tool_name),
-                    policy=request_payload["continuation_approval_policy"],
-                    declared_approval_config=sub_agent.approval_config,
-                )
-            scoped_history = request_payload.get("scoped_history")
-            if scoped_history is None:
-                scoped_history = []
-            if not isinstance(scoped_history, list):
-                raise ValueError("scoped_history must be a list when provided")
-            sub_agent_guard_kwargs: dict[str, Any] = {}
-            if parent_agent_id is not None:
-                sub_agent_guard_kwargs = {
-                    "parent_agent_id": parent_agent_id,
-                    "expected_relationship_fingerprints": expected_relationship_fingerprints,
-                }
-            depth = request_payload.get("depth")
-            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
-                raise ValueError(
-                    "sub_agent_async job requires an integer 'depth' >= 1 — a delegated "
-                    "sub-agent never runs at the conversation-root position (depth 0)"
-                )
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_sub_agent_job(
-                    job_id=job_id,
-                    sub_agent=sub_agent,
-                    raw_args=raw_args,
-                    tool_call_id=tool_call_id,
-                    tool_name=tool_name,
-                    conversation_id=conversation_id,
-                    message_id=request_payload.get("message_id"),
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    scoped_history=scoped_history,
-                    selected_tools=validate_selected_tools(request_payload.get("selected_tools")),
-                    depth=depth,
-                    initial_seq=request_payload.get("initial_seq"),
-                    seq_block_end=request_payload.get("seq_block_end"),
-                    temperature=request_payload.get("temperature"),
-                    max_tokens=request_payload.get("max_tokens"),
-                    top_p=request_payload.get("top_p"),
-                    frequency_penalty=request_payload.get("frequency_penalty"),
-                    presence_penalty=request_payload.get("presence_penalty"),
-                    include_reasoning=(
-                        _optional_bool_from_payload(request_payload["include_reasoning"], "include_reasoning")
-                        if request_payload.get("include_reasoning") is not None
-                        else None
-                    ),
-                    show_reasoning=_nullable_bool_from_payload(request_payload.get("show_reasoning"), "show_reasoning"),
-                    voice=request_payload.get("voice"),
-                    style=request_payload.get("style"),
-                    verbosity=request_payload.get("verbosity"),
-                    skip_initial_pending_injection_check=_optional_bool_from_payload(
-                        request_payload.get("skip_initial_pending_injection_check"),
-                        "skip_initial_pending_injection_check",
-                    ),
-                    continuation_message=request_payload.get("continuation_message"),
-                    user_turn_started_at=_delegated_started_at_from_payload(
-                        request_payload.get("user_turn_started_at")
-                    ),
-                    persist_trace_phases=_optional_bool_from_payload(
-                        request_payload.get("persist_trace_phases"),
-                        "persist_trace_phases",
-                    ),
-                    request_context=request_context,
-                    approval_config=approval_config,
-                    approval_wait_id=request_payload.get("approval_wait_id"),
-                    timeout_seconds=timeout_seconds,
-                    **sub_agent_guard_kwargs,
-                )
             return
 
         if operation == "tool_async":
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="tool job")
-            executing_agent_id = request_payload.get("executing_agent_id")
-            if executing_agent_id is not None:
-                executing_agent_id = require_non_empty_str(executing_agent_id, "executing_agent_id")
-            runtime_snapshot = ToolRuntimeSnapshot.from_payload(request_payload.get("tool_runtime"))
-            tool_obj = parent_agent.tool_manager.get_tool(tool_name)
-            if tool_obj is None:
-                raise ValueError(f"Tool '{tool_name}' not found on parent agent '{parent_agent.name}'")
-            _require_async_tool_policy(request_payload=request_payload, tool_obj=tool_obj, tool_name=tool_name)
-            has_approval_override = parent_agent.tool_manager.has_approval_override(tool_name)
-            tool_guard_kwargs: dict[str, Any] = {}
-            if tool_assignment_agent_id is not None:
-                tool_guard_kwargs = {
-                    "tool_assignment_agent_id": tool_assignment_agent_id,
-                    "expected_tool_fingerprints": expected_tool_fingerprints,
-                }
-            with runtime_model_policy_overlay_scope(overlay):
-                await process_tool_job(
-                    job_id=job_id,
-                    tool_obj=tool_obj,
-                    executing_agent_id=executing_agent_id,
-                    raw_args=raw_args,
-                    tool_call_id=tool_call_id,
-                    tool_name=tool_name,
-                    conversation_id=conversation_id,
-                    message_id=request_payload.get("message_id"),
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    persist_trace_phases=_optional_bool_from_payload(
-                        request_payload.get("persist_trace_phases"),
-                        "persist_trace_phases",
-                    ),
-                    runtime_snapshot=runtime_snapshot,
-                    approval_config_override=(
-                        parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
-                    ),
-                    has_approval_config_override=has_approval_override,
-                    locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
-                    filled_arguments=request_payload.get("filled_arguments"),
-                    timeout_seconds=timeout_seconds,
-                    **tool_guard_kwargs,
-                )
+            await _dispatch_tool_async_job(
+                job_id=job_id,
+                request_payload=request_payload,
+                parent_agent=parent_agent,
+                tool_assignment_agent_id=tool_assignment_agent_id,
+                expected_tool_fingerprints=expected_tool_fingerprints,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                raw_args=raw_args,
+                conversation_id=conversation_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                timeout_seconds=timeout_seconds,
+            )
             return
 
         raise ValueError(f"Unsupported async operation '{operation}'")
@@ -2995,6 +3063,29 @@ async def _finalize_unbound_background_job(
         await _log_terminal_not_applied(job_id, role=role, tool_call_id=tool_call_id)
 
 
+async def _persist_root_background_completion_receipt(
+    session: Any, *, job_id: str, follow_up_payload: dict[str, Any], terminal_status: str
+) -> None:
+    """Record a root-level background result's input receipt in the terminal transaction."""
+    from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
+        BackgroundCompletion,
+        persist_background_completion_receipt_in_session,
+    )
+
+    metadata = (await session.execute(select(BatchJob.job_metadata).where(BatchJob.id == job_id))).scalar_one()
+    config = metadata["config"]
+    if config["parent_call_id"] == config["root_call_id"]:
+        # Results and their input receipts become visible together.
+        # A parent that reads the result consumes the same input;
+        # the delayed delivery job cannot wake it a second time.
+        await persist_background_completion_receipt_in_session(
+            session,
+            completion=BackgroundCompletion.model_validate(follow_up_payload),
+            config=config,
+            status=terminal_status,
+        )
+
+
 async def _finalize_background_job(
     *,
     ownership: BatchJobOwnership,
@@ -3029,30 +3120,16 @@ async def _finalize_background_job(
         return
 
     request_part_id = build_execution_part_id(conversation_id, tool_call_id)
-    display_label = None
     try:
         db = await get_database()
     except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
-        logger.error(
-            f"Failed to finalize background {role} job",
-            data={
-                "job_id": job_id,
-                "conversation_id": conversation_id,
-                "tool_call_id": tool_call_id,
-                "error": str(exc),
-            },
+        _log_background_finalize_failure(
+            role=role, job_id=job_id, conversation_id=conversation_id, tool_call_id=tool_call_id, exc=exc
         )
         return
-    try:
-        request_part = await db.get_conversation_part(request_part_id)
-        if request_part:
-            display_metadata = request_part.display_metadata or {}
-            display_label = display_metadata.get("label") or display_metadata.get("display_name")
-    except Exception as exc:  # noqa: BLE001 - display label lookup must not block durable follow-up enqueue
-        logger.warning(
-            f"Failed to load display metadata for background {role} follow-up",
-            data={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
-        )
+    display_label = await _background_display_label(
+        db, request_part_id, role=role, job_id=job_id, tool_call_id=tool_call_id
+    )
 
     follow_up_payload = None
     if not is_cancelled:
@@ -3102,52 +3179,24 @@ async def _finalize_background_job(
                 if not terminal_applied:
                     raise BatchJobClaimLost("Background producer lost its claim before terminal commit")
                 if follow_up_payload is not None:
-                    from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
-                        BackgroundCompletion,
-                        persist_background_completion_receipt_in_session,
+                    await _persist_root_background_completion_receipt(
+                        session, job_id=job_id, follow_up_payload=follow_up_payload, terminal_status=terminal_status
                     )
-
-                    metadata = (
-                        await session.execute(select(BatchJob.job_metadata).where(BatchJob.id == job_id))
-                    ).scalar_one()
-                    config = metadata["config"]
-                    if config["parent_call_id"] == config["root_call_id"]:
-                        # Results and their input receipts become visible together.
-                        # A parent that reads the result consumes the same input;
-                        # the delayed delivery job cannot wake it a second time.
-                        await persist_background_completion_receipt_in_session(
-                            session,
-                            completion=BackgroundCompletion.model_validate(follow_up_payload),
-                            config=config,
-                            status=terminal_status,
-                        )
                 if role == "sub-agent" and terminal_status in {"failed", "cancelled"}:
-                    # A manager that did not complete must not leave its own background work running.
-                    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
-                    user_id = require_non_empty_str(get_user_id(), "user_id")
-                    if is_cancelled:
-                        await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=user_id)
-                    subtree_job_id, subtree_payload = await enqueue_subtree_cancellation_job_in_session(
+                    subtree_stop = await _enqueue_unfinished_manager_subtree_stop(
                         session,
-                        tenant_id=tenant_id,
-                        user_id=user_id,
+                        job_id=job_id,
                         conversation_id=conversation_id,
-                        parent_call_id=tool_call_id,
+                        tool_call_id=tool_call_id,
+                        is_cancelled=is_cancelled,
                     )
-                    subtree_stop = (subtree_job_id, subtree_payload, tenant_id, user_id)
                 await session.commit()
             except Exception:
                 await session.rollback()
                 raise
     except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
-        logger.error(
-            f"Failed to finalize background {role} job",
-            data={
-                "job_id": job_id,
-                "conversation_id": conversation_id,
-                "tool_call_id": tool_call_id,
-                "error": str(exc),
-            },
+        _log_background_finalize_failure(
+            role=role, job_id=job_id, conversation_id=conversation_id, tool_call_id=tool_call_id, exc=exc
         )
         return
 
@@ -3323,6 +3372,74 @@ async def _run_background_producer(
         outcome.result_records[0]["error"] = outcome.background_result["error_message"]
 
 
+async def _settle_background_producer(
+    outcome: _ProducerOutcome,
+    *,
+    ownership: BatchJobOwnership,
+    tool_call_id: str,
+    tool_name: str,
+    conversation_id: str | None,
+    role: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None,
+) -> None:
+    """Finalize a producer run, or hand a parked or deferred one back to its wait or retry queue."""
+    if not outcome.scheduler_cancelled:
+        await _finalize_background_job(
+            ownership=ownership,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            conversation_id=conversation_id,
+            role=role,
+            success=outcome.success,
+            producer_outcome=(
+                outcome.background_terminal_status
+                if outcome.normal_producer_phase and outcome.background_terminal_status in {"completed", "failed"}
+                else None
+            ),
+            background_result=outcome.background_result,
+            run_metadata=outcome.run_metadata,
+            terminal_status=outcome.background_terminal_status,
+            knowledge_base_scope=knowledge_base_scope,
+        )
+
+    elif outcome.approval_parked:
+        await queue_drained_approval_wait(ownership)
+    elif outcome.delegation_parked:
+        await queue_drained_delegation_wait(ownership)
+    elif outcome.delegation_resume_unavailable:
+        from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
+            INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
+            INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
+        )
+
+        retry = await retry_processing_job(
+            ownership,
+            "Native runtime scope authority is temporarily unavailable",
+            max_attempts=INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
+            retry_backoff_seconds=INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
+            normal_producer_outcome="deferred",
+        )
+        if retry is RetryProcessingOutcome.EXHAUSTED:
+            failure = {
+                "error_type": "NATIVE_SCOPE_UNAVAILABLE",
+                "error_message": "Native runtime scope authorization exhausted its retry budget",
+            }
+            await save_results(ownership, _single_result(False, failure))
+            await _finalize_background_job(
+                ownership=ownership,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                role=role,
+                success=False,
+                producer_outcome="failed",
+                background_result=failure,
+                run_metadata={},
+                terminal_status="failed",
+                knowledge_base_scope=knowledge_base_scope,
+            )
+
+
 async def _execute_background_job(
     *,
     job_id: str,
@@ -3348,15 +3465,11 @@ async def _execute_background_job(
         ownership = await mark_processing(job_id)
     except (ValueError, TypeError, RuntimeError):
         logger.warning(f"mark_processing raised for {role} job {job_id}; cleaning up", exc_info=True)
-        with contextlib.suppress(Exception):
-            if hasattr(runner, "aclose"):
-                await runner.aclose()
+        await _close_runner_quietly(runner)
         await deregister_call(job_id)
         raise
     if ownership is None:
-        with contextlib.suppress(Exception):
-            if hasattr(runner, "aclose"):
-                await runner.aclose()
+        await _close_runner_quietly(runner)
         await deregister_call(job_id)
         logger.info(
             f"Skipping background {role} job because job is not queued",
@@ -3366,9 +3479,7 @@ async def _execute_background_job(
     with detached_root_turn(), job_claim_scope(ownership):
         if cancellation_token.is_set() and cancelled_outcome(cancellation_token) == TERMINAL_OUTCOME_INCOMPLETE:
             # Fail-closed registration: run only once remote Stop can observe this job.
-            with contextlib.suppress(Exception):
-                if hasattr(runner, "aclose"):
-                    await runner.aclose()
+            await _close_runner_quietly(runner)
             try:
                 await defer_processing_job(
                     ownership, "Cancellation registration unavailable", delay_seconds=BACKGROUND_JOB_DEFER_SECONDS
@@ -3424,62 +3535,15 @@ async def _execute_background_job(
                     with contextlib.suppress(asyncio.CancelledError):
                         await heartbeat_task
                 await deregister_call(job_id)
-            if not outcome.scheduler_cancelled:
-                await _finalize_background_job(
-                    ownership=ownership,
-                    tool_call_id=tool_call_id,
-                    tool_name=tool_name,
-                    conversation_id=conversation_id,
-                    role=role,
-                    success=outcome.success,
-                    producer_outcome=(
-                        outcome.background_terminal_status
-                        if outcome.normal_producer_phase
-                        and outcome.background_terminal_status in {"completed", "failed"}
-                        else None
-                    ),
-                    background_result=outcome.background_result,
-                    run_metadata=outcome.run_metadata,
-                    terminal_status=outcome.background_terminal_status,
-                    knowledge_base_scope=knowledge_base_scope,
-                )
-
-            elif outcome.approval_parked:
-                await queue_drained_approval_wait(ownership)
-            elif outcome.delegation_parked:
-                await queue_drained_delegation_wait(ownership)
-            elif outcome.delegation_resume_unavailable:
-                from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.internal_wake_jobs
-                    INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
-                    INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
-                )
-
-                retry = await retry_processing_job(
-                    ownership,
-                    "Native runtime scope authority is temporarily unavailable",
-                    max_attempts=INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
-                    retry_backoff_seconds=INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
-                    normal_producer_outcome="deferred",
-                )
-                if retry is RetryProcessingOutcome.EXHAUSTED:
-                    failure = {
-                        "error_type": "NATIVE_SCOPE_UNAVAILABLE",
-                        "error_message": "Native runtime scope authorization exhausted its retry budget",
-                    }
-                    await save_results(ownership, _single_result(False, failure))
-                    await _finalize_background_job(
-                        ownership=ownership,
-                        tool_call_id=tool_call_id,
-                        tool_name=tool_name,
-                        conversation_id=conversation_id,
-                        role=role,
-                        success=False,
-                        producer_outcome="failed",
-                        background_result=failure,
-                        run_metadata={},
-                        terminal_status="failed",
-                        knowledge_base_scope=knowledge_base_scope,
-                    )
+            await _settle_background_producer(
+                outcome,
+                ownership=ownership,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                role=role,
+                knowledge_base_scope=knowledge_base_scope,
+            )
 
 
 async def process_sub_agent_job(
@@ -3821,34 +3885,7 @@ async def process_kb_ingest_job(
                         return
                     await mark_failed(ownership, "KB ingest job has no item checkpoints to process")
                     return
-                source_records = {}
-                if any("source_version" in item.data for item in pending_items):
-                    admitted_items = [
-                        SourceIngestItem.model_validate_json(json.dumps(item.data)) for item in pending_items
-                    ]
-                    versions = [item.source_version for item in admitted_items]
-                    try:
-                        records = await begin_source_processing(
-                            kb_id=uuid.UUID(kb.id),
-                            versions=versions,
-                            processing_fingerprint=build_kb_cache_fingerprint(kb),
-                            job_ownership=ownership,
-                        )
-                    except SourceGenerationConflict as exc:
-                        await fail_source_processing(
-                            kb_id=uuid.UUID(kb.id),
-                            job_ownership=ownership,
-                            failures=[
-                                SourceProcessingFailure(
-                                    document_id=version.document_id,
-                                    generation=version.generation,
-                                    error_message=f"File processing could not start: {redact_text(str(exc))}"[:1000],
-                                )
-                                for version in versions
-                            ],
-                        )
-                        raise
-                    source_records = {item.index: record for item, record in zip(pending_items, records, strict=True)}
+                source_records = await _begin_kb_source_records(kb, pending_items, ownership)
                 pending_sources = [
                     (
                         item.index,
@@ -3862,37 +3899,11 @@ async def process_kb_ingest_job(
                 page_results: list[dict[str, Any]] = []
                 source_failures: list[SourceProcessingFailure] = []
                 for idx, s3_key in pending_sources:
-                    try:
-                        if not isinstance(s3_key, str) or not s3_key.strip():
-                            raise ValueError("Missing s3_key for KB ingest item")
-                        if idx in source_records:
-                            result = await run_with_processing_lease(
-                                kb.process_file_incrementally(
-                                    s3_key=s3_key,
-                                    force_reprocess=True,
-                                    source_record=source_records[idx],
-                                    job_ownership=ownership,
-                                ),
-                                ownership,
-                            )
-                        else:
-                            result = await kb.add_content(s3_key=s3_key, force_reprocess=True)
-                        record = {"index": idx, "success": True, "result": result, "error": None}
-                    except BatchJobClaimLost:
-                        raise
-                    except Exception as e:
-                        safe_error = f"File processing failed: {redact_text(str(e))}"[:1000]
-                        logger.error(f"KB ingest failed for {s3_key}: {safe_error}", exc_info=True)
-                        record = {"index": idx, "success": False, "result": None, "error": safe_error}
-                        if idx in source_records:
-                            source = source_records[idx]
-                            source_failures.append(
-                                SourceProcessingFailure(
-                                    document_id=source.document_id,
-                                    generation=source.generation,
-                                    error_message=safe_error,
-                                )
-                            )
+                    record, source_failure = await _ingest_kb_source(
+                        kb, idx, s3_key, source_records=source_records, ownership=ownership
+                    )
+                    if source_failure is not None:
+                        source_failures.append(source_failure)
                     page_results.append(record)
                     processed_any = True
                     refreshed = await refresh_processing_lease(ownership)
