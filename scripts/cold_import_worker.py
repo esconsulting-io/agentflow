@@ -28,6 +28,12 @@ import traceback
 _TIMEOUT_SECONDS = 300
 _EDITABLE_MARK = "__editable__"
 _MAIN_ALIASES = frozenset({"__main__", "__mp_main__"})  # this script, as run and as multiprocessing aliases it
+# Third-party packages whose import starts native background threads. The worker forks once per module, and a fork
+# taken while such a thread holds a lock deadlocks: ddtrace's native runtime registers a pthread_atfork handler that
+# waits for its tokio workers, and on macOS a tokio worker can be blocked in getaddrinfo on the mDNS lock that another
+# atfork handler already took, so os.fork() never returns. The worker then sits for hours (its timeout scales with the
+# module count). Children import these packages themselves, after the fork, so coverage is unchanged.
+_FORK_UNSAFE_PRELOADS = frozenset({"ddtrace"})
 
 
 def strip_editable_installs() -> list[str]:
@@ -165,13 +171,18 @@ def third_party_preload(root: Path, tops: frozenset[str], probe: str) -> list[st
     return json.loads(b"".join(chunks) or b"[]")
 
 
+def fork_safe_preloads(names: list[str]) -> list[str]:
+    """``names`` without the packages that must not be loaded in the process the worker forks from."""
+    return [name for name in names if name.partition(".")[0] not in _FORK_UNSAFE_PRELOADS]
+
+
 def main(argv: list[str]) -> int:
     root = Path(argv[1]).resolve()
     request = json.load(sys.stdin)
     removed = strip_editable_installs()
     sys.path.insert(0, str(root))
     tops = first_party_tops(root)
-    for name in third_party_preload(root, tops, request.get("probe", "main")):
+    for name in fork_safe_preloads(third_party_preload(root, tops, request.get("probe", "main"))):
         try:
             importlib.import_module(name)
         except BaseException:  # noqa: BLE001, S112 — the child imports it itself if it is really needed

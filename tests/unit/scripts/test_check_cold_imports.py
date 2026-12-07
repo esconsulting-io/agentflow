@@ -357,3 +357,15 @@ def test_a_broken_layer_contract_fails_the_static_gate(monkeypatch, tmp_path, ca
     out = capsys.readouterr().out
     assert "framework.x imports agents at import time, so 2 module(s) load it, e.g. framework.x -> agents" in out
     assert "Stale layer-contract exception (engine loads no content): framework.adapter" in out
+
+
+def test_packages_that_start_native_threads_are_never_preloaded_in_the_fork_parent() -> None:
+    """The worker forks per module; a preloaded ddtrace runtime thread can deadlock os.fork() (macOS atfork + mDNS)."""
+    spec = importlib.util.spec_from_file_location("cold_import_worker", _WORKER)
+    assert spec is not None and spec.loader is not None
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+
+    names = ["sqlalchemy", "ddtrace", "ddtrace.internal.native", "ddtrace_extra", "litellm"]
+
+    assert worker.fork_safe_preloads(names) == ["sqlalchemy", "ddtrace_extra", "litellm"]
