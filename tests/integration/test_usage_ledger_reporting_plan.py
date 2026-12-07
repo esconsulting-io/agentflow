@@ -201,6 +201,15 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                             FROM llm_usage_events GROUP BY tenant_name, provider, model_name
                         """)
                         )
+                        await connection.execute(
+                            sa.text("""
+                            INSERT INTO usage_summary_daily (tenant_name, usage_day, dimension, user_id,
+                                principal_type, requests, projection_version)
+                            VALUES ('reporting','2000-12-01','total',NULL,NULL,10000,3),
+                                   ('reporting','2000-12-01','user','user','human',10000,3),
+                                   ('reporting','2000-12-01','agent',NULL,NULL,9000,3)
+                        """)
+                        )
                         warm_plan = (
                             await connection.execute(
                                 sa.text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(queries["request_metrics"])),
@@ -223,6 +232,27 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
                             # Repeated events for one user must not spill a large
                             # distinct-user sort, even with the minimum work_mem.
                             assert user_plan["Temp Written Blocks"] == 0, (name, user_plan)
+
+                        # Upgraded days must serve all three breakdowns without touching historical events.
+                        await connection.execute(
+                            sa.text("""
+                            UPDATE usage_summary_daily SET duration_samples=requests, duration_sum_ms=requests*10
+                            WHERE dimension <> 'model'
+                        """)
+                        )
+                        for name in ("usage_by_day", "usage_by_user", "usage_by_agent"):
+                            result = (await connection.execute(queries[name], reporting_params)).mappings().one()
+                            assert result["avg_request_duration_ms"] == 10
+                            assert result["requests"] == (9000 if name == "usage_by_agent" else 10000)
+                            duration_plan = (
+                                await connection.execute(
+                                    sa.text("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + str(queries[name])),
+                                    reporting_params,
+                                )
+                            ).scalar_one()[0]["Plan"]
+                            assert all(
+                                scan["Actual Rows"] * scan["Actual Loops"] == 0 for scan in ledger_scans(duration_plan)
+                            ), (name, duration_plan)
             finally:
                 await connection.execute(
                     sa.text(

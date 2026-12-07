@@ -70,7 +70,7 @@ from config.settings import (
     USAGE_METRICS_DEADLINE_SECONDS,
     USAGE_METRICS_SHARED_GATE,
 )
-from framework.billing.metrics_rollups import active_users_by_day, model_days_cte
+from framework.billing.metrics_rollups import active_users_by_day, duration_breakdown, model_days_cte
 from framework.billing.scoped_usage_metrics import EXECUTION_ACTIVITY, FEEDBACK_BREAKDOWNS, scope_usage_metrics_queries
 from framework.billing.scoped_usage_summary import reporting_scope_predicate
 from framework.billing.usage_cache_metrics import (
@@ -2657,20 +2657,7 @@ async def get_usage_metrics(
           )
         """
     )
-    usage_by_day_sql = _usage_query(
-        """
-        SELECT
-            to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-            COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
-        FROM usage_rows
-        GROUP BY 1
-        ORDER BY 1 ASC
-        """
-    )
+    usage_by_day_sql = duration_breakdown("total", summary_scope)
     conversations_by_day_sql = sa.text(
         """
         SELECT
@@ -2773,26 +2760,7 @@ async def get_usage_metrics(
         identities={"sub_agent_name": sub_agent_name.format(alias="src")},
         volume="calls",
     )
-    usage_by_user_sql = _usage_query(
-        """
-        SELECT
-            user_id,
-            CASE
-                WHEN MIN(COALESCE(principal_type, 'unknown')) = MAX(COALESCE(principal_type, 'unknown'))
-                    THEN MAX(COALESCE(principal_type, 'unknown'))
-                ELSE 'mixed'
-            END AS principal_type,
-            COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
-        FROM usage_rows
-        GROUP BY COALESCE(user_id, principal_type), user_id
-        ORDER BY requests DESC
-        LIMIT :top_limit
-        """
-    )
+    usage_by_user_sql = duration_breakdown("user", summary_scope)
     conversations_by_user_sql = sa.text(
         """
         SELECT owner_user_id AS user_id, COUNT(*) AS conversations
@@ -2802,18 +2770,7 @@ async def get_usage_metrics(
         GROUP BY owner_user_id
         """
     )
-    usage_by_agent_sql = _usage_query(
-        agent_usage_select(
-            """
-            COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms
-            """,
-            "requests DESC",
-        )
-    )
+    usage_by_agent_sql = duration_breakdown("agent", summary_scope)
     conversations_by_agent_sql = sa.text(
         """
         SELECT c.agent_id, a.name AS agent_name, COUNT(*) AS conversations

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
+from psycopg import sql
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,7 +34,17 @@ def reporting_source_cte(*, bounded: bool) -> str:
 # Independent grains avoid retaining the user x model x agent Cartesian product.
 # Missing recorded agent attribution stays unattributed. Conversation/event IDs
 # belong to ledger detail, never to an aggregate key or a reporting-page join.
-DAILY_AGGREGATE_SELECT = """
+def _aggregate_select(*, durations: bool = False) -> str:
+    timing = (
+        """
+           , CASE WHEN d.dimension <> 'model' THEN SUM(e.duration_ms) END AS duration_sum_ms
+           , CASE WHEN d.dimension <> 'model' THEN COUNT(e.duration_ms) END AS duration_samples
+    """
+        if durations
+        else ""
+    )
+    return (
+        sql.SQL("""
     SELECT (e.created_at AT TIME ZONE 'UTC')::date AS usage_day,
            d.dimension, d.provider, d.model_name, d.user_id, d.principal_type,
            d.agent_id, d.agent_name, d.is_embedding,
@@ -45,7 +56,7 @@ DAILY_AGGREGATE_SELECT = """
            COUNT(*) FILTER (WHERE e.is_embedding) AS embedding_requests,
            COALESCE(SUM(e.total_cost_usd) FILTER (WHERE e.is_embedding), 0) AS embedding_cost_usd,
            e.budget_subject_key, e.attribution_subject_key, e.attribution_provider,
-           e.attribution_subject_type, e.attribution_subject_id, e.budget_reporting_lineage
+           e.attribution_subject_type, e.attribution_subject_id, e.budget_reporting_lineage{timing}
     FROM ledger_rows e
     CROSS JOIN LATERAL (VALUES
         ('total', NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, FALSE),
@@ -59,7 +70,13 @@ DAILY_AGGREGATE_SELECT = """
              d.agent_id, d.agent_name, d.is_embedding,
              e.budget_subject_key, e.attribution_subject_key, e.attribution_provider,
              e.attribution_subject_type, e.attribution_subject_id, e.budget_reporting_lineage
-"""
+""")
+        .format(timing=sql.SQL(timing))
+        .as_string()
+    )
+
+
+DAILY_AGGREGATE_SELECT = _aggregate_select()
 
 DAILY_COLUMNS = """usage_day, dimension, provider, model_name, user_id, principal_type,
     agent_id, agent_name, is_embedding, total_cost_usd,
@@ -136,7 +153,12 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
 
 
 async def refresh_usage_summary_day(
-    session: AsyncSession, *, tenant: str, day: date | None = None, now: datetime | None = None
+    session: AsyncSession,
+    *,
+    tenant: str,
+    day: date | None = None,
+    now: datetime | None = None,
+    backfill_durations: bool = False,
 ) -> date | None:
     """Replace at most one closed day. Caller supplies a fresh transaction.
 
@@ -189,6 +211,17 @@ async def refresh_usage_summary_day(
         )
         if obsolete is not None:
             day = min(day, obsolete)
+        if backfill_durations:
+            # Explicit maintenance only. A total bucket exists for every populated day.
+            legacy_day = await session.scalar(
+                sa.text("""
+                SELECT MIN(usage_day) FROM usage_summary_daily WHERE tenant_name = :tenant
+                    AND dimension = 'total' AND duration_samples IS NULL AND usage_day < :today
+            """),
+                params,
+            )
+            if legacy_day is not None:
+                day = min(day, legacy_day)
     if day >= today:
         return None
     start = datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
@@ -200,8 +233,10 @@ async def refresh_usage_summary_day(
         sa.text(
             reporting_source_cte(bounded=True)  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
             + f"""
-            INSERT INTO usage_summary_daily(tenant_name, {DAILY_COLUMNS}, projection_version)
-            SELECT :tenant, day_rows.*, {USAGE_SUMMARY_PROJECTION_VERSION} FROM ({DAILY_AGGREGATE_SELECT}) day_rows
+            INSERT INTO usage_summary_daily(
+                tenant_name, {DAILY_COLUMNS}, duration_sum_ms, duration_samples, projection_version)
+            SELECT :tenant, day_rows.*, {USAGE_SUMMARY_PROJECTION_VERSION}
+            FROM ({_aggregate_select(durations=True)}) day_rows
         """  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
         ),
         values,

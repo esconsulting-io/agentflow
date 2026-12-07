@@ -848,6 +848,40 @@ async def test_usage_headline_comparison_without_baselines_is_nullable(authed_cl
 
 
 @pytest.mark.asyncio
+async def test_duration_stats_preserve_weighted_means_across_publication_old_workers_and_repair(authed_client):
+    day = datetime.now(timezone.utc) - timedelta(days=1)
+    for duration in (100, None, 300):
+        await _insert_event(created_at=day, duration_ms=duration)
+    await _insert_event(duration_ms=800)
+    db = await get_database()
+
+    async def verify(client, *, historical, combined, requests):
+        response = await client.get("/api/v1/admin/usage/metrics?range=7d")
+        assert response.status_code == 200, response.text
+        result = response.json()
+        daily = next(row for row in result["by_day"] if row["date"] == day.date().isoformat())
+        assert daily["avg_request_duration_ms"] == pytest.approx(historical)
+        for dimension in ("by_user", "by_agent"):
+            assert len(result[dimension]) == 1
+            row = result[dimension][0]
+            assert row["requests"] == requests
+            assert row["avg_request_duration_ms"] == pytest.approx(combined)
+
+    async with authed_client as client:
+        async with db.async_session_factory() as session, session.begin():
+            assert await refresh_usage_summary_day(session, tenant=TENANT) == day.date()
+        await verify(client, historical=200, combined=400, requests=4)
+        async with db.async_session_factory() as session, session.begin():
+            # Pre-upgrade rows and rows replaced by an old worker have NULL statistics.
+            await session.execute(sa.text("UPDATE usage_summary_daily SET duration_samples=NULL, duration_sum_ms=NULL"))
+        await verify(client, historical=200, combined=400, requests=4)
+        async with db.async_session_factory() as session, session.begin():
+            assert await refresh_usage_summary_day(session, tenant=TENANT, backfill_durations=True) == day.date()
+        await _insert_event(created_at=day, duration_ms=0)
+        await verify(client, historical=400 / 3, combined=300, requests=5)
+
+
+@pytest.mark.asyncio
 async def test_usage_metrics_by_day_active_users_unions_usage_and_conversations(authed_client):
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     agent_id = "usage_metrics_agent_daily_active_users"

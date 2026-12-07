@@ -248,6 +248,9 @@ usage_summary_hourly = sa.Table(
     Index("usage_summary_hourly_read_idx", "tenant_name", "usage_hour"),
     Index("usage_summary_hourly_scope_idx", "tenant_name", "attribution_subject_key", "usage_hour"),
 )
+# These fields belong only to closed days. Historical hours are retired after daily publication.
+usage_summary_daily.append_column(Column("duration_sum_ms", BigInteger))
+usage_summary_daily.append_column(Column("duration_samples", BigInteger))
 usage_summary_hour_state = sa.Table(
     "usage_summary_hour_state",
     Base.metadata,
