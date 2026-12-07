@@ -63,6 +63,7 @@ def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
         logger.warning(
             "Ignoring non-contract terminal_outcome in background result body",
             data={"terminal_outcome": redact_value(raw_terminal_outcome)},
+            event="background_job.terminal_outcome_ignored",
         )
         return metadata or None
     return {

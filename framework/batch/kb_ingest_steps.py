@@ -85,7 +85,7 @@ async def _ingest_kb_source(
         raise
     except Exception as e:
         safe_error = f"File processing failed: {redact_text(str(e))}"[:1000]
-        logger.error(f"KB ingest failed for {s3_key}: {safe_error}", exc_info=True)
+        logger.error(f"KB ingest failed for {s3_key}: {safe_error}", exc_info=True, event="kb_ingest.source_failed")
         record = {"index": idx, "success": False, "result": None, "error": safe_error}
         if idx in source_records:
             source = source_records[idx]

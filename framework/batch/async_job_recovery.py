@@ -256,6 +256,7 @@ def _parse_stale_job_metadata(
             except json.JSONDecodeError as e:
                 logger.warning(
                     f"Skipping stale job with invalid metadata JSON (job_id={row.id}): {e}",
+                    event="batch_job.stale_metadata_invalid",
                 )
                 continue
         if not isinstance(metadata, dict):
@@ -725,6 +726,7 @@ def _schedule_recovered_follow_ups(follow_up_outbox_rows: FollowUpOutboxRows) ->
             logger.warning(
                 "Failed to schedule recovered background follow-up outbox apply",
                 data={"outbox_id": outbox_id, "job_id": payload.get("job_id"), "error": str(exc)},
+                event="batch.recovered_follow_up_schedule_failed",
             )
 
 

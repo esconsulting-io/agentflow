@@ -405,7 +405,7 @@ async def _lose_activity_lease(call_id: str, token: asyncio.Event, reason: str) 
         if not token.is_set():
             active.terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
             token.set()
-    logger.error(f"Active-call lease {reason}: {call_id}")
+    logger.error(f"Active-call lease {reason}: {call_id}", event="cancellation.activity_lease_lost")
 
 
 async def _poll_distributed_cancellations() -> None:
@@ -569,11 +569,17 @@ async def register_call(
                 )
         except Exception as exc:  # noqa: BLE001 — optional mirror for foreground; leased calls fail closed below
             distributed_active = False
-            logger.warning(f"Distributed active-call registration failed for {call_id}: {exc}")
+            logger.warning(
+                f"Distributed active-call registration failed for {call_id}: {exc}",
+                event="cancellation.distributed_registration_failed",
+            )
         if require_distributed and config_settings.REDIS_URL and not distributed_active:
             registration.terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
             cancellation_token.set()
-            logger.error(f"Background call cannot start without its shared activity lease: {call_id}")
+            logger.error(
+                f"Background call cannot start without its shared activity lease: {call_id}",
+                event="cancellation.activity_lease_missing",
+            )
         if distributed_active:
             registration.lease_deadline = lease_deadline if require_distributed else None
             registration.renew_at = registration.registered_at + (
@@ -589,7 +595,10 @@ async def register_call(
                     )
             except Exception as exc:  # noqa: BLE001 — the poller retries the lookup
                 terminal_outcome = None
-                logger.warning(f"Queued cancellation lookup failed for {call_id}; continuing with poller: {exc}")
+                logger.warning(
+                    f"Queued cancellation lookup failed for {call_id}; continuing with poller: {exc}",
+                    event="cancellation.queued_lookup_failed",
+                )
             if require_distributed and time.monotonic() >= lease_deadline:
                 await _lose_activity_lease(call_id, cancellation_token, "expired during registration")
             else:
@@ -657,7 +666,7 @@ async def cancel_call(
     async with _ACTIVE_CALLS_LOCK:
         active = ACTIVE_CALLS.get(call_id)
         if active is not None and not _matches_owner(active, tenant, user_id):
-            logger.warning(f"Cancellation of {call_id} denied for non-owner")
+            logger.warning(f"Cancellation of {call_id} denied for non-owner", event="cancellation.non_owner_denied")
             return False
         if active is not None:
             # Flip the token under the lock so a concurrent deregister/register
@@ -675,10 +684,10 @@ async def cancel_call(
             logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
             distributed_active = None
         if distributed_active is None:
-            logger.warning(f"Attempted to cancel unknown call: {call_id}")
+            logger.warning(f"Attempted to cancel unknown call: {call_id}", event="cancellation.unknown_call")
             return False
         if not _matches_owner(distributed_active, tenant, user_id):
-            logger.warning(f"Cancellation of {call_id} denied for non-owner")
+            logger.warning(f"Cancellation of {call_id} denied for non-owner", event="cancellation.non_owner_denied")
             return False
         try:
             delivered = await _set_distributed_cancel(
@@ -689,10 +698,16 @@ async def cancel_call(
                 terminal_outcome=validated_outcome,
             )
         except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
-            logger.warning(f"Distributed cancellation delivery failed for {call_id}: {exc}")
+            logger.warning(
+                f"Distributed cancellation delivery failed for {call_id}: {exc}",
+                event="cancellation.distributed_delivery_failed",
+            )
             return False
         if not delivered:
-            logger.warning(f"Distributed cancellation delivery unavailable for {call_id}")
+            logger.warning(
+                f"Distributed cancellation delivery unavailable for {call_id}",
+                event="cancellation.distributed_delivery_unavailable",
+            )
             return False
     else:
         with contextlib.suppress(Exception):
@@ -729,7 +744,9 @@ async def queue_call_cancellation(
             terminal_outcome=terminal_outcome,
         )
     except Exception:  # noqa: BLE001 — unavailable delivery must remain unconfirmed
-        logger.warning(f"Queued cancellation delivery failed for {call_id}")
+        logger.warning(
+            f"Queued cancellation delivery failed for {call_id}", event="cancellation.queued_delivery_failed"
+        )
         return False
 
 
@@ -788,10 +805,16 @@ async def cancel_all_calls(
                 user_id=active.user_id,
             )
         except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
-            logger.warning(f"Distributed cancellation delivery failed for {call_id}: {exc}")
+            logger.warning(
+                f"Distributed cancellation delivery failed for {call_id}: {exc}",
+                event="cancellation.distributed_delivery_failed",
+            )
             continue
         if not delivered:
-            logger.warning(f"Distributed cancellation delivery unavailable for {call_id}")
+            logger.warning(
+                f"Distributed cancellation delivery unavailable for {call_id}",
+                event="cancellation.distributed_delivery_unavailable",
+            )
             continue
         cancelled_calls.append(call_id)
     for call_id in cancelled_calls:

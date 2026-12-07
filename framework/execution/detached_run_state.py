@@ -134,7 +134,10 @@ async def _stamp_progress(root_call_id: str) -> None:
         try:
             await redis.set(_progress_key(root_call_id), str(now), ex=_STATE_TTL_SECONDS)
         except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; local stamp stands in
-            logger.warning(f"Detached-run progress stamp failed for {root_call_id}: {exc}")
+            logger.warning(
+                f"Detached-run progress stamp failed for {root_call_id}: {exc}",
+                event="detached_run_state.progress_stamp_failed",
+            )
 
 
 async def note_progress(root_call_id: str) -> None:
@@ -153,7 +156,10 @@ async def note_progress(root_call_id: str) -> None:
             await redis.delete(_grace_key(root_call_id))
             return
         except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; fall back to local re-arm
-            logger.warning(f"Detached-run grace re-arm failed for {root_call_id}: {exc}")
+            logger.warning(
+                f"Detached-run grace re-arm failed for {root_call_id}: {exc}",
+                event="detached_run_state.grace_rearm_failed",
+            )
     _local_grace_refreshed.discard(root_call_id)
 
 
@@ -179,7 +185,10 @@ async def _refresh_idle_clock_on_last_detach(root_call_id: str) -> None:
         try:
             claimed = await redis.set(_grace_key(root_call_id), "1", nx=True, ex=_GRACE_TTL_SECONDS)
         except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; fall back to local gate
-            logger.warning(f"Detached-run grace claim failed for {root_call_id}: {exc}")
+            logger.warning(
+                f"Detached-run grace claim failed for {root_call_id}: {exc}",
+                event="detached_run_state.grace_claim_failed",
+            )
         else:
             # ``set ... nx=True`` returns truthy only when the key was absent —
             # i.e. this is the first last-detach of the current stall anywhere
@@ -211,7 +220,10 @@ async def seconds_since_progress(root_call_id: str) -> float | None:
         try:
             raw = await redis.get(_progress_key(root_call_id))
         except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; the local stamp stands in
-            logger.warning(f"Detached-run progress read failed for {root_call_id}: {exc}")
+            logger.warning(
+                f"Detached-run progress read failed for {root_call_id}: {exc}",
+                event="detached_run_state.progress_read_failed",
+            )
             raw = None
         if raw is not None:
             try:
@@ -219,7 +231,8 @@ async def seconds_since_progress(root_call_id: str) -> float | None:
             except (TypeError, ValueError):
                 logger.warning(
                     f"Detached-run progress stamp for {root_call_id} is unparseable ({raw!r}); "
-                    f"treating as never-stamped"
+                    f"treating as never-stamped",
+                    event="detached_run_state.progress_stamp_unparseable",
                 )
                 redis_stamp = None
             if redis_stamp is not None:
@@ -255,7 +268,10 @@ async def attach_subscriber(root_call_id: str) -> str:
             pipe.expire(_subscribers_key(root_call_id), _STATE_TTL_SECONDS)
             await pipe.execute()
     except Exception as exc:
-        logger.warning(f"Detached-run subscriber attach failed for {root_call_id}: {exc}")
+        logger.warning(
+            f"Detached-run subscriber attach failed for {root_call_id}: {exc}",
+            event="detached_run_state.subscriber_attach_failed",
+        )
         raise
     return token
 
@@ -281,7 +297,10 @@ async def refresh_subscriber(root_call_id: str, token: str) -> None:
                 pipe.expire(_subscribers_key(root_call_id), _STATE_TTL_SECONDS)
                 await pipe.execute()
         except Exception as exc:  # noqa: BLE001 — presence is best-effort; the next refresh retries
-            logger.warning(f"Detached-run subscriber refresh failed for {root_call_id}: {exc}")
+            logger.warning(
+                f"Detached-run subscriber refresh failed for {root_call_id}: {exc}",
+                event="detached_run_state.subscriber_refresh_failed",
+            )
         return
     tokens = _local_subscribers.get(root_call_id)
     if tokens is not None and token in tokens:
@@ -302,7 +321,10 @@ async def detach_subscriber(root_call_id: str, token: str) -> None:
         try:
             await redis.zrem(_subscribers_key(root_call_id), token)
         except Exception as exc:  # noqa: BLE001 — the hard-ceiling TTL evicts a token a failed ZREM leaves behind
-            logger.warning(f"Detached-run subscriber detach failed for {root_call_id}: {exc}")
+            logger.warning(
+                f"Detached-run subscriber detach failed for {root_call_id}: {exc}",
+                event="detached_run_state.subscriber_detach_failed",
+            )
             return
         if await subscriber_count(root_call_id) == 0:
             await _refresh_idle_clock_on_last_detach(root_call_id)
@@ -337,7 +359,10 @@ async def subscriber_count(root_call_id: str) -> int:
                 await redis.zremrangebyscore(_subscribers_key(root_call_id), "-inf", now - _STATE_TTL_SECONDS)
                 return int(await redis.zcard(_subscribers_key(root_call_id)))
         except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; fail safe (assume present)
-            logger.warning(f"Detached-run subscriber count failed for {root_call_id}: {exc}")
+            logger.warning(
+                f"Detached-run subscriber count failed for {root_call_id}: {exc}",
+                event="detached_run_state.subscriber_count_failed",
+            )
             return _SUBSCRIBERS_UNKNOWN
     if settings_module.REDIS_URL or production_like_environment():
         return _SUBSCRIBERS_UNKNOWN

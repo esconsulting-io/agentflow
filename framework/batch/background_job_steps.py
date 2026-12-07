@@ -33,6 +33,7 @@ def _log_background_finalize_failure(
             "tool_call_id": tool_call_id,
             "error": str(exc),
         },
+        event="background_job.finalize_failed",
     )
 
 
@@ -50,6 +51,7 @@ async def _background_display_label(
         logger.warning(
             f"Failed to load display metadata for background {role} follow-up",
             data={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
+            event="background_job.display_metadata_load_failed",
         )
     return display_label
 
