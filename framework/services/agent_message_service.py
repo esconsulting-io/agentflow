@@ -57,7 +57,7 @@ from framework.services.sub_agent_messaging_service import (
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 AGENT_MESSAGE_OPERATION = "agent_message_wake"
 ConversationId = Annotated[str, Field(strict=True, min_length=1, max_length=255, pattern=r"^\S(?:.*\S)?$")]
@@ -107,10 +107,10 @@ async def queue_agent_message(
             error_type="EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
             is_retryable=False,
         )
-    user_id = require_non_empty_str(runtime.identity.user_id, "user_id")
-    tenant_id = require_non_empty_str(runtime.identity.tenant_id, "tenant_id")
-    source_conversation_id = require_non_empty_str(runtime.conversation.conversation_id, "source conversation")
-    source_root_call_id = require_non_empty_str(runtime.execution.root_call_id, "source root call")
+    user_id = require_trimmed_str(runtime.identity.user_id, "user_id")
+    tenant_id = require_trimmed_str(runtime.identity.tenant_id, "tenant_id")
+    source_conversation_id = require_trimmed_str(runtime.conversation.conversation_id, "source conversation")
+    source_root_call_id = require_trimmed_str(runtime.execution.root_call_id, "source root call")
     chain_id = runtime.client.agent_message_chain_id
     if chain_id is None:
         if runtime.client.origin_type == "agent_message":
@@ -120,8 +120,8 @@ async def queue_agent_message(
         conversation_id=conversation_id,
         agent_id=await _require_recipient(conversation_id, user_id),
         source_conversation_id=source_conversation_id,
-        source_agent_id=require_non_empty_str(runtime.identity.agent_id, "source agent"),
-        source_agent_name=require_non_empty_str(get_agent_name(), "source agent name"),
+        source_agent_id=require_trimmed_str(runtime.identity.agent_id, "source agent"),
+        source_agent_name=require_trimmed_str(get_agent_name(), "source agent name"),
         source_call_id=runtime.execution.call_id,
         source_root_call_id=source_root_call_id,
         wake_chain_id=chain_id,
@@ -413,7 +413,7 @@ async def send_task_message(
                 task_id=task_id,
                 details={"status": job.status},
             )
-        accepting_call_id = require_non_empty_str(part.parent_call_id, "receiving agent call")
+        accepting_call_id = require_trimmed_str(part.parent_call_id, "receiving agent call")
     runtime.observed_seqs.append(part.seq)
     await notify_conversation_stream_changed(job.conversation_id)
     if blocking:

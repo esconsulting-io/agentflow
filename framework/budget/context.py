@@ -12,14 +12,16 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from framework.plugins.contracts import ScopeRef
+from framework.utils.validation import trimmed_str_or_none
 
 _MONEY_QUANTUM = Decimal("0.00000001")
 
 
 def _non_empty(value: str, *, field_name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
+    trimmed = trimmed_str_or_none(value)
+    if trimmed is None:
         raise ValueError(f"{field_name} must be a non-empty string")
-    return value.strip()
+    return trimmed
 
 
 class BudgetSubject(BaseModel):

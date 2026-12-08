@@ -46,6 +46,7 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
 )
 from framework.utils.db_session import session_scope
+from framework.utils.validation import is_exact_str
 
 logger = logging.getLogger(__name__)
 
@@ -71,17 +72,13 @@ class _AgentAuthoritySnapshot:
     relationships_by_parent_id: Mapping[str, tuple[ActiveSubAgentRelationship, ...]]
 
 
-def _is_exact_non_empty_string(value: Any) -> bool:
-    return isinstance(value, str) and bool(value) and value == value.strip()
-
-
 def _cached_agent_id(agent: Any) -> str | None:
     for value in (
         getattr(agent, "_db_agent_id", None),
         getattr(getattr(agent, "config", None), "id", None),
         getattr(agent, "id", None),
     ):
-        if _is_exact_non_empty_string(value):
+        if is_exact_str(value):
             return value
     return None
 
@@ -316,7 +313,7 @@ class DatabaseBackedRegistry:
                 identities = await db.list_agent_identities()
                 names: dict[str, str] = {}
                 for agent_id, name in identities:
-                    if not _is_exact_non_empty_string(name) or not _is_exact_non_empty_string(agent_id):
+                    if not is_exact_str(name) or not is_exact_str(agent_id):
                         raise TenantRegistryUnavailable(
                             "Tenant catalog contains an invalid agent identity.",
                             tenant_key=tenant_key,
@@ -389,7 +386,7 @@ class DatabaseBackedRegistry:
         """
         ensure_request_cache()
         requested_ids = tuple(dict.fromkeys(agent_ids))
-        valid_ids = tuple(agent_id for agent_id in requested_ids if _is_exact_non_empty_string(agent_id))
+        valid_ids = tuple(agent_id for agent_id in requested_ids if is_exact_str(agent_id))
         tenant_key = self._tenant_key()
         tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
 
@@ -486,7 +483,7 @@ class DatabaseBackedRegistry:
         )
 
         agents_by_id: dict[str, Agent | None] = {
-            agent_id: None for agent_id in requested_ids if not _is_exact_non_empty_string(agent_id)
+            agent_id: None for agent_id in requested_ids if not is_exact_str(agent_id)
         }
         errors_by_id: dict[str, BaseException] = {}
         for agent_id, loaded_agent in zip(selected_ids, loaded_agents, strict=True):
@@ -540,7 +537,7 @@ class DatabaseBackedRegistry:
         authority_snapshot: _AgentAuthoritySnapshot | None = None,
         expected_cached_agent: Agent | None = None,
     ) -> Agent | None:
-        if not _is_exact_non_empty_string(agent_id):
+        if not is_exact_str(agent_id):
             logger.debug("Rejecting malformed agent id lookup")
             return None
 
@@ -671,7 +668,7 @@ class DatabaseBackedRegistry:
         Raises:
             AgentRegistryUnavailable: If registry infrastructure cannot look up the agent
         """
-        if not _is_exact_non_empty_string(name):
+        if not is_exact_str(name):
             logger.debug("Rejecting malformed agent name lookup")
             return None
 
@@ -704,7 +701,7 @@ class DatabaseBackedRegistry:
 
             if agent_data:
                 agent_id = getattr(agent_data, "id", None)
-                if not _is_exact_non_empty_string(agent_id):
+                if not is_exact_str(agent_id):
                     raise AgentRegistryUnavailable(
                         "Agent registry found an agent row without a valid id.",
                         tenant_key=tenant_key,

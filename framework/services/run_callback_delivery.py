@@ -38,7 +38,7 @@ from framework.services.outbox_service import (
     register_outbox_handler,
     schedule_outbox_apply,
 )
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
 
@@ -123,12 +123,12 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
         # Keep the original outbox row parked for authorized review. Never send,
         # log, silently drop or copy a legacy plaintext credential into new work.
         raise TerminalOutboxError("Legacy plaintext callback payload requires operator review")
-    url = require_non_empty_str(payload.get("callback_url"), "callback_url")
+    url = require_trimmed_str(payload.get("callback_url"), "callback_url")
     body_payload = payload.get("body")
     if not isinstance(body_payload, dict):
         raise ValueError("Run callback payload must carry a 'body' object")
-    secret_enc = require_non_empty_str(payload.get("callback_secret_enc"), "callback_secret_enc")
-    run_id = require_non_empty_str(body_payload.get("run_id"), "body.run_id")
+    secret_enc = require_trimmed_str(payload.get("callback_secret_enc"), "callback_secret_enc")
+    run_id = require_trimmed_str(body_payload.get("run_id"), "body.run_id")
     try:
         secret = decrypt_run_callback_secret(run_id, secret_enc)
     except CallbackSecretUndecryptableError:
@@ -236,9 +236,9 @@ async def enqueue_run_completion_callback(
     # correlate the callback back to whatever they parked using this value, so
     # a null here breaks correlation at the receiver rather than here. Raise
     # instead of shipping ``"message_id": null`` and letting them discover it.
-    delivered_message_id = require_non_empty_str(message_id, "message_id")
+    delivered_message_id = require_trimmed_str(message_id, "message_id")
 
-    secret_field = {"callback_secret_enc": require_non_empty_str(callback.get("secret_enc"), "secret_enc")}
+    secret_field = {"callback_secret_enc": require_trimmed_str(callback.get("secret_enc"), "secret_enc")}
 
     await enqueue_outbox(
         RUN_CALLBACK_HANDLER,

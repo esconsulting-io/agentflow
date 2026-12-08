@@ -40,7 +40,7 @@ from framework.services.goal_follow_up_context import load_goal_follow_up_contex
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 CHILD_MESSAGE_WAKE_OPERATION = "child_message_wake"
 _SUB_AGENT_MESSAGING_TOOL = "message_agent"
@@ -48,7 +48,7 @@ logger = get_logger()
 
 
 def _exact(value: Any, field: str) -> str:
-    resolved = require_non_empty_str(value, field)
+    resolved = require_trimmed_str(value, field)
     if resolved != resolved.strip():
         raise ValueError(f"{field} must not contain surrounding whitespace")
     return resolved
@@ -295,7 +295,7 @@ async def wake_parent_with_child_message(
     part = await ConversationService.get_conversation_part(request["message_part_id"], conversation_id=conversation_id)
     if part is None or type(part.seq) is not int:
         raise ValueError("Child-message wake has no saved message")
-    sender = require_non_empty_str((part.extra_metadata or {}).get("sub_agent_name") or "sub-agent", "sender")
+    sender = require_trimmed_str((part.extra_metadata or {}).get("sub_agent_name") or "sub-agent", "sender")
     if part.replaced_at is not None:
         return "skipped"
     if (

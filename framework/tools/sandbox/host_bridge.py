@@ -19,6 +19,7 @@ from framework.integrations.manifests import INTEGRATION_SPECS, integration_erro
 from framework.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
+from framework.utils.validation import trimmed_str_or_none
 
 
 @dataclass(frozen=True)
@@ -340,14 +341,15 @@ class SandboxHostBridge:
 
 
 def _require_tenant_id(tenant_id: str | None, *, tool_name: str) -> str:
-    if not isinstance(tenant_id, str) or not tenant_id.strip():
+    trimmed = trimmed_str_or_none(tenant_id)
+    if trimmed is None:
         raise ToolError(
             "Tenant context is required for sandbox integration credentials",
             tool_name=tool_name,
             is_retryable=False,
             error_type="MISSING_TENANT_CONTEXT",
         )
-    return tenant_id.strip()
+    return trimmed
 
 
 def integration_dependencies_from_configuration(

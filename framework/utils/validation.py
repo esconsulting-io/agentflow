@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeGuard
 
 from pydantic import Field
 
@@ -39,19 +39,10 @@ def require_domain(value: Any, *, field_name: str = "domain") -> str:
     return domain
 
 
-def require_non_empty_str(value: Any, field_name: str) -> str:
+def require_trimmed_str(value: Any, field_name: str) -> str:
     """Strip surrounding whitespace from a string and return it, or raise ``ValueError`` if nothing remains.
 
-    Rejects non-string inputs with a type-focused message and empty/whitespace-only
-    strings with a presence-focused message, so callers can surface actionable
-    validation errors without branching on the reason themselves.
-
-    Args:
-        value: Payload value to validate; expected to be a ``str``.
-        field_name: Human-readable field identifier used in error messages.
-
-    Returns:
-        The input with leading/trailing whitespace removed.
+    This repairs padding instead of rejecting it; use ``require_exact_str`` where padding is an error.
 
     Raises:
         ValueError: If ``value`` is not a string, or is empty/whitespace only.
@@ -62,6 +53,44 @@ def require_non_empty_str(value: Any, field_name: str) -> str:
     if not stripped:
         raise ValueError(f"{field_name} is required")
     return stripped
+
+
+def trimmed_str_or_none(value: object) -> str | None:
+    """``value`` stripped of surrounding whitespace when it is a string with something left, else ``None``."""
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def is_exact_str(value: object, *, max_length: int | None = None) -> TypeGuard[str]:
+    """Whether ``value`` is a non-empty string without surrounding whitespace, at most ``max_length`` long."""
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value == value.strip()
+        and (max_length is None or len(value) <= max_length)
+    )
+
+
+def exact_str_or_none(value: object) -> str | None:
+    """``value`` when it is a non-empty string without surrounding whitespace, else ``None``."""
+    return value if isinstance(value, str) and value and value == value.strip() else None
+
+
+def require_exact_str(value: Any, field_name: str, *, max_chars: int | None = None) -> str:
+    """Return ``value`` when it is a non-empty string without surrounding whitespace, or raise ``ValueError``.
+
+    Unlike ``require_trimmed_str`` it never strips: padding is an error, not something to repair.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    if not value:
+        raise ValueError(f"{field_name} cannot be empty")
+    if value != value.strip():
+        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
+    if max_chars is not None and len(value) > max_chars:
+        raise ValueError(f"{field_name} cannot exceed {max_chars} characters")
+    return value
 
 
 def validate_unique_string_list(

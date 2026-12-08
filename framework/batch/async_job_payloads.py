@@ -7,7 +7,7 @@ from typing import Any
 
 from framework.extensions.registry import extension_registry
 from framework.tools.auth import require_connected_tool_account, validate_tool_execution_policy
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
@@ -77,7 +77,7 @@ def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
 def _normalize_async_job_raw_args(value: Any, *, operation: str) -> str:
     if operation == "tool_async" and value == "":
         return "{}"
-    return require_non_empty_str(value, "raw_args")
+    return require_trimmed_str(value, "raw_args")
 
 
 def _require_async_tool_policy(*, request_payload: dict[str, Any], tool_obj: Any, tool_name: str) -> None:

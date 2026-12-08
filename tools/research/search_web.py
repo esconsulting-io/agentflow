@@ -34,7 +34,7 @@ from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils.http_headers import parse_retry_after
 from framework.utils.single_flight_cache import SingleFlightTtlCache
-from framework.utils.validation import require_int_range
+from framework.utils.validation import require_int_range, trimmed_str_or_none
 
 logger = get_logger()
 
@@ -160,14 +160,15 @@ async def close_web_search_http_clients() -> None:
 
 
 def _require_query(value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
+    trimmed = trimmed_str_or_none(value)
+    if trimmed is None:
         raise ToolError(
             "query must be a non-empty string",
             tool_name=TOOL_NAME,
             error_type="VALIDATION_ERROR",
             is_retryable=False,
         )
-    return value.strip()
+    return trimmed
 
 
 def _require_num_results(value: Any) -> int:

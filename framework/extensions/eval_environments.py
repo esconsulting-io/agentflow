@@ -13,8 +13,9 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError, _is_exact_string
+from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError
 from framework.integrations.shared_provider import SharedIntegrationSubject
+from framework.utils.validation import is_exact_str
 
 
 class EvalEnvironmentError(ExtensionContributionError):
@@ -43,7 +44,7 @@ class EvalEnvironmentDataset:
         if self.scenario_file is not None and not isinstance(self.scenario_file, Path):
             raise EvalEnvironmentError("eval environment dataset scenario_file must be a pathlib.Path")
         if self.question_set_name is not None:
-            if not _is_exact_string(self.question_set_name):
+            if not is_exact_str(self.question_set_name):
                 raise EvalEnvironmentError("eval environment question_set_name must be a non-empty exact string")
             if self.scenario_file is None:
                 raise EvalEnvironmentError("a shared question set requires a scenario_file")
@@ -73,7 +74,7 @@ class EvalEnvironmentReferenceGuidance:
 
     def __post_init__(self) -> None:
         if self.timezone is not None:
-            if not _is_exact_string(self.timezone):
+            if not is_exact_str(self.timezone):
                 raise EvalEnvironmentError("eval environment timezone must be an exact IANA timezone")
             try:
                 ZoneInfo(self.timezone)
@@ -81,7 +82,7 @@ class EvalEnvironmentReferenceGuidance:
                 raise EvalEnvironmentError("eval environment timezone must be an exact IANA timezone") from exc
         if self.reference_datetime is not None and self.reference_datetime.tzinfo is None:
             raise EvalEnvironmentError("eval environment reference_datetime must be timezone-aware")
-        if self.prompt_guidance is not None and not _is_exact_string(self.prompt_guidance):
+        if self.prompt_guidance is not None and not is_exact_str(self.prompt_guidance):
             raise EvalEnvironmentError("eval environment prompt_guidance must be a non-empty exact string")
 
 
@@ -102,7 +103,7 @@ class EvalEnvironmentAttemptRequest:
 
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
-            if not _is_exact_string(getattr(self, name), max_length=256):
+            if not is_exact_str(getattr(self, name), max_length=256):
                 raise EvalEnvironmentError(f"eval attempt {name} must be an exact non-empty identifier")
         if not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.eval_environment):
             raise EvalEnvironmentError("eval attempt environment must be a lowercase identifier")
@@ -168,7 +169,7 @@ class EvalEnvironmentJudgeAttemptRequest:
     def __post_init__(self) -> None:
         if not isinstance(self.attempt, EvalEnvironmentAttemptRequest):
             raise EvalEnvironmentError("eval judge requires a trusted attempt request")
-        if not _is_exact_string(self.candidate_attempt_id, max_length=256):
+        if not is_exact_str(self.candidate_attempt_id, max_length=256):
             raise EvalEnvironmentError("eval judge candidate_attempt_id must be an exact non-empty identifier")
 
 

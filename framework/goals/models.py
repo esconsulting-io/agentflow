@@ -13,6 +13,8 @@ from typing import Annotated, Any, Literal, TypeAlias, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from framework.utils.validation import require_exact_str
+
 GOAL_BUDGET_CONTEXT_METADATA_KEY = "agentflow_budget_context"
 GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY = "agentflow_knowledge_base_scope"
 
@@ -100,18 +102,6 @@ class _StrictGoalModel(BaseModel):
         return _json_object(value, info.field_name)
 
 
-def _validate_canonical_string(value: str, field_name: str, *, max_chars: int | None = None) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string")
-    if not value:
-        raise ValueError(f"{field_name} cannot be empty")
-    if value != value.strip():
-        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
-    if max_chars is not None and len(value) > max_chars:
-        raise ValueError(f"{field_name} cannot exceed {max_chars} characters")
-    return value
-
-
 def _validate_optional_canonical_string(
     value: str | None,
     field_name: str,
@@ -120,7 +110,7 @@ def _validate_optional_canonical_string(
 ) -> str | None:
     if value is None:
         return None
-    return _validate_canonical_string(value, field_name, max_chars=max_chars)
+    return require_exact_str(value, field_name, max_chars=max_chars)
 
 
 def _validate_utc_naive(value: datetime | None, field_name: str) -> datetime | None:
@@ -177,12 +167,12 @@ class GoalEvidence(_StrictGoalModel):
     @field_validator("summary")
     @classmethod
     def _validate_summary(cls, value: str) -> str:
-        return _validate_canonical_string(value, "evidence.summary", max_chars=SUMMARY_MAX_CHARS)
+        return require_exact_str(value, "evidence.summary", max_chars=SUMMARY_MAX_CHARS)
 
     @field_validator("source_id")
     @classmethod
     def _validate_source_id(cls, value: str) -> str:
-        return _validate_canonical_string(value, "evidence.source_id", max_chars=SHORT_TEXT_MAX_CHARS)
+        return require_exact_str(value, "evidence.source_id", max_chars=SHORT_TEXT_MAX_CHARS)
 
 
 class GoalCriterionDraft(_StrictGoalModel):
@@ -194,7 +184,7 @@ class GoalCriterionDraft(_StrictGoalModel):
     @field_validator("title")
     @classmethod
     def _validate_title(cls, value: str) -> str:
-        return _validate_canonical_string(value, "criterion.title", max_chars=CRITERION_TITLE_MAX_CHARS)
+        return require_exact_str(value, "criterion.title", max_chars=CRITERION_TITLE_MAX_CHARS)
 
 
 class GoalCriterionUpdate(_StrictGoalModel):
@@ -209,7 +199,7 @@ class GoalCriterionUpdate(_StrictGoalModel):
     @field_validator("criterion_id")
     @classmethod
     def _validate_criterion_id(cls, value: str) -> str:
-        return _validate_canonical_string(value, "criterion_id", max_chars=255)
+        return require_exact_str(value, "criterion_id", max_chars=255)
 
     @field_validator("note")
     @classmethod
@@ -240,12 +230,12 @@ class GoalCreate(_StrictGoalModel):
     @field_validator("conversation_id")
     @classmethod
     def _validate_conversation_id(cls, value: str) -> str:
-        return _validate_canonical_string(value, "conversation_id", max_chars=255)
+        return require_exact_str(value, "conversation_id", max_chars=255)
 
     @field_validator("objective")
     @classmethod
     def _validate_objective(cls, value: str) -> str:
-        return _validate_canonical_string(value, "objective", max_chars=OBJECTIVE_MAX_CHARS)
+        return require_exact_str(value, "objective", max_chars=OBJECTIVE_MAX_CHARS)
 
     @field_validator("created_by_user_id", "actor_id")
     @classmethod
@@ -293,7 +283,7 @@ class GoalDetailsUpdate(_StrictGoalModel):
     @field_validator("summary")
     @classmethod
     def _validate_summary(cls, value: str) -> str:
-        return _validate_canonical_string(value, "summary", max_chars=SUMMARY_MAX_CHARS)
+        return require_exact_str(value, "summary", max_chars=SUMMARY_MAX_CHARS)
 
     @field_validator("objective")
     @classmethod
@@ -415,7 +405,7 @@ class GoalContinuationRequest(_StrictGoalModel):
     @field_validator("idempotency_key")
     @classmethod
     def _validate_idempotency_key(cls, value: str) -> str:
-        return _validate_canonical_string(value, "idempotency_key", max_chars=255)
+        return require_exact_str(value, "idempotency_key", max_chars=255)
 
 
 class GoalContinuationCreate(_StrictGoalModel):
@@ -437,12 +427,12 @@ class GoalContinuationCreate(_StrictGoalModel):
     @field_validator("goal_id")
     @classmethod
     def _validate_goal_id(cls, value: str) -> str:
-        return _validate_canonical_string(value, "goal_id", max_chars=255)
+        return require_exact_str(value, "goal_id", max_chars=255)
 
     @field_validator("summary")
     @classmethod
     def _validate_summary(cls, value: str) -> str:
-        return _validate_canonical_string(value, "continuation.summary", max_chars=SUMMARY_MAX_CHARS)
+        return require_exact_str(value, "continuation.summary", max_chars=SUMMARY_MAX_CHARS)
 
     @field_validator("actor_id", "workflow_id", "workflow_run_id")
     @classmethod
@@ -452,7 +442,7 @@ class GoalContinuationCreate(_StrictGoalModel):
     @field_validator("idempotency_key")
     @classmethod
     def _validate_idempotency_key(cls, value: str) -> str:
-        return _validate_canonical_string(value, "idempotency_key", max_chars=255)
+        return require_exact_str(value, "idempotency_key", max_chars=255)
 
     @model_validator(mode="after")
     def _require_attributable_actor(self) -> GoalContinuationCreate:

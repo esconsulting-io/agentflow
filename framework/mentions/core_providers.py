@@ -20,12 +20,7 @@ from framework.mentions.models import (
 from framework.mentions.provider_contract import MentionSearchProvider
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
-
-
-def _exact_id(value: Any) -> str | None:
-    if not isinstance(value, str) or not value:
-        return None
-    return value if value == value.strip() else None
+from framework.utils.validation import exact_str_or_none
 
 
 def _text(value: Any) -> str:
@@ -117,7 +112,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
         current_user = context.current_user if context else None
-        user_id = _exact_id(getattr(current_user, "user_id", None))
+        user_id = exact_str_or_none(getattr(current_user, "user_id", None))
         if user_id is None:
             return []
 
@@ -167,8 +162,8 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
         current_user = context.current_user if context else None
-        tenant = _exact_id(getattr(current_user, "tenant_name", None))
-        user_id = _exact_id(getattr(current_user, "user_id", None))
+        tenant = exact_str_or_none(getattr(current_user, "tenant_name", None))
+        user_id = exact_str_or_none(getattr(current_user, "user_id", None))
         if context is None or tenant is None or user_id is None:
             return []
 
@@ -182,7 +177,7 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
 
         options: list[MentionOption] = []
         for attachment in attachments:
-            file_id = _exact_id(attachment.get("file_id"))
+            file_id = exact_str_or_none(attachment.get("file_id"))
             name = _text(attachment.get("original_name"))
             if file_id is None or not name:
                 continue
@@ -242,14 +237,14 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
     ) -> list[dict[str, Any]]:
         if get_is_tenant_admin():
             return attachments
-        user_id = _exact_id(user_id)
+        user_id = exact_str_or_none(user_id)
         if user_id is None:
             return []
         conversation_ids = sorted(
             {
                 conversation_id
                 for attachment in attachments
-                if (conversation_id := _exact_id(attachment.get("conversation_id"))) is not None
+                if (conversation_id := exact_str_or_none(attachment.get("conversation_id"))) is not None
             }
         )
         visible_conversations = await get_accessible_conversation_ids(conversation_ids, user_id, session=session)
@@ -257,8 +252,8 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
             attachment
             for attachment in attachments
             if (
-                _exact_id(attachment.get("conversation_id")) in visible_conversations
+                exact_str_or_none(attachment.get("conversation_id")) in visible_conversations
                 if attachment.get("conversation_id")
-                else _exact_id(attachment.get("uploaded_by_user_id")) == user_id
+                else exact_str_or_none(attachment.get("uploaded_by_user_id")) == user_id
             )
         ]

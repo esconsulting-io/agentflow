@@ -61,7 +61,7 @@ from framework.services.response_write_fences import (
 )
 from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -2361,8 +2361,8 @@ async def _cancel_background_source_in_session(
             )
     if operation != "sub_agent_async":
         return None
-    owner = require_non_empty_str(user_id, "background job owner")
-    tenant_id = require_non_empty_str(metadata.get("tenant_id"), "tenant_id")
+    owner = require_trimmed_str(user_id, "background job owner")
+    tenant_id = require_trimmed_str(metadata.get("tenant_id"), "tenant_id")
     if completed_at is not None:
         await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=owner)
     parent_call_id = config["tool_call_id"]

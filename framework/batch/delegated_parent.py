@@ -26,7 +26,7 @@ from framework.services.sub_agent_messaging_service import (
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,7 +60,7 @@ async def deliver_to_delegated_manager(
 
     if message_kind not in MANAGER_NOTICE_KINDS:
         raise ValueError(f"Unsupported manager notice kind: {message_kind!r}")
-    require_non_empty_str(content, "content")
+    require_trimmed_str(content, "content")
     db = await get_database()
     async with session_scope(db, session) as read_session:
         source = (
@@ -84,7 +84,7 @@ async def deliver_to_delegated_manager(
             ),
         ):
             raise OperationCancelled(source_call_id)
-    manager_call_id = require_non_empty_str(config.get("parent_call_id"), "parent_call_id")
+    manager_call_id = require_trimmed_str(config.get("parent_call_id"), "parent_call_id")
     root_call_id = config.get("root_call_id")
     if manager_call_id == root_call_id:
         return ManagerDelivery.ROOT_OWNED

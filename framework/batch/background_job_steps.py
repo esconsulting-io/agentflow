@@ -10,7 +10,7 @@ from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_jo
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
 
@@ -61,8 +61,8 @@ async def _enqueue_unfinished_manager_subtree_stop(
 ) -> tuple[str, dict[str, Any], str, str]:
     """Enqueue the stop of a failed or cancelled sub-agent's own background work; returns what to schedule."""
     # A manager that did not complete must not leave its own background work running.
-    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
-    user_id = require_non_empty_str(get_user_id(), "user_id")
+    tenant_id = require_trimmed_str(get_current_tenant(), "tenant_id")
+    user_id = require_trimmed_str(get_user_id(), "user_id")
     if is_cancelled:
         await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=user_id)
     subtree_job_id, subtree_payload = await enqueue_subtree_cancellation_job_in_session(

@@ -34,7 +34,7 @@ from framework.services.conversation_service import ConversationService, is_dupl
 from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
 
@@ -298,7 +298,7 @@ async def _adopt_background_run(
         attempt_call_id = build_call_id(f"{run_call_id}_attempt")
         settlement.run_id = None
         return None, attempt_call_id
-    existing_call_id = require_non_empty_str(existing_run.root_call_id, "root_call_id")
+    existing_call_id = require_trimmed_str(existing_run.root_call_id, "root_call_id")
     settlement.run_id = existing_run.id
     return existing_run.id, existing_call_id
 
@@ -570,7 +570,7 @@ async def _persist_follow_up_seed(
         seed.started_at = existing_seed.started_at
         seed.input_seq = existing_seed.seq
         if receipt:
-            seed.prompt = require_non_empty_str(existing_seed.content, "follow-up seed content")
+            seed.prompt = require_trimmed_str(existing_seed.content, "follow-up seed content")
             if existing_seed.extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True:
                 seed.receipt_seq = seed.input_seq
                 seed.receipt_input = existing_seed

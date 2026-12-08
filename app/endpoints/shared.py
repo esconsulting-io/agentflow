@@ -129,6 +129,7 @@ from framework.tools.integration_dependencies import (
     normalize_tool_integration_dependencies,
 )
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from framework.utils.validation import is_exact_str
 from framework.workflow_output import materialize_workflow_output
 
 logger = get_logger()
@@ -2037,12 +2038,8 @@ def _workflow_node_key_from_origin_metadata(origin_metadata: dict[str, Any] | No
     return node_key
 
 
-def _is_exact_non_empty_str(value: Any) -> bool:
-    return isinstance(value, str) and bool(value) and value == value.strip()
-
-
 def _has_optional_exact_str(handle: dict[str, Any], key: str) -> bool:
-    return key not in handle or _is_exact_non_empty_str(handle.get(key))
+    return key not in handle or is_exact_str(handle.get(key))
 
 
 def _compact_action_handle(handle: dict[str, Any]) -> dict[str, Any]:
@@ -2057,13 +2054,13 @@ def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, A
     origin = action_handle.get("origin", "agent")
     if origin is None:
         origin = "agent"
-    if not _is_exact_non_empty_str(origin):
+    if not is_exact_str(origin):
         return None
 
     handle = _compact_action_handle({**action_handle, "origin": origin})
     kind = handle.get("kind")
     if kind == "email_message":
-        if not _is_exact_non_empty_str(handle.get("message_id")):
+        if not is_exact_str(handle.get("message_id")):
             return None
         if not _has_optional_exact_str(handle, "provider") or not _has_optional_exact_str(handle, "thread_id"):
             return None
@@ -2076,7 +2073,7 @@ def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, A
                 "thread_id": handle.get("thread_id"),
             }
         )
-    if not _is_exact_non_empty_str(handle.get("provider")):
+    if not is_exact_str(handle.get("provider")):
         return None
     if kind == "slack_message":
         if not (
@@ -2087,7 +2084,7 @@ def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, A
             return None
         has_message_ts = "ts" in handle
         has_scheduled_id = "scheduled_message_id" in handle
-        if not _is_exact_non_empty_str(handle.get("conversation_id")) or not (has_message_ts or has_scheduled_id):
+        if not is_exact_str(handle.get("conversation_id")) or not (has_message_ts or has_scheduled_id):
             return None
         if has_message_ts and not isinstance(handle.get("thread_ts"), str):
             handle["thread_ts"] = handle["ts"]

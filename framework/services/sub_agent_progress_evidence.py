@@ -19,7 +19,7 @@ from framework.security.redaction import redact_text, redact_value
 from framework.services.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 EVIDENCE_LIMIT = 20
 CLOSED_TASK_EVIDENCE_SUMMARY = (
@@ -65,9 +65,9 @@ def _require_parent_task_coordinates(
 ) -> tuple[str, str, str]:
     """Validate exact task coordinates and the caller's parent binding; return tenant, user and agent ids."""
     conversation_id, call_id, root_call_id = coordinates
-    tenant_id = require_non_empty_str(runtime.identity.tenant_id, "tenant_id")
-    user_id = require_non_empty_str(runtime.identity.user_id, "user_id")
-    agent_id = require_non_empty_str(runtime.identity.agent_id, "agent_id")
+    tenant_id = require_trimmed_str(runtime.identity.tenant_id, "tenant_id")
+    user_id = require_trimmed_str(runtime.identity.user_id, "user_id")
+    agent_id = require_trimmed_str(runtime.identity.agent_id, "agent_id")
     for value in (task_id, conversation_id, call_id, root_call_id, tenant_id, user_id, agent_id):
         if not isinstance(value, str) or not value or value != value.strip():
             raise ValueError("Closed-task evidence requires exact authenticated task coordinates")

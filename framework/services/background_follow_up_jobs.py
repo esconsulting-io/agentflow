@@ -51,13 +51,13 @@ from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.runtime_context import ToolRuntimeSnapshot
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
 ExactString = Annotated[
     str,
     Field(strict=True),
-    AfterValidator(lambda value: require_non_empty_str(value, "background follow-up identifier")),
+    AfterValidator(lambda value: require_trimmed_str(value, "background follow-up identifier")),
 ]
 
 
@@ -124,7 +124,7 @@ async def enqueue_background_follow_up_job(
     )
     if row is None:
         raise ValueError("Background completion child or conversation no longer exists")
-    user_id = require_non_empty_str(row["created_by_user_id"], "user_id")
+    user_id = require_trimmed_str(row["created_by_user_id"], "user_id")
     metadata = row["metadata"]
     config = metadata["config"]
     if metadata["tenant_id"] != tenant_id or config["conversation_id"] != completion.conversation_id:
@@ -371,7 +371,7 @@ async def deliver_background_completion(
         # Goal enforcement writes against this root turn, so it runs under its lease.
         if goal_context is None:
             return
-        root_call_id = require_non_empty_str(follow_up.root_call_id, "follow-up root_call_id")
+        root_call_id = require_trimmed_str(follow_up.root_call_id, "follow-up root_call_id")
         await enforce_goal_turn_contract(goal_context.snapshot.goal.id, root_call_id)
 
     # mark_processing supplies the UUID token and incremented generation. Receipt
@@ -419,10 +419,10 @@ async def process_background_follow_up_job(
     request_payload: dict[str, Any],
     tenant_id: str | None,
 ) -> None:
-    tenant_id = require_non_empty_str(tenant_id, "tenant_id")
+    tenant_id = require_trimmed_str(tenant_id, "tenant_id")
     # The persisted caller owns the job's cancellation registration; the payload is validated under its claim,
     # so a malformed delivery is a recorded, bounded failure.
-    user_id = require_non_empty_str(request_payload.get("user_id"), "user_id")
+    user_id = require_trimmed_str(request_payload.get("user_id"), "user_id")
 
     async def work(ownership: BatchJobOwnership) -> str:
         overlay = require_runtime_model_policy_overlay(request_payload, owner="background follow-up job")

@@ -22,6 +22,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.registry import is_builtin_provider
 from framework.services.tenant_llm_service import TenantModelPolicy
 from framework.utils.json_merge import merge_json_objects
+from framework.utils.validation import exact_str_or_none
 
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
 _EFFECTIVE_RESOURCE_BINDINGS_KEY = "effectiveResourceBindings"
@@ -415,7 +416,7 @@ def runtime_resource_decisions(principal: Any) -> dict[tuple[str, str], RuntimeR
         if not isinstance(raw, dict):
             raise ValueError("runtime resource decision must be an object")
         resource_type = _normalize_resource_type(raw.get("resource_type") or raw.get("resourceType"))
-        resource_id = _optional_string(raw.get("resource_id") or raw.get("resourceId"))
+        resource_id = exact_str_or_none(raw.get("resource_id") or raw.get("resourceId"))
         strategy = raw.get("strategy")
         registered = raw.get("registered")
         if not resource_type or resource_id is None:
@@ -430,8 +431,8 @@ def runtime_resource_decisions(principal: Any) -> dict[tuple[str, str], RuntimeR
         enabled = raw.get("enabled")
         if enabled is not None and not isinstance(enabled, bool):
             raise ValueError("runtime resource decision enabled must be boolean or null")
-        scope_type = _optional_string(raw.get("scope_type") or raw.get("scopeType"))
-        scope_id = _optional_string(raw.get("scope_id") or raw.get("scopeId"))
+        scope_type = exact_str_or_none(raw.get("scope_type") or raw.get("scopeType"))
+        scope_id = exact_str_or_none(raw.get("scope_id") or raw.get("scopeId"))
         if scope_type is None or scope_id is None:
             raise ValueError("runtime resource decision requires source scope")
         binding_document = raw.get("binding_document")
@@ -500,7 +501,7 @@ def runtime_resource_is_enabled(
         and normalized_type in governed_resource_types
         and normalized_type == "knowledge_base"
     ):
-        normalized_id = _optional_string(resource_id)
+        normalized_id = exact_str_or_none(resource_id)
         allowed = _runtime_effective_resources(principal, decisions=decisions).knowledge_bases or []
         if normalized_id is None or normalized_id not in allowed:
             return False
@@ -527,9 +528,9 @@ def runtime_managed_file_is_enabled(
 ) -> bool:
     """Apply file decisions using the canonical KB-qualified id and legacy aliases."""
     decisions = runtime_resource_decisions(principal)
-    normalized_kb_id = _optional_string(kb_id)
-    normalized_document_id = _optional_string(document_id)
-    normalized_name = _optional_string(resource_name)
+    normalized_kb_id = exact_str_or_none(kb_id)
+    normalized_document_id = exact_str_or_none(document_id)
+    normalized_name = exact_str_or_none(resource_name)
     candidates = [
         candidate
         for candidate in (
@@ -623,7 +624,7 @@ def executable_is_enabled_by_runtime_decisions(
         return False
 
     mcp_config = getattr(executable, "mcp_config", None)
-    server_id = _optional_string(getattr(mcp_config, "server_id", None))
+    server_id = exact_str_or_none(getattr(mcp_config, "server_id", None))
     if server_id is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,
         resource_type="mcp_server",
@@ -633,7 +634,7 @@ def executable_is_enabled_by_runtime_decisions(
         return False
 
     for dependency in getattr(executable, "integration_dependencies", ()) or ():
-        integration_id = _optional_string(
+        integration_id = exact_str_or_none(
             (dependency.get("provider_id") or dependency.get("integration_id"))
             if isinstance(dependency, dict)
             else (getattr(dependency, "provider_id", None) or getattr(dependency, "integration_id", None))
@@ -832,10 +833,6 @@ def _optional_string_list(value: Any) -> list[str] | None:
         if item not in result:
             result.append(item)
     return result
-
-
-def _optional_string(value: Any) -> str | None:
-    return value if isinstance(value, str) and value and value == value.strip() else None
 
 
 def _normalize_resource_type(value: Any) -> str:

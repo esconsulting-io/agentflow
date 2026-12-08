@@ -73,19 +73,7 @@
   },
   {
     "message": "Argument of type \"Any | None\" cannot be assigned to parameter \"value\" of type \"str\" in function \"__setitem__\"\n\u00a0\u00a0Type \"Any | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/agents/database_registry.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Any | None\" cannot be assigned to parameter \"value\" of type \"str\" in function \"__setitem__\"\n\u00a0\u00a0Type \"Any | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/agents/history_rebuilder.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Any | str | None\" cannot be assigned to parameter \"agent_id\" of type \"str\" in function \"get_agent_by_id\"\n\u00a0\u00a0Type \"Any | str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/agents/database_registry.py",
     "rule": "reportArgumentType",
     "count": 1
   },

@@ -9,8 +9,9 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, overload
 
 from framework.artifacts.json_contract import canonical_json_hash
-from framework.extensions.contracts import ExtensionContributionError, _is_exact_string
+from framework.extensions.contracts import ExtensionContributionError
 from framework.llm.model_registry import serialize_rate_table
+from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from framework.llm.model_registry import ModelSpec
@@ -96,7 +97,7 @@ def build_extension_model_pricing_provenance(
     source: ExtensionModelPricingSource,
 ) -> ExtensionModelPricingProvenance:
     for field_name in ("source_artifact", "source_version"):
-        if not _is_exact_string(getattr(source, field_name)):
+        if not is_exact_str(getattr(source, field_name)):
             raise ExtensionModelPricingContributionError(f"{field_name} must be a non-empty trimmed string")
     if not isinstance(source.effective_at, datetime) or source.effective_at.utcoffset() is None:
         raise ExtensionModelPricingContributionError("effective_at must be a timezone-aware datetime")

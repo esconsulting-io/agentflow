@@ -257,7 +257,7 @@ from framework.tools.result_serialization import sub_agent_result_for_parent, to
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from framework.services.goal_wake import WakeResult
@@ -953,8 +953,8 @@ async def process_batch_job(
         model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="batch completion job")
         budget_context = require_runtime_budget_context(request_payload, owner="batch completion job")
         runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="batch completion job")
-        resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
-        resolved_user_id = require_non_empty_str(user_id, "user_id")
+        resolved_tenant_id = require_trimmed_str(tenant_id, "tenant_id")
+        resolved_user_id = require_trimmed_str(user_id, "user_id")
         cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
     except Exception as exc:
         await mark_failed(ownership, str(exc))
@@ -1301,7 +1301,7 @@ async def process_provider_batch_submission(
 ) -> None:
     """Admit, then submit, a queued completion job to a provider Batch API and release local ownership."""
     require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-    tenant_id = require_non_empty_str(tenant_id, "tenant_id")
+    tenant_id = require_trimmed_str(tenant_id, "tenant_id")
     ownership = await mark_processing(job_id)
     if ownership is None:
         logger.info(
@@ -1319,7 +1319,7 @@ async def process_provider_batch_submission(
         model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="provider batch job")
         budget_context = require_runtime_budget_context(request_payload, owner="provider batch job")
         runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="provider batch job")
-        owner_user_id = require_non_empty_str(user_id, "user_id")
+        owner_user_id = require_trimmed_str(user_id, "user_id")
         pending_items = await get_pending_items(job_id)
         if not pending_items:
             await mark_failed(ownership, "Provider batch has no pending items to submit")
@@ -1726,8 +1726,8 @@ async def _dispatch_internal_async_operation(
             await process_goal_continuation_follow_up_job(
                 tenant_id=tenant_id,
                 job_id=job_id,
-                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
-                idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
+                continuation_id=require_trimmed_str(request_payload.get("continuation_id"), "continuation_id"),
+                idempotency_key=require_trimmed_str(request_payload.get("idempotency_key"), "idempotency_key"),
                 user_id=user_id,
             )
         return True
@@ -1753,12 +1753,12 @@ async def _dispatch_internal_async_operation(
             await process_goal_start_follow_up_job(
                 tenant_id=tenant_id,
                 job_id=job_id,
-                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                conversation_run_id=require_non_empty_str(
+                goal_id=require_trimmed_str(request_payload.get("goal_id"), "goal_id"),
+                conversation_run_id=require_trimmed_str(
                     request_payload.get("conversation_run_id"),
                     "conversation_run_id",
                 ),
-                root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
+                root_call_id=require_trimmed_str(request_payload.get("root_call_id"), "root_call_id"),
                 user_id=user_id,
             )
         return True
@@ -1770,10 +1770,10 @@ async def _dispatch_internal_async_operation(
         with runtime_model_policy_overlay_scope(overlay):
             await process_goal_timer_job(
                 job_id=job_id,
-                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
-                branch_id=require_non_empty_str(request_payload.get("branch_id"), "branch_id"),
-                wake_reason=require_non_empty_str(request_payload.get("wake_reason"), "wake_reason"),
+                goal_id=require_trimmed_str(request_payload.get("goal_id"), "goal_id"),
+                continuation_id=require_trimmed_str(request_payload.get("continuation_id"), "continuation_id"),
+                branch_id=require_trimmed_str(request_payload.get("branch_id"), "branch_id"),
+                wake_reason=require_trimmed_str(request_payload.get("wake_reason"), "wake_reason"),
                 wake_payload=wake_payload,
             )
         return True
@@ -1897,7 +1897,7 @@ async def _dispatch_tool_async_job(
     overlay = require_runtime_model_policy_overlay(request_payload, owner="tool job")
     executing_agent_id = request_payload.get("executing_agent_id")
     if executing_agent_id is not None:
-        executing_agent_id = require_non_empty_str(executing_agent_id, "executing_agent_id")
+        executing_agent_id = require_trimmed_str(executing_agent_id, "executing_agent_id")
     runtime_snapshot = ToolRuntimeSnapshot.from_payload(request_payload.get("tool_runtime"))
     tool_obj = parent_agent.tool_manager.get_tool(tool_name)
     if tool_obj is None:
@@ -1983,7 +1983,7 @@ async def process_async_job(
         )
         return
 
-    operation = require_non_empty_str(request_payload.get("operation"), "operation")
+    operation = require_trimmed_str(request_payload.get("operation"), "operation")
     if operation == BACKGROUND_FOLLOW_UP_OPERATION:
         from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
             process_background_follow_up_job,
@@ -2010,8 +2010,8 @@ async def process_async_job(
         _require_async_job_internal_auth(request_payload)
     conversation, conversation_id, resolved_agent_id = await _resolve_async_job_target(operation, request_payload)
 
-    resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
-    resolved_user_id = require_non_empty_str(user_id, "user_id")
+    resolved_tenant_id = require_trimmed_str(tenant_id, "tenant_id")
+    resolved_user_id = require_trimmed_str(user_id, "user_id")
     budget_context = (
         None
         if operation == SUBTREE_CANCELLATION_OPERATION
@@ -2058,12 +2058,12 @@ async def process_async_job(
         expected_tool_fingerprints = getattr(parent_agent, "_active_tool_policy_fingerprints", None)
         parent_agent_id = getattr(parent_agent, "_db_agent_id", None)
         expected_relationship_fingerprints = getattr(parent_agent, "_active_sub_agent_fingerprints", None)
-        tool_call_id = require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
-        tool_name = require_non_empty_str(request_payload.get("tool_name"), "tool_name")
+        tool_call_id = require_trimmed_str(request_payload.get("tool_call_id"), "tool_call_id")
+        tool_name = require_trimmed_str(request_payload.get("tool_name"), "tool_name")
         raw_args = _normalize_async_job_raw_args(request_payload.get("raw_args"), operation=operation)
-        parent_call_id = require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
+        parent_call_id = require_trimmed_str(request_payload.get("parent_call_id"), "parent_call_id")
         root_call_id_raw = request_payload.get("root_call_id")
-        root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
+        root_call_id = require_trimmed_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
         if operation == "sub_agent_async":
             await _dispatch_sub_agent_async_job(
@@ -2385,8 +2385,8 @@ async def process_artifact_goal_follow_up_job(
     budget_context = require_runtime_budget_context(request_payload, owner="artifact or question follow-up job")
     runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="artifact or question follow-up job")
 
-    resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
-    resolved_user_id = require_non_empty_str(user_id, "user_id")
+    resolved_tenant_id = require_trimmed_str(tenant_id, "tenant_id")
+    resolved_user_id = require_trimmed_str(user_id, "user_id")
 
     async def work(_ownership: BatchJobOwnership) -> str:
         try:
@@ -2399,7 +2399,7 @@ async def process_artifact_goal_follow_up_job(
                     runtime_scope_snapshot=runtime_scope_snapshot,
                 ),
             )
-            operation = require_non_empty_str(request_payload.get("operation"), "operation")
+            operation = require_trimmed_str(request_payload.get("operation"), "operation")
             if operation == ARTIFACT_ACTION_FOLLOW_UP_OPERATION:
                 summary = request_payload.get("summary")
                 if not isinstance(summary, dict):
@@ -2412,20 +2412,18 @@ async def process_artifact_goal_follow_up_job(
                 )
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
                     await follow_up.trigger_artifact_action_follow_up(
-                        conversation_id=require_non_empty_str(
-                            request_payload.get("conversation_id"), "conversation_id"
-                        ),
-                        artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
-                        artifact_type=require_non_empty_str(request_payload.get("artifact_type"), "artifact_type"),
-                        label=require_non_empty_str(request_payload.get("label"), "label"),
-                        action_name=require_non_empty_str(request_payload.get("action_name"), "action_name"),
-                        event_id=require_non_empty_str(request_payload.get("event_id"), "event_id"),
-                        artifact_action_part_id=require_non_empty_str(
+                        conversation_id=require_trimmed_str(request_payload.get("conversation_id"), "conversation_id"),
+                        artifact_id=require_trimmed_str(request_payload.get("artifact_id"), "artifact_id"),
+                        artifact_type=require_trimmed_str(request_payload.get("artifact_type"), "artifact_type"),
+                        label=require_trimmed_str(request_payload.get("label"), "label"),
+                        action_name=require_trimmed_str(request_payload.get("action_name"), "action_name"),
+                        event_id=require_trimmed_str(request_payload.get("event_id"), "event_id"),
+                        artifact_action_part_id=require_trimmed_str(
                             request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
                             ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
                         ),
                         summary=summary,
-                        seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
+                        seed_part_id=require_trimmed_str(request_payload.get("seed_part_id"), "seed_part_id"),
                         knowledge_base_scope=knowledge_base_scope,
                     )
             elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
@@ -2437,10 +2435,8 @@ async def process_artifact_goal_follow_up_job(
                 )
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
                     await follow_up.trigger_goal_progress_after_artifact_action(
-                        conversation_id=require_non_empty_str(
-                            request_payload.get("conversation_id"), "conversation_id"
-                        ),
-                        artifact_action_part_id=require_non_empty_str(
+                        conversation_id=require_trimmed_str(request_payload.get("conversation_id"), "conversation_id"),
+                        artifact_action_part_id=require_trimmed_str(
                             request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
                             ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
                         ),
@@ -2449,18 +2445,14 @@ async def process_artifact_goal_follow_up_job(
             elif operation == INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION:
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
                     await trigger_integration_connected_follow_up(
-                        conversation_id=require_non_empty_str(
-                            request_payload.get("conversation_id"), "conversation_id"
-                        ),
-                        request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+                        conversation_id=require_trimmed_str(request_payload.get("conversation_id"), "conversation_id"),
+                        request_id=require_trimmed_str(request_payload.get("request_id"), "request_id"),
                     )
             elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
                     await trigger_question_answer_follow_up(
-                        conversation_id=require_non_empty_str(
-                            request_payload.get("conversation_id"), "conversation_id"
-                        ),
-                        request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+                        conversation_id=require_trimmed_str(request_payload.get("conversation_id"), "conversation_id"),
+                        request_id=require_trimmed_str(request_payload.get("request_id"), "request_id"),
                     )
             else:
                 raise ValueError(f"Unsupported root follow-up operation {operation!r}")
@@ -3607,7 +3599,7 @@ async def process_sub_agent_job(
             runner_kwargs["blocking"] = False
         tool_args = _stored_sub_agent_arguments(sub_agent, tool_name=tool_name, raw_args=raw_args)
         if continuation_message is not None:
-            require_non_empty_str(continuation_message, "continuation_message")
+            require_trimmed_str(continuation_message, "continuation_message")
         run_input = (
             json.dumps(tool_args, ensure_ascii=False)
             if continuation_message is None
@@ -3799,7 +3791,7 @@ async def _kb_job_budget_context(
         and request_payload["runtime_scope_snapshot"] != metadata["runtime_scope_snapshot"]
     ):
         raise ValueError("KB job request runtime_scope_snapshot conflicts with job metadata")
-    user_id = require_non_empty_str(job.get("created_by_user_id"), "user_id")
+    user_id = require_trimmed_str(job.get("created_by_user_id"), "user_id")
     return budget_context, runtime_scope_snapshot, user_id
 
 

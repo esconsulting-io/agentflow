@@ -43,7 +43,7 @@ from framework.services.response_write_fences import (
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -205,14 +205,14 @@ async def enqueue_retained_root_stops_in_session(
 
     if not 1 <= len(stops) <= 100:
         raise ValueError("Retained Stop delivery requires between one and 100 owned admissions")
-    tenant_id = require_non_empty_str(tenant_id, "tenant_id")
-    user_id = require_non_empty_str(user_id, "user_id")
+    tenant_id = require_trimmed_str(tenant_id, "tenant_id")
+    user_id = require_trimmed_str(user_id, "user_id")
     rows = []
     scheduled = []
     for stop in stops:
         config = {
             "background_auth_mode": "internal_proxy",
-            "conversation_id": require_non_empty_str(stop.conversation_id, "conversation_id"),
+            "conversation_id": require_trimmed_str(stop.conversation_id, "conversation_id"),
             "parent_call_id": stop.root_scope.root_call_id,
             "root_scope": stop.root_scope.model_dump(),
             "scope_source": stop.source.model_dump(),
@@ -297,8 +297,8 @@ async def enqueue_subtree_cancellation_job_in_session(
         raise ValueError("Root cancellation scope must match its exact parent handle")
     config = {
         "background_auth_mode": "internal_proxy",
-        "conversation_id": require_non_empty_str(conversation_id, "conversation_id"),
-        "parent_call_id": require_non_empty_str(parent_call_id, "parent_call_id"),
+        "conversation_id": require_trimmed_str(conversation_id, "conversation_id"),
+        "parent_call_id": require_trimmed_str(parent_call_id, "parent_call_id"),
         "root_scope": root_scope.model_dump() if root_scope is not None else None,
     }
     if scope_source is not None:
@@ -309,7 +309,7 @@ async def enqueue_subtree_cancellation_job_in_session(
     await create_job_in_session(
         session,
         job_id=job_id,
-        user_id=require_non_empty_str(user_id, "user_id"),
+        user_id=require_trimmed_str(user_id, "user_id"),
         items=[{}],
         metadata=JobMetadata(
             operation=SUBTREE_CANCELLATION_OPERATION,
@@ -1084,8 +1084,8 @@ def subtree_cancellation_work(
     *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str
 ) -> Callable[[BatchJobOwnership], Awaitable[str]]:
     """Validate a stop job's payload and return the work its internal-wake lifecycle runs."""
-    conversation_id = require_non_empty_str(request_payload.get("conversation_id"), "conversation_id")
-    parent_call_id = require_non_empty_str(request_payload.get("parent_call_id"), "parent_call_id")
+    conversation_id = require_trimmed_str(request_payload.get("conversation_id"), "conversation_id")
+    parent_call_id = require_trimmed_str(request_payload.get("parent_call_id"), "parent_call_id")
     raw_scope = request_payload.get("root_scope")
     root_scope = RootCancellationScope.model_validate(raw_scope) if raw_scope is not None else None
 

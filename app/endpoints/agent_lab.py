@@ -193,6 +193,7 @@ from framework.tools.catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
+from framework.utils.validation import require_exact_str
 
 _CANDIDATES_DETAIL = "Tenant admin permission required to configure Lab candidates."
 _CREATE_AGENTS_DETAIL = "Tenant admin permission required to create agents."
@@ -309,18 +310,6 @@ class AgentLabSessionPageResponse(BaseModel):
     total: int
 
 
-def _validate_exact_string(value: str, field_name: str, *, max_chars: int | None = None) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string")
-    if not value:
-        raise ValueError(f"{field_name} cannot be empty")
-    if value != value.strip():
-        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
-    if max_chars is not None and len(value) > max_chars:
-        raise ValueError(f"{field_name} cannot exceed {max_chars} characters")
-    return value
-
-
 class AgentLabSeedRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -337,7 +326,7 @@ class AgentLabSeedRequest(BaseModel):
     )
     @classmethod
     def validate_ids(cls, value: str, info) -> str:
-        return _validate_exact_string(value, info.field_name, max_chars=128)
+        return require_exact_str(value, info.field_name, max_chars=128)
 
 
 class AgentLabSeed(BaseModel):
@@ -376,14 +365,14 @@ class AgentLabCreateSessionRequest(BaseModel):
     def validate_title(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _validate_exact_string(value, "title", max_chars=_TITLE_MAX_CHARS)
+        return require_exact_str(value, "title", max_chars=_TITLE_MAX_CHARS)
 
     @field_validator("candidate_ids")
     @classmethod
     def validate_candidate_ids(cls, value: list[str]) -> list[str]:
         if not isinstance(value, list):
             raise ValueError("candidate_ids must be a list")
-        return [_validate_exact_string(item, "candidate_ids item") for item in value]
+        return [require_exact_str(item, "candidate_ids item") for item in value]
 
     @model_validator(mode="after")
     def validate_candidate_count(self) -> AgentLabCreateSessionRequest:
@@ -402,7 +391,7 @@ class AgentLabCandidateMutationRequest(BaseModel):
     @field_validator("candidate_id")
     @classmethod
     def validate_candidate_id(cls, value: str) -> str:
-        return _validate_exact_string(value, "candidate_id")
+        return require_exact_str(value, "candidate_id")
 
 
 class AgentLabCreateMessageRequest(BaseModel):
@@ -428,7 +417,7 @@ class AgentLabCreateMessageRequest(BaseModel):
     @field_validator("message")
     @classmethod
     def validate_message(cls, value: str) -> str:
-        return _validate_exact_string(value, "message", max_chars=_PROMPT_MAX_CHARS) if value else value
+        return require_exact_str(value, "message", max_chars=_PROMPT_MAX_CHARS) if value else value
 
     @model_validator(mode="after")
     def require_content(self) -> AgentLabCreateMessageRequest:
@@ -489,7 +478,7 @@ class AgentLabPromotionRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
-        return _validate_exact_string(value, "name", max_chars=255) if value is not None else None
+        return require_exact_str(value, "name", max_chars=255) if value is not None else None
 
 
 class AgentLabPromotedAgent(BaseModel):
@@ -532,14 +521,14 @@ class AgentLabUpdateMessageResponseRequest(BaseModel):
     @field_validator("message_id")
     @classmethod
     def validate_message_id(cls, value: str) -> str:
-        return _validate_exact_string(value, "message_id")
+        return require_exact_str(value, "message_id")
 
     @field_validator("recommended_reason")
     @classmethod
     def validate_recommended_reason(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _validate_exact_string(value, "recommended_reason", max_chars=2000)
+        return require_exact_str(value, "recommended_reason", max_chars=2000)
 
 
 class AgentLabRetryMessageResponseRequest(BaseModel):
@@ -550,7 +539,7 @@ class AgentLabRetryMessageResponseRequest(BaseModel):
     @field_validator("expected_message_id")
     @classmethod
     def validate_message_id(cls, value: str) -> str:
-        return _validate_exact_string(value, "expected_message_id")
+        return require_exact_str(value, "expected_message_id")
 
 
 class AgentLabUpdateMessageResponse(BaseModel):

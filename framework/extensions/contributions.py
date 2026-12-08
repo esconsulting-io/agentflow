@@ -19,7 +19,7 @@ from fastapi import APIRouter
 
 from framework import base_client
 from framework.base_client import BaseClientSingleton
-from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError, _is_exact_string
+from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError
 from framework.extensions.model_pricing import (
     ExtensionModelPricingProvenance,
     ExtensionModelPricingSource,
@@ -36,6 +36,7 @@ from framework.llm.model_registry import (
     validate_model_specs,
 )
 from framework.security.redaction import redact_text
+from framework.utils.validation import is_exact_str
 
 ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
@@ -114,7 +115,7 @@ def _public_route_entries(
             raise ExtensionContributionError(
                 f"extension API router {router_id!r} public route {key!r} must be (UPPERCASE_METHOD, '/router/path')"
             )
-        if not _is_exact_string(reason):
+        if not is_exact_str(reason):
             raise ExtensionContributionError(
                 f"extension API router {router_id!r} public route {key[0]} {key[1]} needs a reason"
             )
@@ -280,8 +281,8 @@ class ExtensionContributionRegistry:
             raise ExtensionContributionError("admin_only must be boolean")
         if type(default_for_new_agent) is not bool:
             raise ExtensionContributionError("default_for_new_agent must be boolean")
-        defaults = _exact_names("default_agents", default_agents, _is_exact_string, _AGENT_NAMES)
-        exclusions = _exact_names("excluded_agents", excluded_agents, _is_exact_string, _AGENT_NAMES)
+        defaults = _exact_names("default_agents", default_agents, is_exact_str, _AGENT_NAMES)
+        exclusions = _exact_names("excluded_agents", excluded_agents, is_exact_str, _AGENT_NAMES)
         if set(defaults) & set(exclusions):
             raise ExtensionContributionError("default and excluded agents must not overlap")
         policy = ResourcePolicyContribution(defaults, exclusions, admin_only, default_for_new_agent)
@@ -538,7 +539,7 @@ class ExtensionContributionRegistry:
                 )
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
-        if not _is_exact_string(agent_name):
+        if not is_exact_str(agent_name):
             raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
         additions = frozenset(_exact_names("tool_names", tool_names, _SNAKE_NAME_RE.fullmatch, _TOOL_NAMES))
         if not additions:
@@ -555,11 +556,11 @@ class ExtensionContributionRegistry:
         *,
         excluded_child_agent_names: Iterable[str] = (),
     ) -> None:
-        if not _is_exact_string(parent_agent_name):
+        if not is_exact_str(parent_agent_name):
             raise ExtensionContributionError("parent_agent_name must be a non-empty exact AgentFlow agent name")
-        children = frozenset(_exact_names("child_agent_names", child_agent_names, _is_exact_string, _AGENT_NAMES))
+        children = frozenset(_exact_names("child_agent_names", child_agent_names, is_exact_str, _AGENT_NAMES))
         exclusions = frozenset(
-            _exact_names("excluded_child_agent_names", excluded_child_agent_names, _is_exact_string, _AGENT_NAMES)
+            _exact_names("excluded_child_agent_names", excluded_child_agent_names, is_exact_str, _AGENT_NAMES)
         )
         if not children and not exclusions:
             raise ExtensionContributionError("child_agent_names and excluded_child_agent_names must not both be empty")
@@ -604,7 +605,7 @@ class ExtensionContributionRegistry:
             self._state.api_routers[router_id] = contribution
 
     def register_agent_artifact_defaults(self, agent_name: str, artifact_names: Iterable[str]) -> None:
-        if not _is_exact_string(agent_name):
+        if not is_exact_str(agent_name):
             raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
         additions = frozenset(
             _exact_names("artifact_names", artifact_names, _ARTIFACT_NAME_RE.fullmatch, _ARTIFACT_NAMES)

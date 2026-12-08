@@ -26,7 +26,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
 
@@ -34,11 +34,11 @@ BACKGROUND_FOLLOW_UP_OPERATION = "background_completion_follow_up"
 
 
 def background_follow_up_seed_part_id(job_id: str) -> str:
-    return f"msg_bg_{require_non_empty_str(job_id, 'job_id')}"
+    return f"msg_bg_{require_trimmed_str(job_id, 'job_id')}"
 
 
 def background_follow_up_call_id(job_id: str) -> str:
-    return f"agent_bg_follow_up_{require_non_empty_str(job_id, 'job_id')}"
+    return f"agent_bg_follow_up_{require_trimmed_str(job_id, 'job_id')}"
 
 
 def background_result_output_data(result: Any) -> dict[str, Any] | None:
@@ -88,18 +88,18 @@ def build_background_completion_follow_up_payload(
 ) -> dict[str, Any]:
     if not isinstance(success, bool):
         raise ValueError("success must be a bool")
-    resolved_role = require_non_empty_str(role, "role")
+    resolved_role = require_trimmed_str(role, "role")
     normalized_role = resolved_role.replace("-", "_")
     payload: dict[str, Any] = {
-        "job_id": require_non_empty_str(job_id, "job_id"),
-        "conversation_id": require_non_empty_str(conversation_id, "conversation_id"),
+        "job_id": require_trimmed_str(job_id, "job_id"),
+        "conversation_id": require_trimmed_str(conversation_id, "conversation_id"),
         "role": resolved_role,
-        "tool_name": require_non_empty_str(tool_name, "tool_name"),
-        "tool_call_id": require_non_empty_str(tool_call_id, "tool_call_id"),
+        "tool_name": require_trimmed_str(tool_name, "tool_name"),
+        "tool_call_id": require_trimmed_str(tool_call_id, "tool_call_id"),
         "success": success,
         "result": result,
-        "trigger_type": require_non_empty_str(trigger_type or f"background_{normalized_role}", "trigger_type"),
-        "trigger_display": require_non_empty_str(
+        "trigger_type": require_trimmed_str(trigger_type or f"background_{normalized_role}", "trigger_type"),
+        "trigger_display": require_trimmed_str(
             trigger_display or f"Background {resolved_role} {'completed' if success else 'failed'}",
             "trigger_display",
         ),

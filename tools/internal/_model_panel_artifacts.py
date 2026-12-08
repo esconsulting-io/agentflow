@@ -27,6 +27,7 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_model,
 )
 from framework.tools.argument_locks import resolve_chat_model_argument
+from framework.utils.validation import trimmed_str_or_none
 
 PANEL_QUESTION_MAX_CHARS = 4000
 PanelQuestion = Annotated[str, Field(max_length=PANEL_QUESTION_MAX_CHARS)]
@@ -123,9 +124,10 @@ async def resolve_panel_models(
 
 
 def _require_panel_question(question: str, *, tool_name: str) -> str:
-    if not isinstance(question, str) or not question.strip():
+    trimmed = trimmed_str_or_none(question)
+    if trimmed is None:
         raise ToolError("question is required.", tool_name=tool_name)
-    return question.strip()
+    return trimmed
 
 
 def _require_panel_int_bound(value: int, *, field_name: str, lo: int, hi: int, tool_name: str) -> int:

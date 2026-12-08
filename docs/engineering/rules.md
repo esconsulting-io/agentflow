@@ -60,6 +60,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | ratchet | ruff |
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
 | [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
+| [ORG-2/local-string-validator](#org_2_local_string_validator) | local exact-string validator | ratchet | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
 | [ORG-2/services-files](#org_2_services_files) | new module under framework/services | ratchet | script |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | ratchet | visitor |
@@ -2383,6 +2384,62 @@ Compliant (`framework/rules_fixture.py`):
 ```python
 """Any module of at most 2,000 lines passes; one over the limit may only shrink (a 2,000-line example would not fit
 here, so tests/unit/rules/test_engine.py covers the metric with a generated file)."""
+```
+
+<a id="org_2_local_string_validator"></a>
+
+## ORG-2/local-string-validator: local exact-string validator
+
+- Mode: ratchet
+- Detector: visitor in `rules/org_2_local_string_validator.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/validation.py
+- Waiver: `# allow[ORG-2/local-string-validator:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: Forty-odd copies of one check drifted apart: some strip, some reject padding, some allow empty strings, so the same identity is valid in one module and invalid in the next.
+- Fix: Use the shared family in framework/utils/validation.py: `require_exact_str(value, field)` (ValueError), `is_exact_str(value, max_length=...)` / `is_unpadded_str(value)` / `exact_str_or_none(value)` when the site raises its own error type, and `require_trimmed_str(value, field)` only where repairing padding is the contract. Keep the site's error type and message; do not re-write `value != value.strip()`.
+- Good example in the tree: `framework/goals/models.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+def require_agent_id(value: object) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError("agent_id must be an exact non-empty string")
+    return value
+
+
+def clean_label(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError("label must be a string")
+    return value.strip()
+
+
+def tenant_label(validation, value: object) -> str:
+    return validation.require_non_empty_str(value)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from framework.utils.validation import is_exact_str, require_exact_str
+
+
+def require_agent_id(value: object) -> str:
+    return require_exact_str(value, "agent_id")
+
+
+def label_or_error(value: object) -> str:
+    if not is_exact_str(value, max_length=64):
+        raise TypeError("label must be an exact string of at most 64 characters")
+    return value
+
+
+def summarize(rows: list[str]) -> str:
+    names = [row.strip() for row in rows if row != row.strip() or row]
+    joined = ", ".join(names)
+    prefix = "rows: "
+    suffix = "."
+    total = len(names)
+    return f"{prefix}{joined}{suffix} ({total})"
 ```
 
 <a id="org_2_retry_after_parser"></a>

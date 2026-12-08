@@ -27,6 +27,7 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.html_pdf_export import html_to_pdf
 from framework.services.pdf_export import markdown_to_pdf
 from framework.spreadsheets.export import escape_spreadsheet_formula, workbook_csv, workbook_xlsx
+from framework.utils.validation import trimmed_str_or_none
 
 logger = get_logger()
 _TOOL_NAME = "save_as_file"
@@ -68,9 +69,7 @@ def _clean_title(raw: Any, fallback: str) -> str:
     Centralizes the "non-empty string title or fallback" pattern that recurs
     across every artifact materializer.
     """
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return fallback
+    return trimmed_str_or_none(raw) or fallback
 
 
 async def materialize_artifact_attachment(

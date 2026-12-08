@@ -249,6 +249,7 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.redis_pool import get_shared_redis
+from framework.utils.validation import exact_str_or_none
 
 logger = get_logger()
 _T = TypeVar("_T")
@@ -1781,10 +1782,6 @@ def _validate_conversation_stream_resume_cursor(cursor: str, *, conversation_id:
     return seq
 
 
-def _exact_non_empty_string(value: Any) -> str | None:
-    return value if isinstance(value, str) and value and value == value.strip() else None
-
-
 def _public_conversation_stream_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in snapshot.items() if not key.startswith("_")}
 
@@ -1925,7 +1922,7 @@ async def _conversation_stream_events(
         statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
     )
     for run in in_flight_runs:
-        root_call_id = _exact_non_empty_string(run.root_call_id)
+        root_call_id = exact_str_or_none(run.root_call_id)
         if root_call_id is None or root_call_id in seen_root_call_ids:
             continue
         seen_root_call_ids.add(root_call_id)

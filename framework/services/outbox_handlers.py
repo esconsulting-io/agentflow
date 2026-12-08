@@ -110,7 +110,7 @@ from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliv
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.tools.result_cache import CACHED_RESULTS_TABLE
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
 
@@ -275,14 +275,14 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
     if cleanup is None:
         return None
 
-    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
-    user_id = require_non_empty_str(cleanup.get("user_id"), "user_id")
+    tenant_id = require_trimmed_str(get_current_tenant(), "tenant_id")
+    user_id = require_trimmed_str(cleanup.get("user_id"), "user_id")
     job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
         session,
         tenant_id=tenant_id,
         user_id=user_id,
-        conversation_id=require_non_empty_str(cleanup.get("conversation_id"), "conversation_id"),
-        parent_call_id=require_non_empty_str(cleanup.get("parent_call_id"), "parent_call_id"),
+        conversation_id=require_trimmed_str(cleanup.get("conversation_id"), "conversation_id"),
+        parent_call_id=require_trimmed_str(cleanup.get("parent_call_id"), "parent_call_id"),
     )
 
     async def _dispatch() -> None:
@@ -539,7 +539,7 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         enqueue_artifact_action_follow_up_job,
     )
 
-    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    user_id = require_trimmed_str(payload.get("user_id"), "user_id")
     summary = payload.get("summary")
     if not isinstance(summary, dict):
         raise ValueError("Outbox summary must be a JSON object")
@@ -550,8 +550,8 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         else None
     )
 
-    conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
-    artifact_action_part_id = require_non_empty_str(
+    conversation_id = require_trimmed_str(payload.get("conversation_id"), "conversation_id")
+    artifact_action_part_id = require_trimmed_str(
         payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
     )
     await _validate_artifact_action_user(
@@ -562,14 +562,14 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
     await enqueue_artifact_action_follow_up_job(
         conversation_id=conversation_id,
         user_id=user_id,
-        artifact_id=require_non_empty_str(payload.get("artifact_id"), "artifact_id"),
-        artifact_type=require_non_empty_str(payload.get("artifact_type"), "artifact_type"),
-        label=require_non_empty_str(payload.get("label"), "label"),
-        action_name=require_non_empty_str(payload.get("action_name"), "action_name"),
-        event_id=require_non_empty_str(payload.get("event_id"), "event_id"),
+        artifact_id=require_trimmed_str(payload.get("artifact_id"), "artifact_id"),
+        artifact_type=require_trimmed_str(payload.get("artifact_type"), "artifact_type"),
+        label=require_trimmed_str(payload.get("label"), "label"),
+        action_name=require_trimmed_str(payload.get("action_name"), "action_name"),
+        event_id=require_trimmed_str(payload.get("event_id"), "event_id"),
         artifact_action_part_id=artifact_action_part_id,
         summary=summary,
-        seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
+        seed_part_id=require_trimmed_str(payload.get("seed_part_id"), "seed_part_id"),
         knowledge_base_scope=knowledge_base_scope,
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="artifact-action follow-up outbox"),
         runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="artifact-action follow-up outbox"),
@@ -584,9 +584,9 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         enqueue_goal_progress_after_artifact_action_job,
     )
 
-    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
-    conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
-    artifact_action_part_id = require_non_empty_str(
+    user_id = require_trimmed_str(payload.get("user_id"), "user_id")
+    conversation_id = require_trimmed_str(payload.get("conversation_id"), "conversation_id")
+    artifact_action_part_id = require_trimmed_str(
         payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
     )
     raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
@@ -617,9 +617,9 @@ async def _integration_connected_follow_up(payload: dict[str, Any]) -> None:
 
 async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
     await enqueue_question_answer_follow_up_job(
-        conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
-        user_id=require_non_empty_str(payload.get("user_id"), "user_id"),
-        request_id=require_non_empty_str(payload.get("request_id"), "request_id"),
+        conversation_id=require_trimmed_str(payload.get("conversation_id"), "conversation_id"),
+        user_id=require_trimmed_str(payload.get("user_id"), "user_id"),
+        request_id=require_trimmed_str(payload.get("request_id"), "request_id"),
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="question-answer follow-up outbox"),
         runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="question-answer follow-up outbox"),
         budget_context=require_runtime_budget_context(payload, owner="question-answer follow-up outbox"),
@@ -627,7 +627,7 @@ async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
 
 
 async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
-    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+    tenant_id = require_trimmed_str(get_current_tenant(), "tenant_id")
     try:
         job_id, request_payload = await enqueue_background_follow_up_job(
             session=session,
@@ -646,8 +646,8 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
-    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
-    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    tenant_id = require_trimmed_str(get_current_tenant(), "tenant_id")
+    user_id = require_trimmed_str(payload.get("user_id"), "user_id")
     model_policy_overlay = require_runtime_model_policy_overlay(payload, owner="child-message wake outbox")
     budget_context = require_runtime_budget_context(payload, owner="child-message wake outbox")
     # The saved message part is the wake's only content source; intents persisted before

@@ -19,7 +19,7 @@ from framework.billing.execution_charges import require_exact_string
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
 from framework.services.outbox_service import TerminalOutboxError
-from framework.utils.validation import require_non_empty_str
+from framework.utils.validation import require_trimmed_str
 
 HANDLER_PROVIDER_DISPATCH_ATTEMPT = "provider_dispatch_attempt"
 PROVIDER_DISPATCH_ATTEMPT_SCHEMA = "provider-dispatch-attempt/v2"
@@ -52,7 +52,7 @@ class AgentUsageAttribution:
             raise ValueError("Dispatch agent attribution must contain agent_id and agent_name")
         for key in ("agent_id", "agent_name"):
             if value[key] is not None:
-                require_non_empty_str(value[key], f"agent_attribution.{key}")
+                require_trimmed_str(value[key], f"agent_attribution.{key}")
         return cls(agent_id=value["agent_id"], agent_name=value["agent_name"])
 
 
@@ -69,7 +69,7 @@ class ProviderDispatchAttempt:
     agent_attribution: AgentUsageAttribution | None = None
 
     def observe_provider_generation(self, generation_id: str) -> None:
-        object.__setattr__(self, "provider_generation_id", require_non_empty_str(generation_id, "generation_id"))
+        object.__setattr__(self, "provider_generation_id", require_trimmed_str(generation_id, "generation_id"))
 
 
 _observed_attempts: ContextVar[list[ProviderDispatchAttempt] | None] = ContextVar(
@@ -126,7 +126,7 @@ def _decode_payload(
     schema_version = payload.get("schema_version")
     if schema_version != PROVIDER_DISPATCH_ATTEMPT_SCHEMA:
         raise ValueError("Provider dispatch attempt schema_version is invalid")
-    tenant_id = require_non_empty_str(payload.get("tenant_id"), "tenant_id")
+    tenant_id = require_trimmed_str(payload.get("tenant_id"), "tenant_id")
     usage_event_key = require_exact_string(payload.get("usage_event_key"), field_name="usage_event_key")
     phase = payload.get("phase")
     if phase not in {_PHASE_PRE_DISPATCH, _PHASE_DISPATCHABLE}:
@@ -143,7 +143,7 @@ def _decode_payload(
         "principal_type",
         "request_digest",
     ):
-        require_non_empty_str(evidence.get(field_name), f"dispatch_evidence.{field_name}")
+        require_trimmed_str(evidence.get(field_name), f"dispatch_evidence.{field_name}")
     for field_name in (
         "installation_id",
         "requested_model_name",
@@ -157,7 +157,7 @@ def _decode_payload(
     ):
         value = evidence.get(field_name)
         if value is not None:
-            require_non_empty_str(value, f"dispatch_evidence.{field_name}")
+            require_trimmed_str(value, f"dispatch_evidence.{field_name}")
     raw_snapshot = evidence.get("price_snapshot")
     snapshot = None
     if raw_snapshot is not None:

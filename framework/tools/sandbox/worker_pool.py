@@ -30,6 +30,7 @@ from framework.tools.sandbox.channel import (
 from framework.tools.sandbox.deno_argv import build_deno_python_argv, build_deno_run_argv
 from framework.tools.sandbox.host_bridge import SandboxHostBridge
 from framework.tools.sandbox.pyodide_assets import require_pyodide_dir
+from framework.utils.validation import trimmed_str_or_none
 
 logger = get_logger()
 
@@ -511,9 +512,10 @@ class SandboxWorkerPool:
 
 
 def _require_tenant_id(tenant_id: str | None) -> str:
-    if not isinstance(tenant_id, str) or not tenant_id.strip():
+    trimmed = trimmed_str_or_none(tenant_id)
+    if trimmed is None:
         raise ValueError("tenant_id is required for sandbox worker pool invocation")
-    return tenant_id.strip()
+    return trimmed
 
 
 def get_sandbox_worker_pool() -> SandboxWorkerPool:
