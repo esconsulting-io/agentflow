@@ -724,7 +724,7 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
         yield replace(queued_event)
 
     with artifact_authoring_scope(calls.root):
-        response = create_sse_response(queued_events())
+        response = create_sse_response(queued_events(), cancel_on_disconnect=True)
         frames = [frame async for frame in response.body_iterator]
     wire = "".join(frame.decode() if isinstance(frame, bytes) else frame for frame in frames)
     assert _SECRET not in wire

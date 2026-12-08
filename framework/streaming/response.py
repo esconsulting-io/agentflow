@@ -7,6 +7,7 @@ import json
 import time
 from typing import Any
 
+import anyio
 from fastapi.responses import StreamingResponse
 
 from config import settings
@@ -17,6 +18,7 @@ from framework.observability.metrics import MetricsClient as _SSEMetrics
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_json import create_error_event, event_to_public_dict, is_trace_phase_event
+from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.serialization import safe_json_serialize
 
 logger = get_logger()
@@ -71,6 +73,48 @@ def _encode_sse_frame(payload: Any, *, include_id: bool = True) -> str:
     if event_id is not None:
         return f"id: {event_id}\ndata: {data}\n\n"
     return f"data: {data}\n\n"
+
+
+# Upper bound for each disconnect cleanup step (root-call cancellation, source
+# drain and close). Cleanup is shielded from the disconnect's cancellation, so
+# this bound is what keeps a stuck step from holding the request task open.
+_SSE_CLEANUP_TIMEOUT_SECONDS = 5.0
+
+
+async def _shielded_bounded_cleanup(cleanup: Any, *, step: str) -> None:
+    """Run one cleanup coroutine to completion or its deadline, despite cancellation.
+
+    Starlette cancels the response task group when the client disconnects, and
+    anyio re-delivers that cancellation at every await. The anyio shield stops
+    the re-delivery; the loop absorbs native ``Task.cancel()``. A cancellation
+    received meanwhile is re-raised once the step settles, so callers still
+    unwind. A step still running at the deadline is cancelled and left to finish.
+    """
+    task = asyncio.ensure_future(cleanup)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _SSE_CLEANUP_TIMEOUT_SECONDS
+    cancelled = False
+    with anyio.CancelScope(shield=True):
+        while not task.done() and (remaining := deadline - loop.time()) > 0:
+            try:
+                await asyncio.wait({task}, timeout=remaining)
+            except asyncio.CancelledError:
+                cancelled = True
+    if not task.done():
+        task.cancel()
+        logger.warning(
+            "SSE cleanup step timed out",
+            event="sse.cleanup_timeout",
+            data={"step": step, "timeout_seconds": _SSE_CLEANUP_TIMEOUT_SECONDS},
+        )
+    elif not task.cancelled() and (exc := task.exception()) is not None:
+        logger.warning(
+            "SSE cleanup step failed",
+            event="sse.cleanup_failed",
+            data={"step": step, "error_type": type(exc).__name__},
+        )
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 SSE_RESPONSE = {200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}}
@@ -139,15 +183,19 @@ class _SseEventStream:
         the async generator observes the cancel.
         """
         if self.cancel_on_disconnect and self.last_root_call_id:
-            try:
-                await cancellation.cancel_call(self.last_root_call_id)
-                logger.info(f"Cancelled agent execution {self.last_root_call_id} on client disconnect")
-            except (ValueError, TypeError, RuntimeError) as exc:
-                logger.warning(
-                    f"SSE disconnect could not cancel root call: {exc}",
-                    event="sse.disconnect_cancel_failed",
-                    data={"root_call_id": self.last_root_call_id},
-                )
+            await _shielded_bounded_cleanup(self._cancel_root_call(self.last_root_call_id), step="cancel_root_call")
+
+    @staticmethod
+    async def _cancel_root_call(root_call_id: str) -> None:
+        try:
+            await cancellation.cancel_call(root_call_id)
+            logger.info(f"Cancelled agent execution {root_call_id} on client disconnect")
+        except (ValueError, TypeError, RuntimeError) as exc:
+            logger.warning(
+                f"SSE disconnect could not cancel root call: {exc}",
+                event="sse.disconnect_cancel_failed",
+                data={"root_call_id": root_call_id},
+            )
 
     def _record_emitted_seq(self, value: Any) -> None:
         if isinstance(value, int) and not isinstance(value, bool):
@@ -219,20 +267,22 @@ class _SseEventStream:
         self.seq += 1
         return _encode_sse_frame(safe_event)
 
+    async def _close_source(self) -> None:
+        if self.pump_task is not None and not self.pump_task.done():
+            await cancel_and_drain([self.pump_task])
+        close = getattr(self.event_generator, "aclose", None)
+        if close is not None:
+            await close()
+
     async def _close(self) -> None:
         if self.sse_lease is not None:
             self.sse_lease.release()
-        if self.pump_task is not None and not self.pump_task.done():
-            self.pump_task.cancel()
-            with contextlib.suppress(BaseException):
-                await self.pump_task
-        close = getattr(self.event_generator, "aclose", None)
-        if close is not None:
-            with contextlib.suppress(Exception):
-                await close()
-        _sse_duration = time.perf_counter() - self.sse_start
-        self._record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
-        self._record_sse_metric("increment", "sse.connections_closed")
+        try:
+            await _shielded_bounded_cleanup(self._close_source(), step="close_source")
+        finally:
+            _sse_duration = time.perf_counter() - self.sse_start
+            self._record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
+            self._record_sse_metric("increment", "sse.connections_closed")
 
     async def stream(self) -> AsyncIterator[str]:
         """Convert events to proper SSE format."""
@@ -314,9 +364,10 @@ class _SseEventStream:
 
 def create_sse_response(
     event_generator: AsyncIterator[Any],
+    *,
+    cancel_on_disconnect: bool,
     retry_timeout: int = 5000,
     connection_timeout: int = DEFAULT_SSE_CONNECTION_TIMEOUT,
-    cancel_on_disconnect: bool = True,
     heartbeat_interval: float = DEFAULT_SSE_HEARTBEAT_INTERVAL,
     sse_lease: SseSlotLease | None = None,
     include_trace_phases: bool = False,
@@ -337,9 +388,9 @@ def create_sse_response(
             stream emits a ``TimeoutError`` error frame and closes.
         heartbeat_interval: Seconds of producer silence after which a
             ``: heartbeat`` comment frame is sent to keep the connection open.
-        cancel_on_disconnect: When true, cancel the tracked root call if the
-            client disconnects. Set false only for streams backed by detached
-            background execution that should continue after navigation.
+        cancel_on_disconnect: Required. True cancels the tracked root call when
+            the client disconnects; false only detaches, for streams backed by
+            detached background execution that continue after navigation.
         journaled: The producer owns replay positions. Transport errors leave the browser cursor intact.
         sse_lease: Exact capacity lease owned by this response. Omit only when
             the caller did not acquire managed SSE capacity.

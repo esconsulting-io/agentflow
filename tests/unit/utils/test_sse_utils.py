@@ -527,7 +527,7 @@ def test_create_sse_response_releases_lease_when_response_construction_fails(mon
     )
 
     with pytest.raises(RuntimeError, match="response construction failed"):
-        sse_response.create_sse_response(event_generator(), sse_lease=lease)
+        sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     assert lease.released is True
     assert semaphore._value == 1
@@ -541,7 +541,7 @@ async def test_sse_response_releases_lease_when_asgi_send_fails_before_stream_st
     async def event_generator():
         yield {"type": "never"}
 
-    response = sse_response.create_sse_response(event_generator(), sse_lease=lease)
+    response = sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     async def receive():
         return {"type": "http.disconnect"}
@@ -581,7 +581,7 @@ async def test_create_sse_response_emits_id_for_event_seq(monkeypatch):
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    response = sse_response.create_sse_response(event_generator(), sse_lease=lease)
+    response = sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     chunks = [chunk async for chunk in response.body_iterator]
 
@@ -603,7 +603,7 @@ async def test_create_sse_response_hides_trace_phase_events_by_default(monkeypat
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    response = sse_response.create_sse_response(event_generator(), sse_lease=lease)
+    response = sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     chunks = [chunk async for chunk in response.body_iterator]
 
@@ -629,6 +629,7 @@ async def test_create_sse_response_includes_trace_phase_events_when_requested(mo
     assert isinstance(lease, capacity.SseSlotLease)
     response = sse_response.create_sse_response(
         event_generator(),
+        cancel_on_disconnect=True,
         include_trace_phases=True,
         sse_lease=lease,
     )
@@ -681,7 +682,7 @@ async def test_create_sse_response_releases_slot_when_metrics_initialization_fai
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    response = sse_response.create_sse_response(event_generator(), sse_lease=lease)
+    response = sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     chunks = [chunk async for chunk in response.body_iterator]
 
@@ -700,7 +701,7 @@ async def test_create_sse_response_emits_explicit_id_for_dict_payload(monkeypatc
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    response = sse_response.create_sse_response(event_generator(), sse_lease=lease)
+    response = sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     chunks = [chunk async for chunk in response.body_iterator]
 
@@ -819,7 +820,7 @@ async def test_shutdown_rejects_new_slots_but_in_flight_response_drains_and_rele
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    response = sse_response.create_sse_response(event_generator(), sse_lease=lease)
+    response = sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
     capacity.mark_sse_shutting_down()
 
     assert await capacity.try_acquire_sse_slot() is None
@@ -874,7 +875,7 @@ async def test_conversation_recovery_preserves_approval_arguments_and_tool_resul
         yield event
 
     lease = capacity.SseSlotLease(semaphore=asyncio.Semaphore(0))
-    response = sse_response.create_sse_response(events(), sse_lease=lease)
+    response = sse_response.create_sse_response(events(), cancel_on_disconnect=True, sse_lease=lease)
     frames = [frame async for frame in response.body_iterator]
     data_lines = [line[6:] for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
     assert len(data_lines) == 1
@@ -896,7 +897,7 @@ async def test_direct_event_preserves_native_nested_arguments_and_results(event_
         yield event
 
     response = sse_response.create_sse_response(
-        events(), sse_lease=capacity.SseSlotLease(semaphore=asyncio.Semaphore(0))
+        events(), cancel_on_disconnect=True, sse_lease=capacity.SseSlotLease(semaphore=asyncio.Semaphore(0))
     )
     frames = [frame async for frame in response.body_iterator]
     data_lines = [line[6:] for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
@@ -920,7 +921,7 @@ async def test_sse_frame_retains_bounded_fallback_for_cycles_and_non_json_object
             yield payload
 
         response = sse_response.create_sse_response(
-            events(), sse_lease=capacity.SseSlotLease(semaphore=asyncio.Semaphore(0))
+            events(), cancel_on_disconnect=True, sse_lease=capacity.SseSlotLease(semaphore=asyncio.Semaphore(0))
         )
         frames = [frame async for frame in response.body_iterator]
         data_lines = [line[6:] for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
@@ -993,7 +994,9 @@ async def test_excessive_approval_nesting_emits_error_without_partial_arguments_
         )
 
     semaphore = asyncio.Semaphore(0)
-    response = sse_response.create_sse_response(events(), sse_lease=capacity.SseSlotLease(semaphore=semaphore))
+    response = sse_response.create_sse_response(
+        events(), cancel_on_disconnect=True, sse_lease=capacity.SseSlotLease(semaphore=semaphore)
+    )
     frames = [frame async for frame in response.body_iterator]
     data = [json.loads(line[6:]) for frame in frames for line in frame.splitlines() if line.startswith("data: ")]
     assert len(data) == 1

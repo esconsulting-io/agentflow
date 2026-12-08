@@ -12,6 +12,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [AF-5/protected-tests](#af_5_protected_tests) | protected security behavior lost or duplicated | block | script |
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
+| [ASYNC-2/suppressed-cancellation](#async_2_suppressed_cancellation) | streaming cleanup swallows cancellation | block | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
 | [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
 | [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
@@ -220,6 +221,44 @@ def main() -> None:
 
 
 async def serve() -> None: ...
+```
+
+<a id="async_2_suppressed_cancellation"></a>
+
+## ASYNC-2/suppressed-cancellation: streaming cleanup swallows cancellation
+
+- Mode: block
+- Detector: visitor in `rules/async_2_suppressed_cancellation.py`
+- Scope: framework/streaming/**
+- Waiver: `# allow[ASYNC-2/suppressed-cancellation:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A disconnect cancels the response task; `suppress(BaseException)` around the await hides that cancellation and an unshielded await is itself cancelled, so cleanup can be skipped or the request task left unwound.
+- Fix: Drain owned tasks with `await cancel_and_drain([task])` and run durable cleanup through `await_cancellation_safe(...)` (framework.utils.async_tasks); SSE disconnect cleanup goes through `_shielded_bounded_cleanup` in framework/streaming/response.py.
+- Good example in the tree: `framework/streaming/response.py`
+
+Violation (`framework/streaming/rules_fixture.py`):
+
+```python
+import contextlib
+
+
+async def close(pump_task):
+    pump_task.cancel()
+    with contextlib.suppress(BaseException):
+        await pump_task
+```
+
+Compliant (`framework/streaming/rules_fixture.py`):
+
+```python
+import contextlib
+
+from framework.utils.async_tasks import cancel_and_drain
+
+
+async def close(pump_task, source):
+    await cancel_and_drain([pump_task])
+    with contextlib.suppress(Exception):
+        await source.aclose()
 ```
 
 <a id="async_3_create_task"></a>
@@ -2090,8 +2129,8 @@ Compliant (`framework/rules_fixture.py`):
 from framework.streaming.response import create_sse_response
 
 
-def stream(request, events):
-    return create_sse_response(request, events)
+def stream(events, lease):
+    return create_sse_response(events, cancel_on_disconnect=False, sse_lease=lease)
 ```
 
 <a id="test_2_env_skipif"></a>

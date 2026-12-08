@@ -30,7 +30,7 @@ async def test_sse_disconnect_cancels_root_call_by_default(monkeypatch):
 
     lease = await try_acquire_sse_slot()
     assert lease is not None
-    response = create_sse_response(event_generator(), sse_lease=lease)
+    response = create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     await _consume_until_blocked(response.body_iterator)
 
@@ -67,7 +67,7 @@ async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
 
     lease = await try_acquire_sse_slot()
     assert lease is not None
-    response = create_sse_response(event_generator(), sse_lease=lease)
+    response = create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)
 
     await _consume_until_blocked(response.body_iterator)
 
@@ -99,7 +99,7 @@ async def test_slow_sse_consumer_bounds_production_and_closes_source(monkeypatch
         finally:
             source_closed.set()
 
-    response = create_sse_response(source())
+    response = create_sse_response(source(), cancel_on_disconnect=True)
     stream = response.body_iterator
     await anext(stream)  # retry directive
     assert '"first"' in await anext(stream)
@@ -138,7 +138,7 @@ async def test_sse_source_cancellation_propagates_without_waiting_for_connection
         yield {"content": "first"}
         raise asyncio.CancelledError()
 
-    stream = create_sse_response(source()).body_iterator
+    stream = create_sse_response(source(), cancel_on_disconnect=True).body_iterator
     await anext(stream)
     await anext(stream)
     with pytest.raises(asyncio.CancelledError):
@@ -158,8 +158,49 @@ async def test_sse_projection_error_closes_parked_source_before_response_finishe
 
     producer = events()
     try:
-        frames = [frame async for frame in create_sse_response(producer).body_iterator]
+        frames = [frame async for frame in create_sse_response(producer, cancel_on_disconnect=True).body_iterator]
         assert json.loads(frames[-1].split("data: ", 1)[1])["type"] == "error"
         assert closed.is_set()
     finally:
         await producer.aclose()
+
+
+async def test_disconnect_cleanup_finishes_under_repeated_cancellation(monkeypatch):
+    """A slow cancel_call still completes when the request task is cancelled again mid-cleanup."""
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def slow_cancel_call(_root_call_id):
+        started.set()
+        await asyncio.sleep(0.05)
+        finished.set()
+
+    monkeypatch.setattr("framework.cancellation.cancel_call", slow_cancel_call)
+
+    async def event_generator():
+        yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)
+        await asyncio.Event().wait()
+
+    stream = create_sse_response(event_generator(), cancel_on_disconnect=True).body_iterator
+    await anext(stream)
+    await anext(stream)
+    pending = asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0)
+    pending.cancel()
+    await started.wait()
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert finished.is_set()
+
+
+async def test_disconnect_cleanup_is_bounded(monkeypatch):
+    from framework.streaming import response
+
+    monkeypatch.setattr(response, "_SSE_CLEANUP_TIMEOUT_SECONDS", 0.05)
+    never = asyncio.Event()
+
+    async def stuck():
+        await never.wait()
+
+    await asyncio.wait_for(response._shielded_bounded_cleanup(stuck(), step="test"), timeout=1)

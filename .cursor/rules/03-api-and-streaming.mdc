@@ -111,7 +111,7 @@ Use the composed OpenAPI export above for the current versioned routes. Router-s
 Infrastructure probes use the unversioned root paths. `/health` checks process health and `/ready` checks database readiness. A database outage returns HTTP 503 from `/ready`.
 
 ## SSE Streaming
-- **Helper**: `framework/streaming/response.py` — `create_sse_response(async_gen)`; event JSON projection in
+- **Helper**: `framework/streaming/response.py` — `create_sse_response(async_gen, *, cancel_on_disconnect=...)` (the disconnect mode is required; cleanup is shielded and bounded); event JSON projection in
   `framework/streaming/event_json.py`
 - **Events**: All generators yield events with `type`, `content`, optional `metadata`
 - **Headers**: Automatic `X-Accel-Buffering: no` and `text/event-stream` media type

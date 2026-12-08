@@ -61,10 +61,11 @@ Agent._do()                            (framework/agents/agent.py)
   |     |-- append results, checkpoint delegated turn budget and continue
   |     +-- on final content -> response checks -> public run finalization
   v
-create_sse_response(event_generator)   (framework/streaming/response.py)
+create_sse_response(gen, cancel_on_disconnect=...)   (framework/streaming/response.py)
   |-- try_acquire_sse_slot()           (framework/streaming/capacity.py; bounded semaphore, 503 when full)
   |-- encode Event -> "data: {...}\n\n"
   |-- direct stream: cancel on disconnect when requested; detached chat: close the subscriber
+  |-- disconnect cleanup: shielded from the disconnect's cancellation, 5s bound per step
   |-- on shutdown: mark_sse_shutting_down() rejects new slots
 ```
 

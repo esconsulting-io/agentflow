@@ -789,7 +789,7 @@ async def llm_chat(
         # ``create_sse_response`` owns lazy consumption of this AsyncIterator
         # and releases the SSE slot when the StreamingResponse closes.
         event_stream: AsyncIterator[Event] = normalized_stream()
-        resp = create_sse_response(event_stream, sse_lease=sse_lease)
+        resp = create_sse_response(event_stream, cancel_on_disconnect=True, sse_lease=sse_lease)
         with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
         return resp
