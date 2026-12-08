@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ConversationPart
+from framework.json_types import JsonObject
 from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_CLEANUP_DELETED_CONVERSATIONS
@@ -41,12 +42,12 @@ async def lock_candidate_configuration(session: AsyncSession, conversation: Conv
 async def commit_candidate_change(
     conversation: ConversationData,
     *,
-    metadata: dict[str, Any],
+    metadata: JsonObject,
     message_parts: Sequence[ConversationPartData] | None = None,
-    responses: list[dict[str, Any]] | None = None,
-    new_candidate: dict[str, Any] | None = None,
-    replacement: dict[str, Any] | None = None,
-    removed: dict[str, Any] | None = None,
+    responses: list[JsonObject] | None = None,
+    new_candidate: JsonObject | None = None,
+    replacement: JsonObject | None = None,
+    removed: JsonObject | None = None,
 ) -> ConversationData:
     """CAS the parent, optional linked child and seed responses in one commit.
 

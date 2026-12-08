@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from framework.json_types import JsonObject
 from framework.models.executable import Event
 
 
@@ -14,7 +15,7 @@ def event_type_value(event: Any) -> str | None:
     return None
 
 
-def event_metadata(event: Any) -> dict[str, Any]:
+def event_metadata(event: Any) -> JsonObject:
     if isinstance(event, Event):
         metadata = event.metadata
         if metadata is None:

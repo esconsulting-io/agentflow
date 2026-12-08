@@ -27,6 +27,7 @@ from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.root_turn_authority import current_root_turn
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -74,7 +75,7 @@ def _approval_orphaned_tool_error(
     )
 
 
-def approval_terminal_payload_from_event(event: Event) -> dict[str, Any] | None:
+def approval_terminal_payload_from_event(event: Event) -> JsonObject | None:
     """Return the non-executed tool payload for terminal approval outcomes."""
     expected_outcomes = {
         EventType.APPROVAL_DENIED: TERMINAL_OUTCOME_APPROVAL_DENIED,
@@ -687,22 +688,22 @@ async def handle_executable_approval_workflow(
     *,
     tool_id: str,
     tool_name: str,
-    arguments: dict[str, Any],
+    arguments: JsonObject,
     description: str | None,
     approval_config: ApprovalConfig | None,
     context: ExecutionContext,
     agent_name: str | None,
     interactive: bool,
-    display_metadata: dict[str, Any] | None = None,
-    validate_modified_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    display_metadata: JsonObject | None = None,
+    validate_modified_arguments: Callable[[JsonObject], JsonObject] | None = None,
     on_approved: Callable[[], Awaitable[None]] | None = None,
     call_id: str | None = None,
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
-    approval_preview: dict[str, Any] | None = None,
-    approval_server_evidence: dict[str, Any] | None = None,
+    approval_preview: JsonObject | None = None,
+    approval_server_evidence: JsonObject | None = None,
     arguments_editable: bool = True,
-    execution_safety: dict[str, Any] | None = None,
+    execution_safety: JsonObject | None = None,
     unattended: bool,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.

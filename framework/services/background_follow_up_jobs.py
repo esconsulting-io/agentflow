@@ -40,6 +40,7 @@ from framework.execution.request_preparation import load_follow_up_memory_capabi
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
@@ -104,8 +105,8 @@ async def enqueue_background_follow_up_job(
     *,
     session: Any,
     tenant_id: str,
-    payload: dict[str, Any],
-) -> tuple[str, dict[str, Any]]:
+    payload: JsonObject,
+) -> tuple[str, JsonObject]:
     completion = BackgroundCompletion.model_validate(payload)
     # Recovery and inline apply use the same persisted caller, never ambient request credentials.
     row = (
@@ -231,7 +232,7 @@ async def _validate_completion_source(
 
 
 async def persist_background_completion_receipt_in_session(
-    session: AsyncSession, *, completion: BackgroundCompletion, config: dict[str, Any], status: str
+    session: AsyncSession, *, completion: BackgroundCompletion, config: JsonObject, status: str
 ) -> None:
     """Publish ordinary root input with its result, using the caller's source/claim fence."""
     db = await get_database()
@@ -416,7 +417,7 @@ async def deliver_background_completion(
 async def process_background_follow_up_job(
     *,
     job_id: str,
-    request_payload: dict[str, Any],
+    request_payload: JsonObject,
     tenant_id: str | None,
 ) -> None:
     tenant_id = require_trimmed_str(tenant_id, "tenant_id")

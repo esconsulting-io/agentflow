@@ -15,6 +15,7 @@ from framework.database.migration_models import Agent, AgentDefinitionVersion, A
 from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.models.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
     RetainedSourceConfiguration,
@@ -229,7 +230,7 @@ async def apply_source_change(
     request_sha256: str,
     settings: RetainedSourceSettings,
     block_ids: list[str],
-    block_mutations: list[dict[str, Any]],
+    block_mutations: list[JsonObject],
     source_fingerprint: str,
     evidence: AgentLabPromotionEvidence,
     selected_tools: list[str] | None,

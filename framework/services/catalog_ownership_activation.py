@@ -195,7 +195,8 @@ async def change_catalog_ownership_activation(
     counts = {}
     resolved = {}
     if not deactivate:
-        for kind, table in (("skill", "skills"), ("artifact_type", "artifacts")):
+        catalog_tables: tuple[tuple[CatalogKind, str], ...] = (("skill", "skills"), ("artifact_type", "artifacts"))
+        for kind, table in catalog_tables:
             rows = (
                 (
                     await session.execute(

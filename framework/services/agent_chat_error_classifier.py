@@ -13,6 +13,7 @@ from typing import Any, Literal, get_args
 
 from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, MissingConnectionReason
 from framework.exceptions import ToolError
+from framework.json_types import JsonObject
 from framework.llm.retry_manager import provider_retry_after_seconds
 from framework.security.redaction import redact_text, redact_value
 
@@ -616,7 +617,7 @@ def classify_agent_chat_error(
     return result
 
 
-def classification_from_error_info(error_info: Mapping[str, Any] | None) -> dict[str, Any]:
+def classification_from_error_info(error_info: Mapping[str, Any] | None) -> Mapping[str, object]:
     """Extract already-classified fields from persisted/event error_info."""
 
     if not isinstance(error_info, Mapping):
@@ -630,7 +631,7 @@ def error_part_extra_metadata(
     error_message: str,
     classification: Mapping[str, Any],
     structured_extras: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Extra metadata for a persisted error assistant segment.
 
     Each diagnostic lives once at the top level (``error_type`` /
@@ -663,7 +664,7 @@ def enrich_error_info(
     retry_after_seconds: int | None = None,
     request_id: str | None = None,
     prefer_status_code: bool = False,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Merge classification fields into an existing error_info payload."""
 
     error_type = error_info.get("error_type")

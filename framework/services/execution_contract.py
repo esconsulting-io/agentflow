@@ -76,7 +76,7 @@ def build_terminal_agent_text_part_id(conversation_id: str, call_id: str, status
     return f"seg_terminal_{status}_" + build_execution_part_id(conversation_id, call_id)[3:]
 
 
-def build_execution_part_id(conversation_id: str, call_id: str) -> str:
+def build_execution_part_id(conversation_id: str, call_id: str | None) -> str:
     """Return the request-row id of one execution call in one conversation.
 
     ``call_id`` is the provider's tool-call id for tools and sub-agents, and providers only keep those unique within

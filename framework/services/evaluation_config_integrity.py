@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
+from framework.json_types import JsonObject
 from framework.llm.reasoning import (
     ReasoningConfig,
     configured_llm_reasoning,
@@ -269,7 +270,7 @@ _FINGERPRINTED_CONFIGURATION_FIELDS = frozenset(
 )
 
 
-def fingerprinted_configuration_fields(agent_configuration: dict[str, Any]) -> dict[str, Any]:
+def fingerprinted_configuration_fields(agent_configuration: JsonObject) -> JsonObject:
     return {key: value for key, value in agent_configuration.items() if key in _FINGERPRINTED_CONFIGURATION_FIELDS}
 
 
@@ -277,10 +278,10 @@ async def resolve_run_agent_configuration(
     agent_id: str,
     user_id: str,
     *,
-    agent_configuration: dict[str, Any] | None,
+    agent_configuration: JsonObject | None,
     record_agent_configuration: bool,
-    source_evaluation: dict[str, Any] | None,
-) -> dict[str, Any] | None:
+    source_evaluation: JsonObject | None,
+) -> JsonObject | None:
     """Verify a supplied saved configuration or capture the current one, then require the source run's fingerprint."""
     if agent_configuration is not None:
         saved = EvaluationAgentConfiguration.model_validate(agent_configuration)

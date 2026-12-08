@@ -26,6 +26,7 @@ from framework.database.base import (
     json_object_arg,
 )
 from framework.database.connection import get_database, resolved_tenant_name
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.observability.trace_payloads import TracePhasePayloadWrite
@@ -364,14 +365,14 @@ class ExecutionService:
         conversation_id: str,
         tool_name: str,
         part_type: str,
-        input_data: dict[str, Any],
+        input_data: JsonObject,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         *,
         seq: int,
-        display_metadata: dict[str, Any] | None = None,
+        display_metadata: JsonObject | None = None,
         status: str = "running",
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
     ) -> ConversationPartData:
         """Write an execution request row to conversation_parts with the supplied status."""
         if not is_execution_request_part_type(part_type):
@@ -453,7 +454,7 @@ class ExecutionService:
     @staticmethod
     async def update_execution_part_progress(
         part_id: str,
-        output_data: dict[str, Any],
+        output_data: JsonObject,
     ) -> ConversationPartData | None:
         """Update live output for a still-running execution request row.
 
@@ -529,11 +530,11 @@ class ExecutionService:
     @staticmethod
     async def complete_execution_part(
         part_id: str,
-        output_data: dict[str, Any] | None = None,
-        error_info: dict[str, Any] | None = None,
+        output_data: JsonObject | None = None,
+        error_info: JsonObject | None = None,
         status: str = "completed",
         seq: int | None = None,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
         *,
         completed_at: datetime | None = None,
         session: Any | None = None,
@@ -612,7 +613,7 @@ class ExecutionService:
         root_call_id: str | None,
         content: str,
         seq: int,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
         part_id: str | None = None,
         status: str | None = None,
         started_at: datetime | None = None,
@@ -650,7 +651,7 @@ class ExecutionService:
         root_call_id: str | None,
         content: str,
         seq: int,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
         part_id: str | None = None,
         started_at: datetime | None = None,
         completed_at: datetime | None = None,
@@ -690,7 +691,7 @@ class ExecutionService:
         seq: int,
         part_id: str,
         content: str = "",
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
         started_at: datetime | None = None,
         stream_state: str = "streaming",
     ) -> ConversationPartData:
@@ -724,8 +725,8 @@ class ExecutionService:
         part_id: str,
         content: str,
         stream_state: str = "streaming",
-        error_info: dict[str, Any] | None = None,
-        extra_metadata: dict[str, Any] | None = None,
+        error_info: JsonObject | None = None,
+        extra_metadata: JsonObject | None = None,
         completed_at: datetime | None = None,
     ) -> ConversationPartData | None:
         """Update the durable streaming assistant row with the latest state."""
@@ -774,12 +775,12 @@ class ExecutionService:
         response_seq: int | None = None,
         started_at: datetime,
         completed_at: datetime,
-        input_data: dict[str, Any] | None = None,
-        output_data: dict[str, Any] | None = None,
-        error_info: dict[str, Any] | None = None,
+        input_data: JsonObject | None = None,
+        output_data: JsonObject | None = None,
+        error_info: JsonObject | None = None,
         status: str = "completed",
-        display_metadata: dict[str, Any] | None = None,
-        extra_metadata: dict[str, Any] | None = None,
+        display_metadata: JsonObject | None = None,
+        extra_metadata: JsonObject | None = None,
     ) -> ConversationPartData:
         """Persist a completed diagnostic phase as trace-only request/response rows."""
         _validate_trace_phase_identity(
@@ -911,13 +912,13 @@ class ExecutionService:
         call_id: str,
         root_call_id: str | None,
         event_type: str,
-        payload: dict[str, Any] | None,
+        payload: JsonObject | None,
         seq: int,
         *,
         part_id: str | None = None,
         parent_call_id: str | None = None,
         background: bool = False,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
     ) -> ConversationPartData:
         """Persist a user-interaction event as a timeline-only agent part.
 
@@ -961,7 +962,7 @@ class ExecutionService:
         content: str,
         seq: int,
         started_at: datetime,
-        user_turn_metadata: dict[str, Any] | None = None,
+        user_turn_metadata: JsonObject | None = None,
     ) -> ConversationPartData:
         """Write the delegated query as a user part inside a sub-agent scope.
 

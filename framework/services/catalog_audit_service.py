@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.migration_models import ArtifactInstance
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.catalog_origin_service import record_catalog_origin
@@ -36,8 +37,8 @@ async def record_catalog_mutation(
     action: str,
     kind: str,
     resource_id: str,
-    before: dict[str, Any] | None,
-    after: dict[str, Any] | None,
+    before: JsonObject | None,
+    after: JsonObject | None,
     origin_draft: ArtifactInstance | None = None,
     skill_text_flags: list[SkillReviewFlag] | None = None,
     restored_from_revision: int | None = None,

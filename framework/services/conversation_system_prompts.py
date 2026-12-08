@@ -19,6 +19,7 @@ from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
 from framework.execution.runtime_context import StoredSystemPrompt
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
+from framework.json_types import JsonObject
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.system_prompt_provenance import SystemPromptProvenance, SystemPromptUse
 from framework.prompts.catalog import (
@@ -55,7 +56,7 @@ def request_scope_digest(
     bound_tools: frozenset[str] | None,
     retrieval_mode: str | None,
     goal_mode_active: bool,
-    system_prompt_blocks: list[dict[str, Any]],
+    system_prompt_blocks: list[JsonObject],
     skill_preview_sha256: str | None = None,
 ) -> str:
     """Fingerprint of everything a request selects that its system prompt renders.
@@ -143,7 +144,7 @@ PROMPT_CONFIGURATION_COMPONENT = "prompt_configuration:definitions"
 
 
 def prompt_configuration_digest(
-    agent: Any, *, prompt_config: dict[str, Any] | None, db_prompt_blocks: list[PromptBlockDefinition]
+    agent: Any, *, prompt_config: JsonObject | None, db_prompt_blocks: list[PromptBlockDefinition]
 ) -> str:
     """Fingerprint selected system definitions, not their changing runtime data."""
     rows = filter_db_prompt_blocks_for_agent(

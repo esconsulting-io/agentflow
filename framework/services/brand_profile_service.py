@@ -18,6 +18,7 @@ table directly so the body never drifts from the structured profile.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 from typing import Any
 
@@ -205,7 +206,7 @@ async def get_tenant_overview() -> dict[str, str | None]:
 
 
 async def update_brand_profile(
-    fields: dict[str, Any],
+    fields: Mapping[str, object],
     *,
     updated_by: str | None,
     _render: bool = True,

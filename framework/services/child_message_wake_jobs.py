@@ -30,6 +30,7 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
@@ -64,7 +65,7 @@ def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
     return f"msg_childmsg_{job_id}_{seq}"
 
 
-async def resolve_child_message_part_id(payload: dict[str, Any]) -> str:
+async def resolve_child_message_part_id(payload: JsonObject) -> str:
     """Return the saved message id; intents persisted before part ids are resolved by (child call, seq)."""
     if "message_part_id" in payload:
         return _exact(payload["message_part_id"], "message_part_id")
@@ -93,9 +94,9 @@ def child_message_wake_request(
     child_job_id: Any,
     message_part_id: Any,
     knowledge_base_scope: Any = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """The exact wake request; ``knowledge_base_scope`` is the child's KB authority payload, when it had one."""
-    request = {
+    request: JsonObject = {
         "background_auth_mode": "internal_proxy",
         "conversation_id": _exact(conversation_id, "conversation_id"),
         "child_job_id": _exact(child_job_id, "child_job_id"),
@@ -113,7 +114,7 @@ async def enqueue_child_message_wake_job(
     *,
     tenant_id: str,
     user_id: str,
-    request: dict[str, Any],
+    request: JsonObject,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
     runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
@@ -281,7 +282,7 @@ def child_message_wake_prompt(
 
 
 async def wake_parent_with_child_message(
-    ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
+    ownership: BatchJobOwnership, request: JsonObject, *, tenant_id: str, user_id: str
 ) -> str:
     """Deliver one saved child message to its waiting manager, else run the root turn; returns the saved status."""
     from framework.batch.delegated_parent import (  # noqa: PLC0415  # LAYER-1: cycle with delegated_parent
@@ -396,7 +397,7 @@ async def wake_parent_with_child_message(
 
 
 async def process_child_message_wake_job(
-    *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str
+    *, job_id: str, request_payload: JsonObject, tenant_id: str, user_id: str
 ) -> None:
     from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle with internal_wake_jobs
         run_internal_wake_job,

@@ -16,6 +16,7 @@ from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.database.connection import get_async_session, require_resolved_tenant_name
 from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
@@ -185,7 +186,7 @@ class ApprovalManager:
         status: ApprovalStatus | str,
         approver_id: str,
         reason: str | None = None,
-        modified_arguments: dict[str, Any] | None = None,
+        modified_arguments: JsonObject | None = None,
     ) -> ApprovalDecisionOutcome:
         """Respond to an approval request."""
         try:
@@ -915,7 +916,7 @@ class DurableDispatchApproval:
     protocol: Literal["background_v1", "foreground_v1"] = "background_v1"
 
 
-def dispatch_request_payload(request: ApprovalRequest) -> dict[str, Any]:
+def dispatch_request_payload(request: ApprovalRequest) -> JsonObject:
     payload = request.model_dump(mode="json")
     payload["dispatch_wait_job_id"] = request.dispatch_wait_job_id
     if request.server_evidence is not None:

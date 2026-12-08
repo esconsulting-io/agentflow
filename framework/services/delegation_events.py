@@ -10,6 +10,7 @@ from typing import Any, Literal, NoReturn, cast
 from uuid import uuid4
 
 import sqlalchemy as sa
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -47,6 +48,7 @@ from framework.extensions.delegation_events import (
     DelegationEventState,
 )
 from framework.identity.principal import parse_canonical_principal_id
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services._delegation_event_access import (
     _authorized_target_scope,
@@ -428,7 +430,7 @@ async def inspect_delegation_event_target(target: DelegatedExecutionTarget) -> D
 
 
 async def deliver_delegation_event(
-    *, target: DelegatedExecutionTarget, delivery_id: str, event: dict[str, Any]
+    *, target: DelegatedExecutionTarget, delivery_id: str, event: JsonObject
 ) -> DelegationEventReceipt:
     """Commit one event and a due wake on the existing job, never a new invocation."""
     if not delivery_id or delivery_id != delivery_id.strip() or len(delivery_id) > 255:
@@ -535,6 +537,8 @@ async def _cancel_delegation_event_target(
     async with get_async_session() as session:
         job, metadata, slot = await _lock_owned_target(session, target, access=access, cancellation_authority=authority)
         execution_user_id = job.created_by_user_id
+        if execution_user_id is None:
+            raise ValueError("user_id must be a non-empty string without padding")
         execution_actor = parse_canonical_principal_id(execution_user_id)
         config = metadata["config"]
         conversation_id, child_call_id = config["conversation_id"], config["tool_call_id"]
@@ -612,7 +616,7 @@ async def _cancel_delegation_event_target(
                     """),
                     {"stop_job_id": stop_job_id, "scope_source": json.dumps(source.model_dump())},
                 )
-                if updated.rowcount != 1:
+                if cast(CursorResult[Any], updated).rowcount != 1:  # stub: AsyncSession.execute drops CursorResult
                     raise ValueError("Native cancellation lost its canonical subtree Stop")
                 payload = {**payload, "scope_source": source.model_dump()}
             slot = {**slot, "cancellation_job_id": stop_job_id}

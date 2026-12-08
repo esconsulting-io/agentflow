@@ -9,11 +9,11 @@ request-lock cleanup.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, TypedDict, cast
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,7 @@ from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.events import is_nonblocking_question_content
@@ -90,7 +91,7 @@ class AgentChatEventSink(Protocol):
         """Signal transport completion."""
 
 
-def _attach_budget_warning(event: Any, warning: dict[str, Any]) -> Any:
+def _attach_budget_warning(event: Any, warning: Mapping[str, object]) -> Any:
     """Attach a viewer-scoped warning to the root terminal event."""
     if isinstance(event, Event):
         content = dict(event.content) if isinstance(event.content, dict) else {"result": event.content}
@@ -210,7 +211,7 @@ def event_content(event: Any) -> Any:
     return None
 
 
-def interaction_event_content(event: Any) -> dict[str, Any]:
+def interaction_event_content(event: Any) -> JsonObject:
     if isinstance(event, Event):
         return event.interaction_content
     content = event_content(event)
@@ -226,9 +227,9 @@ def extract_event_request_id(event: Any) -> str:
     return interaction_event_content(event)["id"]
 
 
-def error_info_from_event(event: Any) -> dict[str, Any]:
+def error_info_from_event(event: Any) -> JsonObject:
     content = event_content(event)
-    classification: dict[str, Any] = {}
+    classification: Mapping[str, object] = {}
     if isinstance(content, dict):
         classification = classification_from_error_info(content)
         error_type = content.get("error_type") or "ExecutionError"
@@ -270,7 +271,7 @@ def is_root_error_event(event: Any, root_call_id: str | None) -> bool:
     return bool(call_id and effective_root_call_id and call_id == effective_root_call_id)
 
 
-def error_info_from_end_result(result: Any) -> dict[str, Any] | None:
+def error_info_from_end_result(result: Any) -> JsonObject | None:
     if not isinstance(result, dict) or result.get("success") is not False or "error_message" not in result:
         return None
     return {
@@ -280,7 +281,7 @@ def error_info_from_end_result(result: Any) -> dict[str, Any] | None:
     }
 
 
-def root_end_error_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+def root_end_error_info(event: Any, root_call_id: str | None) -> JsonObject | None:
     if event_type_value(event) != EventType.END.value:
         return None
     call_id, _, event_root_call_id = event_call_ids(event)
@@ -323,7 +324,7 @@ def _fallback_terminal_error_info(outcome: str, *, call_id: str, root_call_id: s
     }
 
 
-def root_end_terminal_status(event: Any, root_call_id: str | None) -> tuple[str, dict[str, Any] | None] | None:
+def root_end_terminal_status(event: Any, root_call_id: str | None) -> tuple[str, JsonObject | None] | None:
     if event_type_value(event) != EventType.END.value:
         return None
     call_id, _, event_root_call_id = event_call_ids(event)
@@ -362,7 +363,7 @@ def is_root_end_event(event: Any, root_call_id: str | None) -> bool:
     return bool(call_id and effective_root_call_id and call_id == effective_root_call_id)
 
 
-def root_end_cancelled_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+def root_end_cancelled_info(event: Any, root_call_id: str | None) -> JsonObject | None:
     terminal_status = root_end_terminal_status(event, root_call_id)
     if terminal_status is None or terminal_status[0] != "cancelled":
         return None
@@ -376,7 +377,7 @@ def root_end_cancelled_info(event: Any, root_call_id: str | None) -> dict[str, A
     }
 
 
-def root_max_turns_truncation_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+def root_max_turns_truncation_info(event: Any, root_call_id: str | None) -> JsonObject | None:
     if event_type_value(event) != EventType.REFINEMENT.value:
         return None
     call_id, _, event_root_call_id = event_call_ids(event)
@@ -400,7 +401,7 @@ def root_max_turns_truncation_info(event: Any, root_call_id: str | None) -> dict
     }
 
 
-def root_event_run_status(event: Any, root_call_id: str | None) -> tuple[str, dict[str, Any] | None] | None:
+def root_event_run_status(event: Any, root_call_id: str | None) -> tuple[str, JsonObject | None] | None:
     """Classify a root event for streamed, collected and hidden turns."""
     if is_root_error_event(event, root_call_id):
         error = error_info_from_event(event)
@@ -413,10 +414,10 @@ def root_event_run_status(event: Any, root_call_id: str | None) -> tuple[str, di
 
 
 def derive_run_status_from_events(
-    events: list[dict[str, Any]],
+    events: Sequence[object],
     *,
     root_call_id: str | None = None,
-) -> tuple[str, dict[str, Any] | None]:
+) -> tuple[str, JsonObject | None]:
     for event in reversed(events):
         if terminal := root_event_run_status(event, root_call_id):
             return terminal
@@ -425,10 +426,17 @@ def derive_run_status_from_events(
     return "completed", None
 
 
-def terminal_error_response_flags(error_info: dict[str, Any] | None) -> dict[str, Any]:
+class TerminalErrorResponseFlags(TypedDict, total=False):
+    """Truncation markers a terminal error lifts onto the chat response."""
+
+    truncated: bool
+    stop_reason: str
+
+
+def terminal_error_response_flags(error_info: Mapping[str, object] | None) -> TerminalErrorResponseFlags:
     if not isinstance(error_info, dict):
         return {}
-    flags: dict[str, Any] = {}
+    flags: TerminalErrorResponseFlags = {}
     if error_info.get("truncated") is True:
         flags["truncated"] = True
     stop_reason = error_info.get("stop_reason")
@@ -457,7 +465,7 @@ async def start_conversation_run(
     origin_type: str,
     execution_kind: ExecutionKind,
     client_call_id: str | None = None,
-    accepted_request: dict[str, Any] | None = None,
+    accepted_request: JsonObject | None = None,
     retry_of_run_id: str | None = None,
     session: AsyncSession | None = None,
     run_id: str | None = None,
@@ -499,8 +507,8 @@ async def settle_conversation_run(
     *,
     run_id: str | None,
     status: str,
-    error_info: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
+    error_info: JsonObject | None = None,
+) -> JsonObject | None:
     """Finalize the root run; when that fails, still leave the run failed.
 
     A completed turn consumes the child-notice receipts its input history
@@ -865,7 +873,7 @@ def _start_progress_heartbeat(
 
 
 async def _with_budget_warning(
-    state: _StreamConsumption, event: Any, budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]]
+    state: _StreamConsumption, event: Any, budget_warning_func: Callable[[], Awaitable[Mapping[str, object] | None]]
 ) -> Any:
     try:
         budget_warning = await budget_warning_func()
@@ -913,7 +921,7 @@ async def _consume_stream_event(
     user_id: str | None,
     compare_roots: tuple[str, ...],
     progress_heartbeat: _DetachedProgressHeartbeat | None,
-    budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]] | None,
+    budget_warning_func: Callable[[], Awaitable[Mapping[str, object] | None]] | None,
 ) -> None:
     """Record, classify and deliver one event of the consumed stream."""
     root_call_id = state.root_call_id
@@ -1097,8 +1105,8 @@ async def consume_agent_chat_stream(
     schedule_memory: bool = True,
     note_progress_func: Callable[[str], Awaitable[None]] | None = None,
     finish_watchdog: Any | None = None,
-    error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
-    budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
+    error_event_factory: Callable[[str, JsonObject], Any] | None = None,
+    budget_warning_func: Callable[[], Awaitable[Mapping[str, object] | None]] | None = None,
 ) -> AgentChatConsumptionResult:
     """Consume an agent stream while preserving durable run cleanup.
 

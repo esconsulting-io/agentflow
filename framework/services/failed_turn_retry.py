@@ -32,6 +32,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
+from framework.json_types import JsonObject
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
@@ -144,7 +145,7 @@ def _accepted_chat_turn_target(failed: ConversationRunData, *, user_id: str) -> 
     return AcceptedChatTurnTarget(agent_id, failed.id, failed.root_call_id, request, tuple(fields))
 
 
-def changed_accepted_fields(accepted: dict[str, Any], requested: dict[str, Any]) -> list[str]:
+def changed_accepted_fields(accepted: JsonObject, requested: JsonObject) -> list[str]:
     """Top-level request fields whose values differ between the two snapshots."""
     # Server configuration is audited, but a deliberate retry uses today's authorized configuration.
     receipt_fields = {
@@ -166,7 +167,7 @@ def changed_accepted_fields(accepted: dict[str, Any], requested: dict[str, Any])
     return sorted(fields)
 
 
-async def with_prompt_fingerprint(session: AsyncSession, accepted: dict[str, Any]) -> dict[str, Any]:
+async def with_prompt_fingerprint(session: AsyncSession, accepted: JsonObject) -> JsonObject:
     """One tenant query, then the canonical catalog's ownership/selection projection.
 
     Prompt bodies are transient inputs to the existing catalog validator, never part of the stored receipt.
@@ -272,9 +273,9 @@ async def accept_chat_turn(
     origin_type: str,
     client_call_id: str | None,
     run_id: str,
-    accepted_request: dict[str, Any],
+    accepted_request: JsonObject,
     user_started_at: datetime,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Commit acceptance before attachment I/O/input insertion using the existing run row."""
     async with get_async_session() as session, session.begin():
         await _lock_conversation(session, conversation_id)
@@ -342,7 +343,7 @@ async def admit_failed_turn_retry(
     stream: bool,
     origin_type: str,
     client_call_id: str | None,
-    accepted_request: dict[str, Any],
+    accepted_request: JsonObject,
     run_id: str,
 ) -> FailedTurnRetryAdmission:
     """Validate the failed turn and create the run that retries it, in one transaction.
@@ -435,7 +436,7 @@ async def check_failed_turn_retry(
     message_id: str,
     user_id: str,
     agent_id: str,
-    accepted_request: dict[str, Any],
+    accepted_request: JsonObject,
     preflight_only: bool = False,
 ) -> ConversationRunData:
     """Refuse a retry before its response is accepted, with the admission's own rules.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
@@ -62,6 +62,37 @@ class CustomerToolkitUninstallResult:
     removed_tools: list[str]
 
 
+class CustomerToolkitToolPreview(TypedDict):
+    export_name: str
+    name: str
+    description: str
+    args_schema: dict[str, object] | None
+    integration_dependencies: list[dict[str, str]]
+    network_allowlist: list[str]
+    tags: list[str]
+
+
+class CustomerToolkitPreview(TypedDict):
+    valid: Literal[True]
+    module_name: str
+    sha256: str
+    tools: list[CustomerToolkitToolPreview]
+
+
+class ListedCustomerToolkitTool(TypedDict):
+    name: str
+    id: str
+    export_name: str | None
+    revision: int
+
+
+class ListedCustomerToolkit(TypedDict):
+    module_name: str
+    sha256: str | None
+    s3_key: str | None
+    tools: list[ListedCustomerToolkitTool]
+
+
 def _require_toolkit_tenant(principal: AuthenticatedPrincipal) -> None:
     if principal.tenant_name != require_resolved_tenant_name():
         raise RuntimeError("Toolkit principal does not match the active database tenant")
@@ -72,7 +103,7 @@ def preview_customer_toolkit_source(
     *,
     module_name: str,
     filename: str = "module.ts",
-) -> dict[str, Any]:
+) -> CustomerToolkitPreview:
     """Return a preview of discovered tools without touching S3 or the DB."""
     validate_module_name(module_name)
     discovered = _parse_module_source(source, filename=filename)
@@ -218,7 +249,7 @@ async def import_customer_toolkit(
     return CustomerToolkitImportResult(module_name=module_name, sha256=digest, s3_key=s3_key, tools=imported)
 
 
-async def list_customer_toolkits(*, session: AsyncSession | None = None) -> list[dict[str, Any]]:
+async def list_customer_toolkits(*, session: AsyncSession | None = None) -> list[ListedCustomerToolkit]:
     """List active customer toolkit modules inferred from tool metadata."""
     db = await get_database()
     async with session_scope(db, session) as read_session:
@@ -240,12 +271,12 @@ async def list_customer_toolkits(*, session: AsyncSession | None = None) -> list
             raise CustomerToolkitError(f"Toolkit tool '{tool['name']}' is missing canonical module_name metadata")
         module_rows.setdefault(module_name, []).append(tool)
 
-    modules: dict[str, dict[str, Any]] = {}
+    modules: dict[str, ListedCustomerToolkit] = {}
     for module_name, tools in module_rows.items():
         if any(not is_tool_exposed_in_catalog(tool["name"]) for tool in tools):
             continue
         first_metadata = tools[0]["metadata"] or {}
-        entry = {
+        entry: ListedCustomerToolkit = {
             "module_name": module_name,
             "sha256": first_metadata.get("module_sha256"),
             "s3_key": first_metadata.get("module_s3_key"),
@@ -342,7 +373,7 @@ def _require_catalog_exposed_installed_toolkit(module_name: str, tools: list[Too
         raise CustomerToolkitError(f"Module '{module_name}' is not installed")
 
 
-def _preview_tool(tool: ParsedSandboxTool) -> dict[str, Any]:
+def _preview_tool(tool: ParsedSandboxTool) -> CustomerToolkitToolPreview:
     return {
         "export_name": tool.export_name,
         "name": tool.name,

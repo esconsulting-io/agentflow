@@ -77,6 +77,7 @@ from framework.execution.runtime_partition import current_runtime_creation_scope
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.identity.principal import parse_canonical_principal_id
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -387,10 +388,10 @@ class ConversationService:
         owner_user_id: str | None = None,
         title: str | None = None,
         agent_id: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        metadata: JsonObject | None = None,
         origin_type: str = "user_chat",
         origin_id: str | None = None,
-        origin_metadata: dict[str, Any] | None = None,
+        origin_metadata: JsonObject | None = None,
         scope_partition_key: str | None = None,
         access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None = None,
         context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None = None,
@@ -514,8 +515,8 @@ class ConversationService:
         origin_id: str | None,
         title: str | None = None,
         agent_id: str | None = None,
-        metadata: dict[str, Any] | None = None,
-        origin_metadata: dict[str, Any] | None = None,
+        metadata: JsonObject | None = None,
+        origin_metadata: JsonObject | None = None,
         access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None = None,
         context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None = None,
     ) -> tuple[ConversationData, bool]:
@@ -586,7 +587,7 @@ class ConversationService:
     async def update_conversation(
         conversation_id: str,
         title: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        metadata: JsonObject | None = None,
         is_active: bool | None = None,
         agent_id: str | None = None,
         return_updated: bool = True,
@@ -627,8 +628,8 @@ class ConversationService:
     @staticmethod
     async def update_agent_lab_auto_if_current(
         conversation_id: str,
-        expected_auto: dict[str, Any],
-        next_auto: dict[str, Any],
+        expected_auto: JsonObject,
+        next_auto: JsonObject,
     ) -> ConversationData | None:
         db = await get_database()
         return await db.update_agent_lab_auto_if_current(conversation_id, expected_auto, next_auto)
@@ -642,11 +643,11 @@ class ConversationService:
         child_id: str,
         child_title: str,
         child_origin_id: str,
-        child_metadata: dict[str, Any],
-        session_metadata: dict[str, Any],
-        expected_agent_lab_metadata: dict[str, Any],
+        child_metadata: JsonObject,
+        session_metadata: JsonObject,
+        expected_agent_lab_metadata: JsonObject,
         message_id: str,
-        message_responses: list[dict[str, Any]],
+        message_responses: list[JsonObject],
         lane_dispatch: "JobMetadata | None" = None,
         request_claims: "list[RequestLaneClaim] | None" = None,
     ) -> tuple[ConversationData, ConversationData] | None:
@@ -663,8 +664,8 @@ class ConversationService:
             expected_agent_lab_metadata=expected_agent_lab_metadata,
             message_id=message_id,
             message_responses=message_responses,
-            **({"lane_dispatch": lane_dispatch} if lane_dispatch is not None else {}),
-            **({"request_claims": request_claims} if request_claims is not None else {}),
+            lane_dispatch=lane_dispatch,
+            request_claims=request_claims,
         )
 
     @staticmethod
@@ -675,7 +676,7 @@ class ConversationService:
         agent_id: str | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
-        metadata_contains: dict[str, Any] | None = None,
+        metadata_contains: JsonObject | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -796,7 +797,7 @@ class ConversationService:
         agent_id: str | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
-        metadata_contains: dict[str, Any] | None = None,
+        metadata_contains: JsonObject | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -1198,7 +1199,7 @@ class ConversationService:
         root_call_id: str | None = None,
         user_id: str,
         status: str = "running",
-        metadata: dict[str, Any] | None = None,
+        metadata: JsonObject | None = None,
         run_id: str | None = None,
         session: AsyncSession | None = None,
     ) -> ConversationRunData:
@@ -1250,7 +1251,7 @@ class ConversationService:
     async def record_run_guardrail_evaluation(
         run_id: str,
         evaluation_key: str,
-        payload: dict[str, Any],
+        payload: JsonObject,
     ) -> None:
         """Atomically persist one guardrail outcome without losing peer audits."""
         if not evaluation_key or evaluation_key != evaluation_key.strip():
@@ -1273,7 +1274,7 @@ class ConversationService:
         run_id: str,
         *,
         status: str,
-        error_info: dict[str, Any] | None = None,
+        error_info: JsonObject | None = None,
         consume_receipt_seqs: frozenset[int] = frozenset(),
     ) -> ConversationRunData | None:
         """Persist the first terminal outcome for an open run.
@@ -1351,8 +1352,8 @@ class ConversationService:
         *,
         evaluation_key: str,
         expected_status: GuardrailEvaluationStatus,
-        evaluation_updates: dict[str, Any],
-        expected_record: dict[str, Any] | None = None,
+        evaluation_updates: JsonObject,
+        expected_record: JsonObject | None = None,
         session: AsyncSession | None = None,
     ) -> ConversationRunData | None:
         """Atomically merge a transition into one keyed guardrail evaluation when its durable state matches."""
@@ -1483,7 +1484,7 @@ class ConversationService:
         state: str = "active",
         source_type: str | None = None,
         source_id: str | None = None,
-        value: dict[str, Any] | None = None,
+        value: JsonObject | None = None,
         marker_id: str | None = None,
     ) -> ConversationMarkerData:
         """Create a filterable conversation marker."""
@@ -1518,7 +1519,7 @@ class ConversationService:
         *,
         kind: str | None = None,
         state: str | None = None,
-        value: dict[str, Any] | None = None,
+        value: JsonObject | None = None,
         resolved_at: datetime | None = None,
         clear_resolved_at: bool = False,
     ) -> ConversationMarkerData | None:
@@ -1585,7 +1586,7 @@ class ConversationService:
         user_id: str | None = None,
         source_type: str | None = None,
         source_id: str | None = None,
-        value: dict[str, Any] | None = None,
+        value: JsonObject | None = None,
     ) -> None:
         """Project an interaction marker and run status in one database write."""
         ConversationService._validate_marker(
@@ -1638,11 +1639,9 @@ class ConversationService:
                 if run_status == "cancelled" and marker_state == "active":
                     return
             result = await session.execute(stmt, params)
-            mappings = getattr(result, "mappings", None)
-            if callable(mappings):
-                row = mappings().one_or_none()
-                if row is not None:
-                    changed = bool(row["marker_count"] or row["run_count"])
+            row = result.mappings().one_or_none()
+            if row is not None:
+                changed = bool(row["marker_count"] or row["run_count"])
             await session.commit()
         if changed:
             await notify_conversation_stream_changed(conversation_id)
@@ -1738,8 +1737,8 @@ class ConversationService:
         conversation_id: str,
         message_id: str,
         seq: int,
-        enrichment_data: dict[str, Any] | None,
-        turn_input: dict[str, Any],
+        enrichment_data: JsonObject | None,
+        turn_input: JsonObject,
     ) -> None:
         """Enrich admitted human input under its turn's root-turn ownership."""
         extract_turn_input_content(turn_input)
@@ -1764,12 +1763,12 @@ class ConversationService:
         conversation_id: str,
         content: str,
         seq: int,
-        enrichment_data: dict[str, Any] | None = None,
-        turn_input: dict[str, Any] | None = None,
+        enrichment_data: JsonObject | None = None,
+        turn_input: JsonObject | None = None,
         root_call_id: str | None = None,
         parent_call_id: str | None = None,
         part_id: str | None = None,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
         attachment_ids: Sequence[str] | None = None,
         started_at: datetime | None = None,
     ) -> ConversationPartData:
@@ -1810,7 +1809,7 @@ class ConversationService:
         conversation_id: str,
         content: str,
         part_id: str,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         *,
@@ -1936,7 +1935,7 @@ class ConversationService:
         part_type: str | None = None,
         part_types: Collection[str] | None = None,
         root_call_id: str | None = None,
-        extra_metadata_contains: dict[str, Any] | None = None,
+        extra_metadata_contains: JsonObject | None = None,
         include_replaced: bool = False,
         omit_summarized_tool_output: bool = False,
         *,
@@ -1994,7 +1993,7 @@ class ConversationService:
         conversation_ids: Collection[str],
         *,
         part_type: str,
-        extra_metadata_contains: dict[str, Any],
+        extra_metadata_contains: JsonObject,
         content_limit: int,
     ) -> dict[str, str | None]:
         """Return the earliest matching active part content for each conversation."""
@@ -2357,7 +2356,7 @@ class ConversationService:
         )
 
     @staticmethod
-    async def get_memory_checkpoint(conversation_id: str) -> dict[str, Any] | None:
+    async def get_memory_checkpoint(conversation_id: str) -> JsonObject | None:
         """Get the persisted LLM memory checkpoint for a conversation."""
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
@@ -2366,7 +2365,7 @@ class ConversationService:
         return checkpoint if isinstance(checkpoint, dict) else None
 
     @staticmethod
-    async def get_scoped_memory_checkpoint(conversation_id: str, scope_key: str) -> dict[str, Any] | None:
+    async def get_scoped_memory_checkpoint(conversation_id: str, scope_key: str) -> JsonObject | None:
         """Get the LLM memory checkpoint for a scoped agent conversation history."""
         ConversationService._validate_scope_key(scope_key)
         conversation = await ConversationService.get_conversation(conversation_id)
@@ -2382,7 +2381,7 @@ class ConversationService:
     @staticmethod
     async def compare_and_set_memory_checkpoint(
         conversation_id: str,
-        checkpoint: dict[str, Any],
+        checkpoint: JsonObject,
         expected_updated_at: str | None,
     ) -> bool:
         """
@@ -2401,12 +2400,12 @@ class ConversationService:
     async def compare_and_set_root_memory_checkpoint_source(
         *,
         conversation_id: str,
-        checkpoint: dict[str, Any],
-        expected_checkpoint: dict[str, Any] | None,
-        issuer: dict[str, Any],
+        checkpoint: JsonObject,
+        expected_checkpoint: JsonObject | None,
+        issuer: JsonObject,
         scope_partition_key: str | None,
-        covered_prefix: list[dict[str, Any]],
-        summary_material: dict[str, Any],
+        covered_prefix: list[JsonObject],
+        summary_material: JsonObject,
         compacted_count: int,
         parent_call_id: str | None,
         root_call_id: str | None,
@@ -2432,7 +2431,7 @@ class ConversationService:
     async def compare_and_set_scoped_memory_checkpoint(
         conversation_id: str,
         scope_key: str,
-        checkpoint: dict[str, Any],
+        checkpoint: JsonObject,
         expected_updated_at: str | None,
     ) -> bool:
         """

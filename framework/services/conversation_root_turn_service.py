@@ -147,14 +147,14 @@ async def acquire_root_turn(
             generation = await session.scalar(statement)
             if generation is None:
                 return None
-            if approval_resume_job_id is not None:
+            if approval_resume_job_id is not None and run_id is not None:
                 run_root_call_id = await resume_root_writer_for_approval_in_session(
                     session,
                     RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
                     run_id,
                     approval_resume_job_id,
                 )
-            elif continuation_job_id is not None:
+            elif continuation_job_id is not None and run_id is not None:
                 if current is None or not current[0]:
                     raise RootTurnAuthorityLost("Foreground continuation requires an expired actual owner")
                 run_root_call_id = await resume_root_writer_for_continuation_in_session(

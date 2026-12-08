@@ -3,9 +3,10 @@
 from collections.abc import Collection
 from dataclasses import dataclass
 import json
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import text
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.defaults import get_artifact_defaults
@@ -510,4 +511,4 @@ async def sync_agent_tool_requirements(
     if audit is not None:
         current = await audit.active_tools(session, agent_ids)
         audit.update(current - previous, previous - current)
-    return result.rowcount or 0
+    return cast(CursorResult[Any], result).rowcount or 0  # stub: AsyncSession.execute drops CursorResult

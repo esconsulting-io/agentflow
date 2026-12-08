@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
-from typing import Any, Sequence
+from typing import Any, Literal, NotRequired, Sequence, TypedDict, overload
 import uuid
 
 import sqlalchemy as sa
@@ -68,11 +68,13 @@ from framework.database.base import (
     ArtifactData,
     ArtifactDraftData,
     ArtifactPersistenceProjection,
+    ArtifactStateSystemEventBuilder,
     ConversationMarkerData,
     InternalArtifactPersistenceProjection,
 )
 from framework.database.connection import get_async_session, get_database
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalRequest,
@@ -118,6 +120,10 @@ def _approval_artifact_optional_string(value: Any, field_name: str) -> str | Non
     return value
 
 
+@overload
+def _approval_artifact_datetime(value: Any, field_name: str, *, optional: Literal[False]) -> datetime: ...
+@overload
+def _approval_artifact_datetime(value: Any, field_name: str, *, optional: bool) -> datetime | None: ...
 def _approval_artifact_datetime(value: Any, field_name: str, *, optional: bool) -> datetime | None:
     if value is None:
         if optional:
@@ -126,6 +132,14 @@ def _approval_artifact_datetime(value: Any, field_name: str, *, optional: bool) 
     if type(value) is not str:
         raise TypeError(f"{field_name} must be an ISO-8601 string")
     return parse_approval_datetime(value)
+
+
+class PresentedArtifactDescriptor(TypedDict):
+    """One artifact an agent response presents to the user."""
+
+    artifact_id: str
+    artifact_type: str
+    title: NotRequired[str]
 
 
 class ArtifactPresentationContractError(Exception):
@@ -676,7 +690,7 @@ class ArtifactService:
     @staticmethod
     async def _update_state_with_events_core_and_action_events(
         artifact_id: str,
-        run_update: Callable[[Any, Callable[..., list[dict[str, Any]]], Any], Awaitable[Any]],
+        run_update: Callable[[Any, ArtifactStateSystemEventBuilder, Any], Awaitable[Any]],
         not_found_result: Any,
         *,
         db: Any | None = None,
@@ -729,10 +743,10 @@ class ArtifactService:
     async def create_artifact(
         conversation_id: str,
         artifact_type: str,
-        content: dict[str, Any],
+        content: JsonObject,
         created_by_part_id: str,
         artifact_id: str | None = None,
-        state: dict[str, Any] | None = None,
+        state: JsonObject | None = None,
         validate_content: bool = True,
     ) -> ArtifactData:
         """Create a new artifact.
@@ -783,10 +797,10 @@ class ArtifactService:
     async def create_artifact_with_context(
         conversation_id: str,
         artifact_type: str,
-        content: dict[str, Any],
+        content: JsonObject,
         created_by_part_id: str,
         artifact_id: str | None = None,
-        state: dict[str, Any] | None = None,
+        state: JsonObject | None = None,
         validate_content: bool = True,
         write_context: bool = True,
     ) -> ArtifactData:
@@ -964,7 +978,7 @@ class ArtifactService:
     async def presented_artifact_descriptors(
         conversation_id: str,
         artifact_ids: Sequence[str],
-    ) -> list[dict[str, Any]]:
+    ) -> list[PresentedArtifactDescriptor]:
         """Describe exact artifacts selected in an agent response."""
         if not artifact_ids:
             return []
@@ -972,7 +986,7 @@ class ArtifactService:
         artifacts_by_id = {
             artifact.id: artifact for artifact in await db.get_artifacts_by_ids(conversation_id, artifact_ids)
         }
-        descriptors: list[dict[str, Any]] = []
+        descriptors: list[PresentedArtifactDescriptor] = []
         untitled_custom_types = sorted(
             {
                 artifact.artifact_type
@@ -992,7 +1006,7 @@ class ArtifactService:
                 raise ArtifactPresentationContractError(
                     f"Internal artifact {artifact_id!r} cannot be presented to the user."
                 )
-            descriptor: dict[str, Any] = {
+            descriptor: PresentedArtifactDescriptor = {
                 "artifact_id": artifact.id,
                 "artifact_type": artifact.artifact_type,
             }
@@ -1072,7 +1086,7 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state(
         artifact_id: str,
-        state: dict[str, Any],
+        state: JsonObject,
     ) -> ArtifactData | None:
         """Update an artifact's state (user interaction state).
 
@@ -1102,8 +1116,8 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state_and_record_action_events(
         artifact_id: str,
-        state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
+        state: JsonObject,
+        system_events: Sequence[JsonObject] = (),
     ) -> ArtifactData | None:
         """Merge backend action state and record derived action events atomically."""
         artifact, _action_events = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
@@ -1116,9 +1130,9 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state_and_record_action_events_with_events(
         artifact_id: str,
-        state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
-    ) -> tuple[ArtifactData | None, list[dict[str, Any]]]:
+        state: JsonObject,
+        system_events: Sequence[JsonObject] = (),
+    ) -> tuple[ArtifactData | None, list[JsonObject]]:
         """Merge backend action state and return the exact derived action events recorded."""
         result, action_events, _marker = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
@@ -1139,12 +1153,12 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state_and_record_action_events_if_matches(
         artifact_id: str,
-        state: dict[str, Any],
-        expected_state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
+        state: JsonObject,
+        expected_state: JsonObject,
+        system_events: Sequence[JsonObject] = (),
         *,
-        expected_content: dict[str, Any] | None = None,
-    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+        expected_content: JsonObject | None = None,
+    ) -> tuple[ArtifactData | None, JsonObject, bool]:
         """Merge backend action state and record derived action events when current state matches."""
         (
             artifact,
@@ -1164,16 +1178,16 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state_and_record_action_events_if_matches_with_events(
         artifact_id: str,
-        state: dict[str, Any],
-        expected_state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
+        state: JsonObject,
+        expected_state: JsonObject,
+        system_events: Sequence[JsonObject] = (),
         *,
-        expected_content: dict[str, Any] | None = None,
+        expected_content: JsonObject | None = None,
     ) -> tuple[
         ArtifactData | None,
-        dict[str, Any],
+        JsonObject,
         bool,
-        list[dict[str, Any]],
+        list[JsonObject],
         ConversationMarkerData | None,
     ]:
         """Conditionally merge backend action state and return its events and review marker."""
@@ -1196,11 +1210,11 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state_if_matches(
         artifact_id: str,
-        state: dict[str, Any],
-        expected_state: dict[str, Any],
+        state: JsonObject,
+        expected_state: JsonObject,
         *,
-        expected_content: dict[str, Any] | None = None,
-    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+        expected_content: JsonObject | None = None,
+    ) -> tuple[ArtifactData | None, JsonObject, bool]:
         """Update artifact state only when selected current state values match."""
         db = await get_database()
         current = await db.get_artifact(artifact_id)
@@ -1221,7 +1235,7 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state_for_user(
         artifact_id: str,
-        state: dict[str, Any],
+        state: JsonObject,
         user_id: str,
     ) -> ArtifactData | None:
         """Update artifact state for an authorized user and record action events."""
@@ -1235,9 +1249,9 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_state_for_user_with_action_events(
         artifact_id: str,
-        state: dict[str, Any],
+        state: JsonObject,
         user_id: str,
-    ) -> tuple[ArtifactData | None, list[dict[str, Any]], ConversationMarkerData | None]:
+    ) -> tuple[ArtifactData | None, list[JsonObject], ConversationMarkerData | None]:
         """Update state and return its action events and review-marker projection."""
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
@@ -1311,7 +1325,7 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_content(
         artifact_id: str,
-        content: dict[str, Any],
+        content: JsonObject,
         updated_by_part_id: str,
         expected_version: int | None = None,
         validate_content: bool = True,
@@ -1371,9 +1385,9 @@ class ArtifactService:
     @staticmethod
     async def merge_artifact_content(
         artifact_id: str,
-        content_delta: dict[str, Any],
+        content_delta: JsonObject,
         updated_by_part_id: str,
-        base_content: dict[str, Any] | None = None,
+        base_content: JsonObject | None = None,
     ) -> ArtifactData | None:
         """Patch generated content fields into the locked current artifact content.
 
@@ -1404,8 +1418,8 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_content_state_with_context(
         artifact_id: str,
-        content: dict[str, Any],
-        state: dict[str, Any],
+        content: JsonObject,
+        state: JsonObject,
         updated_by_part_id: str,
         *,
         validate_content: bool = True,
@@ -1627,7 +1641,7 @@ class ArtifactService:
     @staticmethod
     async def update_approval_artifact_state(
         approval_id: str,
-        state: dict[str, Any],
+        state: JsonObject,
     ) -> ArtifactData | None:
         """Update mutable approval lifecycle state."""
         return await ArtifactService.update_artifact_state(
@@ -1641,7 +1655,7 @@ class ArtifactService:
     @staticmethod
     async def update_approval_artifact_state_if_pending(
         approval_id: str,
-        state: dict[str, Any],
+        state: JsonObject,
         *,
         required_dispatch_job_id: str | None = None,
     ) -> tuple[ArtifactData | None, bool]:
@@ -1698,7 +1712,7 @@ class ArtifactService:
     @staticmethod
     async def update_artifact_content_for_user(
         artifact_id: str,
-        content: dict[str, Any],
+        content: JsonObject,
         updated_by_part_id: str,
         user_id: str,
         expected_version: int | None = None,

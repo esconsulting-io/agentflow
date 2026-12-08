@@ -6,13 +6,23 @@ import hashlib
 import json
 import secrets
 import time
-from typing import Any
+from typing import Any, TypedDict
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
 
 from framework.artifacts.view_models import ViewCredential, ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
+from framework.json_types import JsonObject
 from framework.utils.redis_pool import get_shared_redis
+
+
+class ArtifactViewerRecord(TypedDict):
+    """A registered viewer as stored in Redis: its registration plus the owning user and token hash."""
+
+    conversation_id: str
+    targets: list[JsonObject]
+    user: str
+    token_hash: str
 
 
 def _key(tenant: str, kind: str, identity: str) -> str:
@@ -40,12 +50,12 @@ async def register_viewer(tenant: str, user: str, registration: ViewRegistration
     return credential
 
 
-async def get_viewer(tenant: str, user: str, viewer_id: str, conversation_id: str) -> dict[str, Any] | None:
+async def get_viewer(tenant: str, user: str, viewer_id: str, conversation_id: str) -> ArtifactViewerRecord | None:
     redis = await view_redis()
     raw = await redis.get(_key(tenant, "viewer", viewer_id))
     if raw is None:
         return None
-    viewer = json.loads(raw)
+    viewer: ArtifactViewerRecord = json.loads(raw)
     if viewer["user"] != user or viewer["conversation_id"] != conversation_id:
         return None
     return viewer

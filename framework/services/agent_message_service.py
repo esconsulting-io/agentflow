@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
@@ -34,6 +34,7 @@ from framework.execution.request_preparation import load_follow_up_memory_capabi
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.json_types import JsonObject
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
@@ -276,7 +277,7 @@ async def process_agent_message_job(
     await run_internal_wake_job(job_id=job_id, tenant_id=tenant_id, user_id=user_id, role="Agent update", work=work)
 
 
-async def send_parent_message(*, message: str, runtime: ToolRuntimeContext, tool_name: str) -> dict[str, Any]:
+async def send_parent_message(*, message: str, runtime: ToolRuntimeContext, tool_name: str) -> JsonObject:
     """Deliver to this invocation's actual parent, retaining both wake budgets."""
     job = await load_own_background_job(runtime, tool_name=tool_name)
     if not job.is_running:
@@ -315,7 +316,7 @@ async def send_task_message(
     tool_name: str,
     blocking: bool = False,
     input_part: ConversationPartData | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Deliver to an owned delegated task, continuing a finished attempt through its existing contract."""
     scope = require_runtime_scope(runtime, tool_name)
     if input_part is not None and (

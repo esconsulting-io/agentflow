@@ -1,7 +1,5 @@
 """Collect a durable delegated reply using the conversation's existing wake stream."""
 
-from typing import Any
-
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
@@ -11,6 +9,7 @@ from framework.database.connection import get_async_session
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.root_turn_authority import current_root_turn
+from framework.json_types import JsonObject
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
@@ -21,7 +20,7 @@ from framework.tools.runtime_context import ToolRuntimeContext
 
 async def await_delegated_reply(
     *, conversation_id: str, call_id: str, tool_name: str, runtime: ToolRuntimeContext
-) -> dict[str, Any]:
+) -> JsonObject:
     """Wait for the accepting attempt, never the prior result at the stable task address.
 
     Admission already checked ownership. Capture the wake cursor before reading

@@ -8,6 +8,7 @@ from typing import Any, Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import CursorResult
 
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom
@@ -129,7 +130,7 @@ async def _claim_delivery(
     )
     async with db.async_session_factory() as session, session.begin():
         result = await session.execute(statement)
-        if result.rowcount != 1:
+        if cast(CursorResult[Any], result).rowcount != 1:  # stub: AsyncSession.execute drops CursorResult
             return None
     return {
         "scope": scope,

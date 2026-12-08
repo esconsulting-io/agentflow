@@ -30,6 +30,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Emu, Inches, Length, Pt
 
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
@@ -137,7 +138,7 @@ async def markdown_to_docx(
 
 
 def render_report_docx(
-    chart_specs: list[dict[str, Any] | None],
+    chart_specs: list[JsonObject | None],
     soup: BeautifulSoup,
     *,
     title: str | None,

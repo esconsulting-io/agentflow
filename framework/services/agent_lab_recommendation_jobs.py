@@ -25,6 +25,7 @@ from framework.execution.model_policy_snapshot import (
     runtime_model_policy_overlay_scope,
 )
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
@@ -116,9 +117,9 @@ async def enqueue_agent_lab_recommendation(
 async def process_agent_lab_recommendation_job(
     *,
     job_id: str,
-    request_payload: dict[str, Any],
+    request_payload: JsonObject,
     tenant_id: str,
-    budget_context: dict[str, Any] | None = None,
+    budget_context: JsonObject | None = None,
 ) -> None:
     """Run one recommendation attempt and publish only if its attempt is current."""
     ownership = await mark_processing(job_id)

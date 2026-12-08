@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.workers.batch_capacity import (
     BatchJobCapacityLease,
@@ -33,7 +34,7 @@ class RequestLaneClaim:
     started: bool = False
 
 
-def lane_principal_snapshot(principal: AuthenticatedPrincipal) -> dict[str, Any]:
+def lane_principal_snapshot(principal: AuthenticatedPrincipal) -> JsonObject:
     snapshot = principal.model_dump(
         mode="json",
         exclude_computed_fields=True,
@@ -155,7 +156,7 @@ async def claim_lane_in_session(
 
 class LabLaneJobProcessor(Protocol):
     def __call__(
-        self, *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str | None
+        self, *, job_id: str, request_payload: JsonObject, tenant_id: str, user_id: str | None
     ) -> Awaitable[None]: ...
 
 

@@ -2,8 +2,10 @@
 
 from typing import Any
 
+from framework.json_types import JsonObject
 
-def project_delegation_timelines(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+
+def project_delegation_timelines(messages: list[JsonObject]) -> list[JsonObject]:
     events = [event for message in messages for event in message.get("unifiedEvents", [])]
     starts = {
         event["call_id"]: event

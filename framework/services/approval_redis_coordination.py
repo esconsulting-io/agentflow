@@ -13,6 +13,7 @@ from typing import Any, Protocol
 from config.settings import settings
 from framework.context.tool_context import service_principal_context
 from framework.database.connection import require_resolved_tenant_name, tenant_context
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalResponse, ApprovalStatus
 
@@ -471,7 +472,7 @@ class ApprovalRedisCoordinator:
         status: ApprovalStatus,
         approver_id: str,
         reason: str | None,
-        modified_arguments: dict[str, Any] | None,
+        modified_arguments: JsonObject | None,
     ) -> RemoteApprovalOutcome:
         redis = await self.get_redis()
         if redis is None:

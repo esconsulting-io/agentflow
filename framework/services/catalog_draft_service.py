@@ -15,6 +15,7 @@ from framework.database.migration_models import (
     ToolModel,
 )
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.artifact_review_markers import review_marker_id
@@ -50,7 +51,7 @@ async def require_catalog_draft(draft_id: str, kind: CatalogDraftKind, user_id: 
 
 
 async def lock_catalog_draft(
-    session: AsyncSession, draft_id: str, kind: CatalogDraftKind, content: dict[str, Any]
+    session: AsyncSession, draft_id: str, kind: CatalogDraftKind, content: JsonObject
 ) -> ArtifactInstance:
     draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
     if draft is None or cast(str, draft.artifact_type) != f"draft_{kind}" or draft.draft_owner_call_id is not None:
@@ -99,7 +100,7 @@ async def mark_catalog_draft_created(
 async def assign_saved_catalog_draft(
     draft_id: str,
     kind: Literal["tool", "skill"],
-    content: dict[str, Any],
+    content: JsonObject,
     agent_ids: list[str],
     principal: AuthenticatedPrincipal,
 ) -> str | None:

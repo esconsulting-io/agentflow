@@ -36,6 +36,7 @@ from framework.execution.root_turn_authority import RootTurnLease, current_root_
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from framework.json_types import JsonObject
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
@@ -602,7 +603,7 @@ async def require_parked_foreground_approval(run_id: str) -> None:
 
 class ForegroundApprovalProcessor(Protocol):
     def __call__(
-        self, *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str | None
+        self, *, job_id: str, request_payload: JsonObject, tenant_id: str, user_id: str | None
     ) -> Awaitable[None]: ...
 
 

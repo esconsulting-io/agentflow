@@ -19,6 +19,7 @@ from framework.artifacts.child_drafts import (
 )
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_database
+from framework.json_types import JsonObject
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 
 _PART_PAYLOAD_FIELDS = (
@@ -212,7 +213,7 @@ def public_model_messages(value: Any, privacy: ArtifactPrivacyContext) -> Any:
     return value
 
 
-def public_request_snapshot_payload(payload: dict[str, Any], privacy: ArtifactPrivacyContext) -> dict[str, Any] | None:
+def public_request_snapshot_payload(payload: JsonObject, privacy: ArtifactPrivacyContext) -> JsonObject | None:
     """Return exact input evidence or withhold it; never rewrite what was actually sent."""
     provider_request = payload.get("provider_request")
     values = [payload.get(field) for field in ("system", "request_messages", "reconstructed_messages")]
@@ -237,7 +238,7 @@ class LiveDraftWithholder:
     def __init__(self) -> None:
         self._published: set[str] = set()
 
-    async def project(self, event_data: dict[str, Any]) -> dict[str, Any]:
+    async def project(self, event_data: JsonObject) -> JsonObject:
         if event_data.get("parent_call_id") is None:
             # The root's own output presents only published artifacts.
             return event_data

@@ -12,6 +12,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.identity.principal import PrincipalKind
+from framework.json_types import JsonObject
 from framework.plugins.principal_adapter import plugin_principal_type
 
 
@@ -77,8 +78,8 @@ async def record_audit_event(
     action: str,
     resource_type: str,
     resource_id: str,
-    before: dict[str, Any] | None,
-    after: dict[str, Any] | None,
+    before: JsonObject | None,
+    after: JsonObject | None,
 ) -> None:
     """Persist one semantic admin/config mutation event."""
     db = await get_database()
@@ -106,8 +107,8 @@ async def record_audit_event_in_session(
     action: str,
     resource_type: str,
     resource_id: str,
-    before: dict[str, Any] | None,
-    after: dict[str, Any] | None,
+    before: JsonObject | None,
+    after: JsonObject | None,
 ) -> None:
     """Write an audit event in the caller's mutation transaction."""
     await session.execute(

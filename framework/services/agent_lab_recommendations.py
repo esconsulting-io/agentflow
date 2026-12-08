@@ -16,6 +16,7 @@ from sqlalchemy import select
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.migration_models import ConversationPart
+from framework.json_types import JsonObject
 from framework.llm.litellm_service import get_llm_service
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -306,7 +307,7 @@ def _proposal_schema(runtime_overrides: dict[str, Any], inline_prompt_block: dic
 
 def recommendation_response_format(
     snapshot: AgentLabEvidenceSnapshot | None = None, *, analyst_model: str | None = None
-) -> dict[str, Any]:
+) -> JsonObject:
     analyst_spec = get_model_spec(analyst_model) if analyst_model is not None else None
     anthropic_schema = analyst_spec is not None and analyst_spec.provider == "anthropic"
     runtime_overrides = copy.deepcopy(_RUNTIME_OVERRIDES_SCHEMA)

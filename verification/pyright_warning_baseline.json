@@ -36,12 +36,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"(updated_artifact: ArtifactData, previous_state: dict[str, Any]) -> CoroutineType[Any, Any, list[dict[str, Any]]]\" cannot be assigned to parameter of type \"(...) -> list[dict[str, Any]]\"\n\u00a0\u00a0Type \"(updated_artifact: ArtifactData, previous_state: dict[str, Any]) -> CoroutineType[Any, Any, list[dict[str, Any]]]\" is not assignable to type \"(...) -> list[dict[str, Any]]\"\n\u00a0\u00a0\u00a0\u00a0Function return type \"CoroutineType[Any, Any, list[dict[str, Any]]]\" is incompatible with type \"list[dict[str, Any]]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"CoroutineType[Any, Any, list[dict[str, Any]]]\" is not assignable to \"list[dict[str, Any]]\"",
-    "path": "framework/services/artifact_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"(value: JsonValue) -> (datetime | None)\" cannot be assigned to parameter \"key\" of type \"(_T@max) -> SupportsRichComparison\" in function \"max\"\n\u00a0\u00a0Type \"(value: JsonValue) -> (datetime | None)\" is not assignable to type \"(JsonValue) -> SupportsRichComparison\"\n\u00a0\u00a0\u00a0\u00a0Function return type \"datetime | None\" is incompatible with type \"SupportsRichComparison\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Type \"datetime | None\" is not assignable to type \"SupportsRichComparison\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"SupportsRichComparison\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsDunderLT[Any]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsDunderGT[Any]\"",
     "path": "framework/artifacts/a2mdx_components.py",
     "rule": "reportArgumentType",
@@ -288,18 +282,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"Sequence[Row[Tuple[int, int]]]\" cannot be assigned to parameter \"iterable\" of type \"Iterable[list[bytes]]\" in function \"__init__\"\n\u00a0\u00a0\"Sequence[Row[Tuple[int, int]]]\" is not assignable to \"Iterable[list[bytes]]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_T_co@Iterable\" is covariant, but \"Row[Tuple[int, int]]\" is not a subtype of \"list[bytes]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"Row[Tuple[int, int]]\" is not assignable to \"list[bytes]\"",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Sequence[str | None]\" cannot be assigned to parameter \"iterable\" of type \"Iterable[SupportsRichComparisonT@sorted]\" in function \"sorted\"\n\u00a0\u00a0\"Sequence[str | None]\" is not assignable to \"Iterable[SupportsRichComparisonT@sorted]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_T_co@Iterable\" is covariant, but \"str | None\" is not a subtype of \"SupportsRichComparisonT@sorted\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Type \"str | None\" is not assignable to type \"SupportsRichComparison\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Type \"str | None\" is not assignable to type \"SupportsRichComparison\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"SupportsRichComparison\"",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"SharedRead[_AvailabilityT@resolve_request_cached_integration_availability]\" cannot be assigned to parameter \"value\" of type \"SharedRead[object]\" in function \"__setitem__\"\n\u00a0\u00a0\"SharedRead[_AvailabilityT@resolve_request_cached_integration_availability]\" is not assignable to \"SharedRead[object]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"T@SharedRead\" is invariant, but \"_AvailabilityT@resolve_request_cached_integration_availability\" is not the same as \"object\"",
     "path": "framework/integrations/availability.py",
     "rule": "reportArgumentType",
@@ -390,18 +372,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"datetime | None\" cannot be assigned to parameter \"timestamp\" of type \"datetime\" in function \"__init__\"\n\u00a0\u00a0Type \"datetime | None\" is not assignable to type \"datetime\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"datetime\"",
-    "path": "framework/services/artifact_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"datetime\" cannot be assigned to parameter \"clauses\" of type \"_ColumnExpressionArgument[Any]\" in function \"tuple_\"\n\u00a0\u00a0Type \"datetime\" is not assignable to type \"_ColumnExpressionArgument[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"datetime\" is not assignable to \"ColumnElement[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"datetime\" is incompatible with protocol \"_HasClauseElement[Any]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__clause_element__\" is not present\n\u00a0\u00a0\u00a0\u00a0\"datetime\" is not assignable to \"SQLCoreOperations[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"datetime\" is not assignable to \"ExpressionElementRole[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"datetime\" is not assignable to \"TypedColumnsClauseRole[Any]\"\n\u00a0\u00a0\u00a0\u00a0Type \"datetime\" is not assignable to type \"() -> ColumnElement[Any]\"\n  ...",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"dict[Literal['read_path', 'chat', 'chat_first_token'], float]\" cannot be assigned to parameter \"limits\" of type \"dict[str, float]\" in function \"assess\"\n\u00a0\u00a0\"dict[Literal['read_path', 'chat', 'chat_first_token'], float]\" is not assignable to \"dict[str, float]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_KT@dict\" is invariant, but \"Literal['read_path', 'chat', 'chat_first_token']\" is not the same as \"str\"",
     "path": "benchmarks/load/campaign.py",
     "rule": "reportArgumentType",
@@ -454,12 +424,6 @@
     "path": "app/endpoints/settings.py",
     "rule": "reportArgumentType",
     "count": 4
-  },
-  {
-    "message": "Argument of type \"dict[str, Any]\" cannot be assigned to parameter \"value\" of type \"str\" in function \"__setitem__\"\n\u00a0\u00a0\"dict[str, Any]\" is not assignable to \"str\"",
-    "path": "framework/services/child_message_wake_jobs.py",
-    "rule": "reportArgumentType",
-    "count": 1
   },
   {
     "message": "Argument of type \"dict[str, PromptBlockDefinition]\" cannot be assigned to parameter \"metadata_overrides\" of type \"dict[str, dict[str, Any]]\" in function \"_build_prompt_blocks_for_request\"\n\u00a0\u00a0\"dict[str, PromptBlockDefinition]\" is not assignable to \"dict[str, dict[str, Any]]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_VT@dict\" is invariant, but \"PromptBlockDefinition\" is not the same as \"dict[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Consider switching from \"dict\" to \"Mapping\" which is covariant in the value type",
@@ -540,18 +504,6 @@
     "count": 2
   },
   {
-    "message": "Argument of type \"int | None\" cannot be assigned to parameter \"claim_generation\" of type \"int\" in function \"_owns_failed_generation\"\n\u00a0\u00a0Type \"int | None\" is not assignable to type \"int\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"int\"",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"int | None\" cannot be assigned to parameter \"claim_generation\" of type \"int\" in function \"fail_queued_job_if_generation_in_session\"\n\u00a0\u00a0Type \"int | None\" is not assignable to type \"int\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"int\"",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"int | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleToInt\" in function \"__new__\"\n\u00a0\u00a0Type \"int | None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"Buffer\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__buffer__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__int__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsIndex\"",
     "path": "framework/services/evaluation_run_service.py",
     "rule": "reportArgumentType",
@@ -559,12 +511,6 @@
   },
   {
     "message": "Argument of type \"int | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleToInt\" in function \"__new__\"\n\u00a0\u00a0Type \"int | None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"Buffer\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__buffer__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__int__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsIndex\"\n  ...",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"int\" cannot be assigned to parameter \"key\" of type \"bytes\" in function \"__getitem__\"\n\u00a0\u00a0\"int\" is not assignable to \"bytes\"",
     "path": "framework/services/evaluation_run_service.py",
     "rule": "reportArgumentType",
     "count": 1
@@ -598,12 +544,6 @@
     "path": "framework/services/prompt_config_service.py",
     "rule": "reportArgumentType",
     "count": 2
-  },
-  {
-    "message": "Argument of type \"list[RequestLaneClaim]\" cannot be assigned to parameter \"lane_dispatch\" of type \"JobMetadata | None\" in function \"commit_agent_lab_recommendation_approval\"\n\u00a0\u00a0Type \"list[RequestLaneClaim]\" is not assignable to type \"JobMetadata | None\"\n\u00a0\u00a0\u00a0\u00a0\"list[RequestLaneClaim]\" is not assignable to \"JobMetadata\"\n\u00a0\u00a0\u00a0\u00a0\"list[RequestLaneClaim]\" is not assignable to \"None\"",
-    "path": "framework/services/conversation_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
   },
   {
     "message": "Argument of type \"list[Unknown] | Any | None\" cannot be assigned to parameter \"block_ids\" of type \"list[str]\" in function \"apply_source_change\"\n\u00a0\u00a0Type \"list[Unknown] | Any | None\" is not assignable to type \"list[str]\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"list[str]\"",
@@ -768,12 +708,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"call_id\" of type \"str\" in function \"build_execution_part_id\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/delegation_events.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"description\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "app/endpoints/agent_lab.py",
     "rule": "reportArgumentType",
@@ -804,20 +738,8 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"job_id\" of type \"str\" in function \"_close_cancelled_job\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"__getitem__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/billing/request_price_ceiling.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"get\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/client_request_cancellation.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -890,18 +812,6 @@
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"root_call_id\" of type \"str\" in function \"enqueue_goal_start_follow_up\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/services/goal_start_follow_up.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"run_id\" of type \"str\" in function \"resume_root_writer_for_approval_in_session\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/conversation_root_turn_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"run_id\" of type \"str\" in function \"resume_root_writer_for_continuation_in_session\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/conversation_root_turn_service.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -990,12 +900,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"enqueue_subtree_cancellation_job_in_session\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/delegation_events.py",
-    "rule": "reportArgumentType",
-    "count": 2
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"process_decision_job\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/workers/batch_worker.py",
     "rule": "reportArgumentType",
@@ -1008,20 +912,8 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"schedule_subtree_cancellation\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/delegation_events.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"start_conversation_run\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/services/goal_continuation_runner.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"value\" of type \"str\" in function \"parse_canonical_principal_id\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/delegation_events.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1046,12 +938,6 @@
   {
     "message": "Argument of type \"str\" cannot be assigned to parameter \"bucket\" of type \"CacheBucket\" in function \"conservative_cache_rate\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"CacheBucket\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['cached']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['cache_write']\"",
     "path": "framework/billing/attempt_price_snapshot.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str\" cannot be assigned to parameter \"clauses\" of type \"_ColumnExpressionArgument[Any]\" in function \"tuple_\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"_ColumnExpressionArgument[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"ColumnElement[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is incompatible with protocol \"_HasClauseElement[Any]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__clause_element__\" is not present\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"SQLCoreOperations[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"ExpressionElementRole[Any]\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"TypedColumnsClauseRole[Any]\"\n\u00a0\u00a0\u00a0\u00a0Type \"str\" is not assignable to type \"() -> ColumnElement[Any]\"\n  ...",
-    "path": "framework/services/evaluation_run_service.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1124,12 +1010,6 @@
   {
     "message": "Argument of type \"str\" cannot be assigned to parameter \"key\" of type \"ModelArgumentKind\" in function \"__getitem__\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"ModelArgumentKind\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['chat_model']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['image_generation_model']\"",
     "path": "framework/tools/argument_locks.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str\" cannot be assigned to parameter \"kind\" of type \"CatalogKind\" in function \"catalog_owners\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"CatalogKind\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['skill']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['artifact_type']\"",
-    "path": "framework/services/catalog_ownership_activation.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1326,12 +1206,6 @@
     "count": 1
   },
   {
-    "message": "Cannot access attribute \"one_or_none\" for class \"object\"\n\u00a0\u00a0Attribute \"one_or_none\" is unknown",
-    "path": "framework/services/conversation_service.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
     "message": "Cannot access attribute \"parameters_schema_without\" for class \"Executable\"\n\u00a0\u00a0Attribute \"parameters_schema_without\" is unknown",
     "path": "framework/tools/tool_manager.py",
     "rule": "reportAttributeAccessIssue",
@@ -1388,30 +1262,6 @@
   {
     "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
     "path": "framework/mcp/oauth_flow.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/services/agent_tool_requirements.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/services/budget_warning_service.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/services/client_request_cancellation.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/services/delegation_events.py",
     "rule": "reportAttributeAccessIssue",
     "count": 1
   },
@@ -1478,12 +1328,6 @@
   {
     "message": "No overloads for \"__init__\" match the provided arguments",
     "path": "framework/knowledge/multi_kb_search.py",
-    "rule": "reportCallIssue",
-    "count": 1
-  },
-  {
-    "message": "No overloads for \"__init__\" match the provided arguments",
-    "path": "framework/services/evaluation_run_service.py",
     "rule": "reportCallIssue",
     "count": 1
   },

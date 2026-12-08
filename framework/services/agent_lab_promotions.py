@@ -1,7 +1,8 @@
 """Promotion evidence is captured once and addressed by the created agent's server origin."""
 
+from collections.abc import Mapping
 import hashlib
-from typing import Any
+from typing import NotRequired, TypedDict
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -12,7 +13,22 @@ from framework.services.conversation_service import ConversationService
 PROMOTION_EVIDENCE_EVENT = "promotion_evidence"
 
 
-async def retain_promotion_evidence(evidence: AgentLabPromotionEvidence) -> dict[str, Any]:
+class AgentLabPromotionOrigin(TypedDict):
+    """The promoted agent's origin record that addresses its retained evidence."""
+
+    session_id: str
+    candidate_id: str
+    message_id: str
+    source_agent_id: str
+    promotion_receipt_id: str
+    promotion_receipt_sha256: str
+    validation_run_id: str
+    validation_candidate_position: int
+    validation_question_count: int
+    validation_trials_per_question: NotRequired[int]
+
+
+async def retain_promotion_evidence(evidence: AgentLabPromotionEvidence) -> AgentLabPromotionOrigin:
     content = evidence.model_dump_json()
     part_id = f"lab_promotion_{uuid4().hex}"
     await ConversationService.add_system_event_part(
@@ -21,7 +37,7 @@ async def retain_promotion_evidence(evidence: AgentLabPromotionEvidence) -> dict
         content=content,
         extra_metadata={"agent_lab_event": PROMOTION_EVIDENCE_EVENT, "ui_hidden": True},
     )
-    return {
+    origin: AgentLabPromotionOrigin = {
         "session_id": evidence.session_id,
         "candidate_id": evidence.candidate_id,
         "message_id": evidence.message_id,
@@ -31,16 +47,17 @@ async def retain_promotion_evidence(evidence: AgentLabPromotionEvidence) -> dict
         "validation_run_id": evidence.validated.run_id,
         "validation_candidate_position": evidence.validated.candidate_position,
         "validation_question_count": len(evidence.validated.questions),
-        **(
-            {"validation_trials_per_question": evidence.trials_per_question} if evidence.trials_per_question > 1 else {}
-        ),
     }
+    if evidence.trials_per_question > 1:
+        origin["validation_trials_per_question"] = evidence.trials_per_question
+    return origin
 
 
-async def load_promotion_evidence(session_id: str, origin: dict[str, Any]) -> AgentLabPromotionEvidence:
-    if origin.get("session_id") != session_id or not isinstance(origin.get("promotion_receipt_id"), str):
+async def load_promotion_evidence(session_id: str, origin: Mapping[str, object]) -> AgentLabPromotionEvidence:
+    receipt_id = origin.get("promotion_receipt_id")
+    if origin.get("session_id") != session_id or not isinstance(receipt_id, str):
         raise ValueError("This agent has no retained promotion evidence")
-    part = await ConversationService.get_conversation_part(origin["promotion_receipt_id"], conversation_id=session_id)
+    part = await ConversationService.get_conversation_part(receipt_id, conversation_id=session_id)
     if (
         part is None
         or part.replaced_at is not None

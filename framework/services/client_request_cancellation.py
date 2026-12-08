@@ -3,11 +3,12 @@
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings as config_settings
@@ -285,7 +286,7 @@ async def record_client_request_producer_drained(admission: ClientRequestAdmissi
             )
             .values(drained_at=sa.func.coalesce(ClientRequestExecutionAdmission.drained_at, sa.func.now()))
         )
-        if result.rowcount != 1:
+        if cast(CursorResult[Any], result).rowcount != 1:  # stub: AsyncSession.execute drops CursorResult
             raise ValueError("Client-request producer drain has no matching admission")
         await session.commit()
 
@@ -544,7 +545,7 @@ def _proven_client_request_stops(
         if row.drained_at is None and row.producer_recovered_at is None:
             continue
         stop_id = stop_ids.get(row.id)
-        outcome = outcomes.get(stop_id)
+        outcome = outcomes.get(stop_id) if stop_id is not None else None
         if outcome is None:
             unknown = True
             continue

@@ -21,6 +21,7 @@ from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.json_types import JsonObject
 from framework.utils.datetime_utils import utc_now_naive
 
 if TYPE_CHECKING:
@@ -68,7 +69,7 @@ def _bound_root_turn() -> RootTurnLease | None:
     return current_root_turn()
 
 
-def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Mapping[str, Any]) -> dict[str, Any]:
+def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Mapping[str, Any]) -> JsonObject:
     """The immutable provenance shared by ordinary and active-turn receipt delivery."""
     return {
         "ui_hidden": True,
@@ -79,7 +80,7 @@ def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Ma
     }
 
 
-def attach_child_notice_result(message: dict[str, Any], part: Any) -> None:
+def attach_child_notice_result(message: JsonObject, part: Any) -> None:
     """Project only a canonical persisted root receipt, never client message metadata."""
     from framework.models.child_notice import (  # noqa: PLC0415  # LAYER-1: cycle with child_notice
         CHILD_NOTICE_RESULT_KEY,
@@ -193,7 +194,7 @@ async def persist_child_notice_in_session(
     part_id: str,
     root_call_id: str,
     content: str,
-    metadata: dict[str, Any],
+    metadata: JsonObject,
     upgrade_pre_receipt_completion: bool = False,
 ) -> ConversationPartData:
     """Commit a validated notice before its background turn can acquire the root.
@@ -298,7 +299,7 @@ async def pending_root_child_notices(
     agent_id: str,
     user_id: str,
     excluded_part_ids: set[str],
-    input_history: Iterable[dict[str, Any]],
+    input_history: Iterable[JsonObject],
 ) -> list[ConversationPartData]:
     """Current owned receipt input for a running root; two bounded reads, never per-child I/O."""
     from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle, database.connection reaches this module
@@ -435,7 +436,7 @@ async def consume_receipts_in_session(session: AsyncSession, *, conversation_id:
     )
 
 
-def input_receipt_seqs(history: Iterable[dict[str, Any]], unconsumed: frozenset[int]) -> set[int]:
+def input_receipt_seqs(history: Iterable[JsonObject], unconsumed: frozenset[int]) -> set[int]:
     return {seq for message in history if (seq := message_seq(message)) is not None and seq in unconsumed}
 
 
@@ -470,7 +471,7 @@ async def consume_turn_receipts() -> None:
     note_turn_receipts_consumed(seqs)
 
 
-def record_input_receipts(conversation_id: str | None, history: Iterable[dict[str, Any]]) -> None:
+def record_input_receipts(conversation_id: str | None, history: Iterable[JsonObject]) -> None:
     """Note which unconsumed receipts reach the bound root turn's model input."""
     lease = _bound_root_turn()
     if lease is None or conversation_id != lease.authority.conversation_id or not lease.unconsumed_receipt_seqs:

@@ -1,7 +1,6 @@
 """Tenant-scoped availability and batched validation for saved evaluation responses."""
 
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
 
 from jsonschema.exceptions import ValidationError
 from sqlalchemy import select
@@ -26,7 +25,7 @@ async def available_mock_tools() -> list[Tool]:
     return [tool for tool in tools if str(tool.id) in active_ids]
 
 
-async def validate_saved_tool_mocks(values: Sequence[EvaluationToolMock | dict[str, Any]] | None) -> None:
+async def validate_saved_tool_mocks(values: Sequence[EvaluationToolMock | Mapping[str, object]] | None) -> None:
     if values is None or len(values) == 0:
         return
     mocks = [EvaluationToolMock.model_validate(mock) for mock in values]

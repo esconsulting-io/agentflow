@@ -83,6 +83,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import EvaluationLabRunReference
@@ -666,7 +667,7 @@ def latest_candidate_attempts(questions: Iterable[EvaluationQuestion]) -> list[E
     latest: dict[tuple[str, int], EvaluationCandidateAttempt] = {}
     for question in questions:
         for attempt in question.candidate_attempts:
-            slot = (cast(str, question.id), cast(int, attempt.candidate_position))
+            slot = (question.id, attempt.candidate_position)
             if slot not in latest or attempt.attempt_number > latest[slot].attempt_number:
                 latest[slot] = attempt
     return list(latest.values())
@@ -681,7 +682,7 @@ def failed_candidate_attempts(
     for attempt in latest_candidate_attempts(questions):
         if attempt.status in statuses:
             targets.append(attempt)
-        elif cast(str, attempt.status) == "completed":
+        elif attempt.status == "completed":
             judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
             if (
                 judge is not None
@@ -702,7 +703,7 @@ def rejudge_candidate_attempts(
     """
     targets = []
     for attempt in latest_candidate_attempts(questions):
-        if cast(str, attempt.status) != "completed":
+        if attempt.status != "completed":
             continue
         if only_verdict is not None:
             verdict = max(
@@ -1170,7 +1171,7 @@ class EvaluationRunService:
 
     @staticmethod
     def _require_rerunnable(run: EvaluationRun) -> None:
-        run_status = cast(str, run.status)
+        run_status = run.status
         if run_status in {"queued", "running"}:
             raise ValueError("An evaluation rerun cannot be queued while its run is active")
         if run_status == "cancelled":
@@ -1196,7 +1197,7 @@ class EvaluationRunService:
             .limit(1)
         )
         run.status = "running" if active_candidate is not None or active_judge is not None else "completed"
-        if cast(str, run.status) == "completed":
+        if run.status == "completed":
             run.active_job_id = None
         run.updated_at = utc_now_naive()
 
@@ -1261,9 +1262,9 @@ class EvaluationRunService:
         name: str | None = None,
         max_cost_usd: Decimal | None = None,
         snapshot_questions: Sequence[EvaluationQuestionInput] | None = None,
-        source_evaluation: dict[str, Any] | None = None,
+        source_evaluation: JsonObject | None = None,
         record_agent_configuration: bool = False,
-        agent_configuration: dict[str, Any] | None = None,
+        agent_configuration: JsonObject | None = None,
         repeat_questions: int = 1,
     ) -> str:
         """Create one run and its complete question-model attempt matrix.
@@ -1505,7 +1506,7 @@ class EvaluationRunService:
             )
             if existing is None:
                 return None
-            revision = cast(datetime, existing.updated_at)
+            revision = existing.updated_at
             if expected_updated_at is not None and revision != expected_updated_at:
                 raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
 
@@ -1617,7 +1618,7 @@ class EvaluationRunService:
             )
             if existing is None:
                 return None
-            revision = cast(datetime, existing.updated_at)
+            revision = existing.updated_at
             if revision != expected_updated_at:
                 raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
 
@@ -1671,14 +1672,10 @@ class EvaluationRunService:
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
-            if cast(str | None, run.active_job_id) != ownership.job_id or cast(str, run.status) in {
-                "cancelled",
-                "failed",
-                "completed",
-            }:
+            if run.active_job_id != ownership.job_id or run.status in {"cancelled", "failed", "completed"}:
                 return False
             attempt = await EvaluationRunService._owned_candidate(session, run_id=run_id, attempt_id=attempt_id)
-            attempt_status = cast(str, attempt.status)
+            attempt_status = attempt.status
             if attempt_status != "pending":
                 if attempt_status == "running":
                     attempt.status = "unknown"
@@ -1717,14 +1714,14 @@ class EvaluationRunService:
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
-            if cast(str | None, run.active_job_id) != ownership.job_id:
+            if run.active_job_id != ownership.job_id:
                 raise ValueError("Evaluation worker no longer owns the active run")
             attempt = await EvaluationRunService._owned_candidate(
                 session,
                 run_id=run_id,
                 attempt_id=outcome.attempt_id,
             )
-            if cast(str, attempt.status) != "running":
+            if attempt.status != "running":
                 raise ValueError(f"Evaluation candidate attempt '{outcome.attempt_id}' is not running")
             if outcome.status == "completed" and (outcome.conversation_id is None or not outcome.candidate_answer):
                 raise ValueError("Completed candidate attempts require a conversation and candidate answer")
@@ -1768,11 +1765,7 @@ class EvaluationRunService:
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
-            if cast(str | None, run.active_job_id) != ownership.job_id or cast(str, run.status) in {
-                "cancelled",
-                "failed",
-                "completed",
-            }:
+            if run.active_job_id != ownership.job_id or run.status in {"cancelled", "failed", "completed"}:
                 return False
             judge = await EvaluationRunService._owned_judge(
                 session,
@@ -1784,9 +1777,9 @@ class EvaluationRunService:
                 run_id=run_id,
                 attempt_id=judge.candidate_attempt_id,
             )
-            if cast(str, candidate.status) != "completed" or not cast(str | None, candidate.conversation_id):
+            if candidate.status != "completed" or not candidate.conversation_id:
                 raise ValueError("Judge attempts require a completed candidate conversation")
-            judge_status = cast(str, judge.status)
+            judge_status = judge.status
             if judge_status != "pending":
                 if judge_status == "running":
                     judge.status = "unknown"
@@ -1828,14 +1821,14 @@ class EvaluationRunService:
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
-            if cast(str | None, run.active_job_id) != ownership.job_id:
+            if run.active_job_id != ownership.job_id:
                 raise ValueError("Evaluation worker no longer owns the active run")
             judge = await EvaluationRunService._owned_judge(
                 session,
                 run_id=run_id,
                 judge_attempt_id=outcome.judge_attempt_id,
             )
-            if cast(str, judge.status) != "running":
+            if judge.status != "running":
                 raise ValueError(f"Evaluation judge attempt '{outcome.judge_attempt_id}' is not running")
             contract = cast(dict[str, Any] | None, judge.judge_contract)
             if deterministic and (contract is None or contract["serialization_version"] != JUDGE_SERIALIZATION_VERSION):
@@ -1873,7 +1866,7 @@ class EvaluationRunService:
                 if not await mark_failed_in_session(session, ownership, error):
                     raise BatchJobClaimLost(f"Evaluation worker no longer owns batch job {job_id!r}")
                 job_was_already_failed = False
-            else:
+            elif failed_claim_generation is not None:
                 job_was_already_failed = not await fail_queued_job_if_generation_in_session(
                     session,
                     job_id=job_id,
@@ -1884,9 +1877,11 @@ class EvaluationRunService:
                     session, job_id=job_id, claim_generation=failed_claim_generation
                 ):
                     return False
+            else:  # Unreachable: the guard above requires exactly one claim.
+                raise ValueError("Evaluation run failure requires one exact batch-job claim")
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
-            run_status = cast(str, run.status)
-            active_job_id = cast(str | None, run.active_job_id)
+            run_status = run.status
+            active_job_id = run.active_job_id
             if active_job_id != job_id or run_status not in {"queued", "running"}:
                 if job_was_already_failed and run_status == "failed" and active_job_id is None:
                     return True
@@ -1940,9 +1935,9 @@ class EvaluationRunService:
                 else None
             )
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
-            if cast(str | None, run.active_job_id) != job_id:
+            if run.active_job_id != job_id:
                 raise ValueError(f"Evaluation run '{run_id}' changed while it was being cancelled; retry")
-            run_status = cast(str, run.status)
+            run_status = run.status
             if run_status in {"completed", "failed"}:
                 raise ValueError(f"Evaluation run '{run_id}' is already {run_status} and cannot be cancelled")
             question_ids = select(EvaluationQuestion.id).where(EvaluationQuestion.run_id == run_id)
@@ -1963,7 +1958,7 @@ class EvaluationRunService:
                     EvaluationJudgeAttempt.conversation_id.is_not(None),
                 ),
             )
-            conversation_ids = sorted((await session.scalars(in_flight)).all())
+            conversation_ids = sorted(cid for cid in (await session.scalars(in_flight)).all() if cid is not None)
             if run_status == "cancelled":
                 return conversation_ids
             if job_status not in {"queued", "processing"}:
@@ -1977,7 +1972,7 @@ class EvaluationRunService:
                 judge_error="Run cancelled before judge execution.",
                 now=now,
             )
-            if job_status == "queued":
+            if job_status == "queued" and job_id is not None:
                 await EvaluationRunService._close_cancelled_job(session, run=run, job_id=job_id, now=now)
             run.status = "cancelled"
             run.updated_at = now
@@ -1996,7 +1991,7 @@ class EvaluationRunService:
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
             # A run that completed has already released its job.
-            if cast(str, run.status) != "cancelled" or cast(str | None, run.active_job_id) != ownership.job_id:
+            if run.status != "cancelled" or run.active_job_id != ownership.job_id:
                 return False
             await EvaluationRunService._close_cancelled_job(session, run=run, job_id=ownership.job_id, now=now)
             run.updated_at = now
@@ -2006,7 +2001,7 @@ class EvaluationRunService:
     async def _close_cancelled_job(session: Any, *, run: EvaluationRun, job_id: str, now: datetime) -> None:
         await EvaluationRunService._transition_run_attempts(
             session,
-            run_id=cast(str, run.id),
+            run_id=run.id,
             from_status="running",
             to_status="unknown",
             candidate_error="Run cancelled during candidate execution.",
@@ -2049,7 +2044,7 @@ class EvaluationRunService:
                     run_id=run_id,
                     attempt_id=source_attempt_id,
                 )
-                if cast(str, source.status) in {"pending", "running"}:
+                if source.status in {"pending", "running"}:
                     raise ValueError("A candidate can only be rerun after its current attempt is terminal")
                 judge_template = await session.scalar(
                     select(EvaluationJudgeAttempt)
@@ -2059,7 +2054,7 @@ class EvaluationRunService:
                 )
                 if judge_template is None:
                     raise ValueError("Evaluation candidate has no judge configuration")
-                if cast(str, judge_template.status) in {"pending", "running"}:
+                if judge_template.status in {"pending", "running"}:
                     raise ValueError("A candidate can only be rerun after its judge attempt is terminal")
                 next_number = await session.scalar(
                     select(func.max(EvaluationCandidateAttempt.attempt_number)).where(
@@ -2167,8 +2162,8 @@ class EvaluationRunService:
                 if not sources:
                     raise ValueError("Evaluation question has no original candidate attempts to rerun")
                 if any(
-                    cast(str, source.status) in {"pending", "running"}
-                    or any(cast(str, judge.status) in {"pending", "running"} for judge in source.judge_attempts)
+                    source.status in {"pending", "running"}
+                    or any(judge.status in {"pending", "running"} for judge in source.judge_attempts)
                     for source in sources
                 ):
                     raise ValueError("A question can only be rerun after its original candidate attempts are terminal")
@@ -2185,7 +2180,9 @@ class EvaluationRunService:
                             .where(EvaluationCandidateAttempt.question_id == question_id)
                             .group_by(EvaluationCandidateAttempt.candidate_position)
                         )
-                    ).all()
+                    )
+                    .tuples()
+                    .all()
                 )
 
                 work_items: list[dict[str, str]] = []
@@ -2279,14 +2276,14 @@ class EvaluationRunService:
                     run_id=run_id,
                     judge_attempt_id=source_judge_attempt_id,
                 )
-                if cast(str, source.status) in {"pending", "running"}:
+                if source.status in {"pending", "running"}:
                     raise ValueError("A judge can only be rerun after its current attempt is terminal")
                 candidate = await EvaluationRunService._owned_candidate(
                     session,
                     run_id=run_id,
                     attempt_id=source.candidate_attempt_id,
                 )
-                if cast(str, candidate.status) != "completed" or not cast(str | None, candidate.conversation_id):
+                if candidate.status != "completed" or not candidate.conversation_id:
                     raise ValueError("Judge reruns require a completed candidate conversation")
                 # Numbered across every judge of the candidate, whatever its model, so the newest sorts last.
                 next_number = await session.scalar(
@@ -2403,7 +2400,7 @@ class EvaluationRunService:
                 work_items = (
                     [{"candidate_attempt_id": cast(str, judge.candidate_attempt.id)} for judge in new_judges]
                     if kind == "rerun_failed"
-                    else [{"judge_attempt_id": cast(str, judge.id)} for judge in new_judges]
+                    else [{"judge_attempt_id": judge.id} for judge in new_judges]
                 )
                 await EvaluationRunService._enqueue_work(
                     session,
@@ -2537,7 +2534,7 @@ class EvaluationRunService:
         re-judge item as the mean completed judge attempt. ``None`` when no such item has an exact cost yet. This is
         a projection that decides whether to queue the items, never spend: each provider call is still admitted.
         """
-        metrics = await EvaluationRunService.get_attempt_metrics(cast(str, run.id))
+        metrics = await EvaluationRunService.get_attempt_metrics(run.id)
 
         def exact(attempt_id: str) -> Decimal | None:
             cost = metrics[attempt_id].cost
@@ -2549,15 +2546,11 @@ class EvaluationRunService:
                 judged = [
                     cost
                     for judge in attempt.judge_attempts
-                    if cast(str, judge.status) == "completed" and (cost := exact(cast(str, judge.id))) is not None
+                    if judge.status == "completed" and (cost := exact(judge.id)) is not None
                 ]
                 if kind == "rejudge":
                     samples.extend(judged)
-                elif (
-                    cast(str, attempt.status) == "completed"
-                    and judged
-                    and (cost := exact(cast(str, attempt.id))) is not None
-                ):
+                elif attempt.status == "completed" and judged and (cost := exact(attempt.id)) is not None:
                     samples.append(cost + judged[0])
         if not samples:
             return None
@@ -2643,13 +2636,13 @@ class EvaluationRunService:
         ]
 
     @staticmethod
-    async def get_agent_configuration(*, run_id: str) -> dict[str, Any] | None:
+    async def get_agent_configuration(*, run_id: str) -> JsonObject | None:
         """Read a server-owned configuration snapshot without exposing its definition to clients."""
         async with (await get_database()).async_session_factory() as session:
             return await session.scalar(select(EvaluationRun.agent_configuration).where(EvaluationRun.id == run_id))
 
     @staticmethod
-    async def get_dispatch_configuration(*, run_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    async def get_dispatch_configuration(*, run_id: str) -> tuple[JsonObject | None, JsonObject | None]:
         """Read both execution guards in one round trip, without loading the attempt matrix."""
         async with (await get_database()).async_session_factory() as session:
             row = (
@@ -2663,7 +2656,7 @@ class EvaluationRunService:
             return row.source_evaluation, row.agent_configuration
 
     @staticmethod
-    async def get_judge_request_overrides(*, run_id: str) -> dict[str, Any] | None:
+    async def get_judge_request_overrides(*, run_id: str) -> JsonObject | None:
         """Load the frozen judge settings once per claimed work batch."""
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
@@ -2751,7 +2744,7 @@ class EvaluationRunService:
                 raise ValueError(f"Evaluation {attempt_type} attempt '{attempt_id}' is not running")
             attempt.conversation_id = conversation_id
             attempt.updated_at = utc_now_naive()
-            return cast(str, run.status) != "cancelled"
+            return run.status != "cancelled"
 
     @staticmethod
     async def get_reports(runs: Sequence[EvaluationRun]) -> dict[str, EvaluationRunReport]:
@@ -2760,9 +2753,9 @@ class EvaluationRunService:
             return {}
         database = await get_database()
         async with database.async_session_factory() as session:
-            rows = await session.execute(_attempt_measures_select([cast(str, run.id) for run in runs]))
+            rows = await session.execute(_attempt_measures_select([run.id for run in runs]))
         measures = {row.attempt_id: _attempt_measures(row) for row in rows}
-        return {cast(str, run.id): build_evaluation_run_report(run, measures) for run in runs}
+        return {run.id: build_evaluation_run_report(run, measures) for run in runs}
 
     @staticmethod
     async def get_attempt_metrics(run_id: str) -> dict[str, EvaluationAttemptMetrics]:
@@ -2826,7 +2819,7 @@ class EvaluationRunService:
             if after is not None:
                 page_filter = and_(
                     public_runs,
-                    tuple_(EvaluationRun.created_at, EvaluationRun.id) < tuple_(after[0], after[1]),
+                    tuple_(EvaluationRun.created_at, EvaluationRun.id) < tuple_(after[0], after[1]),  # type: ignore[reportArgumentType]  # SQLAlchemy stubs reject the plain values tuple_ binds
                 )
             run_page = (
                 select(
