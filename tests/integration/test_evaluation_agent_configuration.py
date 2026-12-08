@@ -1,6 +1,5 @@
 """Saved baselines remain immutable, idempotent and disjoint from separate-set checks."""
 
-from contextlib import asynccontextmanager
 from decimal import Decimal
 import importlib
 import os
@@ -13,14 +12,11 @@ import sqlalchemy as sa
 from sqlalchemy import delete, func, select, text
 
 from app.endpoints.evals import EvaluationRunCreateRequest, _run_again_configurations
-from framework.batch import job_store
-from framework.database.connection import parse_database_url
+from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent, BatchJob, EvaluationRun
-from framework.database.postgresql import PostgreSQLDatabase
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
-from framework.services import evaluation_config_integrity as integrity, evaluation_run_service
 from framework.services.evaluation_run_service import (
     EvaluationModelConfig,
     EvaluationQuestionSetInput,
@@ -63,24 +59,13 @@ def test_configuration_migration_preserves_old_rows_and_refuses_to_discard_saved
         engine.dispose()
 
 
-async def test_saved_configuration_survives_idempotency_and_rejects_drift_and_reused_validation_questions(monkeypatch):
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
-
-    async def owned_database():
-        return database
-
-    @asynccontextmanager
-    async def owned_session():
-        async with database.async_session_factory() as session:
-            yield session
-
-    monkeypatch.setattr(evaluation_run_service, "get_database", owned_database)
-    monkeypatch.setattr(job_store, "get_database", owned_database)
-    monkeypatch.setattr(integrity, "get_async_session", owned_session)
+async def test_saved_configuration_survives_idempotency_and_rejects_drift_and_reused_validation_questions(
+    processing_tenant,
+):
+    database = await get_database()
     agent_id = f"saved-config-{uuid4().hex}"
     principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id(uuid4().hex), tenant_name=os.environ["TENANT"]
+        user_id=canonical_test_user_id(uuid4().hex), tenant_name=processing_tenant
     )
     config = EvaluationModelConfig(
         model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig(mode="effort", effort="low")
@@ -192,4 +177,3 @@ async def test_saved_configuration_survives_idempotency_and_rejects_drift_and_re
             await session.execute(delete(Agent).where(Agent.id == agent_id))
         for set_id in set_ids:
             await EvaluationRunService.delete_question_set(question_set_id=set_id)
-        await database.close()

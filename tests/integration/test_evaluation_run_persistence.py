@@ -33,7 +33,7 @@ from app.endpoints import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch import async_job_recovery, job_store
+from framework.batch import job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import (
@@ -257,18 +257,10 @@ async def test_individual_question_save_is_authorized_atomic_and_revision_checke
             await EvaluationRunService.delete_question_set(question_set_id=other_set["id"])
 
 
-async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypatch) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
-
-    async def get_test_database() -> PostgreSQLDatabase:
-        return database
-
-    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
-    monkeypatch.setattr(job_store, "get_database", get_test_database)
-    monkeypatch.setattr(async_job_recovery, "get_database", get_test_database)
+async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(processing_tenant) -> None:
+    database = await get_database()
     owner_user_id = canonical_test_user_id(f"eval-run-{uuid4().hex}")
-    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-test-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=processing_tenant)
     run_id: str | None = None
     cancellation_run_id: str | None = None
     question_set_id: str | None = None
@@ -890,7 +882,6 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
-        await database.close()
 
 
 async def _admitted_attempt(tenant: str, conversation_id: str, budget_context) -> ProviderDispatchAttempt:
@@ -1108,17 +1099,10 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
     assert (report.candidates[0].tokens.value, report.candidates[0].tokens.provenance) == (120, "execution_metrics")
 
 
-async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(monkeypatch) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
-
-    async def get_test_database() -> PostgreSQLDatabase:
-        return database
-
-    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
-    monkeypatch.setattr(job_store, "get_database", get_test_database)
+async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(processing_tenant) -> None:
+    database = await get_database()
     owner_user_id = canonical_test_user_id(f"eval-list-{uuid4().hex}")
-    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-list-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=processing_tenant)
     question_set_id: str | None = None
     job_ids: list[str] = []
     run_ids: list[str] = []
@@ -1220,7 +1204,6 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
-        await database.close()
 
 
 async def test_ledger_conversation_lookups_have_planner_statistics_on_the_indexed_expression() -> None:
@@ -1246,17 +1229,10 @@ async def test_ledger_conversation_lookups_have_planner_statistics_on_the_indexe
     assert statistics_expressions == [index_expression]
 
 
-async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypatch) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
-
-    async def get_test_database() -> PostgreSQLDatabase:
-        return database
-
-    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
-    monkeypatch.setattr(job_store, "get_database", get_test_database)
+async def test_evaluation_failure_updates_job_items_and_run_atomically(processing_tenant) -> None:
+    database = await get_database()
     owner_user_id = canonical_test_user_id(f"eval-fail-{uuid4().hex}")
-    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-fail-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=processing_tenant)
     question_set_id: str | None = None
     run_id: str | None = None
     job_id: str | None = None
@@ -1350,21 +1326,12 @@ async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypat
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
-        await database.close()
 
 
-async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(monkeypatch) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
-
-    async def get_test_database() -> PostgreSQLDatabase:
-        return database
-
-    monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
-    monkeypatch.setattr(job_store, "get_database", get_test_database)
-    monkeypatch.setattr(async_job_recovery, "get_database", get_test_database)
+async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(processing_tenant, monkeypatch) -> None:
+    database = await get_database()
     owner_user_id = canonical_test_user_id(f"eval-recovery-{uuid4().hex}")
-    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=f"eval-recovery-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=processing_tenant)
     question_set_id: str | None = None
     run_id: str | None = None
     job_id: str | None = None
@@ -1502,7 +1469,6 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
-        await database.close()
 
 
 async def test_controlled_failures_stay_distinct_through_api_worker_report_and_reruns(
