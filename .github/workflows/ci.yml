@@ -879,6 +879,9 @@ jobs:
 
       - name: Post test report comment on PR
         if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        # The comment is a convenience copy of the job summary; a GitHub API failure (rate limit, outage) must never
+        # turn the required `test` check red.
+        continue-on-error: true
         uses: actions/github-script@v9
         with:
           script: |
@@ -927,15 +930,7 @@ jobs:
                 console.log("Created new CI report comment");
               }
             } catch (error) {
-              if (error.status === 401 && error.message?.includes("Bad credentials")) {
-                core.warning("Skipping CI report PR comment because the workflow token was rejected by GitHub.");
-                return;
-              }
-              if (error.status === 403 && error.message?.includes("Resource not accessible by integration")) {
-                core.warning("Skipping CI report PR comment because the workflow token cannot access issue comments.");
-                return;
-              }
-              throw error;
+              core.warning(`Skipping CI report PR comment: GitHub API ${error.status ?? "error"}: ${error.message}`);
             }
 
       - name: Enforce blocking shard results
