@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 import uuid
-from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from config.settings import DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY
 from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
@@ -32,28 +31,19 @@ from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
+from framework.utils.loop_local import LoopKeyed
 
 logger = get_logger()
 
 
-_ACCOUNTING_DB_SEMAPHORES: WeakKeyDictionary[
-    asyncio.AbstractEventLoop,
-    WeakValueDictionary[str, asyncio.Semaphore],
-] = WeakKeyDictionary()
+_ACCOUNTING_DB_SEMAPHORES: LoopKeyed[str, asyncio.Semaphore] = LoopKeyed(
+    lambda: asyncio.Semaphore(DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY)
+)
 
 
 def _accounting_db_semaphore(tenant_id: str) -> asyncio.Semaphore:
     """Return the event-loop-local accounting admission limit for one tenant."""
-    loop = asyncio.get_running_loop()
-    tenant_semaphores = _ACCOUNTING_DB_SEMAPHORES.get(loop)
-    if tenant_semaphores is None:
-        tenant_semaphores = WeakValueDictionary()
-        _ACCOUNTING_DB_SEMAPHORES[loop] = tenant_semaphores
-    semaphore = tenant_semaphores.get(tenant_id)
-    if semaphore is None:
-        semaphore = asyncio.Semaphore(DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY)
-        tenant_semaphores[tenant_id] = semaphore
-    return semaphore
+    return _ACCOUNTING_DB_SEMAPHORES.get(tenant_id)
 
 
 def require_provider_execution_accounting(*, enabled: bool, tenant_id: str | None) -> None:

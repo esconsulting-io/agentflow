@@ -16,7 +16,6 @@ import json
 import time
 from typing import Any, Literal, NamedTuple, Protocol
 from uuid import uuid4
-from weakref import WeakKeyDictionary
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -254,6 +253,7 @@ from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_continuation_ids,
 )
+from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 # Create router with authentication required for all routes
@@ -2337,7 +2337,9 @@ _OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
 _PREWARM_CLAIM_SECONDS = 270
 # Limit speculative backend preparation independently of real chat admission.
 _PREWARM_PREPARATION_LIMIT = 2
-_prewarm_preparation_gates: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+_prewarm_preparation_gates: LoopLocal[asyncio.Semaphore] = LoopLocal(
+    lambda: asyncio.Semaphore(_PREWARM_PREPARATION_LIMIT)
+)
 
 
 async def _build_prewarm_request_context(
@@ -2426,9 +2428,7 @@ async def prewarm_agent_cache(
         required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
         detail="Machine token is missing required scope for agent chat execution.",
     )
-    loop = asyncio.get_running_loop()
-    gate = _prewarm_preparation_gates.setdefault(loop, asyncio.Semaphore(_PREWARM_PREPARATION_LIMIT))
-    async with gate:
+    async with _prewarm_preparation_gates.get():
         return await _prewarm_agent_cache_impl(
             http_request=http_request, id=id, current_user=current_user, credentials=credentials
         )

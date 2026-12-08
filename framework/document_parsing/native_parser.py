@@ -11,7 +11,6 @@ import signal
 import sys
 import tempfile
 from typing import Any, Literal
-from weakref import WeakValueDictionary
 import zipfile
 
 from config import environment as envvars
@@ -30,6 +29,7 @@ from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.upload_staging import ZipExtractionError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.loop_local import LoopLocal
 
 NativeReader = Literal[
     "attachment_text",
@@ -63,7 +63,9 @@ NativeReader = Literal[
     "structured_chunks",
 ]
 # A contended semaphore holds its event loop. Weak values avoid retaining a closed loop through that back-reference.
-_CAPACITY: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
+_CAPACITY: LoopLocal[asyncio.Semaphore] = LoopLocal(
+    lambda: asyncio.Semaphore(settings.DOCUMENT_PARSER_CONCURRENCY), while_used=True
+)
 logger = get_logger()
 # The parser worker runs from the repository root so `-m framework...` resolves.
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
@@ -74,8 +76,7 @@ class NativeDocumentParseError(ValueError):
 
 
 def _parser_capacity() -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    return _CAPACITY.setdefault(loop, asyncio.Semaphore(settings.DOCUMENT_PARSER_CONCURRENCY))
+    return _CAPACITY.get()
 
 
 async def _stop_parser(process: asyncio.subprocess.Process) -> None:

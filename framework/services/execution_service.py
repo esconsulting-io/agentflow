@@ -9,7 +9,6 @@ import asyncio
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 import uuid
-from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from sqlalchemy.exc import IntegrityError
 
@@ -41,6 +40,7 @@ from framework.services.execution_contract import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive, utc_now_naive
+from framework.utils.loop_local import LoopKeyed
 
 if TYPE_CHECKING:
     from framework.models.executable import ExecutionMetrics
@@ -48,19 +48,11 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 # Awaiting writers retain their lock; idle conversations and closed loops are not retained.
-_TRACE_WRITE_LOCKS: WeakKeyDictionary[
-    asyncio.AbstractEventLoop, WeakValueDictionary[tuple[str | None, str], asyncio.Lock]
-] = WeakKeyDictionary()
+_TRACE_WRITE_LOCKS: LoopKeyed[tuple[str | None, str], asyncio.Lock] = LoopKeyed(asyncio.Lock)
 
 
 def _trace_write_lock(conversation_id: str) -> asyncio.Lock:
-    locks = _TRACE_WRITE_LOCKS.setdefault(asyncio.get_running_loop(), WeakValueDictionary())
-    key = (resolved_tenant_name(), conversation_id)
-    lock = locks.get(key)
-    if lock is None:
-        lock = asyncio.Lock()
-        locks[key] = lock
-    return lock
+    return _TRACE_WRITE_LOCKS.get((resolved_tenant_name(), conversation_id))
 
 
 _AGENT_TRANSCRIPT_TRACE_CONFIG = {

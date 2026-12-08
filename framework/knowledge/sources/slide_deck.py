@@ -16,7 +16,6 @@ import hashlib
 from pathlib import Path
 import shutil
 import tempfile
-from weakref import WeakValueDictionary
 
 from framework.document_parsing.native_parser import run_native_binary_job, run_native_parser
 from framework.document_parsing.pdf_render import (
@@ -40,15 +39,15 @@ from framework.knowledge.sources.slide_asset_keys import ASSET_SUFFIX as ASSET_S
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.loop_local import LoopLocal
 
 MAX_VIEW_PAGES = 8
 # Conversion/OCR is CPU-heavy. Bound it independently from provider concurrency.
-_render_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
+_render_slots: LoopLocal[asyncio.Semaphore] = LoopLocal(lambda: asyncio.Semaphore(2), while_used=True)
 
 
 def _render_capacity() -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    return _render_slots.setdefault(loop, asyncio.Semaphore(2))
+    return _render_slots.get()
 
 
 @dataclass

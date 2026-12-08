@@ -8,11 +8,9 @@ from framework.billing import usage_recording
 
 
 @pytest.fixture(autouse=True)
-def _reset_accounting_semaphores(monkeypatch):
-    usage_recording._ACCOUNTING_DB_SEMAPHORES.clear()
+def _accounting_limit_of_two(monkeypatch):
+    # Each test runs on its own event loop, and the semaphores are per loop, so no reset is needed.
     monkeypatch.setattr(usage_recording, "DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY", 2)
-    yield
-    usage_recording._ACCOUNTING_DB_SEMAPHORES.clear()
 
 
 async def test_usage_outbox_writes_are_bounded_per_tenant(monkeypatch):

@@ -66,7 +66,7 @@ async def test_stopped_native_reader_reaps_process_and_releases_capacity(tmp_pat
         else native_parser.read_native_document("docx", str(source))
     )
     await asyncio.wait_for(started.wait(), timeout=5)
-    capacity = native_parser._CAPACITY[asyncio.get_running_loop()]
+    capacity = native_parser._CAPACITY.get()
     if stop == "cancellation":
         queued = asyncio.create_task(native_parser.run_native_binary_job("pptx_prepare", payload=source.read_bytes()))
         await asyncio.sleep(0)
