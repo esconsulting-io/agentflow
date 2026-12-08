@@ -82,17 +82,20 @@ def check(file: SourceFile) -> Iterator[tuple[int, str]]:
     for node in file.nodes:
         receiver: ast.expr | None = None
         how = ""
+        line = 0
         if isinstance(node, ast.Assign):
+            line = node.lineno
             for target in node.targets:
                 if isinstance(target, ast.Subscript) and (found := _overrides_receiver(target.value)) is not None:
                     receiver, how = found, "dependency_overrides[...] = ..."
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            line = node.lineno
             if node.func.attr == "update" and (found := _overrides_receiver(node.func.value)) is not None:
                 receiver, how = found, "dependency_overrides.update(...)"
             elif node.func.attr == "setitem" and node.args and (found := _overrides_receiver(node.args[0])):
                 receiver, how = found, "setitem(...dependency_overrides...)"
-        if receiver is not None and shared(receiver, node.lineno):
-            yield node.lineno, f"{ast.unparse(receiver)}.{how} on the shared app"
+        if receiver is not None and shared(receiver, line):
+            yield line, f"{ast.unparse(receiver)}.{how} on the shared app"
 
 
 RULE = Rule(
