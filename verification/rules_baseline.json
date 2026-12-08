@@ -828,18 +828,18 @@
     },
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
-      "app/agent_start_service.py": 3649,
+      "app/agent_start_service.py": 3641,
       "app/endpoints/agent_lab.py": 3593,
-      "app/endpoints/chat_preparation.py": 2248,
+      "app/endpoints/chat_preparation.py": 2241,
       "app/endpoints/conversations.py": 4428,
       "app/endpoints/evals.py": 2908,
       "app/endpoints/llm.py": 2325,
       "app/endpoints/shared.py": 2348,
       "app/endpoints/usage.py": 3343,
-      "framework/agents/agent.py": 7122,
+      "framework/agents/agent.py": 7121,
       "framework/agents/conversation_memory.py": 2147,
       "framework/agents/history_rebuilder.py": 2029,
-      "framework/agents/tool_executor.py": 3994,
+      "framework/agents/tool_executor.py": 3988,
       "framework/batch/job_store.py": 3346,
       "framework/batch/processor.py": 3976,
       "framework/database/_conversation_parts_mixin.py": 2423,
@@ -1189,6 +1189,18 @@
       "framework/skills/skill.py": 3,
       "framework/tools/registry.py": 1
     },
+    "SEC-6/unbounded-pipe-read": {
+      "framework/database/tenant_provisioning.py": 3,
+      "framework/document_parsing/native_parser.py": 1,
+      "framework/spreadsheets/engine.py": 1
+    },
+    "SEC-6/unbounded-pipe-read-waived": {},
+    "SEC-6/unsanitised-path-join": {
+      "app/endpoints/attachments.py": 1,
+      "framework/attachments/ingestion.py": 1,
+      "framework/slack/file_ingest.py": 1
+    },
+    "SEC-6/unsanitised-path-join-waived": {},
     "STRM-1/streaming-response": {
       "app/endpoints/knowledge_bases/preview.py": 1
     },

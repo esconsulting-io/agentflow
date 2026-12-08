@@ -12,6 +12,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [AF-5/protected-tests](#af_5_protected_tests) | protected security behavior lost or duplicated | block | script |
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
+| [ASYNC-2/cancelled-with-others](#async_2_cancelled_with_others) | cancellation caught with ordinary errors and not re-raised | block | visitor |
 | [ASYNC-2/suppressed-cancellation](#async_2_suppressed_cancellation) | streaming cleanup swallows cancellation | block | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
 | [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
@@ -54,6 +55,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | ratchet | ruff |
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside the frame channel | block | visitor |
+| [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | ratchet | visitor |
+| [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | ratchet | visitor |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
 | [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
 | [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside framework.llm.litellm_service | ratchet | visitor |
@@ -224,6 +227,144 @@ def main() -> None:
 
 
 async def serve() -> None: ...
+```
+
+<a id="async_2_cancelled_with_others"></a>
+
+## ASYNC-2/cancelled-with-others: cancellation caught with ordinary errors and not re-raised
+
+- Mode: block
+- Detector: visitor in `rules/async_2_cancelled_error.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[ASYNC-2/cancelled-with-others:<case>]: <reason>` on the line or the comment line above; allowed cases: `process-boundary`: the outermost loop of a process or supervised worker, where cancellation means shutdown and the handler logs and returns. A waiver without an allowed case is debt (a violation).
+- Why: Swallowing CancelledError turns a user's Stop or a client disconnect into a silent no-op: the request keeps running and the task can never be cancelled.
+- Fix: Catch `asyncio.CancelledError` in its own `except` clause and end it with `raise` (run cleanup that must finish through `await_cancellation_safe(...)` from framework.utils.async_tasks first). Catch ordinary errors in a separate clause. A `raise OtherError(...) from e` does not count as re-raising.
+- Good example in the tree: `framework/utils/async_tasks.py:21`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+async def persist(work) -> None:
+    try:
+        await work()
+    except (asyncio.CancelledError, ValueError) as e:
+        logger.warning(f"failed: {e}")
+
+
+async def cleanup_without_reraise(work, release) -> None:
+    try:
+        await work()
+    except Exception:
+        try:
+            await release()
+        except BaseException:
+            pass
+```
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import asyncio
+
+
+async def persist(payload):
+    try:
+        await save(payload)
+    except (asyncio.CancelledError, ValueError) as exc:
+        log(exc)
+
+
+async def convert(payload):
+    try:
+        await save(payload)
+    except BaseException as exc:
+        raise RuntimeError("failed") from exc
+
+
+async def anything(payload):
+    try:
+        await save(payload)
+    except:  # noqa: E722
+        return None
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import asyncio
+
+
+async def producer(queue: asyncio.Queue, work) -> None:
+    try:
+        await work()
+    except BaseException as exc:
+        await queue.put(exc)
+
+
+async def collect(failures: list, index: int, work) -> None:
+    try:
+        await work()
+    except BaseException as exc:
+        failures.append((index, exc))
+
+
+async def stored(work) -> BaseException | None:
+    input_error = None
+    try:
+        await work()
+    except (asyncio.CancelledError, RuntimeError) as exc:
+        input_error = exc
+    return input_error
+
+
+async def cleanup_while_unwinding(work, release) -> None:
+    try:
+        await work()
+    except BaseException:
+        try:
+            await release()
+        except (asyncio.CancelledError, Exception):
+            pass
+        raise
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import asyncio
+
+
+async def persist(payload):
+    try:
+        await save(payload)
+    except asyncio.CancelledError:
+        await await_cancellation_safe(save_partial(payload))
+        raise
+    except ValueError as exc:
+        log(exc)
+
+
+async def cleanup(payload):
+    try:
+        await save(payload)
+    except BaseException:
+        await release(payload)
+        raise
+
+
+async def mixed_but_reraised(payload):
+    try:
+        await save(payload)
+    except (asyncio.CancelledError, ValueError) as exc:
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        log(exc)
 ```
 
 <a id="async_2_suppressed_cancellation"></a>
@@ -2265,6 +2406,79 @@ def call(argv, env, request):
     process, channel = spawn_channel_worker(argv, env=env, limits=ChannelLimits(), resources=WorkerResourceLimits())
     channel.send(request)
     return channel.receive(deadline=time.monotonic() + 10)
+```
+
+<a id="sec_6_unbounded_pipe_read"></a>
+
+## SEC-6/unbounded-pipe-read: subprocess output read without a bound
+
+- Mode: ratchet
+- Detector: visitor in `rules/sec_6_untrusted_data.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[SEC-6/unbounded-pipe-read:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: A tool that prints without newlines, or a child that streams forever, fills an unbounded buffer and runs the replica out of memory.
+- Fix: Read the pipe in bounded chunks (`await proc.stdout.read(MAX_BYTES)` or a loop that stops at a byte cap) and drain the other pipe concurrently so the child cannot block. Read `cap + 1` bytes so you can tell an over-size stream from one that fits, and fail or truncate when the cap is hit.
+- Good example in the tree: `framework/document_parsing/parser_worker.py:374`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+async def run(proc):
+    out = await proc.stdout.read()
+    stdout, stderr = await proc.communicate()
+    return out, stdout, stderr
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+MAX_BYTES = 1_000_000
+
+
+async def run(proc, response):
+    chunk = await proc.stdout.read(MAX_BYTES)
+    body = await response.read()
+    return chunk, body
+```
+
+<a id="sec_6_unsanitised_path_join"></a>
+
+## SEC-6/unsanitised-path-join: caller-supplied file name joined into a path
+
+- Mode: ratchet
+- Detector: visitor in `rules/sec_6_untrusted_data.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[SEC-6/unsanitised-path-join:<case>]: <reason>` on the line or the comment line above; allowed cases: `code-owned-name`: the file name is a literal or constant chosen in this repo, never a request, upload, tool argument or remote listing. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: A file name such as `../../etc/cron.d/x` joined into a temp or storage path writes outside the intended directory. The check belongs where the path is built, not in every caller.
+- Fix: Build the path inside the function that writes it with `resolve_path_under_root(root, ...)` (framework/knowledge/upload_staging.py), which resolves the path and rejects anything that escapes the root. Never rely on callers to have cleaned the name.
+- Good example in the tree: `framework/knowledge/upload_staging.py:100`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import os
+from pathlib import Path
+
+
+def stage(temp_dir, file_id, cleaned_filename, upload):
+    a = os.path.join(temp_dir, f"{file_id}_{cleaned_filename}")
+    b = Path(temp_dir) / upload.filename
+    return a, b
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import os
+from pathlib import Path
+
+
+def stage(temp_dir, file_id, filename, upload):
+    a = resolve_path_under_root(Path(temp_dir), f"{file_id}_{filename}")
+    b = Path(temp_dir) / Path(upload.filename).name
+    c = os.path.join(temp_dir, os.path.basename(filename))
+    d = Path(temp_dir) / f"{file_id}.bin"
+    return a, b, c, d
 ```
 
 <a id="strm_1_streaming_response"></a>

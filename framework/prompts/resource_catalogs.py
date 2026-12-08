@@ -13,6 +13,7 @@ from framework.skills import Skill
 
 
 def _guidance(block: str, filename: str) -> str:
+    # allow[SEC-6/unsanitised-path-join:code-owned-name]: every caller passes a literal bundled file name
     return (builtin_prompt_root() / "dynamic" / block / filename).read_text(encoding="utf-8").strip()
 
 
