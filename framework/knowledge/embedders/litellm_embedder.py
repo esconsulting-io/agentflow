@@ -33,9 +33,11 @@ from framework.llm.litellm_service import (
     require_provider_execution_accounting,
 )
 from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
-from framework.llm.providers.errors import provider_rejection_proves_no_spend
+from framework.llm.providers.errors import interactive_retryable_errors, provider_rejection_proves_no_spend
+from framework.llm.retry_manager import RetryManager
 from framework.llm.usage_helpers import embedding_input_cost_per_token
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import RetryStrategy
 from framework.observability.metrics import safe_increment
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
@@ -73,6 +75,7 @@ class LiteLLMEmbedder:
         encoding_format: str = "float",
         enforce_tenant_model_policy: bool = True,
         request_timeout_seconds: float | None = None,
+        batch_retries: int = 0,
     ):
         """
         Initialize LiteLLM embedder.
@@ -92,6 +95,12 @@ class LiteLLMEmbedder:
                 dispatch once, so a slow or failing provider fails within this bound;
                 retry is left to the caller. ``None`` keeps the provider
                 client's own timeout and retry defaults.
+            batch_retries: How many times ``embed_documents`` re-sends one
+                provider batch after a typed transient error (rate limit,
+                connection, timeout, unavailable), with jittered backoff that
+                honours a provider ``Retry-After``. Only the failed batch is
+                re-sent; batches that already succeeded are kept. Auth,
+                malformed-request and budget errors are never retried.
         """
         self.model = model
         self.effective_model = model
@@ -101,6 +110,14 @@ class LiteLLMEmbedder:
         if request_timeout_seconds is not None and request_timeout_seconds <= 0:
             raise ValueError("request_timeout_seconds must be positive")
         self.request_timeout_seconds = request_timeout_seconds
+        if type(batch_retries) is not int or batch_retries < 0:
+            raise ValueError("batch_retries must be a non-negative integer")
+        self._batch_retry_config = RetryManager.configure_retry(
+            strategy=RetryStrategy.EXPONENTIAL if batch_retries else RetryStrategy.NONE,
+            max_retries=batch_retries,
+            retry_on_exceptions=list(interactive_retryable_errors()),
+            respect_retry_after=True,
+        )
         self._embedding_dim = self._dimension_for_model(model)
 
         # The shared memory embedder must never reuse another tenant/payer's vectors.
@@ -330,13 +347,12 @@ class LiteLLMEmbedder:
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
         except Exception as e:
-            # Preserve the original exception type so downstream
-            # classification + retry can act: typed litellm provider errors
+            # Preserve the original exception type so the caller's error
+            # classification can act: typed litellm provider errors
             # (RateLimitError / ServiceUnavailableError / AuthenticationError /
             # Timeout) and framework budget errors (BudgetLimitReached etc.,
             # which subclass RuntimeError) must reach the caller unchanged.
-            # Flattening to a bare RuntimeError makes retry_manager's
-            # retry_if_exception_type miss the transient-error types.
+            # Transient errors were already retried per batch in _embed_batch.
             logger.error(f"LiteLLM embedding failed: {e}", exc_info=True)
             if is_litellm_exception(e):
                 raise
@@ -349,20 +365,24 @@ class LiteLLMEmbedder:
         tenant_id: str | None,
         resolved_model: "ResolvedTenantModel",
     ) -> list[list[float]]:
-        """Embed a single batch of documents.
+        """Embed a single batch of documents, re-sending only this batch on a typed transient error.
 
         The caller resolves the model and consumes the logical request's RPM
-        slot once.
+        slot once. Each attempt is a separate provider dispatch and is accounted
+        for on its own, so a retried batch never hides a billed attempt.
         """
 
-        kwargs = self._document_embedding_kwargs(resolved_model.model, documents)
-        self._apply_request_timeout(kwargs)
-        response = await self._dispatch_embedding(
-            kwargs,
-            tenant_id=tenant_id,
-            resolved_model=resolved_model,
-            input_count=len(documents),
-        )
+        async def attempt() -> Any:
+            kwargs = self._document_embedding_kwargs(resolved_model.model, documents)
+            self._apply_request_timeout(kwargs)
+            return await self._dispatch_embedding(
+                kwargs,
+                tenant_id=tenant_id,
+                resolved_model=resolved_model,
+                input_count=len(documents),
+            )
+
+        response = await RetryManager.execute_with_retry(attempt, self._batch_retry_config)
         return [item["embedding"] for item in response.data]
 
     async def _dispatch_embedding(

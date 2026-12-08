@@ -90,9 +90,7 @@ from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
-from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import RetryStrategy
 from framework.plugins.contracts import ScopeRef
 from framework.security.redaction import redact_value
 from framework.services.tenant_llm_service import (
@@ -112,6 +110,8 @@ logger = get_logger()
 _T = TypeVar("_T")
 
 _shared_embedders: dict[tuple[str, str, int], LiteLLMEmbedder] = {}
+# Re-sends of one failed provider batch during a build; a blip never re-embeds the batches that succeeded.
+_EMBEDDING_BATCH_RETRIES = 3
 
 
 def _source_path_is_represented(path: str, indexed_source_files: set[str]) -> bool:
@@ -565,7 +565,11 @@ class KnowledgeBase:
             key = (self._tenant, self.embedding_model, EMBEDDING_STORAGE_DIMENSION)
             embedder = _shared_embedders.get(key)
             if embedder is None:
-                embedder = LiteLLMEmbedder(model=self.embedding_model, dimensions=EMBEDDING_STORAGE_DIMENSION)
+                embedder = LiteLLMEmbedder(
+                    model=self.embedding_model,
+                    dimensions=EMBEDDING_STORAGE_DIMENSION,
+                    batch_retries=_EMBEDDING_BATCH_RETRIES,
+                )
                 _shared_embedders[key] = embedder
             self._embedder = embedder
 
@@ -1397,20 +1401,9 @@ class KnowledgeBase:
                     continue
                 _queue_optional_values(field, [d.metadata.get(field, "") for d in documents])
 
-        # Retry transient errors with backoff so a single blip doesn't
-        # terminalize the whole build (same shape as the enrichment
-        # processor). RetryManager's default list retries only typed
-        # transient errors; auth errors and framework budget errors
-        # (RuntimeError subclasses) propagate immediately.
-        retry_config = RetryManager.configure_retry(
-            strategy=RetryStrategy.EXPONENTIAL,
-            max_retries=3,
-        )
-        all_embeddings = await RetryManager.execute_with_retry(
-            self.embedder.embed_documents,
-            retry_config,
-            texts_to_embed,
-        )
+        # The embedder retries each provider batch on typed transient errors,
+        # so a blip re-sends one batch instead of the whole build.
+        all_embeddings = await self.embedder.embed_documents(texts_to_embed)
         if len(all_embeddings) != len(texts_to_embed):
             raise RuntimeError(
                 f"Embedding provider returned {len(all_embeddings)} vectors for {len(texts_to_embed)} texts"

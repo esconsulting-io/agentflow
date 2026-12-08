@@ -49,6 +49,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | ratchet | visitor |
 | [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | ratchet | visitor |
+| [QRY-3/whole-run-embedding-retry](#qry_3_whole_run_embedding_retry) | retry around a whole multi-batch embedding call | block | visitor |
 | [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | ratchet | visitor |
 | [QRY-4/offset](#qry_4_offset) | OFFSET pagination | ratchet | visitor |
 | [QRY-4/per-item-await](#qry_4_per_item_await) | per-item service read in a loop | ratchet | visitor |
@@ -2172,6 +2173,68 @@ async def search(session):
 async def search_inline(session):
     await session.execute(text("SET LOCAL statement_timeout = '5s'"))
     await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+```
+
+<a id="qry_3_whole_run_embedding_retry"></a>
+
+## QRY-3/whole-run-embedding-retry: retry around a whole multi-batch embedding call
+
+- Mode: block
+- Detector: visitor in `rules/qry_3_whole_run_embedding_retry.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-3/whole-run-embedding-retry:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: `embed_documents` fans one request out to many provider batches. A retry around the whole call re-embeds (and re-bills) every batch that already succeeded, and re-takes the request's admission slot, when one batch hits a rate limit.
+- Fix: Call `embed_documents` once and let the embedder retry each provider batch: construct it with `LiteLLMEmbedder(..., batch_retries=N)`. Only the failed batch is re-sent.
+- Good example in the tree: `framework/knowledge/embedders/litellm_embedder.py:368`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from tenacity import AsyncRetrying, retry
+
+from framework.llm.retry_manager import RetryManager
+
+
+async def build(e, texts, config):
+    return await RetryManager.execute_with_retry(e.embed_documents, config)
+
+
+async def build_lambda(e, t, c):
+    return await RetryManager.execute_with_retry(lambda: e.embed_documents(t), c)
+
+
+@retry(reraise=True)
+async def build_decorated(embedder, texts):
+    return await embedder.embed_documents(texts)
+
+
+async def build_loop(embedder, texts):
+    async for attempt in AsyncRetrying():
+        with attempt:
+            return await embedder.embed_documents(texts)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from tenacity import retry
+
+from framework.llm.retry_manager import RetryManager
+
+
+async def build(embedder, texts):
+    # The embedder retries each provider batch itself.
+    return await embedder.embed_documents(texts)
+
+
+async def one_batch(embedder, kwargs, config):
+    # Retrying a single provider dispatch is the per-batch shape.
+    return await RetryManager.execute_with_retry(embedder._dispatch_embedding, config, kwargs)
+
+
+@retry(reraise=True)
+async def enrich(processor, chunk):
+    return await processor.process(chunk)
 ```
 
 <a id="qry_4_list_route_limit"></a>
