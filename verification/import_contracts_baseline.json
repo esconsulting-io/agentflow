@@ -23,8 +23,6 @@
       "app.endpoints.catalog_origins -> sqlalchemy",
       "app.endpoints.eval_question_sets -> framework.database.migration_models",
       "app.endpoints.evals -> framework.database.migration_models",
-      "app.endpoints.icons -> framework.database.migration_models",
-      "app.endpoints.icons -> sqlalchemy",
       "app.endpoints.integration_actions -> sqlalchemy",
       "app.endpoints.slack_admin -> framework.database.migration_models",
       "app.endpoints.slack_user_links -> framework.database.migration_models",
