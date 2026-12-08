@@ -8,7 +8,6 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Path, Query, status
 from fastapi.responses import HTMLResponse
 from mcp.shared.auth import OAuthClientInformationFull
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.auth_failures import is_infrastructure_failure
@@ -31,6 +30,7 @@ from app.endpoints.mcp_server_provisioning import (
 )
 from config.settings import local_development_features_enabled
 from framework.database.connection import get_database, tenant_context
+from framework.database.session import DbSession
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
@@ -83,7 +83,7 @@ async def _complete_user_oauth_projection(
         raise McpServiceError("OAuth credential is missing its grant identity")
     discovery = await McpService.discover_url(server.endpoint_url, headers=headers)
     async with (await get_database()).async_session_factory() as raw_session:
-        db_session = cast(AsyncSession, raw_session)
+        db_session = cast(DbSession, raw_session)
         await McpService.merge_user_discovery_into_catalog(
             server.id,
             discovery=discovery,

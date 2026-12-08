@@ -8,7 +8,6 @@ import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
@@ -57,6 +56,7 @@ from framework.database.base import (
     PromptBlockDefinition,
 )
 from framework.database.connection import get_database
+from framework.database.errors import ConstraintViolation
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_guidance, eval_environment_now, eval_environment_timezone
@@ -204,11 +204,11 @@ class _UserMessageSeqCollision(Exception):
     """Raised when a user message insert loses the conversation seq race."""
 
 
-def _is_user_message_duplicate_part(exc: IntegrityError) -> bool:
+def _is_user_message_duplicate_part(exc: ConstraintViolation) -> bool:
     return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_PKEY_CONSTRAINT
 
 
-def _is_user_message_seq_collision(exc: IntegrityError) -> bool:
+def _is_user_message_seq_collision(exc: ConstraintViolation) -> bool:
     return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_SEQ_CONSTRAINT
 
 
@@ -516,7 +516,7 @@ async def _persist_user_message(
         if attachment_ids:
             add_message_kwargs["attachment_ids"] = attachment_ids
         return await ConversationService.add_user_message_part(**add_message_kwargs)
-    except IntegrityError as e:
+    except ConstraintViolation as e:
         db_sqlstate = sqlstate(e)
         db_constraint = constraint_name(e)
         if _is_user_message_seq_collision(e):

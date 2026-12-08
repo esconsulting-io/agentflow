@@ -8,12 +8,12 @@ from fastapi.security import HTTPAuthorizationCredentials
 import jwt
 from microsoft_teams.api import MessageActivity
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.teams_operations import current_user_email, enroll_current_user, get_bot, list_bots, save_bot
 from framework.database.connection import tenant_context, validate_tenant_name
+from framework.database.errors import ConstraintViolation
 from framework.teams.client import require_connector_url, validate_activity_token
 from framework.teams.events import normalize_teams_channel_message
 from framework.teams.jobs import TeamsTurnJob, queue_teams_turn
@@ -54,7 +54,7 @@ async def put_bot(
 ) -> TeamsBotView:
     try:
         bot_id = await save_bot(payload)
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         raise HTTPException(409, "This Microsoft app is already assigned to another agent.") from exc
     bots = await list_bots(agent_id=payload.agent_id, principal_id=current_user.user_id)
     bot = next(bot for bot in bots if bot.id == bot_id)
@@ -81,7 +81,7 @@ async def connect_account(
         email = await current_user_email(current_user, credentials.credentials if credentials else None)
     try:
         await enroll_current_user(bot_id=bot_id, principal_id=current_user.user_id, email=email)
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         raise HTTPException(409, "This email is already connected to another account.") from exc
     return Response(status_code=204)
 

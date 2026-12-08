@@ -16,7 +16,6 @@ import uuid
 
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
 from app.api_errors import ApiError, api_error_responses
@@ -41,6 +40,7 @@ from app.resource_draft_context import resource_draft_creation
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
 from framework.database._sqlstate import constraint_name
+from framework.database.errors import ConstraintViolation
 from framework.knowledge.creation_runtime import (
     create_kb_instance,
     generate_and_persist_kb_description,
@@ -488,7 +488,7 @@ async def _clean_up_failed_creation(
     """
     name_conflict = (
         draft_creation is not None
-        and isinstance(e, IntegrityError)
+        and isinstance(e, ConstraintViolation)
         and constraint_name(e) in {"uq_knowledge_bases_legacy_name", "uq_knowledge_bases_scoped_name"}
     )
     if not name_conflict and not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)):

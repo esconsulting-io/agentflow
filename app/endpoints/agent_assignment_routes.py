@@ -19,13 +19,13 @@ from typing import Annotated, Any, Generic, TypeVar
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
 from pydantic import AfterValidator, BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.agents.access import agent_is_accessible
 from framework.database.connection import get_database
+from framework.database.session import DbSession
 from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.catalog_agent_associations import AgentRef
 
@@ -79,7 +79,7 @@ class AgentAssignmentSpec(Generic[SummaryT, IdT]):
 
 
 async def load_assignment_agent(
-    agent_id: str, principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+    agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> AgentRef:
     """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
     db = await get_database()

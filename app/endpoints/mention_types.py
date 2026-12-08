@@ -28,8 +28,6 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import (
@@ -47,8 +45,9 @@ from app.endpoints.shared import REQUEST_ID_LIST_MAX_ITEMS, invalidate_agent_res
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
-from framework.database.errors import AgentsNotFoundError
+from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.session import DbSession
 from framework.icons.contracts import IconSelection
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import assigned_mention_type_keys, selection_with
@@ -633,7 +632,7 @@ async def create_mention_type(request: MentionTypeCreateRequest, current_user: C
             f"Agents not found: {', '.join(exc.agent_ids)}.",
             {"agent_ids": list(exc.agent_ids)},
         ) from exc
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
         raise _name_taken(request.name) from exc
@@ -789,7 +788,7 @@ async def _authorize_assignment_read(_current_user: AuthenticatedPrincipal, _inc
 
 
 async def _list_agent_mention_types(
-    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
+    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[MentionTypeSummary]:
     db = await get_database()
     rows, availability = await read_mention_type_rows(db, session=session)

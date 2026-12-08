@@ -16,7 +16,6 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentIdPath
@@ -75,6 +74,7 @@ from framework.context.tool_context import (
 )
 from framework.database.base import ConversationRecallMatch, PromptBlockData, PromptBlockDefinition, PromptConfigData
 from framework.database.connection import get_database
+from framework.database.session import DbSession
 from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -241,7 +241,7 @@ def _catalog_fields(blocks: list[PromptBlockCatalogItem]) -> dict[str, Any]:
 
 
 async def _load_agent(
-    agent_id: str, principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+    agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> AgentCatalogEntry:
     """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
     config = await (await get_database()).get_agent(agent_id, session=session)

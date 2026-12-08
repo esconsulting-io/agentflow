@@ -10,7 +10,6 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Request, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router
@@ -29,6 +28,7 @@ from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
+from framework.database.session import DbSession
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -55,7 +55,7 @@ async def _summaries(
     request: Request,
     current_user: AuthenticatedPrincipal,
     is_tenant_admin: bool,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> list[KnowledgeBaseSummary]:
     """Summaries of already-authorized KBs, in ``kb_ids`` order."""
     owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
@@ -80,7 +80,7 @@ async def _list_agent_knowledge_bases(
     agent: AgentRef,
     current_user: AuthenticatedPrincipal,
     include_unavailable: bool,
-    session: AsyncSession,
+    session: DbSession,
     *,
     request: Request,
 ) -> list[KnowledgeBaseSummary]:

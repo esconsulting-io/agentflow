@@ -4,13 +4,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Security
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints.cancellation import get_cancellation_principal, tenant_admin_cancellation_authority
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.cancellation import OperationCancelled
+from framework.database.errors import DatabaseError
 from framework.extensions.delegation_events import (
     DelegatedExecutionTarget,
     DelegationCancellationReceipt,
@@ -74,7 +74,7 @@ async def inspect_event_binding(
     except (DelegationEventConflict, OperationCancelled) as exc:
         raise HTTPException(status_code=409, detail="Delegation event binding is no longer available.") from exc
     except (
-        SQLAlchemyError,
+        DatabaseError,
         ConnectionError,
         TimeoutError,
         ValueError,
@@ -101,7 +101,7 @@ async def deliver_event(
     except OperationCancelled as exc:
         raise HTTPException(status_code=409, detail="Cancellation was requested for this execution.") from exc
     except (
-        SQLAlchemyError,
+        DatabaseError,
         ConnectionError,
         TimeoutError,
         ValueError,
@@ -124,5 +124,5 @@ async def cancel_event_binding(
         raise HTTPException(status_code=404, detail="Delegation event binding was not found.") from exc
     except DelegationEventConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError) as exc:
+    except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="Delegation event cancellation is unavailable.") from exc

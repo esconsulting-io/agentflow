@@ -6,7 +6,6 @@ from typing import Any
 import uuid
 
 from fastapi import HTTPException
-import sqlalchemy.exc as sa_exc
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_metadata import parse_metadata_dict
@@ -18,6 +17,7 @@ from framework.batch.provider_batches import (
     resolved_request_response_format,
     validate_provider_batch_request,
 )
+from framework.database.errors import ConstraintViolation
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.llm.model_registry import temperature_range_error
@@ -128,7 +128,7 @@ async def submit_async_operation(
             items=items_serialized,
             metadata=metadata,
         )
-    except sa_exc.IntegrityError as exc:
+    except ConstraintViolation as exc:
         if idempotency_key:
             existing = await find_job_by_idempotency_key(
                 user_id=user_id,

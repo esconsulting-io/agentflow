@@ -13,8 +13,6 @@ from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, Response, status
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.mcp_server_contracts import (
@@ -52,6 +50,8 @@ from app.endpoints.mcp_server_provisioning import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
+from framework.database.errors import ConstraintViolation
+from framework.database.session import DbSession
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.directory import record_catalog_install
 from framework.logging.enhanced_logger import get_logger
@@ -332,7 +332,7 @@ async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: Cur
             await record_catalog_install(server_id=server.id, catalog_id=catalog_id, session=session)
             await session.commit()
             server = replace(server, catalog_id=catalog_id if server.endpoint_url == manifest.endpoint_url else None)
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "mcp_server_name_taken",
@@ -390,7 +390,7 @@ async def create_mcp_server(request: McpServerCreateRequest, current_user: Curre
             oauth_scopes=request.oauth_scopes,
             oauth_resource=request.oauth_resource,
         )
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT, "mcp_server_name_taken", f"MCP server '{request.name}' already exists."
         ) from exc
@@ -451,7 +451,7 @@ async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: Curren
     server = await _load_server(mcp_server_id)
     try:
         async with (await get_database()).async_session_factory() as raw_session:
-            session = cast(AsyncSession, raw_session)
+            session = cast(DbSession, raw_session)
             locked_server = await McpService.get_server(server.id, session=session, for_update=True)
             if locked_server is None:
                 raise _server_not_found(mcp_server_id)
@@ -580,7 +580,7 @@ async def delete_mcp_credential(
     if not is_admin and (credential.credential_scope != "user" or credential.user_id != current_user.user_id):
         raise _permission_denied("Only tenant admins can delete tenant MCP credentials.")
     async with (await get_database()).async_session_factory() as raw_session:
-        session = cast(AsyncSession, raw_session)
+        session = cast(DbSession, raw_session)
         await acquire_locks(session, [oauth_refresh_lock_key(credential)])
         current = await McpService.get_credential(
             server_id=server.id,
@@ -650,7 +650,7 @@ async def import_mcp_tool(
             created_by_user_id=current_user.user_id,
             catalog_status="active",
         )
-    except (IntegrityError, McpToolAlreadyImportedError) as exc:
+    except (ConstraintViolation, McpToolAlreadyImportedError) as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "mcp_tool_already_imported",

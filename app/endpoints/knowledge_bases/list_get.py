@@ -3,7 +3,6 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, Query, Request
-from sqlalchemy.engine import RowMapping
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
@@ -21,6 +20,7 @@ from app.endpoints.resource_models import ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
 from framework.database.connection import get_database
+from framework.database.session import DbRow
 from framework.knowledge.access_policy import can_write_knowledge_base
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status
@@ -99,7 +99,7 @@ async def list_knowledge_bases(
 
 
 async def knowledge_base_summaries(
-    rows: Sequence[RowMapping],
+    rows: Sequence[DbRow],
     *,
     owner_scope_path: tuple[ScopeRef, ...] | None,
     current_user: AuthenticatedPrincipal,
@@ -141,7 +141,7 @@ def _owner_fields(
 
 
 def _catalog_fields(
-    row: RowMapping,
+    row: DbRow,
     *,
     scope_authority: KnowledgeBaseScopeAuthority,
     can_write: bool,
@@ -209,7 +209,7 @@ def _catalog_fields(
     }
 
 
-def _files_without_readable_content(row: RowMapping) -> list[str]:
+def _files_without_readable_content(row: DbRow) -> list[str]:
     """Originals that produced no text: retained sources in state ``empty``, else the KB's chunkless paths."""
     if row["has_source_inventory"]:
         return list(row["empty_source_names"])

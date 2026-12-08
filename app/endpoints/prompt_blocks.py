@@ -25,8 +25,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import TENANT_ADMIN, authorize
@@ -38,6 +36,8 @@ from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy, set_tools
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database
+from framework.database.errors import ConstraintViolation
+from framework.database.session import DbSession
 from framework.execution.request_preparation import load_run_memory_enabled
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
@@ -398,7 +398,7 @@ async def _update_prompt_block_or_conflict(
     updates: dict[str, Any],
     *,
     expected_revision: int | None,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
     actor_user_id: str | None = None,
     owner_agent_id: str | None = None,
 ) -> Any:
@@ -719,7 +719,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
                 available=payload["available"],
                 created_by_user_id=current_user.user_id,
             )
-        except IntegrityError as exc:
+        except ConstraintViolation as exc:
             raise _prompt_block_already_exists(request.name) from exc
         response = _detail(request.name, row, current_user)
         await record_catalog_mutation(
@@ -783,7 +783,7 @@ async def _update_prompt_block_impl(
     request: PromptBlockUpdateRequest,
     current_user: AuthenticatedPrincipal,
     *,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> PromptBlockData | None:
     """Update a stored block/template, static override, or code-managed dynamic metadata.
 

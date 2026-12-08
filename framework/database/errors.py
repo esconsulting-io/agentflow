@@ -1,4 +1,18 @@
-"""Typed database lifecycle errors shared by framework and API layers."""
+"""Typed database lifecycle errors shared by framework and API layers.
+
+``DatabaseError`` and ``ConstraintViolation`` name the SQLAlchemy failures the API layer maps to HTTP responses, so
+endpoints catch them without importing SQLAlchemy (LAYER-2). ``framework.database._sqlstate`` classifies them further.
+"""
+
+from typing import TypeAlias
+
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+DatabaseError: TypeAlias = SQLAlchemyError
+"""Any failure raised by the database layer (connection, timeout, SQL or constraint)."""
+
+ConstraintViolation: TypeAlias = IntegrityError
+"""A write rejected by a database constraint (unique, foreign key, not-null or check)."""
 
 
 class DatabaseBusyError(RuntimeError):

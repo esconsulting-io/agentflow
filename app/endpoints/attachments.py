@@ -17,7 +17,6 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, 
 from fastapi.params import Form as FormParam
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_catalog import get_active_agent_catalog_entry
 from app.conversation_access import require_attachment_upload_access, require_conversation_access
@@ -47,6 +46,7 @@ from framework.attachments import (
     search_attachment_files,
 )
 from framework.database.connection import get_database
+from framework.database.session import DbSession
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.conversation_service import ConversationService
@@ -250,7 +250,7 @@ def _agent_metadata_id(agent, fallback_id: str) -> str:
     return fallback_id
 
 
-async def _get_agent_metadata_id(agent_id: str, *, session: AsyncSession | None = None) -> str:
+async def _get_agent_metadata_id(agent_id: str, *, session: DbSession | None = None) -> str:
     agent = await get_active_agent_catalog_entry(agent_id, session=session)
     return _agent_metadata_id(agent, agent_id)
 

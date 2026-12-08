@@ -18,7 +18,7 @@ https://www.postgresql.org/docs/current/errcodes-appendix.html.
 
 from __future__ import annotations
 
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 PG_UNIQUE_VIOLATION = "23505"
 PG_FOREIGN_KEY_VIOLATION = "23503"
@@ -26,8 +26,8 @@ PG_UNDEFINED_TABLE = "42P01"
 PG_UNDEFINED_COLUMN = "42703"
 
 
-def sqlstate(exc: DBAPIError) -> str | None:
-    """Extract the Postgres SQLSTATE from a SQLAlchemy DBAPIError."""
+def sqlstate(exc: SQLAlchemyError) -> str | None:
+    """Extract the Postgres SQLSTATE from a SQLAlchemy error; None when it wraps no driver error."""
     orig = getattr(exc, "orig", None)
     for candidate in (orig, getattr(orig, "__cause__", None)):
         if candidate is None:

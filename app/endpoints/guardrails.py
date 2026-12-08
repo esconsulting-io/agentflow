@@ -17,7 +17,6 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router
@@ -25,6 +24,7 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.database.session import DbSession
 from framework.guardrails.authoring import GuardrailCreateRequest
 from framework.guardrails.catalog import (
     GuardrailBuiltInError,
@@ -260,7 +260,7 @@ def _detail(setting: GuardrailEditorSetting, *, agents: list[AgentRef], caller: 
 
 
 async def _visible_agents(
-    guardrail_ids: list[str], current_user: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+    guardrail_ids: list[str], current_user: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> dict[str, list[AgentRef]]:
     db = await get_database()
     return visible_agent_associations(
@@ -440,7 +440,7 @@ def _agent_guardrail(
 
 
 async def _list_agent_guardrails(
-    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
+    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[AgentGuardrail]:
     db = await get_database()
     caller = await _caller(current_user)

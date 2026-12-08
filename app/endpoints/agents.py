@@ -15,7 +15,6 @@ from typing import Annotated, Any, Literal, Self, cast
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import TENANT_ADMIN, authorize, scope_or_tenant_admin
@@ -62,6 +61,7 @@ from framework.agents.identity import is_main_agent
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
+from framework.database.session import DbSession
 from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     merge_runtime_effective_model_policy,
@@ -892,7 +892,7 @@ async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Resp
 
 
 async def _list_sub_agents(
-    agent: Any, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
+    agent: Any, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[AgentSummary]:
     del session  # the catalog read owns its lease
     catalog, parents = await _catalog(current_user, include_unavailable=include_unavailable)

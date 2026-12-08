@@ -26,7 +26,6 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
@@ -48,6 +47,7 @@ from framework.connections.workspace_keys import (
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database, tenant_context
+from framework.database.errors import ConstraintViolation
 from framework.exceptions import ToolError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
@@ -809,7 +809,7 @@ async def create_custom_api_integration(
         )
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
         raise HTTPException(

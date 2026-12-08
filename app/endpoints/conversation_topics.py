@@ -5,7 +5,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -13,6 +12,7 @@ from framework.conversation_topics import store
 from framework.conversation_topics.analytics import TopicAnalytics, analytics
 from framework.conversation_topics.models import Topic, TopicOverview, TopicSettings, TopicWrite
 from framework.database.connection import get_current_tenant
+from framework.database.errors import ConstraintViolation
 
 
 async def require_admin(user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)]) -> None:
@@ -44,7 +44,7 @@ async def create_topic(value: TopicWrite) -> None:
         await store.save_topic(value)
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         raise HTTPException(409, detail="A topic with this name already exists.") from exc
 
 
@@ -54,7 +54,7 @@ async def update_topic(topic_id: Annotated[str, Path(min_length=1, max_length=10
         await store.save_topic(value, topic_id)
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         raise HTTPException(409, detail="A topic with this name already exists.") from exc
 
 

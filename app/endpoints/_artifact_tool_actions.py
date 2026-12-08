@@ -10,7 +10,6 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
@@ -40,6 +39,7 @@ from framework.artifacts.tool_action_execution import (
     release_artifact_tool_action_claim,
 )
 from framework.database.base import ArtifactData
+from framework.database.errors import DatabaseError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
@@ -155,7 +155,7 @@ async def try_release_artifact_tool_action_claim(
             config=config,
             expected_content=expected_content,
         )
-    except (RuntimeError, OSError, SQLAlchemyError):
+    except (RuntimeError, OSError, DatabaseError):
         logger.warning(
             f"Failed to release artifact action claim artifact_id={artifact_id}",
             exc_info=True,
@@ -178,7 +178,7 @@ async def try_mark_artifact_tool_action_outcome_unknown(
             expected_content=expected_content,
             result_state=result_state,
         )
-    except (RuntimeError, OSError, SQLAlchemyError):
+    except (RuntimeError, OSError, DatabaseError):
         logger.warning(
             f"Failed to mark artifact action outcome unknown artifact_id={artifact_id}",
             exc_info=True,

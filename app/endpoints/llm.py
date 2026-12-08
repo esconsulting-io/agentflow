@@ -23,7 +23,6 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.execution_principal import get_execution_principal
@@ -49,6 +48,7 @@ from framework.agents.conversation_memory import MemoryConfig
 from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.connections.workspace_keys import resolve_external_api_key
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+from framework.database.errors import DatabaseError
 from framework.integrations.manifests import is_external_api_key_provider
 from framework.llm import provider_model_access
 from framework.llm.council_models import CouncilModels
@@ -1541,7 +1541,7 @@ async def _model_options_for_tenant(
         return options, [], policy.default_decision_model if category == "decision" else None
     try:
         configurations = await service.get_tenant_configurations(tenant_id)
-    except ProgrammingError as exc:
+    except DatabaseError as exc:
         if sqlstate(exc) != PG_UNDEFINED_TABLE:
             raise
         # The per-provider reads this snapshot replaces treated a missing
@@ -1940,7 +1940,7 @@ async def get_model_access_settings(
             enabled_embedding_models=list(saved.enabled_embedding_models),
             disabled_providers=list(saved.disabled_providers),
         )
-    except (ValueError, RuntimeError, OSError, SQLAlchemyError) as exc:
+    except (ValueError, RuntimeError, OSError, DatabaseError) as exc:
         raise HTTPException(status_code=503, detail="Saved model access settings are unavailable.") from exc
 
 
