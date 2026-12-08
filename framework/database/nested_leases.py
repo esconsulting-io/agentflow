@@ -41,10 +41,10 @@ logger = get_logger()
 NestedLeasePolicy = Literal["warn", "raise", "record"]
 
 # Where a lease was opened: the first frame outside the session machinery, as (code object, line).
-_Origin = tuple[CodeType, int] | None
+LeaseOrigin = tuple[CodeType, int] | None
 # (task id, tenant, origin) for each lease this context's tasks hold. A tuple, so each ``set`` makes a new value and
 # a child context never sees a parent's later changes.
-_held: ContextVar[tuple[tuple[int, str, _Origin], ...]] = ContextVar("tenant_session_leases", default=())
+_held: ContextVar[tuple[tuple[int, str, LeaseOrigin], ...]] = ContextVar("tenant_session_leases", default=())
 _allowed: ContextVar[str | None] = ContextVar("nested_lease_allowed_reason", default=None)
 
 _policy: NestedLeasePolicy = "warn"
@@ -67,7 +67,8 @@ class NestedLeaseError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class LeaseToken:
-    previous: tuple[tuple[int, str, _Origin], ...]
+    previous: tuple[tuple[int, str, LeaseOrigin], ...]
+    origin: LeaseOrigin = None
 
 
 _POLICIES: tuple[NestedLeasePolicy, ...] = ("warn", "raise", "record")
@@ -117,7 +118,7 @@ def _task_key() -> int:
     return id(task) if task is not None else 0
 
 
-def _origin() -> _Origin:
+def _origin() -> LeaseOrigin:
     """The first frame outside the session machinery. Cheap: no string is built until a report needs one."""
     frame = sys._getframe(2)
     while frame is not None:
@@ -127,7 +128,7 @@ def _origin() -> _Origin:
     return None
 
 
-def _describe(origin: _Origin) -> str:
+def describe_origin(origin: LeaseOrigin) -> str:
     """``path:line in function``, relative to the repo."""
     if origin is None:
         return "<unknown>"
@@ -144,7 +145,7 @@ def enter_lease(tenant_name: str) -> LeaseToken:
     if outer is not None:
         _report_nested(tenant_name, inner=origin, outer=outer[2])
     _held.set((*held, (task, tenant_name, origin)))
-    return LeaseToken(previous=held)
+    return LeaseToken(previous=held, origin=origin)
 
 
 def exit_lease(token: LeaseToken) -> None:
@@ -153,7 +154,7 @@ def exit_lease(token: LeaseToken) -> None:
     _held.set(token.previous)
 
 
-def _report_nested(tenant_name: str, *, inner: _Origin, outer: _Origin) -> None:
+def _report_nested(tenant_name: str, *, inner: LeaseOrigin, outer: LeaseOrigin) -> None:
     reason = _allowed.get()
     safe_increment(
         "database.admission.nested",
@@ -162,7 +163,7 @@ def _report_nested(tenant_name: str, *, inner: _Origin, outer: _Origin) -> None:
     )
     if reason:
         return
-    site = f"{_describe(inner)} <- held by {_describe(outer)}"
+    site = f"{describe_origin(inner)} <- held by {describe_origin(outer)}"
     first_time = site not in _sites
     if first_time and len(_sites) >= _MAX_SITES:
         site = "<other>"

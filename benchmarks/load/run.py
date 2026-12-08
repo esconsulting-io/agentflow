@@ -34,7 +34,8 @@ database), and for checkout counts ``DB_TENANT_REGISTRY_ENABLED=true``,
 
 import argparse
 import asyncio
-from dataclasses import asdict, dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
 import math
@@ -47,7 +48,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, NamedTuple
 import uuid
 
 import asyncpg
@@ -104,6 +105,9 @@ NOT_A_QUERY = re.compile(
 )
 CHECKOUT_METRIC = "agentflow.database.pool.checkout"
 HOLD_METRIC = "agentflow.database.pool.connection_hold_seconds"
+# CONN-1 (roadmap C22): the most tenant sessions one request held at once, and who opened each lease.
+PEAK_LEASES_METRIC = "agentflow.database.request.peak_leases"
+LEASE_METRIC = "agentflow.database.lease.acquired"
 IDLE_SAMPLE_SECONDS = 3
 STATSD_SETTLE_SECONDS = 0.1
 DATADOG_GAUGE = 3
@@ -125,21 +129,39 @@ class StatsdListener(asyncio.DatagramProtocol):
     def __init__(self) -> None:
         self.checkouts = 0.0
         self.hold_seconds = 0.0
+        self.peak_leases = 0.0
+        self.leases_by_subsystem: Counter[str] = Counter()
 
     def datagram_received(self, data: bytes, _addr: Any) -> None:
         for line in data.decode(errors="replace").splitlines():
             name, _, rest = line.partition(":")
-            value = rest.split("|", 1)[0]
+            fields = rest.split("|")
+            value = fields[0]
             if name == CHECKOUT_METRIC:
                 self.checkouts += float(value)
             elif name == HOLD_METRIC:
                 self.hold_seconds += float(value)
+            elif name == PEAK_LEASES_METRIC:
+                self.peak_leases = max(self.peak_leases, float(value))
+            elif name == LEASE_METRIC:
+                tags = next((field[1:].split(",") for field in fields[1:] if field.startswith("#")), [])
+                subsystem = next((tag.split(":", 1)[1] for tag in tags if tag.startswith("subsystem:")), "unknown")
+                self.leases_by_subsystem[subsystem] += int(float(value))
 
-    async def take(self) -> tuple[float, float]:
+    async def take(self) -> tuple[float, float, float, Counter[str]]:
         await asyncio.sleep(STATSD_SETTLE_SECONDS)
-        taken = (self.checkouts, self.hold_seconds)
-        self.checkouts = self.hold_seconds = 0.0
+        taken = (self.checkouts, self.hold_seconds, self.peak_leases, self.leases_by_subsystem)
+        self.checkouts = self.hold_seconds = self.peak_leases = 0.0
+        self.leases_by_subsystem = Counter()
         return taken
+
+
+class Work(NamedTuple):
+    queries: int
+    checkouts: float
+    hold_seconds: float
+    peak_leases: float
+    leases_by_subsystem: Counter[str]
 
 
 class DatabaseProbe:
@@ -192,12 +214,12 @@ class DatabaseProbe:
             await self._connection.execute(RESET_SQL)
             await self._statsd.take()
 
-    async def stop(self) -> tuple[int, float, float] | None:
-        """Return (queries, checkouts, connection hold seconds) since ``start``."""
+    async def stop(self) -> Work | None:
+        """Return the database work the server did since ``start``."""
         if self._connection is None or self._statsd is None:
             return None
-        checkouts, hold_seconds = await self._statsd.take()
-        return await self._queries(), checkouts, hold_seconds
+        checkouts, hold_seconds, peak_leases, by_subsystem = await self._statsd.take()
+        return Work(await self._queries(), checkouts, hold_seconds, peak_leases, by_subsystem)
 
 
 @dataclass
@@ -209,18 +231,22 @@ class Sample:
     queries: int = 0
     checkouts: float = 0.0
     hold_seconds: float = 0.0
+    peak_leases: float = 0.0
+    leases_by_subsystem: Counter[str] = field(default_factory=Counter)
     counted: bool = True
     durations: list[float] | None = None
 
-    def add(self, work: tuple[int, float, float] | None, requests: int, durations: list[float]) -> None:
+    def add(self, work: Work | None, requests: int, durations: list[float]) -> None:
         self.requests += requests
         self.durations = [*(self.durations or []), *durations]
         if work is None:
             self.counted = False
             return
-        self.queries += work[0]
-        self.checkouts += work[1]
-        self.hold_seconds += work[2]
+        self.queries += work.queries
+        self.checkouts += work.checkouts
+        self.hold_seconds += work.hold_seconds
+        self.peak_leases = max(self.peak_leases, work.peak_leases)
+        self.leases_by_subsystem.update(work.leases_by_subsystem)
 
     def values(self) -> dict[str, Any]:
         counted = self.counted and self.requests > 0
@@ -230,6 +256,15 @@ class Sample:
             "checkouts_per_request": round(self.checkouts / self.requests, 2) if counted else None,
             "connection_hold_ms_per_request": round(self.hold_seconds * 1000 / self.requests, 2) if counted else None,
             "serial_p50_ms": round(statistics.median(self.durations), 1) if self.durations else None,
+            "peak_concurrent_leases": int(self.peak_leases) if counted else None,
+            "leases_per_request_by_subsystem": (
+                {
+                    name: round(count / self.requests, 2)
+                    for name, count in sorted(self.leases_by_subsystem.items(), key=lambda item: (-item[1], item[0]))
+                }
+                if counted
+                else None
+            ),
         }
 
 
@@ -719,6 +754,13 @@ def budget_violations(result: dict[str, Any], budget: dict[str, Any]) -> list[st
         # A whole extra checkout, so an occasional cache refresh during the sample does not trip the gate.
         if values["checkouts_per_request"] >= allowed + 1:
             violations.append(f"{values['route']}: {values['checkouts_per_request']:g} checkouts (allowed {allowed:g})")
+        # Peak concurrent leases are exact (no cache noise), so the limit holds with no slack.
+        max_concurrent = budget.get("max_concurrent", {}).get(name)
+        peak = values.get("peak_concurrent_leases")
+        if max_concurrent is not None and peak is not None and peak > max_concurrent:
+            violations.append(
+                f"{values['route']}: {peak} concurrent tenant sessions in one request (allowed {max_concurrent})"
+            )
     known_uncovered = set(budget["uncovered"])
     for entry in result["coverage"]["uncovered"]:
         if entry["route"] not in known_uncovered:
@@ -736,6 +778,14 @@ def write_budget(result: dict[str, Any], path: Path, *, default_max_checkouts: i
         },
         "uncovered": sorted(entry["route"] for entry in result["coverage"]["uncovered"]),
     }
+    # Record peak concurrency only where one request holds more than one tenant session at once.
+    max_concurrent = {
+        name: values["peak_concurrent_leases"]
+        for name, values in sorted(result["endpoints"].items())
+        if (values.get("peak_concurrent_leases") or 0) > 1
+    }
+    if max_concurrent:
+        budget["max_concurrent"] = max_concurrent
     path.write_text(json.dumps(budget, indent=2) + "\n")
     print(f"Wrote {path}: {len(budget['allowed'])} over the default, {len(budget['uncovered'])} uncovered")
 

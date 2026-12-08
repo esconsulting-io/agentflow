@@ -264,6 +264,13 @@ def check_acceptance(checks: Checks) -> None:
     unlisted["endpoints"]["chat.turn"]["checkouts_per_request"] = 1.0
     unlisted["coverage"]["uncovered"] = [{"route": "GET /new", "reason": "No seeded fixture for {id}"}]
     checks.expect("a route with no fixture and no entry is a violation", len(budget_violations(unlisted, budget)) == 1)
+    concurrent = result_fixture()
+    concurrent["endpoints"]["chat.turn"]["checkouts_per_request"] = 1.0
+    concurrent["endpoints"]["chat.turn"]["peak_concurrent_leases"] = 3
+    capped = {**budget, "max_concurrent": {"chat.turn": 2}}
+    over_cap = budget_violations(concurrent, capped)
+    checks.expect("a request over its concurrent-lease budget is a violation", len(over_cap) == 1, over_cap)
+    checks.expect("an uncapped route's concurrency is not judged", budget_violations(concurrent, budget) == [])
 
 
 def check_runner_end_to_end(checks: Checks) -> None:

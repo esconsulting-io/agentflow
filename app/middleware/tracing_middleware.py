@@ -18,6 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.middleware.request_size_limit import request_id_from_headers
 from framework.database.connection import get_current_tenant
+from framework.database.lease_accounting import request_lease_accounting
 from framework.logging.enhanced_logger import request_id_var
 from framework.observability.tracing import get_current_span
 
@@ -63,6 +64,8 @@ class TracingMiddleware:
                     message = {**message, "headers": headers}
                 await send(message)
 
-            await self.app(scope, receive, send_wrapper)
+            # CONN-1: record the most tenant sessions this request held at once.
+            with request_lease_accounting():
+                await self.app(scope, receive, send_wrapper)
         finally:
             request_id_var.reset(token)
