@@ -58,6 +58,7 @@ from framework.mcp.session_pool import McpSessionScope, current_session_pool
 from framework.security.public_http2 import public_http2_transport
 from framework.security.redaction import redact_text, redact_value
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.utils.async_tasks import event_signals
 
 _Result = TypeVar("_Result")
 
@@ -382,9 +383,7 @@ class StreamableHttpMcpClient:
                 changed.set()
 
         async def invalidate() -> None:
-            while True:
-                await changed.wait()
-                changed.clear()
+            async for _signal in event_signals(changed):
                 if self.session_scope is not None:
                     from framework.mcp.service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.service
                         McpService,

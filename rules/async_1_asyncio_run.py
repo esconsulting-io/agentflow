@@ -20,11 +20,15 @@ RULE = Rule(
     mode="ratchet",
     detector=Visitor(check),
     scope=PRODUCTION.but(
-        exclude=["framework/database/tenant_provisioning*", "framework/document_parsing/parser_worker.py"]
+        exclude=[
+            "framework/database/tenant_provisioning*",
+            "framework/workers/tenant_provisioning_worker.py",
+            "framework/document_parsing/parser_worker.py",
+        ]
     ),
     fix=(
         "Library code is called from a running loop: make the function async and await it. Only process entrypoints "
-        "(tenant_provisioning*.py, parser_worker.py) start an event loop."
+        "(tenant_provisioning*.py, tenant_provisioning_worker.py, parser_worker.py) start an event loop."
     ),
-    example="framework/database/tenant_provisioning_jobs.py:187",
+    example="framework/workers/tenant_provisioning_worker.py:51",
 )

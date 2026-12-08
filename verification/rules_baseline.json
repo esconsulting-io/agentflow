@@ -401,7 +401,7 @@
       "framework/conversation_topics/store.py": 1,
       "framework/database/_conversation_parts_mixin.py": 1,
       "framework/database/asyncpg_dialect.py": 1,
-      "framework/database/tenant_provisioning_jobs.py": 2,
+      "framework/database/tenant_provisioning_jobs.py": 1,
       "framework/database/tenant_registry.py": 1,
       "framework/decisions/jobs.py": 1,
       "framework/decisions/service.py": 1,
@@ -481,7 +481,8 @@
       "framework/workers/batch_worker.py": 1,
       "framework/workers/funder_recovery_worker.py": 3,
       "framework/workers/mcp_projection_refresh_worker.py": 1,
-      "framework/workers/provider_cost_reconciliation.py": 1
+      "framework/workers/provider_cost_reconciliation.py": 1,
+      "framework/workers/tenant_provisioning_worker.py": 1
     },
     "ERR-5/broad-catch-no-traceback-waived": {},
     "LAYER-1/PLC0415": {

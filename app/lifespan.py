@@ -28,7 +28,6 @@ from framework.agent_mcp.run_service import maintain_runs
 from framework.bootstrap.startup import database_configured, get_application
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.database.connection import get_initialized_tenants
-from framework.database.tenant_provisioning_jobs import run_tenant_provisioning_worker
 from framework.extensions.api_routes import mount_extension_api_routers
 from framework.extensions.loader import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
@@ -60,7 +59,15 @@ from framework.workers.funder_recovery_worker import run_funder_recovery_worker
 from framework.workers.outbox_worker import run_financial_projection_worker
 from framework.workers.scheduled_job_handlers import register_all_handlers
 from framework.workers.scheduled_job_worker import POLL_TENANT_TIMEOUT_SECONDS, poll_tenant
-from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller, run_periodic, supervise
+from framework.workers.supervision import (
+    PerTenantPoller,
+    report_heartbeats,
+    run_per_tenant_poller,
+    run_periodic,
+    stop_supervised,
+    supervise,
+)
+from framework.workers.tenant_provisioning_worker import run_tenant_provisioning_worker
 
 logger = get_logger()
 
@@ -204,6 +211,7 @@ async def lifespan(app: FastAPI):
         if worker_mode in ("both", "worker"):
             if settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
                 app.state.worker_tasks.append(supervise("workers.tenant_provisioning", run_tenant_provisioning_worker))
+            app.state.worker_tasks.append(supervise("workers.heartbeat_monitor", _run_heartbeat_monitor))
             app.state.worker_tasks.append(supervise("workers.tenant_discovery", _run_worker_tenant_discovery))
             logger.info("Worker tenant discovery refresh started")
 
@@ -276,13 +284,16 @@ async def lifespan(app: FastAPI):
         mark_sse_shutting_down()
 
         SHUTDOWN_TASK_TIMEOUT = 5  # seconds per task
-        for task in reversed(app.state.worker_tasks):
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
-                    await asyncio.wait_for(task, timeout=SHUTDOWN_TASK_TIMEOUT)
+        # Every worker loop is cancelled at once and they stop together under one deadline (C27/CQ-026).
         if app.state.worker_tasks:
-            logger.info(f"All {len(app.state.worker_tasks)} worker tasks stopped")
+            still_running = await stop_supervised(
+                app.state.worker_tasks, timeout_seconds=_WORKER_SHUTDOWN_TIMEOUT_SECONDS
+            )
+            logger.info(
+                "Worker loops stopped",
+                event="worker.shutdown.stopped",
+                data={"loops": len(app.state.worker_tasks), "still_running": list(still_running)},
+            )
 
         prewarm_task = getattr(app.state, "prewarm_task", None)
         if prewarm_task is not None and not prewarm_task.done():
@@ -527,6 +538,21 @@ async def _refresh_worker_tenant_names() -> None:
         _discovered_worker_tenant_names = tenant_names
 
 
+async def _run_heartbeat_monitor() -> NoReturn:
+    """Publish each worker loop's heartbeat age and warn when one stops finishing passes (CQ-026)."""
+
+    async def report() -> None:
+        report_heartbeats()
+
+    await run_periodic(
+        "workers.heartbeat_monitor",
+        report,
+        interval_seconds=_HEARTBEAT_MONITOR_INTERVAL_SECONDS,
+        timeout_seconds=_HEARTBEAT_MONITOR_INTERVAL_SECONDS,
+        sleep_first=True,
+    )
+
+
 async def _run_worker_tenant_discovery() -> NoReturn:
     """Refresh the shared worker tenant cache without multiplying per-loop I/O."""
     await run_periodic(
@@ -539,6 +565,10 @@ async def _run_worker_tenant_discovery() -> NoReturn:
 
 
 _WORKER_CONCURRENCY = settings.WORKER_CONCURRENCY
+# One deadline for all worker loops together. The batch loop needs the longest: it gives its in-flight background jobs
+# five seconds to stop (``BatchJobWorker.shutdown_background_tasks``).
+_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+_HEARTBEAT_MONITOR_INTERVAL_SECONDS = 60
 # A batch poll dispatches jobs as background tasks; the poll itself only claims and recovers rows and polls submitted
 # provider batches, so five minutes bounds a stuck tenant without cutting off real work.
 _BATCH_POLL_TENANT_TIMEOUT_SECONDS = 300

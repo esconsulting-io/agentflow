@@ -49,6 +49,7 @@ from framework.personalization import (
 )
 from framework.tools.clean_validation import compact_tool_schema, get_parameter_schema_clean
 from framework.tools.progress import DeclarativeProgressEmitter
+from framework.utils.async_tasks import queue_items
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
 
@@ -650,8 +651,7 @@ class SubAgent(Agent):
         async def _forward_progress_events() -> None:
             nonlocal progress_error
             try:
-                while True:
-                    payload = await emitter.queue.get()
+                async for payload in queue_items(emitter.queue):
                     await ensure_owned_seq_capacity(context)
                     await output_queue.put(progress_delta_event(payload, context))
             except Exception as exc:  # noqa: BLE001 - forward progress failures (e.g. SeqBlockExhausted) through the wrapper stream.

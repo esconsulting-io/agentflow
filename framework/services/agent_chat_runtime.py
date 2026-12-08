@@ -52,7 +52,7 @@ from framework.services.execution_contract import (
 from framework.services.foreground_approvals import is_foreground_approval_event, require_parked_foreground_approval
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event
-from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.async_tasks import await_cancellation_safe, every
 
 logger = get_logger()
 
@@ -784,8 +784,7 @@ class _DetachedProgressHeartbeat:
 
     async def run(self) -> None:
         try:
-            while True:
-                await asyncio.sleep(self._interval)
+            async for _tick in every(self._interval):
                 if self._activity_since_flush or self._open_tool_calls:
                     self._activity_since_flush = False
                     await self._note_progress(self._root_call_id)

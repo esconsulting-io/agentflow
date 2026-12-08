@@ -15,6 +15,7 @@ from framework.artifacts.progress import (
 )
 from framework.artifacts.view_models import ArtifactViewCommand
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import every
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -180,8 +181,7 @@ class DeclarativeProgressEmitter:
 
     async def _run(self) -> None:
         index = 0
-        while True:
-            await asyncio.sleep(PROGRESS_UPDATE_INTERVAL_SECONDS)
+        async for _tick in every(PROGRESS_UPDATE_INTERVAL_SECONDS):
             index = min(index + 1, len(self._phrases) - 1)
             try:
                 self._queue.put_nowait(self._build_payload(index))

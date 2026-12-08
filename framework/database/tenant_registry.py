@@ -21,7 +21,7 @@ from framework.database.nested_leases import enter_lease, exit_lease
 from framework.database.schema_readiness import require_tenant_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
-from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.async_tasks import await_cancellation_safe, every
 
 logger = get_logger()
 
@@ -467,9 +467,8 @@ class TenantDatabaseRegistry:
             self._reaper_task = asyncio.create_task(self._run_reaper(), name="tenant-database-registry-reaper")
 
     async def _run_reaper(self) -> None:
-        while True:
+        async for _tick in every(self.settings.sweep_interval_seconds):
             try:
-                await asyncio.sleep(self.settings.sweep_interval_seconds)
                 await self.evict_idle()
             except asyncio.CancelledError:
                 raise

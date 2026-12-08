@@ -217,6 +217,7 @@ from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
+from framework.utils.async_tasks import queue_items
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 logger = get_logger()
@@ -1968,8 +1969,7 @@ async def process_evaluation_run_job(
             )
 
             async def score_pending() -> None:
-                while True:
-                    score = await judge_queue.get()
+                async for score in queue_items(judge_queue):
                     try:
                         await score()
                     finally:

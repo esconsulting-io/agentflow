@@ -13,7 +13,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
-| [ASYNC-3/while-true](#async_3_while_true) | unsupervised worker loop | block | visitor |
+| [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
+| [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | block | visitor |
@@ -187,10 +188,10 @@ async def wait() -> None:
 
 - Mode: ratchet
 - Detector: visitor in `rules/async_1_asyncio_run.py`
-- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/document_parsing/parser_worker.py
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/workers/tenant_provisioning_worker.py, framework/document_parsing/parser_worker.py
 - Waiver: `# allow[ASYNC-1/asyncio-run:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
-- Fix: Library code is called from a running loop: make the function async and await it. Only process entrypoints (tenant_provisioning*.py, parser_worker.py) start an event loop.
-- Good example in the tree: `framework/database/tenant_provisioning_jobs.py:187`
+- Fix: Library code is called from a running loop: make the function async and await it. Only process entrypoints (tenant_provisioning*.py, tenant_provisioning_worker.py, parser_worker.py) start an event loop.
+- Good example in the tree: `framework/workers/tenant_provisioning_worker.py:51`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -253,16 +254,82 @@ async def start(work) -> None:
     await task
 ```
 
+<a id="async_3_tenant_loop"></a>
+
+## ASYNC-3/tenant-loop: hand-rolled per-tenant loop
+
+- Mode: block
+- Detector: visitor in `rules/async_3_tenant_loop.py`
+- Scope: app/lifespan.py, framework/workers/**; excluding framework/workers/supervision.py
+- Waiver: `# allow[ASYNC-3/tenant-loop:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A worker that loops over tenants itself has no per-tenant deadline: one tenant whose database hangs stalls every tenant behind it (CQ-026). The poller is the one place that loop lives, with a timeout it requires.
+- Fix: Write the work for ONE tenant as `async def poll(tenant)` and run it through `run_per_tenant_poller(PerTenantPoller(..., tenant_timeout_seconds=...), names)`: the poller binds `tenant_context`, bounds the fan-out and gives every tenant its own required timeout and failure backoff (framework.workers.supervision; docs/supervised-workers.md).
+- Good example in the tree: `framework/workers/outbox_worker.py`
+
+Violation (`framework/workers/example_worker.py`):
+
+```python
+import asyncio
+
+from framework.database.connection import tenant_context
+
+
+async def sweep_all(tenant_names, sweep) -> None:
+    for tenant in tenant_names():
+        async with tenant_context(tenant):
+            await sweep()
+
+
+async def sweep_inline(tenant_names, sweep) -> None:
+    await asyncio.gather(*(sweep(tenant_context(tenant)) for tenant in tenant_names()))
+```
+
+Compliant (`framework/workers/example_worker.py`):
+
+```python
+from framework.database.connection import tenant_context
+from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
+
+
+async def poll_tenant(tenant: str) -> int:
+    async with tenant_context(tenant):
+        return 0
+
+
+async def run_example_worker(tenant_names) -> None:
+    spec = PerTenantPoller(
+        name="workers.example",
+        poll=poll_tenant,
+        interval_seconds=30,
+        tenant_timeout_seconds=10,
+        concurrency=4,
+        bind_tenant_context=False,
+    )
+    await run_per_tenant_poller(spec, tenant_names)
+```
+
+Compliant (`framework/workers/supervision.py`):
+
+```python
+from framework.database.connection import tenant_context
+
+
+async def lane(pending, poll) -> None:
+    for tenant in pending:
+        async with tenant_context(tenant):
+            await poll(tenant)
+```
+
 <a id="async_3_while_true"></a>
 
-## ASYNC-3/while-true: unsupervised worker loop
+## ASYNC-3/while-true: hand-rolled forever loop
 
 - Mode: block
 - Detector: visitor in `rules/async_3_while_true.py`
-- Scope: app/lifespan.py, framework/workers/**; excluding framework/workers/supervision.py
+- Scope: app/**, framework/**; excluding framework/workers/supervision.py
 - Waiver: `# allow[ASYNC-3/while-true:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Why: A bare loop that raises is gone for good, and one slow tenant stalls the rest; the supervisor restarts loops and gives each tenant its own timeout and backoff.
-- Fix: Write one bounded pass and let the framework loop it: `run_per_tenant_poller(PerTenantPoller(...), names)` for per-tenant work or `run_periodic(...)` otherwise, started with `supervise('workers.<name>', ...)` (framework.workers.supervision; docs/supervised-workers.md).
+- Why: A bare loop that raises is gone for good, and one slow tenant stalls the rest; the supervisor restarts loops and gives each tenant its own timeout and backoff. Outside workers, a loop that can only end by cancellation must be an explicit owned ticker, consumer or watcher. Loops that break or return, and async generators (their consumer closes them), are fine.
+- Fix: Worker loops: write one bounded pass and let the framework loop it: `run_per_tenant_poller(...)` for per-tenant work or `run_periodic(...)` otherwise, started with `supervise('workers.<name>', ...)` (framework.workers.supervision; docs/supervised-workers.md). An owned task elsewhere iterates a helper from framework.utils.async_tasks instead: `async for _tick in every(seconds)`, `async for item in queue_items(queue)` or `async for _ in event_signals(event)`.
 - Good example in the tree: `framework/workers/outbox_worker.py`
 
 Violation (`framework/workers/example_worker.py`):
@@ -275,6 +342,41 @@ async def run_example_worker(poll) -> None:
     while True:
         await poll()
         await asyncio.sleep(30)
+```
+
+Violation (`framework/tools/example_ticker.py`):
+
+```python
+import asyncio
+
+
+async def tick(emit) -> None:
+    while True:
+        await asyncio.sleep(1)
+        emit()
+```
+
+Compliant (`framework/tools/example_ticker.py`):
+
+```python
+from framework.utils.async_tasks import every
+
+
+async def tick(emit) -> None:
+    async for _tick in every(1):
+        emit()
+
+
+async def retry(attempt) -> object:
+    while True:
+        result = await attempt()
+        if result is not None:
+            return result
+
+
+async def stream(next_event):
+    while True:
+        yield await next_event()
 ```
 
 Compliant (`framework/workers/supervision.py`):

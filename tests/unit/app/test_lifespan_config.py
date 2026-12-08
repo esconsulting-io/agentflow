@@ -151,10 +151,25 @@ async def test_every_background_loop_is_supervised(monkeypatch):
 
     app, _initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
 
+    loops = 13
+    cancelled = 0
+    all_cancelled = asyncio.Event()
+
     async def forever(*_args, **_kwargs) -> None:
-        await asyncio.Future()
+        # A loop finishes its cleanup only once every loop has been cancelled, so a shutdown that cancels the loops
+        # one at a time cannot stop them; shutdown must cancel them all at once under one deadline (CQ-026).
+        nonlocal cancelled
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled += 1
+            if cancelled == loops:
+                all_cancelled.set()
+            await asyncio.wait_for(all_cancelled.wait(), timeout=1)
+            raise
 
     for name in (
+        "_run_heartbeat_monitor",
         "_run_worker_tenant_discovery",
         "_run_batch_worker",
         "_run_approval_cleanup",
@@ -177,6 +192,7 @@ async def test_every_background_loop_is_supervised(monkeypatch):
     async with lifespan_module.lifespan(app):
         await asyncio.sleep(0)
         started = asyncio.all_tasks() - before - {asyncio.current_task(), app.state.prewarm_task}
-        assert len(app.state.worker_tasks) == 12
+        assert len(app.state.worker_tasks) == loops
         assert all(is_supervised(task) for task in app.state.worker_tasks)
         assert {task for task in started if not task.done()} <= set(app.state.worker_tasks)
+    assert all(task.cancelled() for task in app.state.worker_tasks)

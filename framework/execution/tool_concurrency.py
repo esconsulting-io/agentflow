@@ -22,6 +22,7 @@ from config.settings import production_like_environment
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import every
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
@@ -190,8 +191,7 @@ class _ToolSlot:
         self.acquired = True
 
     async def renew(self) -> None:
-        while True:
-            await asyncio.sleep(_RENEW_SECONDS)
+        async for _tick in every(_RENEW_SECONDS):
             if not await self.eval(_RENEW, self.owner, _LEASE_SECONDS, int(self.parallel_safe)):
                 raise self.capacity_error("Shared tool capacity ownership was lost; the operation cannot continue.")
 

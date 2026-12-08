@@ -1,6 +1,5 @@
 """Opt-in control-plane queue in existing database-owned provisioning receipts."""
 
-import asyncio
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -163,25 +162,3 @@ async def process_provisioning_page(provisioner: TenantProvisioner, *, after: st
                 data={"tenant": tenant, "operation_id": identity, "error_type": type(error).__name__},
             )
     return page.next_cursor
-
-
-async def run_tenant_provisioning_worker() -> None:
-    cursor = ""
-    while True:
-        try:
-            cursor = await process_provisioning_page(TenantProvisioner(), after=cursor) or ""
-        except Exception as error:  # noqa: BLE001 - outages preserve queued GUCs for a subsequent catalog poll
-            logger.error(
-                "Provisioning catalog poll failed",
-                event="tenant.provisioning.poll_failed",
-                data={"error_type": type(error).__name__},
-            )
-        await asyncio.sleep(5)
-
-
-if __name__ == "__main__":
-    from config.settings import settings
-
-    if not settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
-        raise SystemExit("Explicitly enable AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED for the operator worker")
-    asyncio.run(run_tenant_provisioning_worker())

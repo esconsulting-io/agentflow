@@ -1363,7 +1363,7 @@ operator process can drain it independently of ASGI tenant startup, including th
 
 ```bash
 AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED=true \
-  uv run python -m framework.database.tenant_provisioning_jobs
+  uv run python -m framework.workers.tenant_provisioning_worker
 ```
 
 Matching queued/running submissions return the same operation even while a worker holds the lifecycle lock.

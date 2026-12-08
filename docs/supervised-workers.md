@@ -21,7 +21,19 @@ Rulebook ASYNC-3, roadmap C27. Every background loop that a worker process runs 
     15 minutes. One success clears it, and so does the tenant leaving the tenant list (`worker.poll.tenant_backoff`).
   - `before_pass(names)` runs before each pass. The batch worker uses it to stop the workers of removed tenants.
 - `run_periodic(name, step, interval_seconds=..., timeout_seconds=...)` is the same loop for work that is not per
-  tenant, such as tenant discovery and the conversation run reaper.
+  tenant, such as tenant discovery and the conversation run reaper. `timeout_seconds=None` must be explicit and is
+  only for a step that must finish what it started: the tenant provisioning worker
+  (`framework/workers/tenant_provisioning_worker.py`) provisions one catalog page per pass and awaits each run.
+- Heartbeats: both loops record a heartbeat on their supervised loop after every pass (`heartbeat()`, a no-op outside
+  `supervise`). `SupervisedLoop.heartbeat_age_seconds()` is how long the loop has gone without finishing a pass, so a
+  loop that is alive but stuck shows a growing age. The lifespan's `workers.heartbeat_monitor` loop calls
+  `report_heartbeats()` every minute: it publishes the gauge `worker.heartbeat_age_seconds` tagged `loop:<name>`, and
+  logs `worker.supervised.heartbeat_stale` once when a loop goes more than twice its interval plus 15 minutes without
+  finishing a pass (`worker.supervised.heartbeat_recovered` when it finishes one again). Worker names stay off the
+  public `/health`.
+- `stop_supervised(tasks, timeout_seconds=...)` cancels every loop at once and waits for them together under one
+  deadline, logging `worker.supervised.stop_timeout` with the loops still running. The lifespan shutdown gives all
+  worker loops 10 seconds in total.
 
 ## Where they are used
 
@@ -33,11 +45,16 @@ Redis lane session (`workers.funder_redis_lanes`) inside its own task group.
 
 ## Gates
 
-- The ratchet rule `ASYNC-3/while-true` (`scripts/check_ratchet.py`) fails any `while True:` loop in
-  `app/lifespan.py` or `framework/workers/`, except in `supervision.py`. Its baseline is empty, so the count is 0.
+- The block rule `ASYNC-3/while-true` fails any `while True:` loop in `app/lifespan.py` or `framework/workers/`,
+  except in `supervision.py`, and any forever loop (a `while True:` with no `break` or `return`) anywhere else in
+  `app/` and `framework/`, except in an async generator, whose consumer ends it. An owned task elsewhere iterates a
+  helper from `framework.utils.async_tasks`: `every(seconds)` for a ticker, `queue_items(queue)` for a forwarder,
+  `event_signals(event)` for a watcher. Count 0.
+- The block rule `ASYNC-3/tenant-loop` fails `tenant_context(...)` entered inside a loop in the same scope: a worker
+  that walks tenants itself has no per-tenant timeout. Write one tenant's work and run it through the poller.
 - `tests/unit/app/test_lifespan_config.py::test_every_background_loop_is_supervised` starts a worker-mode lifespan
   with every optional worker enabled. It asserts that each started loop is supervised, and that the lifespan leaves
-  no other long-lived task running.
+  no other long-lived task running, and that shutdown cancels all loops at once.
 - `tests/unit/framework/test_worker_supervision.py` covers restarts, tenant binding, draining, the slow-tenant
   timeout and backoff, and the lane bound.
 

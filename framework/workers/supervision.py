@@ -4,11 +4,14 @@ Two building blocks:
 
 - ``supervise(name, factory)`` starts a named, owned task that runs ``factory()``. If the loop ever returns or
   raises, it is logged and restarted with capped exponential backoff, so a crashed worker cannot silently vanish.
-  ``supervised_tasks()`` lists each loop with its restart count and last failure for health reporting.
+  ``supervised_tasks()`` lists each loop with its restart count, last failure and last heartbeat for health
+  reporting. ``stop_supervised(tasks, timeout_seconds=...)`` cancels every loop at once at shutdown and waits for them
+  together under one deadline.
 - ``run_per_tenant_poller(spec, tenant_names)`` is the per-tenant polling loop every tenant worker shares. Each pass
   visits the current tenants in bounded chunks, each tenant under ``tenant_context`` and its own timeout. A tenant
   that keeps failing or timing out is skipped for a growing backoff window, so one slow tenant cannot stall the
-  others. ``run_periodic`` is the same loop for work that is not per tenant.
+  others. ``run_periodic`` is the same loop for work that is not per tenant. Both record a heartbeat on the enclosing
+  supervised loop after every pass, so a loop that is alive but stuck shows a growing heartbeat age.
 
 Code in ``app/lifespan.py`` and ``framework/workers/`` never writes ``while True:`` itself; the ratchet rule
 ``ASYNC-3/while-true`` holds that at zero outside this module.
@@ -18,16 +21,20 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Collection, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import time
 from typing import Final, NoReturn
 
 from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import MetricsClient
 
 logger = get_logger()
 
 _SUPERVISED_MARKER: Final = "_agentflow_supervised_name"
+# A loop is stale once it has gone this long past twice its own interval without finishing a pass.
+HEARTBEAT_STALE_GRACE_SECONDS: Final = 900.0
 
 
 @dataclass(slots=True)
@@ -38,10 +45,75 @@ class SupervisedLoop:
     restarts: int = 0
     last_error_type: str | None = None
     last_restart_monotonic: float | None = None
+    started_monotonic: float = field(default_factory=time.monotonic)
+    last_heartbeat_monotonic: float | None = None
+    interval_seconds: float = 0.0
+    stale_reported: bool = False
+
+    def heartbeat_age_seconds(self, now: float | None = None) -> float:
+        """Seconds since the loop last finished a pass; before its first pass, seconds since it started."""
+        reference = (
+            self.last_heartbeat_monotonic if self.last_heartbeat_monotonic is not None else self.started_monotonic
+        )
+        return max(0.0, (time.monotonic() if now is None else now) - reference)
+
+    def stale_after_seconds(self) -> float:
+        """How long without a finished pass before the loop counts as stuck."""
+        return 2 * self.interval_seconds + HEARTBEAT_STALE_GRACE_SECONDS
 
 
 # Process-local and bounded: one record per distinct loop name, and names are fixed at the call sites.
 _loops: dict[str, SupervisedLoop] = {}
+# The supervised loop the running code belongs to. ``supervise`` sets it inside its own task, so every task the loop
+# starts (poller lanes, task groups) inherits it and reports heartbeats to the right record.
+_current_loop: ContextVar[SupervisedLoop | None] = ContextVar("agentflow_supervised_loop", default=None)
+
+
+def heartbeat(interval_seconds: float = 0.0) -> None:
+    """Record that the enclosing supervised loop finished a pass. A no-op outside ``supervise``.
+
+    ``interval_seconds`` is the loop's own pause between passes; it sets when the loop counts as stale.
+    """
+    record = _current_loop.get()
+    if record is not None:
+        record.last_heartbeat_monotonic = time.monotonic()
+        record.interval_seconds = max(record.interval_seconds, interval_seconds)
+
+
+def report_heartbeats(now: float | None = None) -> tuple[str, ...]:
+    """Emit ``worker.heartbeat_age_seconds`` per supervised loop and warn once when a loop goes stale.
+
+    Returns the names of the stale loops. Run it periodically (the lifespan's ``workers.heartbeat_monitor``).
+    """
+    now = time.monotonic() if now is None else now
+    metrics = MetricsClient.get()
+    stale: list[str] = []
+    for record in tuple(_loops.values()):
+        age = record.heartbeat_age_seconds(now)
+        metrics.gauge("worker.heartbeat_age_seconds", age, tags=[f"loop:{record.name}"], include_tenant=False)
+        if age <= record.stale_after_seconds():
+            if record.stale_reported:
+                record.stale_reported = False
+                logger.info(
+                    "Worker loop finished a pass again",
+                    event="worker.supervised.heartbeat_recovered",
+                    data={"loop": record.name, "heartbeat_age_seconds": round(age, 3)},
+                )
+            continue
+        stale.append(record.name)
+        if not record.stale_reported:
+            record.stale_reported = True
+            logger.warning(
+                "Worker loop has not finished a pass; it may be stuck",
+                event="worker.supervised.heartbeat_stale",
+                data={
+                    "loop": record.name,
+                    "heartbeat_age_seconds": round(age, 3),
+                    "stale_after_seconds": record.stale_after_seconds(),
+                    "restarts": record.restarts,
+                },
+            )
+    return tuple(stale)
 
 
 def _backoff(failures: int, *, base_seconds: float, max_seconds: float) -> float:
@@ -66,6 +138,7 @@ def supervise(
     _loops[name] = record
 
     async def run() -> NoReturn:
+        _current_loop.set(record)
         consecutive = 0
         while True:
             started = time.monotonic()
@@ -108,6 +181,35 @@ def is_supervised(task: asyncio.Task[object]) -> bool:
 def supervised_tasks() -> tuple[SupervisedLoop, ...]:
     """Health records for every loop ``supervise`` has started in this process."""
     return tuple(_loops.values())
+
+
+async def stop_supervised(tasks: Collection[asyncio.Task[object]], *, timeout_seconds: float) -> tuple[str, ...]:
+    """Cancel every task at once and wait for all of them together, for at most ``timeout_seconds`` in total.
+
+    Returns the names of tasks still running at the deadline (they stay cancelled; the event loop finishes them).
+    One slow loop costs the shutdown one deadline, not one deadline per loop.
+    """
+    live = [task for task in tasks if not task.done()]
+    for task in live:
+        task.cancel()
+    if not live:
+        return ()
+    done, pending = await asyncio.wait(live, timeout=timeout_seconds)
+    for task in done:
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning(
+                "Worker loop failed while stopping",
+                event="worker.supervised.stop_failed",
+                data={"loop": task.get_name(), "error_type": type(task.exception()).__name__},
+            )
+    still_running = tuple(sorted(task.get_name() for task in pending))
+    if still_running:
+        logger.warning(
+            "Worker loops did not stop before the shutdown deadline",
+            event="worker.supervised.stop_timeout",
+            data={"loops": list(still_running), "timeout_seconds": timeout_seconds},
+        )
+    return still_running
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +328,7 @@ async def run_per_tenant_poller(spec: PerTenantPoller, tenant_names: Callable[[]
                 data={"worker": spec.name, "error_type": type(exc).__name__},
                 exc_info=True,
             )
+        heartbeat(spec.interval_seconds)
         await asyncio.sleep(0 if processed and spec.drain_while_productive else spec.interval_seconds)
 
 
@@ -234,10 +337,14 @@ async def run_periodic(
     step: Callable[[], Awaitable[object]],
     *,
     interval_seconds: float,
-    timeout_seconds: float,
+    timeout_seconds: float | None,
     sleep_first: bool = False,
 ) -> NoReturn:
-    """Run ``step()`` every ``interval_seconds`` forever, each run bounded by ``timeout_seconds``."""
+    """Run ``step()`` every ``interval_seconds`` forever, each run bounded by ``timeout_seconds``.
+
+    ``timeout_seconds=None`` must be passed explicitly, and only for a step that must finish what it started (tenant
+    provisioning): cutting it off midway would leave work half done. Such a step bounds itself, one page per pass.
+    """
     if sleep_first:
         await asyncio.sleep(interval_seconds)
     while True:
@@ -259,15 +366,19 @@ async def run_periodic(
                 data={"worker": name, "error_type": type(exc).__name__},
                 exc_info=True,
             )
+        heartbeat(interval_seconds)
         await asyncio.sleep(interval_seconds)
 
 
 __all__ = [
     "PerTenantPoller",
     "SupervisedLoop",
+    "heartbeat",
     "is_supervised",
+    "report_heartbeats",
     "run_per_tenant_poller",
     "run_periodic",
+    "stop_supervised",
     "supervise",
     "supervised_tasks",
 ]

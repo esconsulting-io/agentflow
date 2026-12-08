@@ -6,13 +6,16 @@ drains outstanding tasks at shutdown.
 """
 
 import asyncio
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
+import itertools
 import time
-from typing import Any
+from typing import Any, TypeVar
 
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+_T = TypeVar("_T")
 
 # Module-level strong references so fire-and-forget tasks are not GC'd.
 _background_tasks: set[asyncio.Task[Any]] = set()
@@ -36,6 +39,31 @@ async def await_cancellation_safe(coroutine: Coroutine[Any, Any, Any]) -> Any:
     if cancellation_received:
         raise asyncio.CancelledError
     return result
+
+
+async def every(interval_seconds: float) -> AsyncIterator[int]:
+    """Yield 1, 2, 3, ... once every ``interval_seconds``, forever: the loop of an owned ticker task.
+
+    ``async for _tick in every(...)`` replaces a hand-rolled ``while True: await asyncio.sleep(...)`` (ASYNC-3); the
+    task that runs it ends when its owner cancels it.
+    """
+    for tick in itertools.count(1):
+        await asyncio.sleep(interval_seconds)
+        yield tick
+
+
+async def queue_items(queue: asyncio.Queue[_T]) -> AsyncIterator[_T]:
+    """Yield each item put on ``queue``, forever: the loop of an owned forwarding task (ASYNC-3)."""
+    for _ in itertools.count():
+        yield await queue.get()
+
+
+async def event_signals(event: asyncio.Event) -> AsyncIterator[None]:
+    """Yield once each time ``event`` is set, clearing it first: the loop of an owned watcher task (ASYNC-3)."""
+    for _ in itertools.count():
+        await event.wait()
+        event.clear()
+        yield None
 
 
 async def cancel_and_drain(tasks: Iterable[asyncio.Future[Any]]) -> None:
