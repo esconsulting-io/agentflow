@@ -24,6 +24,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | ratchet | visitor |
+| [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
 | [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | ratchet | visitor |
@@ -770,6 +771,46 @@ Compliant (`framework/rules_fixture.py`):
 from framework.database.migration_models import Job
 
 QUERY_TABLE = Job.__table__
+```
+
+<a id="data_7_reaper_batch"></a>
+
+## DATA-7/reaper-batch: retention delete is not a bounded LIMIT ... SKIP LOCKED batch
+
+- Mode: block
+- Detector: visitor in `rules/data_7_reaper_batch.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[DATA-7/reaper-batch:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A retention delete runs over a backlog that, after an outage or on first deploy, is the whole table. One unbounded statement holds row locks and builds WAL in proportion to it, and two replicas running the same reaper block each other instead of splitting the work.
+- Fix: Select at most `:limit` keys `FOR UPDATE SKIP LOCKED` in a CTE and delete those, then run the statement through `framework.database.batched_reaper.reap_in_batches` (one transaction per batch, a run limit, `backlog_may_remain`).
+- Good example in the tree: `framework/workers/scheduled_job_handlers.py:162`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import text
+
+ALL_AT_ONCE = text("DELETE FROM journal WHERE created_at < now()")
+
+NO_SKIP = text("DELETE FROM j WHERE id IN (SELECT id FROM j WHERE t < :cutoff LIMIT 9)")
+
+
+def built(table: str) -> str:
+    return f"DELETE FROM {table} WHERE expires_at <= statement_timestamp()"
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import text
+
+BATCHED = text(
+    "WITH expired AS (SELECT id FROM journal WHERE created_at < now() - (:days * interval '1 day') "
+    "LIMIT :limit FOR UPDATE SKIP LOCKED) DELETE FROM journal j USING expired e WHERE j.id = e.id"
+)
+
+# Deleting one row by key is not a retention sweep.
+ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 ```
 
 <a id="err_1_detail_code_dict"></a>

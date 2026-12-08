@@ -1055,7 +1055,7 @@
       "framework/tools/result_cache.py": 7,
       "framework/tools/sandbox/credential_policy.py": 3,
       "framework/vision/attachment_images.py": 1,
-      "framework/workers/scheduled_job_handlers.py": 3,
+      "framework/workers/scheduled_job_handlers.py": 2,
       "framework/workers/scheduled_job_worker.py": 5,
       "tools/internal/retrieval.py": 1,
       "tools/settings/edit_settings.py": 2,

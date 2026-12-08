@@ -409,6 +409,18 @@ RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT = _bounded_positive_int_env(
     "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT", "10000", maximum=50000
 )
 
+# ============ OPERATIONAL JOURNAL RETENTION (DATA-7) ============
+# The scheduled_job_execution_reaper deletes completed and failed scheduler
+# execution rows older than this, keeping each job's latest failure for diagnosis.
+SCHEDULED_JOB_EXECUTION_RETENTION_DAYS = _positive_int_env("SCHEDULED_JOB_EXECUTION_RETENTION_DAYS", "7")
+# The slack_event_receipt_reaper deletes processed, failed and ignored Slack
+# event receipts older than this; Slack stops retrying a delivery within hours.
+SLACK_EVENT_RECEIPT_RETENTION_DAYS = _positive_int_env("SLACK_EVENT_RECEIPT_RETENTION_DAYS", "7")
+# The client_request_fence_reaper deletes closed client-request admissions and
+# then fences with no admission left, once older than this. A client that reuses
+# a client_call_id after the window gets a fresh, un-stopped fence.
+CLIENT_REQUEST_FENCE_RETENTION_DAYS = _positive_int_env("CLIENT_REQUEST_FENCE_RETENTION_DAYS", "7")
+
 # ============ TRACE PHASES ============
 # Waterfall/debug rows are profiling data, not conversation history.
 # Datadog carries long-tail operational observability; this sidecar keeps

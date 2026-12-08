@@ -9,6 +9,9 @@ present key must be a positive integer unless stated otherwise:
 - ``llm_request_snapshot_reaper``: ``retention_days`` (``LLM_REQUEST_SNAPSHOT_RETENTION_DAYS``).
 - ``agent_lab_trace_phase_reaper``: ``retention_days`` (``AGENT_LAB_TRACE_PHASE_RETENTION_DAYS``).
 - ``wiki_page_version_reaper``: ``retention_days`` (``WIKI_PAGE_VERSION_RETENTION_DAYS``).
+- ``scheduled_job_execution_reaper``: ``retention_days`` (``SCHEDULED_JOB_EXECUTION_RETENTION_DAYS``).
+- ``slack_event_receipt_reaper``: ``retention_days`` (``SLACK_EVENT_RECEIPT_RETENTION_DAYS``).
+- ``client_request_fence_reaper``: ``retention_days`` (``CLIENT_REQUEST_FENCE_RETENTION_DAYS``).
 - ``system_kb_reindex``: ``force_rebuild``, a boolean (``False``).
 - ``sleep_time_memory_recovery``: ``scan_limit`` (``SLEEP_TIME_RECOVERY_SCAN_LIMIT``), the most conversations one
   tick may requeue; it caps dispatch, not the tick's read cost (see docs/maintenance-progress.md).
@@ -22,20 +25,23 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 
 from config import settings as config_settings
 from config.settings import (
     AGENT_LAB_TRACE_PHASE_RETENTION_DAYS,
+    CLIENT_REQUEST_FENCE_RETENTION_DAYS,
     LLM_REQUEST_SNAPSHOT_RETENTION_DAYS,
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
+    SCHEDULED_JOB_EXECUTION_RETENTION_DAYS,
+    SLACK_EVENT_RECEIPT_RETENTION_DAYS,
 )
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
 from framework.conversation_topics.runner import run as run_conversation_topics
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
-from framework.database.batched_reaper import reap_in_batches
+from framework.database.batched_reaper import ReapResult, reap_in_batches
 from framework.database.connection import get_async_session, get_database
 from framework.extensions.contributions import (
     ExtensionContributionError,
@@ -86,6 +92,9 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "conversation_wake_budget_reaper", "schedule": "*/15 * * * *", "timezone": "UTC"},
     {"job_type": "wiki_page_version_reaper", "schedule": "30 4 * * *", "timezone": "UTC"},
     {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
+    {"job_type": "scheduled_job_execution_reaper", "schedule": "0 5 * * *", "timezone": "UTC"},
+    {"job_type": "slack_event_receipt_reaper", "schedule": "10 5 * * *", "timezone": "UTC"},
+    {"job_type": "client_request_fence_reaper", "schedule": "20 5 * * *", "timezone": "UTC"},
 )
 # Built-in job types whose owning feature creates and schedules its own row; they are not seeded, and their names
 # are reserved against extension jobs.
@@ -130,40 +139,94 @@ def _positive_int_config(config: dict[str, Any], key: str, default: int) -> int:
     return value
 
 
+# Retention deletes run as many short transactions of at most ``reap_batch_size`` rows (DATA-7), so a backlog after
+# an outage never holds locks or builds WAL in one statement. A run stops after ``reap_run_limit`` rows per table and
+# the next scheduled run continues; orphan sweeps only ever see rows a finished batch already unreferenced. Both are
+# optional job-config keys.
+_REAP_BATCH_SIZE = 1000
+_REAP_RUN_LIMIT = 100_000
+
+
+async def _reap(statement: TextClause, params: dict[str, Any], config: dict[str, Any]) -> ReapResult:
+    """Run ``statement`` (a ``LIMIT :limit ... SKIP LOCKED`` delete) in bounded batches, one transaction each."""
+
+    async def delete_batch(limit: int) -> int:
+        async with get_async_session() as session, session.begin():
+            return (await session.execute(statement, {**params, "limit": limit})).rowcount
+
+    return await reap_in_batches(
+        delete_batch,
+        batch_size=_positive_int_config(config, "reap_batch_size", _REAP_BATCH_SIZE),
+        run_limit=_positive_int_config(config, "reap_run_limit", _REAP_RUN_LIMIT),
+    )
+
+
+_EXPIRED_LLM_REQUEST_SNAPSHOTS = text(
+    "WITH expired AS ("
+    "SELECT usage_event_key FROM llm_request_snapshots "
+    "WHERE created_at < now() - (:days * interval '1 day') "
+    "ORDER BY created_at, usage_event_key LIMIT :limit FOR UPDATE SKIP LOCKED"
+    ") DELETE FROM llm_request_snapshots s USING expired e WHERE s.usage_event_key = e.usage_event_key"
+)
+_ORPHAN_LLM_REQUEST_BLOBS = text(
+    "WITH orphan AS ("
+    "SELECT b.hash FROM llm_request_blobs b "
+    "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
+    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.messages_hash = b.hash) "
+    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash) "
+    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.provider_request_hash = b.hash) "
+    "LIMIT :limit FOR UPDATE OF b SKIP LOCKED"
+    ") DELETE FROM llm_request_blobs b USING orphan o WHERE b.hash = o.hash"
+)
+
+
 async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
     """Delete request snapshots past the retention window, then sweep orphan blobs.
 
     Snapshots age out first; a blob is content-addressed and shared across many
     snapshots, so it is removed only once no surviving snapshot references its
-    hash (as either ``system_hash`` or ``tools_hash``).
+    hash (as either ``system_hash`` or ``tools_hash``). A blob orphaned by a run that stops early is swept by the next.
     """
     retention_days = _positive_int_config(config, "retention_days", LLM_REQUEST_SNAPSHOT_RETENTION_DAYS)
     logger.info(f"Running llm_request_snapshot_reaper for tenant {tenant_id} (retention {retention_days}d)")
 
-    # Keep snapshot pruning and orphan-blob sweeping in one transaction:
-    # a worker crash before commit rolls both DELETEs back for the next run.
-    async with get_async_session() as session, session.begin():
-        snapshots_result = await session.execute(
-            text("DELETE FROM llm_request_snapshots WHERE created_at < now() - (:days * interval '1 day')"),
-            {"days": retention_days},
-        )
-        blobs_result = await session.execute(
-            text(
-                "DELETE FROM llm_request_blobs b "
-                "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
-                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.messages_hash = b.hash) "
-                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash) "
-                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.provider_request_hash = b.hash)"
-            )
-        )
-        deleted_snapshots = snapshots_result.rowcount
-        deleted_blobs = blobs_result.rowcount
+    snapshots = await _reap(_EXPIRED_LLM_REQUEST_SNAPSHOTS, {"days": retention_days}, config)
+    blobs = await _reap(_ORPHAN_LLM_REQUEST_BLOBS, {}, config)
+    backlog_may_remain = snapshots.backlog_may_remain or blobs.backlog_may_remain
 
     logger.info(
-        f"llm_request_snapshot_reaper deleted {deleted_snapshots} snapshot(s) and "
-        f"{deleted_blobs} orphan blob(s) for tenant {tenant_id}"
+        f"llm_request_snapshot_reaper deleted {snapshots.deleted} snapshot(s) and "
+        f"{blobs.deleted} orphan blob(s) for tenant {tenant_id}; backlog_may_remain={backlog_may_remain}"
     )
-    return {"deleted_snapshots": deleted_snapshots, "deleted_blobs": deleted_blobs}
+    return {
+        "deleted_snapshots": snapshots.deleted,
+        "deleted_blobs": blobs.deleted,
+        "backlog_may_remain": backlog_may_remain,
+    }
+
+
+_EXPIRED_TRACE_PHASE_PARTS = text(
+    "WITH expired AS ("
+    "SELECT id FROM conversation_parts "
+    "WHERE part_type IN ('phase_request', 'phase_response') "
+    "AND started_at < now() - (:days * interval '1 day') "
+    "ORDER BY started_at, id LIMIT :limit FOR UPDATE SKIP LOCKED"
+    ") DELETE FROM conversation_parts cp USING expired e WHERE cp.id = e.id"
+)
+_ORPHAN_TRACE_PHASE_PAYLOADS = text(
+    "WITH orphan AS ("
+    "SELECT p.part_id FROM agent_lab_trace_phase_payloads p "
+    "WHERE NOT EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.id = p.part_id) "
+    "LIMIT :limit FOR UPDATE OF p SKIP LOCKED"
+    ") DELETE FROM agent_lab_trace_phase_payloads p USING orphan o WHERE p.part_id = o.part_id"
+)
+_ORPHAN_TRACE_PHASE_BLOBS = text(
+    "WITH orphan AS ("
+    "SELECT b.hash FROM agent_lab_trace_phase_blobs b "
+    "WHERE NOT EXISTS (SELECT 1 FROM agent_lab_trace_phase_payloads p WHERE p.content_hash = b.hash) "
+    "LIMIT :limit FOR UPDATE OF b SKIP LOCKED"
+    ") DELETE FROM agent_lab_trace_phase_blobs b USING orphan o WHERE b.hash = o.hash"
+)
 
 
 async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -179,42 +242,21 @@ async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, 
     retention_days = _positive_int_config(config, "retention_days", AGENT_LAB_TRACE_PHASE_RETENTION_DAYS)
     logger.info(f"Running agent_lab_trace_phase_reaper for tenant {tenant_id} (retention {retention_days}d)")
 
-    async with get_async_session() as session, session.begin():
-        parts_result = await session.execute(
-            text(
-                "DELETE FROM conversation_parts cp "
-                "WHERE cp.part_type IN ('phase_request', 'phase_response') "
-                "AND cp.started_at < now() - (:days * interval '1 day')"
-            ),
-            {"days": retention_days},
-        )
-        orphan_payloads_result = await session.execute(
-            text(
-                "DELETE FROM agent_lab_trace_phase_payloads p "
-                "WHERE NOT EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.id = p.part_id)"
-            )
-        )
-        blobs_result = await session.execute(
-            text(
-                "DELETE FROM agent_lab_trace_phase_blobs b "
-                "WHERE NOT EXISTS ("
-                "SELECT 1 FROM agent_lab_trace_phase_payloads p WHERE p.content_hash = b.hash"
-                ")"
-            )
-        )
-        deleted_parts = parts_result.rowcount
-        deleted_orphan_payloads = orphan_payloads_result.rowcount
-        deleted_blobs = blobs_result.rowcount
+    parts = await _reap(_EXPIRED_TRACE_PHASE_PARTS, {"days": retention_days}, config)
+    payloads = await _reap(_ORPHAN_TRACE_PHASE_PAYLOADS, {}, config)
+    blobs = await _reap(_ORPHAN_TRACE_PHASE_BLOBS, {}, config)
+    backlog_may_remain = parts.backlog_may_remain or payloads.backlog_may_remain or blobs.backlog_may_remain
 
     logger.info(
-        f"agent_lab_trace_phase_reaper deleted {deleted_parts} phase part(s), "
-        f"{deleted_orphan_payloads} orphan payload link(s), and {deleted_blobs} orphan blob(s) "
-        f"for tenant {tenant_id}"
+        f"agent_lab_trace_phase_reaper deleted {parts.deleted} phase part(s), "
+        f"{payloads.deleted} orphan payload link(s), and {blobs.deleted} orphan blob(s) "
+        f"for tenant {tenant_id}; backlog_may_remain={backlog_may_remain}"
     )
     return {
-        "deleted_parts": deleted_parts,
-        "deleted_orphan_payloads": deleted_orphan_payloads,
-        "deleted_blobs": deleted_blobs,
+        "deleted_parts": parts.deleted,
+        "deleted_orphan_payloads": payloads.deleted,
+        "deleted_blobs": blobs.deleted,
+        "backlog_may_remain": backlog_may_remain,
     }
 
 
@@ -271,6 +313,119 @@ async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]
         data={"tenant_id": tenant_id, "retention_days": retention_days, "deleted_versions": deleted},
     )
     return {"deleted_versions": deleted, "retention_days": retention_days}
+
+
+# Operational journals (CQ-030, CQ-031). These deletes take any expired row rather than the oldest first: the tables
+# have no index on their clock, and an unordered ``LIMIT`` stops scanning as soon as it has a batch.
+_EXPIRED_SCHEDULED_JOB_EXECUTIONS = text(
+    "WITH latest_failure AS ("
+    "SELECT DISTINCT ON (job_id) id FROM scheduled_job_executions "
+    "WHERE tenant_id = :tenant_id AND status = 'failed' "
+    "ORDER BY job_id, completed_at DESC NULLS LAST, id DESC"
+    "), expired AS ("
+    "SELECT x.id FROM scheduled_job_executions x "
+    "WHERE x.tenant_id = :tenant_id AND x.status IN ('completed', 'failed') "
+    "AND x.completed_at < now() - (:days * interval '1 day') "
+    "AND x.id NOT IN (SELECT id FROM latest_failure) "
+    "LIMIT :limit FOR UPDATE OF x SKIP LOCKED"
+    ") DELETE FROM scheduled_job_executions x USING expired e WHERE x.id = e.id"
+)
+
+
+async def handle_scheduled_job_execution_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Delete finished scheduler execution rows past the window, keeping each job's latest failure.
+
+    Only ``completed`` and ``failed`` rows go; ``queued``/``running`` rows belong to the stale-execution sweep. The
+    execution key of a deleted row names an occurrence the scheduler will never claim again.
+    """
+    retention_days = _positive_int_config(config, "retention_days", SCHEDULED_JOB_EXECUTION_RETENTION_DAYS)
+    executions = await _reap(
+        _EXPIRED_SCHEDULED_JOB_EXECUTIONS, {"tenant_id": tenant_id, "days": retention_days}, config
+    )
+    logger.info(
+        f"scheduled_job_execution_reaper deleted {executions.deleted} execution(s) for tenant {tenant_id}; "
+        f"backlog_may_remain={executions.backlog_may_remain}"
+    )
+    return {
+        "deleted_executions": executions.deleted,
+        "retention_days": retention_days,
+        "backlog_may_remain": executions.backlog_may_remain,
+    }
+
+
+_EXPIRED_SLACK_EVENT_RECEIPTS = text(
+    "WITH expired AS ("
+    "SELECT id FROM slack_event_receipts "
+    "WHERE processing_status IN ('processed', 'failed', 'ignored') "
+    "AND received_at < now() - (:days * interval '1 day') "
+    "LIMIT :limit FOR UPDATE SKIP LOCKED"
+    ") DELETE FROM slack_event_receipts r USING expired e WHERE r.id = e.id"
+)
+
+
+async def handle_slack_event_receipt_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Delete settled Slack event receipts (and their redacted payloads) past the window.
+
+    A receipt only deduplicates Slack's redeliveries, which stop within hours. ``received``/``processing`` receipts
+    are left alone: they are evidence of an interrupted delivery, not history.
+    """
+    retention_days = _positive_int_config(config, "retention_days", SLACK_EVENT_RECEIPT_RETENTION_DAYS)
+    receipts = await _reap(_EXPIRED_SLACK_EVENT_RECEIPTS, {"days": retention_days}, config)
+    logger.info(
+        f"slack_event_receipt_reaper deleted {receipts.deleted} receipt(s) for tenant {tenant_id}; "
+        f"backlog_may_remain={receipts.backlog_may_remain}"
+    )
+    return {
+        "deleted_receipts": receipts.deleted,
+        "retention_days": retention_days,
+        "backlog_may_remain": receipts.backlog_may_remain,
+    }
+
+
+# An admission is closed once its producer drained or was recovered and, when its fence was stopped, the stop was
+# confirmed. Age alone never closes one (see begin_client_request_execution), so an open admission and its fence stay.
+_CLOSED_CLIENT_REQUEST_ADMISSIONS = text(
+    "WITH closed AS ("
+    "SELECT a.id FROM client_request_execution_admissions a "
+    "JOIN client_request_cancellation_fences f ON f.id = a.fence_id "
+    "WHERE (a.drained_at IS NOT NULL OR a.producer_recovered_at IS NOT NULL) "
+    "AND (f.stop_requested_at IS NULL OR a.stop_confirmed_at IS NOT NULL) "
+    "AND GREATEST(a.created_at, a.drained_at, a.producer_recovered_at, a.stop_confirmed_at) "
+    "< now() - (:days * interval '1 day') "
+    "LIMIT :limit FOR UPDATE OF a SKIP LOCKED"
+    ") DELETE FROM client_request_execution_admissions a USING closed c WHERE a.id = c.id"
+)
+_IDLE_CLIENT_REQUEST_FENCES = text(
+    "WITH idle AS ("
+    "SELECT f.id FROM client_request_cancellation_fences f "
+    "WHERE GREATEST(f.created_at, f.stop_requested_at) < now() - (:days * interval '1 day') "
+    "AND NOT EXISTS (SELECT 1 FROM client_request_execution_admissions a WHERE a.fence_id = f.id) "
+    "LIMIT :limit FOR UPDATE OF f SKIP LOCKED"
+    ") DELETE FROM client_request_cancellation_fences f USING idle i WHERE f.id = i.id"
+)
+
+
+async def handle_client_request_fence_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Delete closed client-request admissions past the window, then fences with no admission left.
+
+    The window is the replay window: a client that reuses a ``client_call_id`` after it gets a fresh fence that has
+    not been stopped. Admission takes the fence row lock before inserting, so a fence being reused is skipped.
+    """
+    retention_days = _positive_int_config(config, "retention_days", CLIENT_REQUEST_FENCE_RETENTION_DAYS)
+    params = {"days": retention_days}
+    admissions = await _reap(_CLOSED_CLIENT_REQUEST_ADMISSIONS, params, config)
+    fences = await _reap(_IDLE_CLIENT_REQUEST_FENCES, params, config)
+    backlog_may_remain = admissions.backlog_may_remain or fences.backlog_may_remain
+    logger.info(
+        f"client_request_fence_reaper deleted {admissions.deleted} admission(s) and {fences.deleted} fence(s) "
+        f"for tenant {tenant_id}; backlog_may_remain={backlog_may_remain}"
+    )
+    return {
+        "deleted_admissions": admissions.deleted,
+        "deleted_fences": fences.deleted,
+        "retention_days": retention_days,
+        "backlog_may_remain": backlog_may_remain,
+    }
 
 
 async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -379,5 +534,8 @@ def register_all_handlers() -> None:
     register_job_handler("conversation_wake_budget_reaper", handle_conversation_wake_budget_reaper)
     register_job_handler("wiki_page_version_reaper", handle_wiki_page_version_reaper)
     register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
+    register_job_handler("scheduled_job_execution_reaper", handle_scheduled_job_execution_reaper)
+    register_job_handler("slack_event_receipt_reaper", handle_slack_event_receipt_reaper)
+    register_job_handler("client_request_fence_reaper", handle_client_request_fence_reaper)
     for job in extension_jobs:
         register_job_handler(job.job_type, job.handler)

@@ -11,7 +11,7 @@ How each table in a tenant database stops growing, for sizing storage on a self-
 - **kept**: rows grow with use and are kept on purpose; the note says why.
 - **unbounded**: rows grow with traffic and nothing deletes them yet. Plan storage for these.
 
-Totals: bounded 67, cascade 62, kept 34, retention 10, unbounded 10.
+Totals: bounded 67, cascade 62, kept 34, retention 14, unbounded 6.
 
 | Table | Lifecycle | Notes |
 | --- | --- | --- |
@@ -64,8 +64,8 @@ Totals: bounded 67, cascade 62, kept 34, retention 10, unbounded 10.
 | `cached_results` | retention | The `_run_expired_cache_cleanup` worker loop deletes rows by `expires_at` after row TTL (expires_at), swept hourly in batches of 1000. |
 | `catalog_origin_receipts` | kept | Append-only, content-free creation receipt per audited catalog create. |
 | `catalog_ownership_activation` | bounded | singleton (CHECK id = 1) |
-| `client_request_cancellation_fences` | unbounded | Grows with one row per distinct client_call_id a client supplies; never deleted. Nothing deletes it yet; planned: reap fences with no live admission older than 7 days, batched |
-| `client_request_execution_admissions` | unbounded | Grows with one row per admitted client-request execution; no FK to conversations. Nothing deletes it yet; planned: reap drained admissions older than 7 days, batched (with their fences) |
+| `client_request_cancellation_fences` | retention | The `client_request_fence_reaper` job deletes rows by `created_at` after CLIENT_REQUEST_FENCE_RETENTION_DAYS (default 7 days) once no admission remains; the replay window. |
+| `client_request_execution_admissions` | retention | The `client_request_fence_reaper` job deletes rows by `drained_at` after CLIENT_REQUEST_FENCE_RETENTION_DAYS (default 7 days) after the producer drained or was recovered and any stop was confirmed. |
 | `connection_oauth_states` | bounded | in-flight OAuth flows; expired rows swept when the next flow starts |
 | `connections` | bounded | connected accounts per user/provider; replaced in place, deleted on disconnect |
 | `conversation_citation_handles` | cascade | Deleted with its `conversations` row. |
@@ -162,7 +162,7 @@ Totals: bounded 67, cascade 62, kept 34, retention 10, unbounded 10.
 | `sandbox_credential_policy` | bounded | singleton |
 | `sandbox_credential_workflow_proofs` | cascade | Deleted with its `tools` row. |
 | `sandbox_legacy_credential_grants` | cascade | Deleted with its `tools` row. |
-| `scheduled_job_executions` | unbounded | Grows with one row per scheduler tick per job (several jobs run every minute). Nothing deletes it yet; planned: reap executions older than 30 days, batched |
+| `scheduled_job_executions` | retention | The `scheduled_job_execution_reaper` job deletes rows by `completed_at` after SCHEDULED_JOB_EXECUTION_RETENTION_DAYS (default 7 days); each job's latest failure is kept. |
 | `scheduled_jobs` | bounded | one row per (tenant, job_type) |
 | `scoped_config_overrides` | bounded | one row per configured scope |
 | `scoped_resource_bindings` | bounded | one row per scope/resource binding |
@@ -170,7 +170,7 @@ Totals: bounded 67, cascade 62, kept 34, retention 10, unbounded 10.
 | `skill_files` | cascade | Deleted with its `skills` row. |
 | `skills` | bounded | skill catalog entries; deleted explicitly |
 | `slack_bots` | bounded | one row per Slack bot binding |
-| `slack_event_receipts` | unbounded | Grows with one row per inbound Slack event, with its redacted payload. Nothing deletes it yet; planned: reap processed receipts older than the Slack retry window (e.g. 7 days), batched |
+| `slack_event_receipts` | retention | The `slack_event_receipt_reaper` job deletes rows by `received_at` after SLACK_EVENT_RECEIPT_RETENTION_DAYS (default 7 days) once processed, failed or ignored. |
 | `slack_installations` | bounded | one row per bot per Slack workspace |
 | `slack_oauth_states` | bounded | in-flight Slack OAuth flows; expired rows swept when the next flow starts |
 | `slack_thread_bindings` | cascade | Deleted with its `conversations` row. |

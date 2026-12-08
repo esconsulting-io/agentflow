@@ -224,15 +224,52 @@ async def test_agent_lab_trace_phase_reaper_deletes_old_phase_rows_and_orphan_bl
 
     result = await handlers.handle_agent_lab_trace_phase_reaper(_TENANT_ID, {"retention_days": 14})
 
-    assert result == {"deleted_parts": 2, "deleted_orphan_payloads": 1, "deleted_blobs": 3}
+    assert result == {
+        "deleted_parts": 2,
+        "deleted_orphan_payloads": 1,
+        "deleted_blobs": 3,
+        "backlog_may_remain": False,
+    }
     assert len(fake_session.statements) == 3
     assert "DELETE FROM conversation_parts" in fake_session.statements[0][0]
     assert "origin_type = 'agent_lab'" not in fake_session.statements[0][0]
     assert "phase_request" in fake_session.statements[0][0]
     assert "phase_response" in fake_session.statements[0][0]
-    assert fake_session.statements[0][1] == {"days": 14}
+    assert fake_session.statements[0][1] == {"days": 14, "limit": handlers._REAP_BATCH_SIZE}
     assert "DELETE FROM agent_lab_trace_phase_payloads" in fake_session.statements[1][0]
     assert "DELETE FROM agent_lab_trace_phase_blobs" in fake_session.statements[2][0]
+
+
+@pytest.mark.asyncio
+async def test_llm_request_snapshot_reaper_deletes_in_bounded_batches_before_sweeping_blobs(monkeypatch):
+    """Fails when the snapshot delete runs as one unbounded statement or the blob sweep runs before it finishes."""
+    batch = handlers._REAP_BATCH_SIZE
+    fake_session = _FakeSession([batch, 5, 0])
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    result = await handlers.handle_llm_request_snapshot_reaper(_TENANT_ID, {"retention_days": 30})
+
+    assert result == {"deleted_snapshots": batch + 5, "deleted_blobs": 0, "backlog_may_remain": False}
+    statements = [sql for sql, _params in fake_session.statements]
+    assert ["DELETE FROM llm_request_snapshots" in sql for sql in statements] == [True, True, False]
+    assert "DELETE FROM llm_request_blobs" in statements[2]
+    assert all("LIMIT :limit" in sql and "SKIP LOCKED" in sql for sql in statements)
+    assert [params for _sql, params in fake_session.statements] == [
+        {"days": 30, "limit": batch},
+        {"days": 30, "limit": batch},
+        {"limit": batch},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_llm_request_snapshot_reaper_signals_backlog_at_the_run_limit(monkeypatch):
+    """Fails when a run past its row ceiling keeps deleting or hides that backlog remains."""
+    fake_session = _FakeSession([2, 2, 1])
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    result = await handlers.handle_llm_request_snapshot_reaper(_TENANT_ID, {"reap_batch_size": 2, "reap_run_limit": 4})
+
+    assert result == {"deleted_snapshots": 4, "deleted_blobs": 1, "backlog_may_remain": True}
 
 
 async def test_provider_reconciliation_refuses_shared_accounts_and_tenant_supplied_scope(tmp_path, monkeypatch):
@@ -298,3 +335,48 @@ async def test_runtime_scope_policy_snapshot_reaper_stops_at_run_ceiling_and_sig
 
     assert result == {"deleted_snapshots": 2500, "batches": 3, "backlog_may_remain": True}
     assert [entry.kwargs["limit"] for entry in cleanup_expired.await_args_list] == [1000, 1000, 500]
+
+
+@pytest.mark.asyncio
+async def test_scheduled_job_execution_reaper_keeps_running_rows_and_each_jobs_latest_failure(monkeypatch):
+    """Fails when the reaper can touch queued/running rows, another tenant, or every failure of a job."""
+    fake_session = _FakeSession([3])
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    result = await handlers.handle_scheduled_job_execution_reaper(_TENANT_ID, {"retention_days": 3})
+
+    assert result == {"deleted_executions": 3, "retention_days": 3, "backlog_may_remain": False}
+    [(sql, params)] = fake_session.statements
+    assert "DELETE FROM scheduled_job_executions" in sql
+    assert "x.status IN ('completed', 'failed')" in sql
+    assert "DISTINCT ON (job_id)" in sql and "NOT IN (SELECT id FROM latest_failure)" in sql
+    assert params == {"tenant_id": _TENANT_ID, "days": 3, "limit": handlers._REAP_BATCH_SIZE}
+
+
+@pytest.mark.asyncio
+async def test_slack_event_receipt_reaper_only_deletes_settled_receipts(monkeypatch):
+    fake_session = _FakeSession([0])
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    result = await handlers.handle_slack_event_receipt_reaper(_TENANT_ID, {})
+
+    assert result["deleted_receipts"] == 0 and result["retention_days"] == 7
+    [(sql, _params)] = fake_session.statements
+    assert "processing_status IN ('processed', 'failed', 'ignored')" in sql
+
+
+@pytest.mark.asyncio
+async def test_client_request_fence_reaper_deletes_closed_admissions_before_empty_fences(monkeypatch):
+    """Fails when fences go first (their admissions reference them) or open admissions age out."""
+    fake_session = _FakeSession([2, 1])
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    result = await handlers.handle_client_request_fence_reaper(_TENANT_ID, {})
+
+    assert result == {"deleted_admissions": 2, "deleted_fences": 1, "retention_days": 7, "backlog_may_remain": False}
+    (admissions_sql, _), (fences_sql, _) = fake_session.statements
+    assert "DELETE FROM client_request_execution_admissions" in admissions_sql
+    assert "a.drained_at IS NOT NULL OR a.producer_recovered_at IS NOT NULL" in admissions_sql
+    assert "f.stop_requested_at IS NULL OR a.stop_confirmed_at IS NOT NULL" in admissions_sql
+    assert "DELETE FROM client_request_cancellation_fences" in fences_sql
+    assert "NOT EXISTS (SELECT 1 FROM client_request_execution_admissions" in fences_sql

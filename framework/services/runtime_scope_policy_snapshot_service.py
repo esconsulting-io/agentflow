@@ -69,6 +69,7 @@ class RuntimeScopePolicySnapshotService:
                               )
                             ORDER BY candidate.expires_at
                             LIMIT :batch_limit
+                            FOR UPDATE OF candidate SKIP LOCKED
                         )
                         """
                     ),

@@ -162,15 +162,18 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "catalog_origin_receipts": Keep(reason="Append-only, content-free creation receipt per audited catalog create."),
     # migration_models.py ck_catalog_owner_activation_singleton
     "catalog_ownership_activation": Bounded(by="singleton (CHECK id = 1)"),
-    # insert framework/services/client_request_cancellation.py:129; no delete
-    "client_request_cancellation_fences": Unbounded(
-        growth="one row per distinct client_call_id a client supplies; never deleted",
-        follow_up="reap fences with no live admission older than 7 days, batched",
+    # scheduled_job_handlers.py handle_client_request_fence_reaper, after the fence's admissions are gone
+    "client_request_cancellation_fences": Retention(
+        job_type="client_request_fence_reaper",
+        clock="created_at",
+        window="CLIENT_REQUEST_FENCE_RETENTION_DAYS (default 7 days) once no admission remains; the replay window",
     ),
-    # insert framework/services/client_request_cancellation.py:203; no delete
-    "client_request_execution_admissions": Unbounded(
-        growth="one row per admitted client-request execution; no FK to conversations",
-        follow_up="reap drained admissions older than 7 days, batched (with their fences)",
+    # scheduled_job_handlers.py handle_client_request_fence_reaper; open admissions are never aged out
+    "client_request_execution_admissions": Retention(
+        job_type="client_request_fence_reaper",
+        clock="drained_at",
+        window="CLIENT_REQUEST_FENCE_RETENTION_DAYS (default 7 days) after the producer drained or was recovered and "
+        "any stop was confirmed",
     ),
     # framework/connections/oauth_broker.py:279
     "connection_oauth_states": Bounded(by="in-flight OAuth flows; expired rows swept when the next flow starts"),
@@ -351,10 +354,11 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "sandbox_credential_policy": Bounded(by="singleton"),
     "sandbox_credential_workflow_proofs": Cascade(parent="tools"),  # one row per tool
     "sandbox_legacy_credential_grants": Cascade(parent="tools"),  # seeded by migration 0393, only shrinks
-    # insert framework/workers/scheduled_job_worker.py:144; no delete
-    "scheduled_job_executions": Unbounded(
-        growth="one row per scheduler tick per job (several jobs run every minute)",
-        follow_up="reap executions older than 30 days, batched",
+    # scheduled_job_handlers.py handle_scheduled_job_execution_reaper
+    "scheduled_job_executions": Retention(
+        job_type="scheduled_job_execution_reaper",
+        clock="completed_at",
+        window="SCHEDULED_JOB_EXECUTION_RETENTION_DAYS (default 7 days); each job's latest failure is kept",
     ),
     "scheduled_jobs": Bounded(by="one row per (tenant, job_type)"),  # framework/workers/scheduled_job_handlers.py:69
     "scoped_config_overrides": Bounded(by="one row per configured scope"),
@@ -363,10 +367,11 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "skill_files": Cascade(parent="skills"),
     "skills": Bounded(by="skill catalog entries; deleted explicitly"),
     "slack_bots": Bounded(by="one row per Slack bot binding"),
-    # insert framework/slack/event_receipts.py:26; no delete
-    "slack_event_receipts": Unbounded(
-        growth="one row per inbound Slack event, with its redacted payload",
-        follow_up="reap processed receipts older than the Slack retry window (e.g. 7 days), batched",
+    # scheduled_job_handlers.py handle_slack_event_receipt_reaper
+    "slack_event_receipts": Retention(
+        job_type="slack_event_receipt_reaper",
+        clock="received_at",
+        window="SLACK_EVENT_RECEIPT_RETENTION_DAYS (default 7 days) once processed, failed or ignored",
     ),
     "slack_installations": Bounded(by="one row per bot per Slack workspace"),  # slack_integration_service.py:1113
     # framework/services/slack_integration_service.py:685

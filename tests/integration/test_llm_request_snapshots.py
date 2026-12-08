@@ -885,7 +885,7 @@ class TestSnapshotReaper:
         assert stored["k_old"]["provider_request_hash"] == stored["k_new"]["provider_request_hash"]
         assert all("provider_request" not in row["params"] for row in stored.values())
         result = await handle_llm_request_snapshot_reaper(os.environ["TENANT"], {"retention_days": 30})
-        assert result == {"deleted_snapshots": 2, "deleted_blobs": 4}
+        assert result == {"deleted_snapshots": 2, "deleted_blobs": 4, "backlog_may_remain": False}
 
         rows = await _fetch_snapshots()
         assert {r["usage_event_key"] for r in rows} == {"k_new"}

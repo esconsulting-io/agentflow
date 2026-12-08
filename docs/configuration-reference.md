@@ -166,6 +166,7 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `ASYNC_STALE_RECOVERY_MAX_ATTEMPTS` | positive int | `"3"` |  |  |
 | `AUTH0_CLAIM_KEY` | string | `"agentflow"` |  |  |
 | `AUTH0_CLAIM_NAMESPACE` | string | `"https://useagentflow.co/"` |  | Auth0 custom-claim namespace + key. Override via env vars when AgentFlow is deployed with a different Auth0 configuration. |
+| `CLIENT_REQUEST_FENCE_RETENTION_DAYS` | positive int | `"7"` |  | The client_request_fence_reaper deletes closed client-request admissions and then fences with no admission left, once older than this. A client that reuses a client_call_id after the window gets a fresh, un-stopped fence. |
 | `DB_ADMISSION_TIMEOUT_SECONDS` | float | `1.0` |  |  |
 | `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | float | `20.0` |  |  |
 | `DB_TENANT_IDLE_TTL_SECONDS` | float | `900.0` |  |  |
@@ -234,6 +235,8 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE` | positive int (capped) | `"1000"` |  | Cap each scheduled runtime-policy cleanup transaction so retention cannot produce an unbounded delete or long-running lock footprint. |
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT` | positive int (capped) | `"10000"` |  | A run may use several independently committed batches to catch up after an outage, but cannot monopolize the worker indefinitely. |
 | `SANDBOX_TOOL_THREADPOOL_MAX_WORKERS` | positive int | `"32"` |  |  |
+| `SCHEDULED_JOB_EXECUTION_RETENTION_DAYS` | positive int | `"7"` |  | The scheduled_job_execution_reaper deletes completed and failed scheduler execution rows older than this, keeping each job's latest failure for diagnosis. |
+| `SLACK_EVENT_RECEIPT_RETENTION_DAYS` | positive int | `"7"` |  | The slack_event_receipt_reaper deletes processed, failed and ignored Slack event receipts older than this; Slack stops retrying a delivery within hours. |
 | `SSE_CONNECTION_SLOT_TTL_SECONDS` | positive int | `str(30 * 60 + 5 * 60)` |  | Age after which a distributed SSE slot lease counts as stale: the 30-minute SSE connection timeout plus a 5-minute margin. |
 | `SSE_HEARTBEAT_INTERVAL_SECONDS` | positive float | `"15"` |  | Seconds of producer silence before an SSE stream sends a heartbeat comment. |
 | `SUB_AGENT_MAX_DEPTH` | positive int | `"4"` |  |  |

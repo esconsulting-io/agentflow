@@ -4,12 +4,8 @@
     "agent_mcp_grants",
     "attachments",
     "batch_jobs",
-    "client_request_cancellation_fences",
-    "client_request_execution_admissions",
     "evaluation_runs",
     "execution_metrics",
-    "scheduled_job_executions",
-    "slack_event_receipts",
     "teams_threads"
   ]
 }

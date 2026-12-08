@@ -1659,7 +1659,7 @@
     "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
     "path": "framework/workers/scheduled_job_handlers.py",
     "rule": "reportAttributeAccessIssue",
-    "count": 6
+    "count": 2
   },
   {
     "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
