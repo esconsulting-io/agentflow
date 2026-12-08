@@ -1075,7 +1075,9 @@ async def subtree_stopped_since(
                     raise PermissionError("Stopped subtree has no admitted whole-run scope revocation")
                 params["scope_root_call_ids"] = list(fence["response_root_call_ids"])
         stopped = await read_session.execute(
-            sa.text(_SUBTREE_SQL + "SELECT NULL AS call_id WHERE false" + _STOPPED_SINCE + " LIMIT 1"), params
+            # allow[QRY-5/formatted-sql:module-constant]: _SUBTREE_SQL and _STOPPED_SINCE are literal module constants
+            sa.text(_SUBTREE_SQL + "SELECT NULL AS call_id WHERE false" + _STOPPED_SINCE + " LIMIT 1"),
+            params,
         )
         return stopped.first() is not None
 

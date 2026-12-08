@@ -203,13 +203,12 @@ def _bounded_reporting_read(
     return bounded
 
 
-def _usage_query(select_sql: str) -> sa.TextClause:
-    return sa.text(f"{_USAGE_ROWS_CTE}\n{select_sql}")
+def _usage_query(sql: str) -> sa.TextClause:
+    return sa.text(f"{_USAGE_ROWS_CTE}\n{sql}")  # allow[QRY-5/formatted-sql:sql-builder]: callers pass in-code SQL
 
 
 def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> sa.TextClause:
     """One snapshot: daily/hourly buckets plus a bounded canonical ledger tail."""
-
     windows = reporting_windows_cte(scope_sql=scope_sql)
     dimensions = {
         "totals": "total",
@@ -230,6 +229,7 @@ def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> 
             SELECT * FROM reporting_rows WHERE dimension = '{dimension}' AND created_at >= {since}
         ) {query}"""  # noqa: S608  # QRY-5[sql-builder]: dimension/since come from the fixed `dimensions` map and literal bind names in this loop
         sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")  # noqa: S608  # QRY-5[sql-builder]: section alias `name` is a key of the caller's fixed `queries` map
+    # allow[QRY-5/formatted-sql:sql-builder]: in-code windows CTE + sections keyed by the fixed `dimensions` map
     return sa.text(windows + "SELECT " + ", ".join(sections))
 
 

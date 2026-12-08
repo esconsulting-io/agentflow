@@ -1171,10 +1171,13 @@ async def search_chunks(
     async with tenant_asyncpg_connection() as conn, conn.transaction():
         if run_semantic:
             await _require_iterative_index_scan(conn)
+            # set_config(..., true) is SET LOCAL with bound values.
             await conn.execute(
-                f"SET LOCAL hnsw.ef_search = {effective_ef}; "
-                "SET LOCAL hnsw.iterative_scan = relaxed_order; "
-                f"SET LOCAL hnsw.max_scan_tuples = {settings.PGVECTOR_HNSW_MAX_SCAN_TUPLES}"
+                "SELECT set_config('hnsw.ef_search', $1, true), "
+                "set_config('hnsw.iterative_scan', 'relaxed_order', true), "
+                "set_config('hnsw.max_scan_tuples', $2, true)",
+                str(effective_ef),
+                str(settings.PGVECTOR_HNSW_MAX_SCAN_TUPLES),
             )
         rows = await conn.fetch(sql, *binds.params)
 

@@ -1547,10 +1547,10 @@ class _ConversationPartsMixin(ConversationPartsHost):
             raise
 
     async def has_pending_root_wake(self, conversation_id: str) -> bool:
+        # allow[QRY-5/formatted-sql:module-constant]: PENDING_ROOT_WAKE_SQL is a literal module SQL constant
+        statement = text("SELECT " + PENDING_ROOT_WAKE_SQL)
         async with self.async_session_factory() as session:
-            return bool(
-                await session.scalar(text("SELECT " + PENDING_ROOT_WAKE_SQL), {"conversation_id": conversation_id})
-            )
+            return bool(await session.scalar(statement, {"conversation_id": conversation_id}))
 
     async def get_conversation_stream_change_token(
         self, conversation_id: str, *, recovery_snapshot: str | None = None

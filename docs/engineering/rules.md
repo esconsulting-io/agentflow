@@ -3505,6 +3505,10 @@ Violation (`framework/rules_fixture.py`):
 ```python
 async def search(session):
     await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+
+
+async def search_bound_values(conn, ef: int):
+    await conn.execute("SELECT set_config('hnsw.ef_search', $1, true)", str(ef))
 ```
 
 Compliant (`framework/rules_fixture.py`):

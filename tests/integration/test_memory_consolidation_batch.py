@@ -541,7 +541,7 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
     # lock, and one embedding UPDATE for the whole payload; no vector probe.
     assert sum("memory_target_preload" in statement for statement in statements) == 1
     assert sum("memory_duplicate_preload" in statement for statement in statements) == 1
-    assert not any("SET LOCAL hnsw.ef_search" in statement for statement in statements)
+    assert not any("hnsw.ef_search" in statement for statement in statements)
     assert sum("memory_target_lock" in statement for statement in statements) == 1
     assert sum("memory_embedding_batch" in statement for statement in statements) == 1
     assert not any(

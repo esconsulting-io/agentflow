@@ -7,16 +7,23 @@ from sqlalchemy import text
 
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 
-_SKILL_SCOPE = """
+# With `:include_body` false every body reads as ''; the flag binds like any other value.
+_SKILLS_SQL = text("""
+    SELECT a.skill_id::text AS assigned_id, s.id::text, s.name, s.description,
+           CASE WHEN :include_body THEN s.body ELSE '' END AS body, s.tags, s.required_tools
     FROM agent_skills a LEFT JOIN skills s
       ON a.skill_id = s.id AND s.is_active = true AND s.available = true
     WHERE a.agent_id = :agent_id AND a.is_active = true
-"""
-_ARTIFACT_SCOPE = """
+    ORDER BY s.name
+""")
+_ARTIFACTS_SQL = text("""
+    SELECT a.artifact_id::text AS assigned_id, r.id::text, r.name, r.description,
+           CASE WHEN :include_body THEN r.body ELSE '' END AS body, r.label
     FROM agent_artifacts a LEFT JOIN artifacts r
       ON a.artifact_id = r.id AND r.is_active = true AND r.available = true
     WHERE a.agent_id = :agent_id AND a.is_active = true
-"""
+    ORDER BY r.name
+""")
 
 
 @dataclass(frozen=True)
@@ -34,35 +41,10 @@ async def get_agent_lab_resource_options(
     include_body: bool = True,
 ) -> AgentLabResourceCatalog:
     """Keep raw assignment IDs for evidence; return only active, available direct rows for use."""
-    skill_body = "s.body" if include_body else "'' AS body"
-    artifact_body = "r.body" if include_body else "'' AS body"
+    params = {"agent_id": agent_id, "include_body": include_body}
     async with db.async_session_factory() as session:
-        skills = (
-            (
-                await session.execute(
-                    text(
-                        "SELECT a.skill_id::text AS assigned_id, s.id::text, s.name, "
-                        f"s.description, {skill_body}, s.tags, s.required_tools " + _SKILL_SCOPE + " ORDER BY s.name"
-                    ),
-                    {"agent_id": agent_id},
-                )
-            )
-            .mappings()
-            .all()
-        )
-        artifacts = (
-            (
-                await session.execute(
-                    text(
-                        "SELECT a.artifact_id::text AS assigned_id, r.id::text, r.name, r.description, "
-                        f"{artifact_body}, r.label " + _ARTIFACT_SCOPE + " ORDER BY r.name"
-                    ),
-                    {"agent_id": agent_id},
-                )
-            )
-            .mappings()
-            .all()
-        )
+        skills = (await session.execute(_SKILLS_SQL, params)).mappings().all()
+        artifacts = (await session.execute(_ARTIFACTS_SQL, params)).mappings().all()
     return AgentLabResourceCatalog(
         skill_ids={row["assigned_id"] for row in skills},
         artifact_ids={row["assigned_id"] for row in artifacts},

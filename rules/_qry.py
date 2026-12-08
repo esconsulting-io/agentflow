@@ -21,7 +21,8 @@ _OPENERS = frozenset({"async_session_factory", "get_async_session"})
 _SCOPE_HELPERS = frozenset({"session_scope", "write_scope", "tenant_session_scope", "tenant_write_scope"})
 
 _TIMEOUT_SETTING = re.compile(r"\b(statement_timeout|lock_timeout|idle_in_transaction_session_timeout)\b")
-_HNSW_SET = re.compile(r"SET\s+LOCAL\s+hnsw\.", re.IGNORECASE)
+# Both spellings of a transaction-local hnsw setting: `SET LOCAL hnsw.x = ..` and `set_config('hnsw.x', .., true)`.
+_HNSW_SET = re.compile(r"SET\s+LOCAL\s+hnsw\.|set_config\(\s*'hnsw\.", re.IGNORECASE)
 _SQL_OFFSET = re.compile(r"\bOFFSET\s+(?::|\$|\{|%\(|\d)")
 _PAGE_NAMES = re.compile(r"(^|_)(page|offset)(_|$)|^start_(idx|index)$")
 _LIST_ROUTE_PARAMS = frozenset({"limit", "cursor", "page_size", "before", "after", "max_results"})

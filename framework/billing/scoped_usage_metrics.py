@@ -124,5 +124,6 @@ def scope_usage_metrics_queries(
     for name, statement, params, mode in specs:
         sql = str(statement).lstrip()
         tail = f", {sql[5:]}" if sql.startswith("WITH ") else f" {sql}"
+        # allow[QRY-5/formatted-sql:sql-builder]: `specs` are in-code TextClauses; `sources` wraps the literal predicate
         scoped.append((name, sa.text(f"WITH {sources}{tail}"), {**params, **scope_params}, mode))
     return scoped
