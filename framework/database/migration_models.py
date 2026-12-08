@@ -6,9 +6,10 @@ runtime paths. A table belongs here even when its runtime access intentionally
 uses bound raw SQL; ORM coverage does not require rewriting those query paths.
 """
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 import json
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 import uuid
 
 import sqlalchemy as sa
@@ -31,7 +32,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, declarative_base, deferred, mapped_column, relationship as orm_relationship
+from sqlalchemy.orm import Mapped, declarative_base, mapped_column, relationship as orm_relationship
 from sqlalchemy.sql import func
 
 from config.agent_execution import DEFAULT_MAX_TURNS
@@ -290,23 +291,23 @@ class Agent(Base):
     __tablename__ = "agents"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    name = Column(String(255), nullable=False)
-    revision = Column(sa.Integer, nullable=False, server_default="1")
-    description = Column(Text)
-    icon = Column(String(100))
-    icon_type = Column(String(50), nullable=False, server_default="heroicon")
-    created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    revision: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default="1")
+    description: Mapped[str | None] = mapped_column(Text)
+    icon: Mapped[str | None] = mapped_column(String(100))
+    icon_type: Mapped[str] = mapped_column(String(50), nullable=False, server_default="heroicon")
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)  # Auth0 user ID string
     # System agents are code-defined; non-system agents are UI/API-created.
-    is_system_agent = Column(Boolean, default=True, server_default=sa.true(), nullable=False)
-    sub_agent_count = Column(Integer, default=0, server_default="0", nullable=False)
-    llm_config = Column(
+    is_system_agent: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa.true(), nullable=False)
+    sub_agent_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    llm_config: Mapped[Any] = mapped_column(
         JSON,
         nullable=False,
         default=dict,
         server_default=sa.text("'{}'::json"),
     )
-    memory_policy = Column(
+    memory_policy: Mapped[Any] = mapped_column(
         JSONB(none_as_null=True),
         nullable=False,
         server_default=sa.text(
@@ -316,24 +317,32 @@ class Agent(Base):
             """"include_agent_core": true}'::jsonb"""
         ),
     )
-    additional_context = Column(JSON)
-    retrieval_mode = Column(
+    additional_context: Mapped[Any | None] = mapped_column(JSON)
+    retrieval_mode: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
         server_default=DEFAULT_RETRIEVAL_MODE,
     )
-    max_turns = Column(Integer, default=DEFAULT_MAX_TURNS, nullable=False, server_default=str(DEFAULT_MAX_TURNS))
-    voice = Column(String(50), default="default", server_default="default", nullable=False)
-    style = Column(String(50), default="default", server_default="default", nullable=False)
-    verbosity = Column(String(50), default="medium", server_default="medium", nullable=False)
-    prompt_chips = Column(JSONB(none_as_null=True), nullable=True)
-    kb_retrieval_options = Column(JSONB(none_as_null=True), server_default=sa.text("'{}'::jsonb"), nullable=False)
-    keep_messages = Column(Integer, default=5, server_default="5", nullable=False)
-    extra_metadata = Column(JSON)
-    created_at = Column(DateTime, default=func.now(), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), server_default=func.now(), onupdate=func.now(), nullable=False)
-    is_active = Column(Boolean, default=True, server_default=sa.true(), nullable=False)
-    available = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    max_turns: Mapped[int] = mapped_column(
+        Integer, default=DEFAULT_MAX_TURNS, nullable=False, server_default=str(DEFAULT_MAX_TURNS)
+    )
+    voice: Mapped[str] = mapped_column(String(50), default="default", server_default="default", nullable=False)
+    style: Mapped[str] = mapped_column(String(50), default="default", server_default="default", nullable=False)
+    verbosity: Mapped[str] = mapped_column(String(50), default="medium", server_default="medium", nullable=False)
+    prompt_chips: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    kb_retrieval_options: Mapped[Any] = mapped_column(
+        JSONB(none_as_null=True), server_default=sa.text("'{}'::jsonb"), nullable=False
+    )
+    keep_messages: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
+    extra_metadata: Mapped[Any | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa.true(), nullable=False)
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
 
     # Relationships
     conversations = orm_relationship("Conversation", back_populates="agent", passive_deletes=True)
@@ -355,26 +364,26 @@ class Agent(Base):
 class AgentLabSourceChange(Base):
     __tablename__ = "agent_lab_source_changes"
 
-    id = Column(String(255), primary_key=True)
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
-    request_id = Column(UUID(as_uuid=False), nullable=False)
-    request_sha256 = Column(String(64), nullable=False)
-    actor_user_id = Column(String(255), nullable=False)
-    session_id = Column(String(255), nullable=False)
-    candidate_id = Column(String(255), nullable=False)
-    message_id = Column(String(255), nullable=False)
-    before_revision = Column(Integer, nullable=False)
-    after_revision = Column(Integer, nullable=False)
-    before_configuration = Column(JSONB, nullable=False)
-    after_configuration = Column(JSONB, nullable=False)
-    before_fingerprint = Column(String(64), nullable=False)
-    after_fingerprint = Column(String(64), nullable=False)
-    validation = Column(JSONB, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    rollback_request_id = Column(UUID(as_uuid=False))
-    rolled_back_by_user_id = Column(String(255))
-    rolled_back_at = Column(DateTime(timezone=True))
-    rollback_revision = Column(Integer)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    request_id: Mapped[str] = mapped_column(UUID(as_uuid=False), nullable=False)
+    request_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    session_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    candidate_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    message_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    before_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    after_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    before_configuration: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    after_configuration: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    before_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    after_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    validation: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    rollback_request_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False))
+    rolled_back_by_user_id: Mapped[str | None] = mapped_column(String(255))
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rollback_revision: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (
         CheckConstraint(
             "before_revision > 0 AND after_revision > before_revision", name="ck_lab_source_change_revision"
@@ -396,12 +405,12 @@ class EvaluationQuestionSet(Base):
 
     __tablename__ = "evaluation_question_sets"
 
-    id = Column(String(255), primary_key=True)
-    owner_user_id = Column(String(255), nullable=False)
-    name = Column(String(255), nullable=False)
-    eval_environment = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    owner_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    eval_environment: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     questions = orm_relationship(
         "EvaluationQuestionSetItem",
@@ -435,18 +444,18 @@ class EvaluationQuestionSetItem(Base):
 
     __tablename__ = "evaluation_question_set_items"
 
-    id = Column(String(255), primary_key=True)
-    question_set_id = Column(
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    question_set_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("evaluation_question_sets.id", ondelete="CASCADE"),
         nullable=False,
     )
-    position = Column(Integer, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
     # Ordered ``[{"question": ..., "expected_answer": ...}]``; a candidate answers every turn in one conversation.
-    turns = Column(JSONB, nullable=False)
+    turns: Mapped[Any] = mapped_column(JSONB, nullable=False)
     scenario_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    eval_environment = Column(String(255), nullable=True)
-    tool_mocks = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    eval_environment: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tool_mocks: Mapped[Any] = mapped_column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     tool_effects_mode: Mapped[Literal["live", "isolated"] | None] = mapped_column(String(16), nullable=True)
 
     question_set = orm_relationship("EvaluationQuestionSet", back_populates="questions")
@@ -464,21 +473,21 @@ class EvaluationRun(Base):
 
     __tablename__ = "evaluation_runs"
 
-    id = Column(String(255), primary_key=True)
-    name = Column(String(160), nullable=True)
-    owner_user_id = Column(String(255), nullable=False)
-    status = Column(String(32), nullable=False, server_default="queued")
-    active_job_id = Column(String(255), nullable=True)
-    question_set_ids = Column(JSONB, nullable=False, default=list)
-    source_evaluation = Column(JSONB, nullable=True)
-    agent_configuration = Column(JSONB, nullable=True)
-    max_cost_usd = Column(sa.Numeric(18, 8), nullable=True)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    owner_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="queued")
+    active_job_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    question_set_ids: Mapped[Any] = mapped_column(JSONB, nullable=False, default=list)
+    source_evaluation: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    agent_configuration: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    max_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(18, 8), nullable=True)
     # The judge the run's judge attempts dispatch with, reruns included; a re-judge may name another.
-    judge_model_id = Column(String(255), nullable=False)
-    judge_reasoning = Column(JSONB, nullable=False)
-    judge_request_overrides = Column(JSONB, nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    judge_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    judge_reasoning: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    judge_request_overrides: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     questions = orm_relationship(
         "EvaluationQuestion",
@@ -540,13 +549,15 @@ class EvaluationQuestion(Base):
 
     __tablename__ = "evaluation_questions"
 
-    id = Column(String(255), primary_key=True)
-    run_id = Column(String(255), ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False)
-    position = Column(Integer, nullable=False)
-    turns = Column(JSONB, nullable=False)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    turns: Mapped[Any] = mapped_column(JSONB, nullable=False)
     scenario_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    eval_environment = Column(String(255), nullable=True)
-    tool_mocks = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    eval_environment: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tool_mocks: Mapped[Any] = mapped_column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     tool_effects_mode: Mapped[Literal["live", "isolated"] | None] = mapped_column(String(16), nullable=True)
 
     run = orm_relationship("EvaluationRun", back_populates="questions")
@@ -570,24 +581,30 @@ class EvaluationCandidateAttempt(Base):
 
     __tablename__ = "evaluation_candidate_attempts"
 
-    id = Column(String(255), primary_key=True)
-    question_id = Column(String(255), ForeignKey("evaluation_questions.id", ondelete="CASCADE"), nullable=False)
-    agent_id = Column(String(255), nullable=False)
-    model_id = Column(String(255), nullable=True)
-    reasoning = Column(JSONB, nullable=False, server_default=sa.text('\'{"mode": "omitted"}\'::jsonb'))
-    request_overrides = Column(JSONB, nullable=True)
-    label = Column(String(255), nullable=True)
-    candidate_position = Column(Integer, nullable=False)
-    attempt_number = Column(Integer, nullable=False, server_default="1")
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
-    candidate_answer = Column(Text, nullable=True)
-    status = Column(String(32), nullable=False, server_default="pending")
-    error = Column(Text, nullable=True)
-    error_category = Column(String(64), nullable=True)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    question_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("evaluation_questions.id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    model_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reasoning: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, server_default=sa.text('\'{"mode": "omitted"}\'::jsonb')
+    )
+    request_overrides: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    candidate_position: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    candidate_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The 1-based turn whose chat the worker recorded the failure at; null for a completed or never-started attempt.
-    failed_turn = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    failed_turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     question = orm_relationship("EvaluationQuestion", back_populates="candidate_attempts")
     judge_attempts = orm_relationship(
@@ -617,13 +634,13 @@ class EvaluationCandidateAttempt(Base):
 class EvaluationJudgeReview(Base):
     __tablename__ = "evaluation_judge_reviews"
 
-    judge_attempt_id = Column(
+    judge_attempt_id: Mapped[str] = mapped_column(
         String(255), ForeignKey("evaluation_judge_attempts.id", ondelete="CASCADE"), primary_key=True
     )
-    revision = Column(Integer, primary_key=True)
-    annotator_id = Column(String(255), nullable=False)
-    verdict = Column(String(4), nullable=False)
-    reviewed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    annotator_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(4), nullable=False)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (
         CheckConstraint("revision > 0 AND verdict IN ('pass', 'fail')", name="ck_evaluation_judge_review"),
     )
@@ -634,28 +651,30 @@ class EvaluationJudgeAttempt(Base):
 
     __tablename__ = "evaluation_judge_attempts"
 
-    id = Column(String(255), primary_key=True)
-    candidate_attempt_id = Column(
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    candidate_attempt_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("evaluation_candidate_attempts.id", ondelete="CASCADE"),
         nullable=False,
     )
-    judge_agent_id = Column(String(255), nullable=False)
+    judge_agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
     # The exact judge this attempt dispatches with: the run's judge, or a re-judge's override.
-    model_id = Column(String(255), nullable=False)
-    reasoning = Column(JSONB, nullable=False)
-    attempt_number = Column(Integer, nullable=False, server_default="1")
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
-    status = Column(String(32), nullable=False, server_default="pending")
-    verdict = Column(JSONB, nullable=True)
+    model_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    reasoning: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending")
+    verdict: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     # One ``{"turn", "verdict", "reason"}`` per question turn, in turn order; set with the verdict.
-    turn_verdicts = Column(JSONB, nullable=True)
+    turn_verdicts: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     # Null identifies historical or older-producer attempts whose judge contract was not retained.
-    judge_contract = Column(JSONB, nullable=True)
-    error = Column(Text, nullable=True)
-    error_category = Column(String(64), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False)
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    judge_contract: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     candidate_attempt = orm_relationship("EvaluationCandidateAttempt", back_populates="judge_attempts")
 
@@ -685,16 +704,20 @@ class EvaluationEnvironmentSession(Base):
 
     __tablename__ = "evaluation_environment_sessions"
 
-    conversation_id = Column(
+    conversation_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("conversations.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    eval_environment = Column(String(255), nullable=False)
-    environment_fingerprint = Column(String(64), nullable=False)
-    next_interaction = Column(Integer, nullable=False, server_default="0")
-    state_updates = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
+    eval_environment: Mapped[str] = mapped_column(String(255), nullable=False)
+    environment_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    next_interaction: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    state_updates: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
 
     __table_args__ = (
         CheckConstraint("next_interaction >= 0", name="check_evaluation_environment_next_interaction"),
@@ -711,28 +734,34 @@ class Conversation(Base):
     __tablename__ = "conversations"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    owner_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
-    title = Column(String(500))
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="SET NULL"))
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    origin_type = Column(String(255), nullable=False)
-    origin_id = Column(String(255), nullable=True)
-    origin_metadata = Column(JSONB, nullable=True)
-    scope_partition_key = Column(Text, nullable=True)
-    creation_scope = Column(JSONB(none_as_null=True), nullable=True)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    owner_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)  # Auth0 user ID string
+    title: Mapped[str | None] = mapped_column(String(500))
+    agent_id: Mapped[str | None] = mapped_column(String(255), ForeignKey("agents.id", ondelete="SET NULL"))
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    origin_type: Mapped[str] = mapped_column(String(255), nullable=False)
+    origin_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    origin_metadata: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    scope_partition_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    creation_scope: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     # Bumped only when a user-visible part (user message, final assistant text)
     # lands. Distinct from ``updated_at`` — which bumps on every part insert —
     # so the SPA's unread-dot comparison ignores tool/system/sub-agent churn.
-    last_message_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    is_active = Column(Boolean, default=True, nullable=False, server_default=sa.true())
-    replay_version = Column(BigInteger, nullable=False, server_default="0")
-    append_seq = Column(BigInteger, nullable=False, server_default="0")
-    structural_version = Column(BigInteger, nullable=False, server_default="0")
-    next_conversation_part_seq = Column(BigInteger, nullable=False, server_default="0")
-    total_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    replay_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    append_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    structural_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    next_conversation_part_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    total_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
 
     # Relationships
     agent = orm_relationship("Agent", back_populates="conversations")
@@ -854,24 +883,32 @@ class GoalRun(Base):
     __tablename__ = "goal_runs"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    created_by_user_id = Column(String(255), nullable=True)
-    objective = Column(Text, nullable=False)
-    status = Column(String(32), nullable=False, server_default="in_progress")
-    version = Column(BigInteger, nullable=False, server_default="1")
-    transition_event_part_id = Column(
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    objective: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="in_progress")
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="1")
+    transition_event_part_id: Mapped[str | None] = mapped_column(
         String(255), ForeignKey("conversation_parts.id", ondelete="SET NULL"), nullable=True
     )
-    current_summary = Column(Text, nullable=True)
-    current_status_message = Column(Text, nullable=True)
-    deadline_at = Column(DateTime, nullable=True)
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    completed_at = Column(DateTime, nullable=True)
-    cancelled_at = Column(DateTime, nullable=True)
-    archived_at = Column(DateTime, nullable=True)
+    current_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    current_status_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     conversation = orm_relationship("Conversation", back_populates="goal_runs")
     criteria = orm_relationship("GoalCriterion", back_populates="goal", cascade="all, delete-orphan")
@@ -925,16 +962,22 @@ class GoalCriterion(Base):
     __tablename__ = "goal_criteria"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    goal_id = Column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
-    title = Column(String(500), nullable=False)
-    status = Column(String(32), nullable=False, server_default="pending")
-    ordinal = Column(Integer, nullable=False)
-    note = Column(Text, nullable=True)
-    evidence = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    goal_id: Mapped[str] = mapped_column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending")
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence: Mapped[Any] = mapped_column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
 
     goal = orm_relationship("GoalRun", back_populates="criteria")
 
@@ -958,22 +1001,26 @@ class GoalEvent(Base):
     __tablename__ = "goal_events"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    goal_id = Column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    sequence = Column(BigInteger, nullable=False)
-    event_type = Column(String(64), nullable=False)
-    actor_type = Column(String(32), nullable=False)
-    actor_id = Column(String(255), nullable=True)
-    from_status = Column(String(32), nullable=True)
-    to_status = Column(String(32), nullable=True)
-    from_version = Column(BigInteger, nullable=True)
-    to_version = Column(BigInteger, nullable=True)
-    source_event_id = Column(String(255), nullable=True)
-    idempotency_key = Column(String(255), nullable=True)
-    payload = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    evidence = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    goal_id: Mapped[str] = mapped_column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    from_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    to_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    from_version: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    to_version: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    source_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    payload: Mapped[Any] = mapped_column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    evidence: Mapped[Any] = mapped_column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
 
     goal = orm_relationship("GoalRun", back_populates="events")
     conversation = orm_relationship("Conversation", back_populates="goal_events")
@@ -1019,25 +1066,35 @@ class GoalContinuation(Base):
     __tablename__ = "goal_continuations"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    goal_id = Column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    goal_version = Column(BigInteger, nullable=False)
-    status = Column(String(32), nullable=False, server_default="active")
-    summary = Column(Text, nullable=False)
-    workflow_id = Column(String(255), nullable=True)
-    workflow_run_id = Column(String(255), nullable=True)
-    wait_kind = Column(String(32), nullable=True)
-    expected_fire_at = Column(DateTime, nullable=True)
-    health_check_at = Column(DateTime, nullable=True)
-    expected_event = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    idempotency_key = Column(String(255), nullable=True)
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    completed_at = Column(DateTime, nullable=True)
-    cancelled_at = Column(DateTime, nullable=True)
-    failed_at = Column(DateTime, nullable=True)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    goal_id: Mapped[str] = mapped_column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    goal_version: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="active")
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    workflow_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    workflow_run_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    wait_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    expected_fire_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    health_check_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expected_event: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     goal = orm_relationship("GoalRun", back_populates="continuations")
     conversation = orm_relationship("Conversation", back_populates="goal_continuations")
@@ -1080,8 +1137,8 @@ class GoalContinuation(Base):
 
 class ConversationMaintenanceEpoch(Base):
     __tablename__ = "conversation_maintenance_epoch"
-    singleton = Column(Boolean, primary_key=True, server_default=sa.true())
-    eligible_since = Column(
+    singleton: Mapped[bool] = mapped_column(Boolean, primary_key=True, server_default=sa.true())
+    eligible_since: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=sa.text("(clock_timestamp() AT TIME ZONE 'UTC'::text)")
     )
     __table_args__ = (CheckConstraint("singleton", name="maintenance_epoch_singleton_check"),)
@@ -1089,21 +1146,23 @@ class ConversationMaintenanceEpoch(Base):
 
 class ConversationMaintenanceProgress(Base):
     __tablename__ = "conversation_maintenance_progress"
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
-    operation = Column(Text, primary_key=True)
-    completed_seq = Column(BigInteger, nullable=False, server_default=sa.text("'-1'::integer"))
-    claim_token = Column(postgresql.UUID(as_uuid=True))
-    claimed_through_seq = Column(BigInteger)
-    claim_scope_partition_key = Column(Text)
-    runtime_scope_snapshot = Column(postgresql.JSONB())
-    runtime_scope_snapshot_recorded = Column(Boolean, nullable=False, server_default=sa.false())
-    review_digest = Column(String(64))
-    application_outcome = Column(Text)
-    last_outcome = Column(Text)
-    failure_streak = Column(Integer, nullable=False, server_default=sa.text("0"))
-    retry_not_before = Column(DateTime(timezone=True))
-    reconcile_attempts = Column(Integer, nullable=False, server_default=sa.text("0"))
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    operation: Mapped[str] = mapped_column(Text, primary_key=True)
+    completed_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("'-1'::integer"))
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True))
+    claimed_through_seq: Mapped[int | None] = mapped_column(BigInteger)
+    claim_scope_partition_key: Mapped[str | None] = mapped_column(Text)
+    runtime_scope_snapshot: Mapped[Any | None] = mapped_column(postgresql.JSONB())
+    runtime_scope_snapshot_recorded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    review_digest: Mapped[str | None] = mapped_column(String(64))
+    application_outcome: Mapped[str | None] = mapped_column(Text)
+    last_outcome: Mapped[str | None] = mapped_column(Text)
+    failure_streak: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    retry_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reconcile_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
     __table_args__ = (
         CheckConstraint("operation IN ('memory', 'wiki')", name="maintenance_operation_check"),
         CheckConstraint("completed_seq >= -1", name="maintenance_completed_seq_check"),
@@ -1190,12 +1249,18 @@ class ConversationUserState(Base):
     __tablename__ = "conversation_user_state"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(String(255), nullable=False)
-    last_read_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
 
     conversation = orm_relationship("Conversation", back_populates="conversation_user_states")
 
@@ -1215,19 +1280,21 @@ class ConversationSystemPrompt(Base):
 
     __tablename__ = "conversation_system_prompts"
 
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
-    scope_key = Column(String(64), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    scope_key: Mapped[str] = mapped_column(String(64), primary_key=True)
     # The scope's acting user, agent (``system_prompt_agent_key``) and whether it is a sub-agent scope: a root run
     # without the chat request's scope (wakes, follow-ups) sends the newest root prompt of its user and agent.
-    user_id = Column(String(255), nullable=False)
-    agent_key = Column(Text, nullable=False)
-    delegated = Column(Boolean, nullable=False)
-    content = Column(Text, nullable=False)
-    cache_breakpoint_offsets = Column(JSONB, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    agent_key: Mapped[str] = mapped_column(Text, nullable=False)
+    delegated: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    cache_breakpoint_offsets: Mapped[Any] = mapped_column(JSONB, nullable=False)
     # Names of the runtime prompt blocks rendered into ``content``, reported as the blocks each request sends.
-    block_names = Column(JSONB, nullable=False)
-    provenance = Column(JSONB, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    block_names: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    provenance: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index(
@@ -1332,17 +1399,17 @@ class ConversationCitationHandle(Base):
 
     __tablename__ = "conversation_citation_handles"
 
-    conversation_id = Column(
+    conversation_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("conversations.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    ordinal = Column(BigInteger, primary_key=True)
-    citation_type = Column(String(16), nullable=False)
-    source_identity = Column(Text, nullable=False)
-    source_identity_digest = Column(String(64), nullable=False)
-    citation = Column(JSONB, nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    ordinal: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    citation_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_identity: Mapped[str] = mapped_column(Text, nullable=False)
+    source_identity_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    citation: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("ordinal BETWEEN 1 AND 999999999", name="check_conversation_citation_handles_ordinal_positive"),
@@ -1373,16 +1440,24 @@ class ConversationContextRef(Base):
     __tablename__ = "conversation_context_refs"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    ref_system = Column(String(64), nullable=False)
-    ref_type = Column(String(64), nullable=False)
-    ref_id = Column(String(255), nullable=False)
-    relationship = Column(String(64), nullable=False, server_default="related")
-    label = Column(String(255), nullable=True)
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    ref_system: Mapped[str] = mapped_column(String(64), nullable=False)
+    ref_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    ref_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    relationship: Mapped[str] = mapped_column(String(64), nullable=False, server_default="related")
+    label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
 
     conversation = orm_relationship("Conversation", back_populates="conversation_context_refs")
 
@@ -1411,20 +1486,22 @@ class SlackBot(Base):
     __tablename__ = "slack_bots"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    agent_id = Column(String(255), ForeignKey("agents.id"), nullable=False)
-    name = Column(String(255), nullable=False)
-    commands = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    bot_scopes = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    encrypted_credentials = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    credentials_metadata = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    last_tested_at = Column(DateTime(timezone=True), nullable=True)
-    last_test_error = Column(Text, nullable=True)
-    created_by_user_id = Column(String(255), nullable=True)
-    updated_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    commands: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    bot_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    encrypted_credentials: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    credentials_metadata: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         Index(
@@ -1441,30 +1518,36 @@ class SlackInstallation(Base):
     __tablename__ = "slack_installations"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
-    slack_team_id = Column(String(64), nullable=False)
-    slack_team_name = Column(String(255), nullable=True)
-    slack_enterprise_id = Column(String(64), nullable=True)
-    slack_enterprise_name = Column(String(255), nullable=True)
-    app_id = Column(String(64), nullable=True)
-    bot_user_id = Column(String(64), nullable=True)
-    installed_by_slack_user_id = Column(String(64), nullable=True)
-    installed_by_user_id = Column(String(255), nullable=True)
-    encrypted_bot_token = Column(Text, nullable=False)
-    encrypted_user_token = Column(Text, nullable=True)
-    bot_token_fingerprint = Column(String(64), nullable=True)
-    bot_token_last_four = Column(String(16), nullable=True)
-    user_token_fingerprint = Column(String(64), nullable=True)
-    user_token_last_four = Column(String(16), nullable=True)
-    bot_scopes = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    user_scopes = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    incoming_webhook = Column(JSONB, nullable=True)
-    response_metadata = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    is_enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    disabled_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False
+    )
+    slack_team_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    slack_team_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    slack_enterprise_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    slack_enterprise_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    app_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bot_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    installed_by_slack_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    installed_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    encrypted_bot_token: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_user_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bot_token_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bot_token_last_four: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    user_token_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_token_last_four: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bot_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    user_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    incoming_webhook: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    response_metadata: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         Index("uq_slack_installations_bot_team", "bot_id", "slack_team_id", unique=True),
@@ -1476,10 +1559,12 @@ class SlackWorkspaceAccess(Base):
     """Tenant-admin authorization shared by every bot installed in one workspace."""
 
     __tablename__ = "slack_workspace_access"
-    slack_team_id = Column(String(64), primary_key=True)
-    enabled = Column(Boolean, nullable=False, server_default=sa.false())
-    updated_by_user_id = Column(String(255), nullable=False)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    slack_team_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    updated_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class SlackOAuthState(Base):
@@ -1488,14 +1573,16 @@ class SlackOAuthState(Base):
     __tablename__ = "slack_oauth_states"
     __mapper_args__ = {"eager_defaults": True}
 
-    state = Column(String(512), primary_key=True)
-    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
-    tenant_id = Column(String(255), nullable=False)
-    admin_user_id = Column(String(255), nullable=False)
-    redirect_uri = Column(String(2048), nullable=True)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    consumed_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    state: Mapped[str] = mapped_column(String(512), primary_key=True)
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False
+    )
+    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    admin_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    redirect_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (Index("idx_slack_oauth_states_expires", "expires_at"),)
 
@@ -1506,16 +1593,20 @@ class SlackUserLink(Base):
     __tablename__ = "slack_user_links"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    slack_team_id = Column(String(64), nullable=False)
-    slack_user_id = Column(String(64), nullable=False)
-    principal_id = Column(String(255), nullable=False)
-    email = Column(String(320), nullable=True)
-    display_name = Column(String(255), nullable=True)
-    linked_by_user_id = Column(String(255), nullable=True)
-    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    slack_team_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    slack_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    principal_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    linked_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         Index(
@@ -1547,21 +1638,23 @@ class SlackUserLinkOAuthState(Base):
     __tablename__ = "slack_user_link_oauth_states"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    state_hash = Column(String(64), nullable=False)
-    tenant_id = Column(String(255), nullable=False)
-    principal_id = Column(String(255), nullable=False)
-    bot_id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    state_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    principal_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    bot_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         ForeignKey("slack_bots.id", ondelete="CASCADE", name="fk_slack_user_link_state_bot"),
         nullable=False,
     )
-    expected_slack_team_id = Column(String(64), nullable=False)
-    redirect_uri = Column(String(2048), nullable=False)
-    nonce_hash = Column(String(64), nullable=False)
-    encrypted_code_verifier = Column(Text, nullable=False)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expected_slack_team_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(String(2048), nullable=False)
+    nonce_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    encrypted_code_verifier: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         sa.CheckConstraint(
@@ -1599,17 +1692,23 @@ class SlackEventReceipt(Base):
     __tablename__ = "slack_event_receipts"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
-    slack_team_id = Column(String(64), nullable=False)
-    slack_event_id = Column(String(255), nullable=False)
-    slack_event_type = Column(String(128), nullable=True)
-    payload = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    processing_status = Column(String(32), nullable=False, server_default="received")
-    error_info = Column(JSONB, nullable=True)
-    received_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    processed_at = Column(DateTime(timezone=True), nullable=True)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False
+    )
+    slack_team_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    slack_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    slack_event_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payload: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    processing_status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="received")
+    error_info: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -1627,20 +1726,28 @@ class SlackThreadBinding(Base):
     __tablename__ = "slack_thread_bindings"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
-    slack_team_id = Column(String(64), nullable=False)
-    slack_channel_id = Column(String(64), nullable=False)
-    slack_thread_ts = Column(String(64), nullable=False)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    created_by_slack_user_id = Column(String(64), nullable=True)
-    created_by_user_id = Column(String(255), nullable=True)
-    last_slack_message_ts = Column(String(64), nullable=True)
-    last_agent_message_ts = Column(String(64), nullable=True)
-    extra_metadata = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    archived_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False
+    )
+    slack_team_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    slack_channel_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    slack_thread_ts: Mapped[str] = mapped_column(String(64), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    created_by_slack_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_slack_message_ts: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_agent_message_ts: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    extra_metadata: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     conversation = orm_relationship("Conversation")
 
@@ -1707,11 +1814,13 @@ class ConversationRootTurnLease(Base):
 
     __tablename__ = "conversation_root_turn_leases"
 
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
-    generation = Column(BigInteger, nullable=False, server_default="0")
-    owner_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    attempt_id = Column(String(255), nullable=True)
-    expires_at = Column(DateTime(timezone=True), nullable=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    attempt_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("generation >= 0", name="check_root_turn_generation_nonnegative"),
@@ -1736,19 +1845,21 @@ class NonblockingQuestion(Base):
 
     __tablename__ = "nonblocking_questions"
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(String(255), nullable=False)
-    call_id = Column(String(255), nullable=False)
-    root_call_id = Column(String(255), nullable=False)
-    questions = Column(JSONB, nullable=False)
-    status = Column(String(16), nullable=False, server_default="pending")
-    answers = Column(JSONB, nullable=True)
-    responder = Column(String(255), nullable=True)
-    answer_part_id = Column(String(255), nullable=True)
-    delivered_root_call_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
-    answered_at = Column(DateTime, nullable=True)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    root_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    questions: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
+    answers: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    responder: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    answer_part_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    delivered_root_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'answered')", name="check_nonblocking_question_status"),
@@ -1770,17 +1881,17 @@ class ClientRequestCancellationFence(Base):
 
     __tablename__ = "client_request_cancellation_fences"
 
-    id = Column(String(64), primary_key=True)
-    tenant_id = Column(String(255), nullable=False)
-    user_id = Column(String(255), nullable=False)
-    scope_partition_key = Column(Text, nullable=True)
-    client_call_id = Column(String(255), nullable=False)
-    authorization_scope_key = Column(String(96), nullable=False)
-    authorization_scope_path = Column(JSONB, nullable=False)
-    stop_requested_at = Column(DateTime(timezone=True), nullable=True)
-    stop_requested_by_user_id = Column(String(255), nullable=True)
-    stop_authority = Column(String(32), nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    scope_partition_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    client_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    authorization_scope_key: Mapped[str] = mapped_column(String(96), nullable=False)
+    authorization_scope_path: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    stop_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stop_requested_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    stop_authority: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -1820,17 +1931,19 @@ class ClientRequestExecutionAdmission(Base):
 
     __tablename__ = "client_request_execution_admissions"
 
-    id = Column(sa.Uuid(), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    fence_id = Column(String(64), ForeignKey("client_request_cancellation_fences.id"), nullable=False)
-    conversation_id = Column(String(255), nullable=False)
-    root_call_id = Column(String(255), nullable=False)
-    agent_id = Column(String(255), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    execution_started_at = Column(DateTime(timezone=True), nullable=True)
-    drained_at = Column(DateTime(timezone=True), nullable=True)
-    producer_recovered_at = Column(DateTime(timezone=True), nullable=True)
-    stop_job_id = Column(String(255), nullable=True)
-    stop_confirmed_at = Column(DateTime(timezone=True), nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid(), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    fence_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("client_request_cancellation_fences.id"), nullable=False
+    )
+    conversation_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    root_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    execution_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    drained_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    producer_recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stop_job_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    stop_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         sa.UniqueConstraint("fence_id", "root_call_id", name="uq_client_request_admission_root"),
@@ -1862,21 +1975,29 @@ class ConversationRun(Base):
     __tablename__ = "conversation_runs"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    message_id = Column(String(255), nullable=True)
-    root_call_id = Column(String(255), nullable=True)
-    root_turn_generation = Column(BigInteger, nullable=True)
-    admission_expires_at = Column(DateTime(timezone=True), nullable=True)
-    user_id = Column(String(255), nullable=True)
-    status = Column(
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    root_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    root_turn_generation: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    admission_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(
         String(50), default="running", nullable=False, server_default=sa.text("'running'::character varying")
     )
-    started_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    completed_at = Column(DateTime, nullable=True)
-    error_info = Column(JSONB, nullable=True)
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    error_info: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
 
     conversation = orm_relationship("Conversation", back_populates="conversation_runs")
 
@@ -1933,17 +2054,25 @@ class ConversationMarker(Base):
     __tablename__ = "conversation_markers"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(String(255), nullable=True)
-    kind = Column(String(64), nullable=False)
-    state = Column(String(32), default="active", nullable=False, server_default=sa.text("'active'::character varying"))
-    source_type = Column(String(64), nullable=True)
-    source_id = Column(String(255), nullable=True)
-    value = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    resolved_at = Column(DateTime, nullable=True)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(
+        String(32), default="active", nullable=False, server_default=sa.text("'active'::character varying")
+    )
+    source_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    value: Mapped[Any] = mapped_column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     conversation = orm_relationship("Conversation", back_populates="conversation_markers")
 
@@ -1981,37 +2110,39 @@ class ExecutionMetric(Base):
     __tablename__ = "execution_metrics"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
-    call_id = Column(
+    id: Mapped[str] = mapped_column(String(255), primary_key=True, default=lambda: str(uuid.uuid4()))
+    call_id: Mapped[str] = mapped_column(
         String(255),
         nullable=False,  # Logical join to conversation_parts.call_id (FK dropped in migration 005)
     )
     # Nulled (not deleted) when the owning conversation is deleted so cost /
     # token-spend audit rows survive — see the FK ``ondelete=SET NULL``.
-    conversation_id = Column(
+    conversation_id: Mapped[str | None] = mapped_column(
         String(255),
         ForeignKey("conversations.id", ondelete="SET NULL"),
         nullable=True,
     )
-    execution_type = Column(String(50), nullable=False)
+    execution_type: Mapped[str] = mapped_column(String(50), nullable=False)
 
     # Token and cost metrics
-    total_tokens = Column(Integer, default=0, nullable=False, server_default=sa.text("0"))
-    input_tokens = Column(Integer, default=0, nullable=False, server_default=sa.text("0"))
-    output_tokens = Column(Integer, default=0, nullable=False, server_default=sa.text("0"))
-    total_cost = Column(Float, default=0.0, nullable=False, server_default=sa.text("'0'::double precision"))
-    llm_calls = Column(Integer, default=0, nullable=False, server_default=sa.text("0"))
-    models_used = Column(JSON)  # List of model names used
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
+    total_cost: Mapped[float] = mapped_column(
+        Float, default=0.0, nullable=False, server_default=sa.text("'0'::double precision")
+    )
+    llm_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
+    models_used: Mapped[Any | None] = mapped_column(JSON)  # List of model names used
 
     # Performance metrics
-    duration_ms = Column(Integer)
-    success = Column(Boolean, default=True, nullable=False, server_default=sa.true())
-    error_type = Column(String(255))
-    error_message = Column(Text)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    success: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    error_type: Mapped[str | None] = mapped_column(String(255))
+    error_message: Mapped[str | None] = mapped_column(Text)
 
     # Custom metrics
-    custom_metrics = Column(JSON)
-    timestamp = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
+    custom_metrics: Mapped[Any | None] = mapped_column(JSON)
+    timestamp: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False, server_default=func.now())
 
     # Relationships
     conversation = orm_relationship("Conversation", back_populates="execution_metrics")
@@ -2042,10 +2173,12 @@ class ConversationRecoveryChange(Base):
         CheckConstraint("writer_xid BETWEEN 0 AND 18446744073709551615", name="ck_recovery_change_xid"),
         Index("ix_recovery_changes_writer", "conversation_id", "writer_xid", "entity_kind", "entity_id"),
     )
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
-    entity_kind = Column(String(10), primary_key=True)
-    entity_id = Column(String(255), primary_key=True)
-    writer_xid = Column(sa.Numeric(20, 0), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    entity_kind: Mapped[str] = mapped_column(String(10), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    writer_xid: Mapped[Decimal] = mapped_column(sa.Numeric(20, 0), nullable=False)
 
 
 class ConversationPart(Base):
@@ -2059,51 +2192,54 @@ class ConversationPart(Base):
     __tablename__ = "conversation_parts"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    part_type = Column(String(50), nullable=False)
-    seq = Column(BigInteger, nullable=False)
+    part_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
-    content = Column(Text)  # Transcript text only (user/system/agent)
+    content: Mapped[str | None] = mapped_column(Text)  # Transcript text only (user/system/agent)
     # content may be NULL for tool/system parts; coalesce keeps the generated
     # column total so the GIN index covers every row.
-    content_tsvector = deferred(
-        Column(
-            TSVECTOR,
-            sa.Computed("to_tsvector('english', coalesce(content, ''))", persisted=True),
-        )
+    content_tsvector: Mapped[Any | None] = mapped_column(
+        TSVECTOR, sa.Computed("to_tsvector('english', coalesce(content, ''))", persisted=True), deferred=True
     )
-    enrichment_data = Column(JSONB)  # User-turn enrichment and hidden replay input
+    enrichment_data: Mapped[Any | None] = mapped_column(JSONB)  # User-turn enrichment and hidden replay input
 
-    call_id = Column(String(255))  # Execution ID (NULL for user/system)
-    parent_call_id = Column(String(255))  # Nesting scope (NULL for root-level)
-    root_call_id = Column(String(255))  # Root execution of the turn
+    call_id: Mapped[str | None] = mapped_column(String(255))  # Execution ID (NULL for user/system)
+    parent_call_id: Mapped[str | None] = mapped_column(String(255))  # Nesting scope (NULL for root-level)
+    root_call_id: Mapped[str | None] = mapped_column(String(255))  # Root execution of the turn
 
-    tool_name = Column(String(255))  # Tool/sub-agent name
-    input_data = Column(JSONB)
-    output_data = Column(JSONB)
-    error_info = Column(JSONB(none_as_null=True))
-    status = Column(String(50))  # queued, running, completed, failed, cancelled (NULL for user/system/agent text)
+    tool_name: Mapped[str | None] = mapped_column(String(255))  # Tool/sub-agent name
+    input_data: Mapped[Any | None] = mapped_column(JSONB)
+    output_data: Mapped[Any | None] = mapped_column(JSONB)
+    error_info: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
+    status: Mapped[str | None] = mapped_column(
+        String(50)
+    )  # queued, running, completed, failed, cancelled (NULL for user/system/agent text)
 
-    started_at = Column(
+    started_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=sa.text("(clock_timestamp() AT TIME ZONE 'UTC'::text)"), nullable=False
     )
-    completed_at = Column(DateTime)
-    duration_ms = Column(Integer)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
 
     # Soft-replace marker for parts superseded by a regenerate. Active-view
     # readers filter ``replaced_at IS NULL``; cost / metric / outbox paths
     # remain unfiltered so token spend and tool completions survive.
-    replaced_at = Column(DateTime, nullable=True)
+    replaced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    display_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    feedback = Column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
-    feedback_updated_at = Column(DateTime)
+    display_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+    feedback: Mapped[str | None] = mapped_column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
+    feedback_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     # Relationships
     conversation = orm_relationship("Conversation", back_populates="conversation_parts")
@@ -2271,23 +2407,25 @@ class Attachment(Base):
     __tablename__ = "attachments"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(255), primary_key=True)
-    conversation_id = Column(
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str | None] = mapped_column(
         String(255),
         ForeignKey("conversations.id", ondelete="SET NULL"),
         nullable=True,  # Nullable for universal uploads not tied to a conversation
     )
-    part_id = Column(
+    part_id: Mapped[str | None] = mapped_column(
         String(255),
         ForeignKey("conversation_parts.id", ondelete="SET NULL"),
         nullable=True,  # Links attachment to a conversation_part (user part)
     )
-    filename = Column(String(500), nullable=False)
-    file_type = Column(String(50), nullable=False)
-    file_size = Column(Integer, nullable=False)
-    content_type = Column(String(255))
-    extra_metadata = Column(JSON)
-    uploaded_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
+    filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[str | None] = mapped_column(String(255))
+    extra_metadata: Mapped[Any | None] = mapped_column(JSON)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
 
     # Relationships
     conversation = orm_relationship("Conversation", back_populates="attachments")
@@ -2327,23 +2465,31 @@ class SkillModel(Base):
 
     __tablename__ = "skills"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    name = Column(String(64), nullable=False)
-    description = Column(String(1024), nullable=False)
-    body = Column(Text, nullable=False, server_default="")
-    tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    required_artifacts = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    required_skills = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    created_by_user_id = Column(String(255), nullable=True)
-    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    revision = Column(sa.Integer, nullable=False, server_default=sa.text("1"))
-    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    is_system_skill = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    is_active = Column(Boolean, default=True, nullable=False, server_default=sa.true())
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str] = mapped_column(String(1024), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    tags: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    required_tools: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    required_artifacts: Mapped[Any] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")
+    )
+    required_skills: Mapped[Any] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")
+    )
+    frontmatter: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner_scope: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    revision: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("1"))
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    is_system_skill: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
     __table_args__ = (
         sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
@@ -2363,11 +2509,13 @@ class SkillDefinitionVersion(Base):
 
     __tablename__ = "skill_definition_versions"
 
-    skill_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True)
-    revision = Column(sa.Integer, primary_key=True)
-    document = Column(postgresql.JSONB, nullable=False)
-    superseded_by_user_id = Column(String(255))
-    superseded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    skill_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    document: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    superseded_by_user_id: Mapped[str | None] = mapped_column(String(255))
+    superseded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (sa.CheckConstraint("revision > 0", name="ck_skill_definition_versions_revision"),)
 
@@ -2377,15 +2525,15 @@ class SkillFile(Base):
 
     __tablename__ = "skill_files"
 
-    skill_id = Column(
+    skill_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         ForeignKey("skills.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    path = Column(String(500), primary_key=True)
-    content = Column(Text, nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    path: Mapped[str] = mapped_column(String(500), primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (Index("idx_skill_files_skill", "skill_id"),)
 
@@ -2461,31 +2609,37 @@ class ArtifactModel(Base):
 
     __tablename__ = "artifacts"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    name = Column(String(64), nullable=False)
-    revision = Column(sa.Integer, nullable=False, server_default="1")
-    description = Column(String(1024), nullable=False)
-    body = Column(Text, nullable=False, server_default="")  # the teaching prompt
-    label = Column(String(255), nullable=False)
-    icon = Column(String(100), nullable=False, server_default="sparkles")
-    default_status = Column(String(64), nullable=False, server_default="Draft")
-    in_progress_status = Column(String(64), nullable=False, server_default="")
-    actions = Column(postgresql.JSONB, nullable=False, server_default="{}")
-    requires_review = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    review_resolves_on = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    supports_streaming = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    display_mode = Column(String(32), nullable=False, server_default="panel")
-    summarizer_name = Column(String(64), nullable=True)
-    render_spec = Column(postgresql.JSONB(none_as_null=True), nullable=True)
-    example_content = Column(postgresql.JSONB(none_as_null=True), nullable=True)
-    mdx_source = Column(Text, nullable=True)
-    example_data = Column(postgresql.JSONB(none_as_null=True), nullable=True)
-    created_by_user_id = Column(String(255), nullable=True)
-    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    is_active = Column(Boolean, default=True, nullable=False, server_default=sa.true())
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    revision: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default="1")
+    description: Mapped[str] = mapped_column(String(1024), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, server_default="")  # the teaching prompt
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    icon: Mapped[str] = mapped_column(String(100), nullable=False, server_default="sparkles")
+    default_status: Mapped[str] = mapped_column(String(64), nullable=False, server_default="Draft")
+    in_progress_status: Mapped[str] = mapped_column(String(64), nullable=False, server_default="")
+    actions: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default="{}")
+    requires_review: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    review_resolves_on: Mapped[Any] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")
+    )
+    supports_streaming: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    display_mode: Mapped[str] = mapped_column(String(32), nullable=False, server_default="panel")
+    summarizer_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    render_spec: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
+    example_content: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
+    mdx_source: Mapped[str | None] = mapped_column(Text, nullable=True)
+    example_data: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner_scope: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
     __table_args__ = (
         sa.CheckConstraint("revision > 0", name="ck_artifacts_revision"),
@@ -2526,13 +2680,13 @@ class ArtifactModel(Base):
 class ArtifactDefinitionVersion(Base):
     __tablename__ = "artifact_definition_versions"
 
-    artifact_type_id = Column(
+    artifact_type_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
     )
-    revision = Column(sa.Integer, primary_key=True)
-    document = Column(postgresql.JSONB, nullable=False)
-    superseded_by_user_id = Column(String(255))
-    superseded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    revision: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    document: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    superseded_by_user_id: Mapped[str | None] = mapped_column(String(255))
+    superseded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (sa.CheckConstraint("revision > 0", name="ck_artifact_definition_versions_revision"),)
 
 
@@ -2547,34 +2701,38 @@ class GuardrailModel(Base):
 
     __tablename__ = "guardrails"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    slug = Column(String(64), nullable=False)
-    label = Column(String(255), nullable=False)
-    description = Column(String(1024), nullable=False, server_default="")
-    stage = Column(String(16), nullable=False, server_default="prompt")
-    execution_mode = Column(String(16), nullable=False, server_default="background")
-    evaluator_type = Column(String(64), nullable=False, server_default="llm")
-    policy = Column(Text, nullable=True)
-    model = Column(String(255), nullable=True)
-    config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    replacement_message = Column(Text, nullable=False)
-    cadence = Column(String(32), nullable=False)
-    check_every_n_messages = Column(Integer, nullable=False, server_default="1")
-    on_violation = Column(String(16), nullable=False, server_default="correct")
-    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    customized = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    default_policy = Column(Text, nullable=True)
-    default_model = Column(String(255), nullable=True)
-    default_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    default_replacement_message = Column(Text, nullable=False)
-    default_cadence = Column(String(32), nullable=False)
-    default_check_every_n_messages = Column(Integer, nullable=False, server_default="1")
-    default_on_violation = Column(String(16), nullable=False, server_default="correct")
-    created_by_user_id = Column(String(255), nullable=True)
-    updated_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    is_active = Column(Boolean, default=True, nullable=False, server_default=sa.true())
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(String(1024), nullable=False, server_default="")
+    stage: Mapped[str] = mapped_column(String(16), nullable=False, server_default="prompt")
+    execution_mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default="background")
+    evaluator_type: Mapped[str] = mapped_column(String(64), nullable=False, server_default="llm")
+    policy: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    replacement_message: Mapped[str] = mapped_column(Text, nullable=False)
+    cadence: Mapped[str] = mapped_column(String(32), nullable=False)
+    check_every_n_messages: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    on_violation: Mapped[str] = mapped_column(String(16), nullable=False, server_default="correct")
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    customized: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    default_policy: Mapped[str | None] = mapped_column(Text, nullable=True)
+    default_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    default_config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    default_replacement_message: Mapped[str] = mapped_column(Text, nullable=False)
+    default_cadence: Mapped[str] = mapped_column(String(32), nullable=False)
+    default_check_every_n_messages: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    default_on_violation: Mapped[str] = mapped_column(String(16), nullable=False, server_default="correct")
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
     __table_args__ = (
         CheckConstraint("check_every_n_messages BETWEEN 1 AND 10000", name="check_guardrails_check_every_n_messages"),
@@ -2622,23 +2780,29 @@ class MentionTypeModel(Base):
 
     __tablename__ = "mention_types"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    key = Column(String(64), nullable=False)
-    label = Column(String(255), nullable=False)
-    description = Column(String(1024), nullable=False, server_default="")
-    trigger = Column(String(4), nullable=False, server_default="@")
-    icon = Column(String(100), nullable=False, server_default="keyword-tag")
-    icon_color = Column(String(64), nullable=False, server_default="gray")
-    provider_key = Column(String(64), nullable=False)
-    source_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    display_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    drawer_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    hover_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    enrichment_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    created_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    is_active = Column(Boolean, default=True, nullable=False, server_default=sa.true())
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(String(1024), nullable=False, server_default="")
+    trigger: Mapped[str] = mapped_column(String(4), nullable=False, server_default="@")
+    icon: Mapped[str] = mapped_column(String(100), nullable=False, server_default="keyword-tag")
+    icon_color: Mapped[str] = mapped_column(String(64), nullable=False, server_default="gray")
+    provider_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    display_config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    drawer_config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    hover_config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    enrichment_config: Mapped[Any] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")
+    )
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
     __table_args__ = (
         CheckConstraint("key ~ '^[a-z0-9_]+$'", name="check_mention_types_key"),
@@ -2657,8 +2821,8 @@ class MentionTypeAvailabilityModel(Base):
 
     __tablename__ = "mention_type_availability"
 
-    mention_type_key = Column(String(64), primary_key=True)
-    available = Column(Boolean, nullable=False)
+    mention_type_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
     __table_args__ = (CheckConstraint("mention_type_key ~ '^[a-z0-9_]+$'", name="check_mention_type_availability_key"),)
 
@@ -2736,28 +2900,30 @@ class KnowledgeBaseModel(Base):
 
     __tablename__ = "knowledge_bases"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
-    is_public = Column(Boolean, default=False, nullable=False, server_default=sa.false())
-    created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=sa.false())
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)  # Auth0 user ID string
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    config = Column(postgresql.JSONB, nullable=False)
-    s3_bucket = Column(String(255))
-    s3_prefix = Column(String(500))
-    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(
+    config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    s3_bucket: Mapped[str | None] = mapped_column(String(255))
+    s3_prefix: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    enrichment_completed_at = Column(DateTime(timezone=True), nullable=True)
+    enrichment_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     available: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
-    is_active = Column(Boolean, default=True, nullable=False, server_default=sa.true())
-    source_index_empty = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    extra_metadata = Column(postgresql.JSONB)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    source_index_empty: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    extra_metadata: Mapped[Any | None] = mapped_column(postgresql.JSONB)
     owner_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
     owner_scope_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     owner_scope_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    owner_classification_receipt = Column(postgresql.JSONB, nullable=True)
-    owner_quarantine_receipt = Column(postgresql.JSONB, nullable=True)
+    owner_classification_receipt: Mapped[Any | None] = mapped_column(postgresql.JSONB, nullable=True)
+    owner_quarantine_receipt: Mapped[Any | None] = mapped_column(postgresql.JSONB, nullable=True)
 
     # Relationships
     documents = orm_relationship("KBDocumentModel", back_populates="knowledge_base", cascade="all, delete-orphan")
@@ -2807,25 +2973,25 @@ class KBSourceFileModel(Base):
 
     __tablename__ = "kb_source_files"
 
-    kb_id = Column(
+    kb_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
-    document_id = Column(String(255), primary_key=True)
-    object_key = Column(String(1000), nullable=False)
-    source_file = Column(String(500), nullable=False)
-    original_filename = Column(String(255), nullable=True)
-    media_type = Column(String(255), nullable=True)
-    size_bytes = Column(BigInteger, nullable=True)
-    checksum_sha256 = Column(String(64), nullable=True)
-    state = Column(String(32), nullable=False)
-    generation = Column(postgresql.UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
-    processing_fingerprint = Column(String(64), nullable=False)
-    published_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    error_message = Column(String(1000), nullable=True)
-    replaces_document_id = Column(String(255), nullable=True)
-    replaces_generation = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    document_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    object_key: Mapped[str] = mapped_column(String(1000), nullable=False)
+    source_file: Mapped[str] = mapped_column(String(500), nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    media_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    checksum_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    generation: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
+    processing_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    published_generation: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    replaces_document_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    replaces_generation: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         UniqueConstraint("kb_id", "object_key", name="uq_kb_source_files_object_key"),
@@ -2851,32 +3017,35 @@ class KBDocumentModel(Base):
 
     __tablename__ = "kb_documents"
 
-    id = Column(Text, primary_key=True)
-    kb_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False)
-    document_id = Column(Text, nullable=False)
-    chunk_index = Column(Integer, nullable=False)
-    content = Column(Text, nullable=False)
-    text_search_config = Column(postgresql.REGCONFIG, nullable=False, server_default=sa.text("'english'::regconfig"))
-    chunk_metadata = Column(postgresql.JSONB)
-    embedding = Column(VECTOR(1536))
-    content_tsvector = deferred(
-        Column(
-            TSVECTOR,
-            sa.Computed("to_tsvector('english', content)", persisted=True),
-        )
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    kb_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False
+    )
+    document_id: Mapped[str] = mapped_column(Text, nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    text_search_config: Mapped[str] = mapped_column(
+        postgresql.REGCONFIG, nullable=False, server_default=sa.text("'english'::regconfig")
+    )
+    chunk_metadata: Mapped[Any | None] = mapped_column(postgresql.JSONB)
+    embedding: Mapped[Any | None] = mapped_column(VECTOR(1536))
+    content_tsvector: Mapped[Any | None] = mapped_column(
+        TSVECTOR, sa.Computed("to_tsvector('english', content)", persisted=True), deferred=True
     )
     # Field vectors, one fixed column per ``KB_VECTOR_FIELDS`` entry.
-    title_embedding = deferred(Column(VECTOR(1536), nullable=True))
-    description_embedding = deferred(Column(VECTOR(1536), nullable=True))
-    context_embedding = deferred(Column(VECTOR(1536), nullable=True))
+    title_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
+    description_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
+    context_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
 
     # File tracking for incremental updates
-    source_file = Column(Text, nullable=False)
-    s3_key = Column(Text)
-    file_hash = Column(Text)
+    source_file: Mapped[str] = mapped_column(Text, nullable=False)
+    s3_key: Mapped[str | None] = mapped_column(Text)
+    file_hash: Mapped[str | None] = mapped_column(Text)
 
-    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
@@ -2916,11 +3085,17 @@ class UserSettings(Base):
     __tablename__ = "user_settings"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    user_id = Column(String(255), nullable=False, unique=True)  # Auth0 user ID string
-    settings = Column(postgresql.JSONB, nullable=False)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)  # Auth0 user ID string
+    settings: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
 
 
 class UserBudgetConfig(Base):
@@ -2928,11 +3103,13 @@ class UserBudgetConfig(Base):
 
     __tablename__ = "user_budget_config"
 
-    user_id = Column(String(255), primary_key=True)
-    monthly_budget_usd = Column(sa.Numeric(10, 2), nullable=True)
-    updated_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    monthly_budget_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(10, 2), nullable=True)
+    updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         Index(
@@ -2999,43 +3176,51 @@ class TenantConfigModel(Base):
 
     __tablename__ = "tenant_config"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    llm_key_mode = Column(Text, nullable=False, server_default="platform")
-    llm_disabled_providers = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    llm_disabled_models = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    llm_enabled_models = Column(
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    llm_key_mode: Mapped[str] = mapped_column(Text, nullable=False, server_default="platform")
+    llm_disabled_providers: Mapped[Any] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")
+    )
+    llm_disabled_models: Mapped[Any] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")
+    )
+    llm_enabled_models: Mapped[Any] = mapped_column(
         postgresql.JSONB,
         nullable=False,
         server_default=sa.text(f"'{json.dumps(_SCHEMA_ENABLED_MODELS)}'::jsonb"),
     )
-    llm_enabled_embedding_models = Column(
+    llm_enabled_embedding_models: Mapped[Any] = mapped_column(
         postgresql.JSONB,
         nullable=False,
         server_default=sa.text("'[\"openai/text-embedding-3-small\"]'::jsonb"),
     )
-    llm_helper_models = Column(
+    llm_helper_models: Mapped[Any] = mapped_column(
         postgresql.JSONB,
         nullable=False,
         server_default=sa.text("'{}'::jsonb"),
     )
-    service_tier = Column(String(32), nullable=True)
-    web_search_provider = Column(String(32), nullable=True)
-    default_model = Column(String(255), nullable=True)
-    default_image_generation_model = Column(String(255), nullable=True)
-    default_decision_model = Column(String(255), nullable=True)
-    default_council_models = Column(
+    service_tier: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    web_search_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    default_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    default_image_generation_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    default_decision_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    default_council_models: Mapped[Any] = mapped_column(
         postgresql.JSONB,
         nullable=False,
         server_default=sa.text("'[]'::jsonb"),
     )
-    website_url = Column(String(2048), nullable=True)
-    favicon_url = Column(String(2048), nullable=True)
-    logo_url = Column(String(2048), nullable=True)
-    icon_url = Column(String(2048), nullable=True)
-    agent_display_names = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    chat_settings = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    updated_by_user_id = Column(Text, nullable=True)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    website_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    favicon_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    logo_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    icon_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    agent_display_names: Mapped[Any] = mapped_column(
+        postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")
+    )
+    chat_settings: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    updated_by_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -3055,16 +3240,22 @@ class PromptConfig(Base):
     __tablename__ = "prompt_configs"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(String(255), nullable=True)  # NULL means tenant default
-    block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    custom_instructions = Column(Text, nullable=True)
-    configuration_source = Column(String(32), nullable=False, server_default="system_default")
-    revision = Column(Integer, nullable=False, server_default=sa.text("1"))
-    created_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)  # NULL means tenant default
+    block_ids: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    custom_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    configuration_source: Mapped[str] = mapped_column(String(32), nullable=False, server_default="system_default")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("1"))
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -3085,24 +3276,24 @@ class PromptConfig(Base):
 
 class AgentDefinitionVersion(Base):
     __tablename__ = "agent_definition_versions"
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    revision = Column(sa.Integer, primary_key=True)
-    document = Column(postgresql.JSONB, nullable=False)
-    superseded_by_user_id = Column(String(255))
-    superseded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    document: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    superseded_by_user_id: Mapped[str | None] = mapped_column(String(255))
+    superseded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (sa.CheckConstraint("revision > 0", name="ck_agent_definition_versions_revision"),)
 
 
 class PromptBlockDefinitionVersion(Base):
     __tablename__ = "prompt_block_definition_versions"
 
-    prompt_block_id = Column(
+    prompt_block_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("prompt_blocks.id", ondelete="CASCADE"), primary_key=True
     )
-    revision = Column(sa.Integer, primary_key=True)
-    document = Column(postgresql.JSONB, nullable=False)
-    superseded_by_user_id = Column(String(255))
-    superseded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    revision: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    document: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    superseded_by_user_id: Mapped[str | None] = mapped_column(String(255))
+    superseded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (sa.CheckConstraint("revision > 0", name="ck_prompt_block_definition_versions_revision"),)
 
 
@@ -3112,27 +3303,35 @@ class PromptBlock(Base):
     __tablename__ = "prompt_blocks"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    name = Column(String(128), nullable=False)
-    description = Column(String(1024), nullable=False, server_default="")
-    message = Column(String(16), nullable=False, server_default="system")
-    block_type = Column(String(16), nullable=False, server_default="static")
-    mode = Column(String(16), nullable=False, server_default="cached")
-    scope = Column(String(32), nullable=False, server_default="conversation")
-    tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    order_index = Column(Integer, nullable=True)
-    ttl = Column(Integer, nullable=True)
-    agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    owner_agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True)
-    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
-    body = Column(Text, nullable=True)
-    previous = Column(postgresql.JSONB, nullable=True)
-    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    revision = Column(Integer, nullable=False, server_default=sa.text("1"))
-    created_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
-    is_active = Column(Boolean, default=True, nullable=False, server_default=sa.true())
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(String(1024), nullable=False, server_default="")
+    message: Mapped[str] = mapped_column(String(16), nullable=False, server_default="system")
+    block_type: Mapped[str] = mapped_column(String(16), nullable=False, server_default="static")
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default="cached")
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, server_default="conversation")
+    tags: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    order_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ttl: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    agents: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    owner_agent_id: Mapped[str | None] = mapped_column(
+        String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True
+    )
+    owner_scope: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    previous: Mapped[Any | None] = mapped_column(postgresql.JSONB, nullable=True)
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("1"))
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
     __table_args__ = (
         CheckConstraint(
@@ -3182,25 +3381,28 @@ class Memory(Base):
     __tablename__ = "memories"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    owner_user_id = Column(String(255), nullable=False)
-    scope = Column(String(50), nullable=False)
-    agent_id = Column(String(255), nullable=True)
-    kind = Column(String(50), nullable=False)
-    content = Column(Text, nullable=False)
-    source_conversation_id = Column(String(255), nullable=True)
-    scope_partition_key = Column(Text, nullable=True)
-    valid_until = Column(DateTime, nullable=True)
-    content_tsvector = deferred(
-        Column(
-            TSVECTOR,
-            sa.Computed("to_tsvector('english', content)", persisted=True),
-        )
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
     )
-    content_embedding = deferred(Column(VECTOR(1536), nullable=True))
-    content_embedding_model = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=func.now(), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now())
+    owner_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    scope: Mapped[str] = mapped_column(String(50), nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    source_conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scope_partition_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    content_tsvector: Mapped[Any | None] = mapped_column(
+        TSVECTOR, sa.Computed("to_tsvector('english', content)", persisted=True), deferred=True
+    )
+    content_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
+    content_embedding_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+    )
 
     __table_args__ = (
         CheckConstraint("scope IN ('user', 'agent')", name="ck_memories_scope"),
@@ -3237,28 +3439,32 @@ class McpServer(Base):
     __tablename__ = "mcp_servers"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    name = Column(String(255), nullable=False)
-    display_name = Column(String(255), nullable=False)
-    description = Column(Text, nullable=True)
-    icon = Column(String(2048), nullable=True)
-    endpoint_url = Column(Text, nullable=False)
-    available = Column(Boolean, nullable=False, server_default=sa.true())
-    auth_type = Column(String(64), nullable=False, server_default=sa.text("'none'::character varying"))
-    trust_read_only_hints = Column(Boolean, nullable=False, server_default=sa.false())
-    tenant_context_header = Column(String(255), nullable=True)
-    oauth_issuer = Column(Text, nullable=True)
-    oauth_client_id = Column(Text, nullable=True)
-    oauth_client_secret_encrypted = Column(Text, nullable=True)
-    oauth_scopes = Column(Text, nullable=True)
-    oauth_resource = Column(Text, nullable=True)
-    directory_topic = Column(String(24), nullable=False, server_default="tools")
-    catalog_id = Column(String(64), nullable=True)
-    last_catalog = Column(JSONB, nullable=True)
-    catalog_digest = Column(String(64), nullable=True)
-    last_discovered_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    icon: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    endpoint_url: Mapped[str] = mapped_column(Text, nullable=False)
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.true())
+    auth_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default=sa.text("'none'::character varying")
+    )
+    trust_read_only_hints: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    tenant_context_header: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    oauth_issuer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_client_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_resource: Mapped[str | None] = mapped_column(Text, nullable=True)
+    directory_topic: Mapped[str] = mapped_column(String(24), nullable=False, server_default="tools")
+    catalog_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_catalog: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    catalog_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_discovered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         CheckConstraint("auth_type IN ('none', 'static_headers', 'oauth')", name="check_mcp_servers_auth_type"),
@@ -3272,15 +3478,15 @@ class AgentMcpServer(Base):
 
     __tablename__ = "agent_mcp_servers"
 
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    server_id = Column(
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    server_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
     )
-    is_active = Column(Boolean, nullable=False, server_default=sa.true())
-    initial_import_pending = Column(Boolean, nullable=False, server_default=sa.false())
-    assigned_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.true())
+    initial_import_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    assigned_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (Index("ix_agent_mcp_servers_server_id", "server_id"),)
 
@@ -3291,21 +3497,25 @@ class McpCredential(Base):
     __tablename__ = "mcp_credentials"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    server_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False)
-    credential_scope = Column(String(16), nullable=False)
-    user_id = Column(String(255), nullable=True)
-    auth_type = Column(String(64), nullable=False)
-    encrypted_payload = Column(JSONB, nullable=True)
-    status = Column(String(32), nullable=False, server_default="active")
-    background_safe = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    refreshable = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    token_expires_at = Column(DateTime, nullable=True)
-    oauth_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    tool_projection_refreshed_at = Column(DateTime, nullable=True)
-    tool_projection_refresh_after = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    server_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False
+    )
+    credential_scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    auth_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    encrypted_payload: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="active")
+    background_safe: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    refreshable: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    oauth_grant_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    tool_projection_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    tool_projection_refresh_after: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         CheckConstraint("credential_scope IN ('tenant', 'user')", name="check_mcp_credentials_scope"),
@@ -3345,16 +3555,16 @@ class McpUserToolAccess(Base):
 
     __tablename__ = "mcp_user_tool_access"
 
-    server_id = Column(
+    server_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         ForeignKey("mcp_servers.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    user_id = Column(String(255), primary_key=True)
-    remote_tool_name = Column(String(255), primary_key=True)
-    tool_digest = Column(String(64), nullable=False)
-    credential_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=False)
-    discovered_at = Column(DateTime, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    remote_tool_name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    tool_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    credential_grant_id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -3372,14 +3582,14 @@ class McpRegisteredOauthClient(Base):
     """Encrypted dynamic OAuth registration shared by this server's users."""
 
     __tablename__ = "mcp_registered_oauth_clients"
-    server_id = Column(
+    server_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
     )
-    client_key = Column(String(64), primary_key=True)
-    issuer = Column(Text, nullable=False)
-    redirect_uri = Column(Text, nullable=False)
-    encrypted_payload = Column(JSONB, nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    client_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    issuer: Mapped[str] = mapped_column(Text, nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_payload: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     __table_args__ = (
         CheckConstraint("client_key ~ '^[0-9a-f]{64}$'", name="check_mcp_registered_oauth_client_key"),
         CheckConstraint("jsonb_typeof(encrypted_payload) = 'object'", name="check_mcp_registered_oauth_client_payload"),
@@ -3392,18 +3602,20 @@ class McpOauthState(Base):
     __tablename__ = "mcp_oauth_states"
     __mapper_args__ = {"eager_defaults": True}
 
-    state = Column(String(255), primary_key=True)
-    server_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False)
-    credential_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    credential_scope = Column(String(16), nullable=False)
-    user_id = Column(String(255), nullable=True)
-    redirect_uri = Column(Text, nullable=False)
-    encrypted_payload = Column(JSONB, nullable=False)
-    expires_at = Column(DateTime, nullable=False)
-    consumed_at = Column(DateTime, nullable=True)
-    flow_status = Column(String(16), nullable=False, default="pending")
-    failure_reason = Column(String(64), nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    state: Mapped[str] = mapped_column(String(255), primary_key=True)
+    server_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False
+    )
+    credential_grant_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    credential_scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_payload: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    flow_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    failure_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("credential_scope IN ('tenant', 'user')", name="check_mcp_oauth_states_scope"),
@@ -3422,15 +3634,15 @@ class McpOauthState(Base):
 
 class IntegrationFailureLedger(Base):
     __tablename__ = "integration_failure_ledger"
-    user_id = Column(String(255), primary_key=True)
-    entry_id = Column(String(128), primary_key=True)
-    agent_id = Column(String(255), primary_key=True)
-    conversation_id = Column(String(255), nullable=True)
-    reason = Column(String(32), nullable=False)
-    missing_capabilities = Column(JSONB, nullable=False, server_default="[]")
-    consecutive_failures = Column(Integer, nullable=False)
-    window_started_at = Column(DateTime(timezone=True), nullable=False)
-    last_failure_at = Column(DateTime(timezone=True), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    entry_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    missing_capabilities: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default="[]")
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_failure_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     __table_args__ = (
         CheckConstraint("consecutive_failures >= 0", name="check_integration_failure_count"),
         CheckConstraint(
@@ -3443,28 +3655,30 @@ class IntegrationFailureLedger(Base):
 
 class IntegrationActionRequest(Base):
     __tablename__ = "integration_action_requests"
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(String(255), nullable=False)
-    call_id = Column(String(255), nullable=False)
-    root_call_id = Column(String(255), nullable=False)
-    original_user_seq = Column(BigInteger, nullable=False)
-    topic = Column(String(24), nullable=False)
-    trigger = Column(String(24), nullable=False)
-    origin = Column(String(24), nullable=False)
-    entries = Column(JSONB, nullable=False)
-    action_context = Column(JSONB, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    resolved_at = Column(DateTime(timezone=True), nullable=True)
-    dismissed_at = Column(DateTime(timezone=True), nullable=True)
-    resolved_entry_id = Column(Text, nullable=True)
-    connected_part_id = Column(String(255), nullable=True)
-    action_started_at = Column(DateTime(timezone=True), nullable=True)
-    action_entry_id = Column(Text, nullable=True)
-    action_flow_id = Column(String(255), nullable=True)
-    credential_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    connection_id = Column(String(255), nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    root_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_user_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    topic: Mapped[str] = mapped_column(String(24), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(24), nullable=False)
+    origin: Mapped[str] = mapped_column(String(24), nullable=False)
+    entries: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    action_context: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_entry_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    connected_part_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    action_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    action_entry_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    action_flow_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    credential_grant_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    connection_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     __table_args__ = (
         CheckConstraint("trigger IN ('user_asked', 'proactive')", name="check_integration_action_trigger"),
         CheckConstraint("origin IN ('suggestion', 'tool_failure')", name="check_integration_action_origin"),
@@ -3496,33 +3710,39 @@ class ToolModel(Base):
     __tablename__ = "tools"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)  # Auth0 user ID string
 
     # Tool identification
-    name = Column(String(255), nullable=False, unique=True)
-    description = Column(Text, nullable=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Tool implementation
-    function_code = Column(Text, nullable=True)  # For dynamic tools; None for code-based tools
+    function_code: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )  # For dynamic tools; None for code-based tools
 
     # Tool configuration (JSON)
-    configuration = Column(JSONB, nullable=True)
+    configuration: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     # configuration includes: tags, group, icon, icon_color, icon_variant, animation_type,
     # args_schema, param_descriptions, examples, secure_execution, execution_timeout,
     # llm_usage, approval_config
 
     # Lifecycle owner: system, mcp_server, toolkit, or custom.
-    source = Column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
 
     # Metadata
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+    )
     # Workspace switch: an unavailable tool is not assignable and is not offered to the model in any run.
-    available = Column(Boolean, server_default=sa.true(), nullable=False)
+    available: Mapped[bool] = mapped_column(Boolean, server_default=sa.true(), nullable=False)
     # Set when the tool is deleted; the row stays so saved conversations that reference it still resolve.
-    archived_at = Column(DateTime, nullable=True)
-    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    extra_metadata: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
 
     # Indexes
     __table_args__ = (
@@ -3542,11 +3762,13 @@ class ToolDefinitionVersion(Base):
 
     __tablename__ = "tool_definition_versions"
 
-    tool_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True)
-    revision = Column(sa.Integer, primary_key=True)
-    document = Column(postgresql.JSONB, nullable=False)
-    superseded_by_user_id = Column(String(255))
-    superseded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    tool_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    document: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    superseded_by_user_id: Mapped[str | None] = mapped_column(String(255))
+    superseded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (sa.CheckConstraint("revision > 0", name="ck_tool_definition_versions_revision"),)
 
@@ -3555,16 +3777,16 @@ class SandboxCredentialPolicy(Base):
     """Tenant-local, irreversible raw credential retirement evidence."""
 
     __tablename__ = "sandbox_credential_policy"
-    singleton = Column(Boolean, primary_key=True, server_default=sa.true())
-    catalog_revision = Column(BigInteger, nullable=False, server_default="1")
-    retired_at = Column(DateTime(timezone=True), nullable=True)
-    retirement_catalog_revision = Column(BigInteger, nullable=True)
-    inventory_sha256 = Column(String(64), nullable=True)
-    review_sha256 = Column(String(64), nullable=True)
-    proof_sha256 = Column(String(64), nullable=True)
-    reviewed_by_sha256 = Column(String(64), nullable=True)
-    change_id_sha256 = Column(String(64), nullable=True)
-    runtime_rollout_sha256 = Column(String(64), nullable=True)
+    singleton: Mapped[bool] = mapped_column(Boolean, primary_key=True, server_default=sa.true())
+    catalog_revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="1")
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retirement_catalog_revision: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    inventory_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    review_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    proof_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewed_by_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    change_id_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    runtime_rollout_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     __table_args__ = (
         CheckConstraint("singleton", name="sandbox_credential_policy_singleton_check"),
         CheckConstraint("catalog_revision > 0", name="sandbox_credential_policy_catalog_revision_check"),
@@ -3576,21 +3798,25 @@ class SandboxLegacyCredentialGrant(Base):
     """Only tools already saved before 0393 receive this capability."""
 
     __tablename__ = "sandbox_legacy_credential_grants"
-    tool_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True)
+    tool_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True
+    )
 
 
 class SandboxCredentialWorkflowProof(Base):
     """Actual execution evidence without source, arguments, results or credentials."""
 
     __tablename__ = "sandbox_credential_workflow_proofs"
-    tool_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True)
-    source_sha256 = Column(String(64), primary_key=True)
-    execution_contract_sha256 = Column(String(64), primary_key=True)
-    runtime = Column(String(16), primary_key=True)
-    last_success_call_id = Column(Text, nullable=True)
-    last_actor_user_id = Column(Text, nullable=True)
-    raw_access_observed = Column(Boolean, nullable=False, server_default=sa.false())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    tool_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    execution_contract_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    runtime: Mapped[str] = mapped_column(String(16), primary_key=True)
+    last_success_call_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_actor_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_access_observed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (
         CheckConstraint("runtime IN ('deno','sugarbun')", name="sandbox_credential_workflow_proofs_runtime_check"),
     )
@@ -3604,11 +3830,13 @@ class AgentSubagents(Base):
 
     __tablename__ = "agent_subagents"
 
-    parent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    child_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    parent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    child_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         CheckConstraint("parent_id != child_id", name="no_self_reference"),
@@ -3626,13 +3854,15 @@ class AgentTools(Base):
 
     __tablename__ = "agent_tools"
 
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    tool_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True)
-    config = Column(JSONB, server_default="{}", nullable=False)
-    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
-    assignment_source = Column(String(32), server_default="user", nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    tool_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True
+    )
+    config: Mapped[Any] = mapped_column(JSONB, server_default="{}", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -3651,13 +3881,13 @@ class AgentKnowledgeBases(Base):
 
     __tablename__ = "agent_knowledge_bases"
 
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    knowledge_base_id = Column(
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    knowledge_base_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
-    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index("idx_agent_knowledge_bases_agent", "agent_id"),
@@ -3671,12 +3901,14 @@ class AgentSkills(Base):
 
     __tablename__ = "agent_skills"
 
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    skill_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True)
-    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
-    assignment_source = Column(String(32), server_default="user", nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    skill_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("assignment_source IN ('system_default', 'user')", name="check_agent_skills_assignment_source"),
@@ -3691,14 +3923,14 @@ class AgentArtifacts(Base):
 
     __tablename__ = "agent_artifacts"
 
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    artifact_id = Column(
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    artifact_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
     )
-    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
-    assignment_source = Column(String(32), server_default="user", nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -3721,24 +3953,26 @@ class AgentGuardrails(Base):
 
     __tablename__ = "agent_guardrails"
 
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    guardrail_id = Column(
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    guardrail_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="RESTRICT"), primary_key=True
     )
-    instance_id = Column(postgresql.UUID(as_uuid=True), nullable=False, server_default=sa.text("gen_random_uuid()"))
-    policy = Column(Text, nullable=True)
-    model = Column(String(128), nullable=True)
-    config = Column(postgresql.JSONB, nullable=False)
-    replacement_message = Column(Text, nullable=False)
-    cadence = Column(String(32), nullable=False)
-    check_every_n_messages = Column(Integer, nullable=False, server_default="1")
-    on_violation = Column(String(16), nullable=False, server_default="correct")
-    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
-    assignment_source = Column(String(32), server_default="user", nullable=False)
-    created_by_user_id = Column(String(255), nullable=True)
-    updated_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+    instance_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), nullable=False, server_default=sa.text("gen_random_uuid()")
+    )
+    policy: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    config: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
+    replacement_message: Mapped[str] = mapped_column(Text, nullable=False)
+    cadence: Mapped[str] = mapped_column(String(32), nullable=False)
+    check_every_n_messages: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    on_violation: Mapped[str] = mapped_column(String(16), nullable=False, server_default="correct")
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index(
@@ -3780,29 +4014,31 @@ class ArtifactInstance(Base):
     __tablename__ = "artifact_instances"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(String(36), primary_key=True)
-    conversation_id = Column(
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    artifact_type = Column(String(50), nullable=False)  # references ArtifactModel.name
-    content = Column(JSONB, nullable=False)
-    state = Column(JSONB, nullable=False, server_default="{}")
-    created_by_part_id = Column(
+    artifact_type: Mapped[str] = mapped_column(String(50), nullable=False)  # references ArtifactModel.name
+    content: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    state: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_by_part_id: Mapped[str | None] = mapped_column(
         String(255)
     )  # Soft reference (no FK — artifact is created mid-stream before part row exists)
-    updated_by_part_id = Column(String(255))  # Soft reference
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    updated_by_part_id: Mapped[str | None] = mapped_column(String(255))  # Soft reference
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
     # Set while the row is a delegated execution's unpublished draft: the sub-agent call that writes it.
-    draft_owner_call_id = Column(String(255), nullable=True)
+    draft_owner_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # The agent call allowed to present (publish) the draft; NULL when that is the conversation root.
-    draft_publisher_call_id = Column(String(255), nullable=True)
+    draft_publisher_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # A draft revision of this published artifact; presenting it updates that artifact in place.
-    draft_of_artifact_id = Column(String(36), nullable=True)
+    draft_of_artifact_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # Content hash of the published artifact the draft revision was last based on.
-    draft_base_content_hash = Column(String(64), nullable=True)
+    draft_base_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     conversation = orm_relationship("Conversation")
 
@@ -3844,22 +4080,24 @@ class LLMConfigurationModel(Base):
 
     __tablename__ = "llm_configurations"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    uuid = Column(String(36), unique=True, nullable=False)
-    provider = Column(String(50), nullable=False)  # Enum handled by migration
-    encrypted_api_key = Column(Text, nullable=True)
-    key_source = Column(String(50), nullable=False, server_default="platform")  # Enum handled by migration
-    model_preferences = Column(JSONB, nullable=True)
-    allowed_models = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    key_last_four = Column(String(16), nullable=True)
-    key_fingerprint = Column(String(64), nullable=True)
-    pricing_authorization = Column(String(32), nullable=False, server_default="unconfigured")
-    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
-    updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, nullable=False, server_default=func.now())
-    deleted_at = Column(DateTime, nullable=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    uuid: Mapped[str] = mapped_column(String(36), unique=True, nullable=False)
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)  # Enum handled by migration
+    encrypted_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    key_source: Mapped[str] = mapped_column(
+        String(50), nullable=False, server_default="platform"
+    )  # Enum handled by migration
+    model_preferences: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    allowed_models: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    key_last_four: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pricing_authorization: Mapped[str] = mapped_column(String(32), nullable=False, server_default="unconfigured")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    created_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)  # Auth0 user ID string
+    updated_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)  # Auth0 user ID string
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # Indexes
     __table_args__ = (
@@ -3897,27 +4135,29 @@ class CustomApiIntegrationModel(Base):
     __tablename__ = "custom_api_integrations"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    slug = Column(String(63), nullable=False)
-    display_name = Column(String(255), nullable=False)
-    description = Column(Text, nullable=False)
-    base_url = Column(Text, nullable=False)
-    auth_type = Column(String(32), nullable=False)
-    auth_header_name = Column(String(128), nullable=True)
-    auth_query_param = Column(String(128), nullable=True)
-    test_method = Column(String(8), nullable=False, server_default="GET")
-    test_path = Column(Text, nullable=True)
-    revision = Column(Integer, nullable=False, server_default="1")
-    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    created_by_user_id = Column(String(255), nullable=False)
-    updated_by_user_id = Column(String(255), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
-    deleted_at = Column(DateTime(timezone=True), nullable=True)
+    slug: Mapped[str] = mapped_column(String(63), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    base_url: Mapped[str] = mapped_column(Text, nullable=False)
+    auth_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    auth_header_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    auth_query_param: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    test_method: Mapped[str] = mapped_column(String(8), nullable=False, server_default="GET")
+    test_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    created_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("slug = btrim(slug) AND slug ~ '^[a-z][a-z0-9_]*$'", name="check_custom_api_slug"),
@@ -3956,18 +4196,20 @@ class TenantMappingModel(Base):
     __tablename__ = "tenant_mappings"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    provider = Column(String(64), nullable=False)
-    external_scope_type = Column(String(64), nullable=False)
-    external_scope_id = Column(String(255), nullable=False)
-    display_name = Column(String(255), nullable=True)
-    agentflow_tenant = Column(String(63), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_scope_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_scope_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    agentflow_tenant: Mapped[str] = mapped_column(String(63), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
     __table_args__ = (
         UniqueConstraint(
@@ -3987,21 +4229,23 @@ class ScopedConfigOverrideModel(Base):
     __tablename__ = "scoped_config_overrides"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    provider = Column(String(64), nullable=False)
-    scope_type = Column(String(64), nullable=False)
-    scope_id = Column(String(255), nullable=False)
-    display_name = Column(String(255), nullable=True)
-    override_document = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    lock_version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
-    created_by_user_id = Column(String(255), nullable=True)
-    updated_by_user_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    override_document: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    lock_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -4029,23 +4273,29 @@ class ScopedResourceBindingModel(Base):
     __tablename__ = "scoped_resource_bindings"
     __mapper_args__ = {"eager_defaults": True}
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    provider = Column(String(64), nullable=False)
-    scope_type = Column(String(64), nullable=False)
-    scope_id = Column(String(255), nullable=False)
-    resource_type = Column(String(64), nullable=False)
-    resource_id = Column(String(255), nullable=False)
-    binding_action = Column(String(32), nullable=False, server_default="add")
-    binding_document = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    inheritance_policy = Column(String(64), nullable=False, server_default="inherit")
-    included_external_scope_ids = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    excluded_external_scope_ids = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    binding_action: Mapped[str] = mapped_column(String(32), nullable=False, server_default="add")
+    binding_document: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    inheritance_policy: Mapped[str] = mapped_column(String(64), nullable=False, server_default="inherit")
+    included_external_scope_ids: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")
+    )
+    excluded_external_scope_ids: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -4094,16 +4344,16 @@ class AdminAuditEvent(Base):
 
     __tablename__ = "admin_audit_events"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    tenant_name = Column(String(255), nullable=False)
-    actor_user_id = Column(String(255), nullable=False)
-    actor_principal_type = Column(String(64), nullable=False)
-    action = Column(String(128), nullable=False)
-    resource_type = Column(String(128), nullable=False)
-    resource_id = Column(String(255), nullable=False)
-    before = Column(JSONB, nullable=True)
-    after = Column(JSONB, nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    tenant_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_principal_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(128), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    before: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    after: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
         Index("idx_admin_audit_events_created_at", "created_at"),
@@ -4117,10 +4367,10 @@ class AgentLabTracePhaseBlob(Base):
 
     __tablename__ = "agent_lab_trace_phase_blobs"
 
-    hash = Column(postgresql.BYTEA, primary_key=True)
-    content = Column(postgresql.BYTEA, nullable=False)
-    byte_size = Column(Integer, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    hash: Mapped[bytes] = mapped_column(postgresql.BYTEA, primary_key=True)
+    content: Mapped[bytes] = mapped_column(postgresql.BYTEA, nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4139,7 +4389,7 @@ class AgentLabTracePhasePayload(Base):
 
     __tablename__ = "agent_lab_trace_phase_payloads"
 
-    part_id = Column(
+    part_id: Mapped[str] = mapped_column(
         Text,
         ForeignKey(
             "conversation_parts.id",
@@ -4148,7 +4398,7 @@ class AgentLabTracePhasePayload(Base):
         ),
         primary_key=True,
     )
-    content_hash = Column(
+    content_hash: Mapped[bytes] = mapped_column(
         postgresql.BYTEA,
         ForeignKey(
             "agent_lab_trace_phase_blobs.hash",
@@ -4156,7 +4406,7 @@ class AgentLabTracePhasePayload(Base):
         ),
         nullable=False,
     )
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (Index("agent_lab_trace_phase_payloads_content_hash_idx", "content_hash"),)
 
@@ -4166,31 +4416,31 @@ class BatchJob(Base):
 
     __tablename__ = "batch_jobs"
 
-    id = Column(String(255), primary_key=True)
-    created_by_user_id = Column(String(255), nullable=True)
-    status = Column(String(50), nullable=False)
-    total_items = Column(Integer, nullable=False, server_default=sa.text("0"))
-    processed_items = Column(Integer, nullable=False, server_default=sa.text("0"))
-    job_metadata = Column("metadata", JSONB, nullable=True)
-    error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    run_after = Column(DateTime(timezone=True), nullable=True)
-    started_at = Column(DateTime(timezone=True), nullable=True)
-    completed_at = Column(DateTime(timezone=True), nullable=True)
-    claim_token = Column(sa.Uuid(), nullable=True)
-    claim_generation = Column(sa.BigInteger(), nullable=False, server_default=sa.text("0"))
-    claim_started_at = Column(DateTime(timezone=True), nullable=True)
-    claim_owner_id = Column(Text, nullable=True)
-    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
-    heartbeat_at = Column(DateTime(timezone=True), nullable=True)
-    failed_attempts = Column(Integer, nullable=False, server_default=sa.text("0"))
-    abandonment_reason = Column(Text, nullable=True)
-    provider_poll_token = Column(sa.Uuid(), nullable=True)
-    provider_poll_generation = Column(sa.BigInteger(), nullable=False, server_default=sa.text("0"))
-    provider_poll_started_at = Column(DateTime(timezone=True), nullable=True)
-    provider_poll_owner_id = Column(Text, nullable=True)
-    provider_poll_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
-    provider_poll_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(50), nullable=False)
+    total_items: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    processed_items: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    job_metadata: Mapped[Any | None] = mapped_column("metadata", JSONB, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    run_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid(), nullable=True)
+    claim_generation: Mapped[int] = mapped_column(sa.BigInteger(), nullable=False, server_default=sa.text("0"))
+    claim_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_owner_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    abandonment_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_poll_token: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid(), nullable=True)
+    provider_poll_generation: Mapped[int] = mapped_column(sa.BigInteger(), nullable=False, server_default=sa.text("0"))
+    provider_poll_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    provider_poll_owner_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_poll_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    provider_poll_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index(
@@ -4324,17 +4574,17 @@ class BatchJobItem(Base):
 
     __tablename__ = "batch_job_items"
 
-    job_id = Column(
+    job_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("batch_jobs.id", ondelete="CASCADE", name="fk_batch_job_items_job"),
         primary_key=True,
     )
-    item_index = Column(Integer, primary_key=True)
-    item_data = Column(JSONB, nullable=True)
-    status = Column(String(50), nullable=False, server_default=sa.text("'pending'"))
-    result = Column(JSONB, nullable=True)
-    error = Column(Text, nullable=True)
-    processed_at = Column(DateTime(timezone=True), nullable=True)
+    item_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_data: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(50), nullable=False, server_default=sa.text("'pending'"))
+    result: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (Index("idx_batch_job_items_job_status_item_index", "job_id", "status", "item_index"),)
 
@@ -4344,24 +4594,24 @@ class BrandProfile(Base):
 
     __tablename__ = "brand_profile"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    company_name = Column(String(255), nullable=True)
-    overview = Column(Text, nullable=True)
-    colors = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    color_blends = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    color_usage_rules = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    typography = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    hierarchy = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    social_links = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    company_links = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    hero_image_url = Column(String(2048), nullable=True)
-    design_tokens = Column(
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    company_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    overview: Mapped[str | None] = mapped_column(Text, nullable=True)
+    colors: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    color_blends: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    color_usage_rules: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    typography: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    hierarchy: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    social_links: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    company_links: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    hero_image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    design_tokens: Mapped[Any] = mapped_column(
         JSONB,
         nullable=False,
         server_default=sa.text('\'{"radius_px":[],"spacing_px":[],"shadow_tokens":[]}\'::jsonb'),
     )
-    updated_by_user_id = Column(String(255), nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class CachedResult(Base):
@@ -4369,15 +4619,17 @@ class CachedResult(Base):
 
     __tablename__ = "cached_results"
 
-    id = Column(String(20), primary_key=True)
-    conversation_id = Column(String(255), nullable=False)
-    tool_call_id = Column(String(255), nullable=True)
-    tool_name = Column(String(255), nullable=True)
-    data = Column(JSONB, nullable=False)
-    items_key = Column(String(255), nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
-    expires_at = Column(DateTime(timezone=True), nullable=True)
-    tenant_id = Column(String(255), nullable=True)
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    tool_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tool_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    data: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    items_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=func.now()
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     __table_args__ = (
         Index("idx_cached_results_conversation", "conversation_id"),
@@ -4395,22 +4647,22 @@ class LLMRequestBlob(Base):
 
     __tablename__ = "llm_request_blobs"
 
-    hash = Column(postgresql.BYTEA, primary_key=True)
-    content = Column(postgresql.BYTEA, nullable=False)
-    byte_size = Column(Integer, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    hash: Mapped[bytes] = mapped_column(postgresql.BYTEA, primary_key=True)
+    content: Mapped[bytes] = mapped_column(postgresql.BYTEA, nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class PrincipalDisplayProfile(Base):
     """Display-only observations, isolated by tenant and verified scope partition."""
 
     __tablename__ = "principal_display_profiles"
-    tenant_name = Column(Text, primary_key=True)
-    principal_id = Column(Text, primary_key=True)
-    scope_partition_key = Column(Text, primary_key=True)
-    display_name = Column(Text, nullable=False)
-    source = Column(Text, nullable=False)
-    observed_at = Column(DateTime(timezone=True), nullable=False)
+    tenant_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    principal_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope_partition_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    display_name: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     __table_args__ = (
         CheckConstraint(
             "display_name = btrim(display_name) AND length(display_name) BETWEEN 1 AND 512",
@@ -4425,12 +4677,12 @@ class RuntimeSessionGeneration(Base):
 
     __tablename__ = "runtime_session_generations"
 
-    principal_key = Column(Text, primary_key=True)
-    session_family = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    generation = Column(BigInteger, nullable=False)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    principal_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    session_family: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint("generation > 0", name="runtime_session_generations_generation_positive"),
@@ -4454,26 +4706,26 @@ class RuntimeSessionSnapshot(Base):
 
     __tablename__ = "runtime_session_snapshots"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
     # Session-rotation fencing.
-    principal_key = Column(Text, nullable=False)
-    session_family = Column(postgresql.UUID(as_uuid=True), nullable=False)
-    generation = Column(BigInteger, nullable=False)
-    context_digest = Column(Text, nullable=False)
-    context_document = Column(JSONB, nullable=False)
+    principal_key: Mapped[str] = mapped_column(Text, nullable=False)
+    session_family: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    context_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    context_document: Mapped[Any] = mapped_column(JSONB, nullable=False)
     # Scoped-policy fencing.
-    tenant_name = Column(Text, nullable=False)
-    principal_id = Column(Text, nullable=False)
-    principal_type = Column(Text, nullable=False)
-    provider = Column(Text, nullable=False)
-    canonical_partition_key = Column(Text, nullable=False)
-    policy_revision = Column(postgresql.UUID(as_uuid=True), nullable=False)
-    policy_digest = Column(Text, nullable=False)
-    scope_path = Column(JSONB, nullable=False)
-    resource_keys = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    tenant_name: Mapped[str] = mapped_column(Text, nullable=False)
+    principal_id: Mapped[str] = mapped_column(Text, nullable=False)
+    principal_type: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    canonical_partition_key: Mapped[str] = mapped_column(Text, nullable=False)
+    policy_revision: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
+    policy_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    scope_path: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    resource_keys: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("generation > 0", name="runtime_session_snapshots_generation_positive"),
@@ -4528,15 +4780,15 @@ class RuntimeSessionScopeMember(Base):
 
     __tablename__ = "runtime_session_scope_members"
 
-    snapshot_id = Column(
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         ForeignKey("runtime_session_snapshots.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    position = Column(Integer, primary_key=True)
-    provider = Column(Text, nullable=False)
-    scope_type = Column(Text, nullable=False)
-    scope_id = Column(Text, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    scope_type: Mapped[str] = mapped_column(Text, nullable=False)
+    scope_id: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
         CheckConstraint("position >= 0", name="runtime_session_scope_members_position_nonnegative"),
@@ -4555,17 +4807,19 @@ class LLMRequestSnapshot(Base):
 
     __tablename__ = "llm_request_snapshots"
 
-    usage_event_key = Column(Text, primary_key=True)
-    call_id = Column(Text, nullable=True)
-    system_hash = Column(postgresql.BYTEA, nullable=False)
-    tools_hash = Column(postgresql.BYTEA, nullable=True)
-    messages_hash = Column(postgresql.BYTEA, nullable=False)
-    provider_request_hash = Column(postgresql.BYTEA, sa.ForeignKey("llm_request_blobs.hash"), nullable=True)
-    capture_reason = Column(Text, nullable=True)
-    history_scope = Column(Text, nullable=True)
-    params = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    prompt_composition = Column(JSONB, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    usage_event_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    call_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    system_hash: Mapped[bytes] = mapped_column(postgresql.BYTEA, nullable=False)
+    tools_hash: Mapped[bytes | None] = mapped_column(postgresql.BYTEA, nullable=True)
+    messages_hash: Mapped[bytes] = mapped_column(postgresql.BYTEA, nullable=False)
+    provider_request_hash: Mapped[bytes | None] = mapped_column(
+        postgresql.BYTEA, sa.ForeignKey("llm_request_blobs.hash"), nullable=True
+    )
+    capture_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    history_scope: Mapped[str | None] = mapped_column(Text, nullable=True)
+    params: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    prompt_composition: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         Index(
@@ -4603,11 +4857,11 @@ class BudgetSubject(Base):
 
     __tablename__ = "budget_subjects"
 
-    subject_key = Column(Text, primary_key=True)
-    provider = Column(Text, nullable=False)
-    subject_type = Column(Text, nullable=False)
-    subject_id = Column(Text, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    subject_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_type: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_id: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4628,10 +4882,10 @@ class BudgetDimensionSet(Base):
 
     __tablename__ = "budget_dimension_sets"
 
-    dimension_set_key = Column(Text, primary_key=True)
-    schema_version = Column(sa.SmallInteger, nullable=False)
-    dimensions = Column(JSONB, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    dimension_set_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    schema_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    dimensions: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4646,13 +4900,13 @@ class BudgetDimensionSetMember(Base):
 
     __tablename__ = "budget_dimension_set_members"
 
-    dimension_set_key = Column(
+    dimension_set_key: Mapped[str] = mapped_column(
         Text,
         ForeignKey("budget_dimension_sets.dimension_set_key", ondelete="CASCADE"),
         primary_key=True,
     )
-    dimension_name = Column(Text, primary_key=True)
-    dimension_value = Column(Text, nullable=False)
+    dimension_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    dimension_value: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -4668,10 +4922,10 @@ class BudgetReportingLineage(Base):
 
     __tablename__ = "budget_reporting_lineages"
 
-    lineage_key = Column(Text, primary_key=True)
-    schema_version = Column(sa.SmallInteger, nullable=False)
-    lineage_document = Column(JSONB, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    lineage_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    schema_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    lineage_document: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4686,15 +4940,15 @@ class BudgetReportingLineageMember(Base):
 
     __tablename__ = "budget_reporting_lineage_members"
 
-    lineage_key = Column(
+    lineage_key: Mapped[str] = mapped_column(
         Text,
         ForeignKey("budget_reporting_lineages.lineage_key", ondelete="CASCADE"),
         primary_key=True,
     )
-    ordinal = Column(sa.SmallInteger, primary_key=True)
-    provider = Column(Text, nullable=False)
-    subject_type = Column(Text, nullable=False)
-    subject_id = Column(Text, nullable=False)
+    ordinal: Mapped[int] = mapped_column(sa.SmallInteger, primary_key=True)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_type: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_id: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -4710,14 +4964,14 @@ class BudgetPolicyVersion(Base):
 
     __tablename__ = "budget_policy_versions"
 
-    policy_id = Column(Text, primary_key=True)
-    version = Column(BigInteger, primary_key=True)
-    policy_document = Column(JSONB, nullable=False)
-    policy_digest = Column(Text, nullable=False)
-    cap_override_known = Column(Boolean, nullable=False, server_default=sa.false())
-    cap_override_usd = Column(sa.Numeric(20, 8), nullable=True)
-    created_by_user_id = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    policy_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    policy_document: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    policy_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    cap_override_known: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    cap_override_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(20, 8), nullable=True)
+    created_by_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4738,11 +4992,11 @@ class BudgetPolicyActive(Base):
 
     __tablename__ = "budget_policy_active"
 
-    policy_id = Column(Text, primary_key=True)
-    active_version = Column(BigInteger, nullable=False)
-    lock_version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
-    updated_by_user_id = Column(Text, nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    policy_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    active_version: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    lock_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
+    updated_by_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4761,23 +5015,23 @@ class BudgetSchemaState(Base):
 
     __tablename__ = "budget_schema_state"
 
-    singleton_id = Column(sa.SmallInteger, primary_key=True, server_default=sa.text("1"))
-    state = Column(Text, nullable=False)
-    owner_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    compatible_writer_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    source_snapshot = Column(JSONB, nullable=True)
-    source_cursor = Column(JSONB, nullable=True)
-    stable_boundary = Column(JSONB, nullable=True)
-    rows_captured = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    rows_backfilled = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    rows_replayed = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    policy_digest = Column(Text, nullable=True)
-    reconciliation_digest = Column(Text, nullable=True)
-    error_state = Column(JSONB, nullable=True)
-    lease_owner = Column(Text, nullable=True)
-    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
-    activated_at = Column(DateTime(timezone=True), nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    singleton_id: Mapped[int] = mapped_column(sa.SmallInteger, primary_key=True, server_default=sa.text("1"))
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    compatible_writer_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    source_snapshot: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    source_cursor: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    stable_boundary: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    rows_captured: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    rows_backfilled: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    rows_replayed: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    policy_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reconciliation_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_state: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    lease_owner: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4802,12 +5056,12 @@ class BudgetRedisState(Base):
 
     __tablename__ = "budget_redis_state"
 
-    singleton_id = Column(sa.SmallInteger, primary_key=True, server_default=sa.text("1"))
-    redis_epoch = Column(BigInteger, nullable=False, server_default=sa.text("1"))
-    state = Column(Text, nullable=False, server_default=sa.text("'recovering'"))
-    recovery_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    recovery_digest = Column(Text, nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    singleton_id: Mapped[int] = mapped_column(sa.SmallInteger, primary_key=True, server_default=sa.text("1"))
+    redis_epoch: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
+    state: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa.text("'recovering'"))
+    recovery_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    recovery_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4827,17 +5081,17 @@ class BudgetProjectionCursor(Base):
 
     __tablename__ = "budget_projection_cursors"
 
-    projection_name = Column(Text, primary_key=True)
-    cursor_created_at = Column(
+    projection_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    cursor_created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=sa.text("'-infinity'::timestamp with time zone")
     )
-    cursor_event_id = Column(
+    cursor_event_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         nullable=False,
         server_default=sa.text("'00000000-0000-0000-0000-000000000000'::uuid"),
     )
-    version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4852,27 +5106,35 @@ class BudgetMonthlyBalance(Base):
 
     __tablename__ = "budget_monthly_balances"
 
-    period_start = Column(sa.Date, primary_key=True)
-    counter_key = Column(Text, primary_key=True)
-    subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
-    counter_kind = Column(Text, nullable=False)
-    dimension_set_key = Column(Text, ForeignKey("budget_dimension_sets.dimension_set_key"), nullable=False)
-    monthly_cap_usd = Column(sa.Numeric(20, 8), nullable=False)
-    policy_fingerprint = Column(Text, nullable=False)
-    counter_generation = Column(BigInteger, nullable=False, server_default=sa.text("1"))
-    redis_recovery_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    published_redis_epoch = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    committed_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    unsettled_reserved_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
-    outstanding_granted_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
-    retained_recovery_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
-    settlement_watermark = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    next_grant_sequence = Column(BigInteger, nullable=False, server_default=sa.text("1"))
-    request_count = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    over_limit = Column(Boolean, nullable=False, server_default=sa.false())
-    version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    period_start: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    counter_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    subject_key: Mapped[str] = mapped_column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
+    counter_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    dimension_set_key: Mapped[str] = mapped_column(
+        Text, ForeignKey("budget_dimension_sets.dimension_set_key"), nullable=False
+    )
+    monthly_cap_usd: Mapped[Decimal] = mapped_column(sa.Numeric(20, 8), nullable=False)
+    policy_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    counter_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
+    redis_recovery_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    published_redis_epoch: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    committed_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    unsettled_reserved_usd: Mapped[Decimal] = mapped_column(
+        sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")
+    )
+    outstanding_granted_usd: Mapped[Decimal] = mapped_column(
+        sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")
+    )
+    retained_recovery_usd: Mapped[Decimal] = mapped_column(
+        sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")
+    )
+    settlement_watermark: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    next_grant_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
+    request_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    over_limit: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4917,13 +5179,13 @@ class BudgetLegacyCapture(Base):
 
     __tablename__ = "budget_legacy_capture"
 
-    capture_id = Column(BigInteger, sa.Identity(always=True), primary_key=True)
-    source_table = Column(Text, nullable=False)
-    source_id = Column(Text, nullable=False)
-    source_period_start = Column(sa.Date, nullable=False)
-    source_updated_at = Column(DateTime(timezone=True), nullable=False)
-    processed_at = Column(DateTime(timezone=True), nullable=True)
-    captured_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    capture_id: Mapped[int] = mapped_column(BigInteger, sa.Identity(always=True), primary_key=True)
+    source_table: Mapped[str] = mapped_column(Text, nullable=False)
+    source_id: Mapped[str] = mapped_column(Text, nullable=False)
+    source_period_start: Mapped[date] = mapped_column(sa.Date, nullable=False)
+    source_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -4945,23 +5207,27 @@ class BudgetCapacityGrant(Base):
 
     __tablename__ = "budget_capacity_grants"
 
-    period_start = Column(sa.Date, primary_key=True)
-    grant_id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    counter_key = Column(Text, nullable=False)
-    counter_generation = Column(BigInteger, nullable=False)
-    policy_fingerprint = Column(Text, nullable=False)
-    redis_epoch = Column(BigInteger, nullable=False)
-    refill_id = Column(postgresql.UUID(as_uuid=True), nullable=False)
-    grant_sequence = Column(BigInteger, nullable=False)
-    settlement_watermark = Column(BigInteger, nullable=False)
-    capacity_usd = Column(sa.Numeric(20, 8), nullable=False)
-    reclaimed_capacity_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
-    proof_digest = Column(Text, nullable=False)
-    state = Column(Text, nullable=False, server_default=sa.text("'issued'"))
-    issued_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    applied_at = Column(DateTime(timezone=True), nullable=True)
-    reclaimed_at = Column(DateTime(timezone=True), nullable=True)
+    period_start: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    grant_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    counter_key: Mapped[str] = mapped_column(Text, nullable=False)
+    counter_generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    policy_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    redis_epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    refill_id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
+    grant_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    settlement_watermark: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    capacity_usd: Mapped[Decimal] = mapped_column(sa.Numeric(20, 8), nullable=False)
+    reclaimed_capacity_usd: Mapped[Decimal] = mapped_column(
+        sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")
+    )
+    proof_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa.text("'issued'"))
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reclaimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -5002,30 +5268,34 @@ class BudgetOperation(Base):
 
     __tablename__ = "budget_operations"
 
-    period_start = Column(sa.Date, primary_key=True)
-    operation_id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    event_key = Column(Text, nullable=False)
-    tenant_shard_key = Column(Text, nullable=False)
-    subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
-    attribution_subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
-    state = Column(Text, nullable=False, server_default=sa.text("'planned'"))
-    policy_id = Column(Text, nullable=False)
-    policy_version = Column(BigInteger, nullable=False)
-    policy_digest = Column(Text, nullable=False)
-    pricing_version = Column(Text, nullable=False)
-    redis_epoch = Column(BigInteger, nullable=False)
-    reservation_token = Column(postgresql.UUID(as_uuid=True), nullable=False)
-    attempt_snapshot = Column(JSONB, nullable=True)
-    reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
-    actual_cost_usd = Column(sa.Numeric(), nullable=True)
-    actual_over_reserve = Column(Boolean, nullable=False, server_default=sa.false())
-    outcome_certainty = Column(Text, nullable=False, server_default=sa.text("'not_invoked'"))
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    provider_started_at = Column(DateTime(timezone=True), nullable=True)
-    settled_at = Column(DateTime(timezone=True), nullable=True)
-    released_at = Column(DateTime(timezone=True), nullable=True)
+    period_start: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    operation_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    event_key: Mapped[str] = mapped_column(Text, nullable=False)
+    tenant_shard_key: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_key: Mapped[str] = mapped_column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
+    attribution_subject_key: Mapped[str] = mapped_column(
+        Text, ForeignKey("budget_subjects.subject_key"), nullable=False
+    )
+    state: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa.text("'planned'"))
+    policy_id: Mapped[str] = mapped_column(Text, nullable=False)
+    policy_version: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    policy_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    pricing_version: Mapped[str] = mapped_column(Text, nullable=False)
+    redis_epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reservation_token: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
+    attempt_snapshot: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    reserved_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(20, 8), nullable=False)
+    actual_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(), nullable=True)
+    actual_over_reserve: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    outcome_certainty: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa.text("'not_invoked'"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    provider_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -5056,15 +5326,15 @@ class BudgetOperationCounter(Base):
 
     __tablename__ = "budget_operation_counters"
 
-    period_start = Column(sa.Date, primary_key=True)
-    operation_id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    counter_key = Column(Text, primary_key=True)
-    counter_generation = Column(BigInteger, nullable=False)
-    redis_epoch = Column(BigInteger, nullable=False)
-    grant_sequence_watermark = Column(BigInteger, nullable=False)
-    reservation_digest = Column(Text, nullable=False)
-    reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
-    actual_cost_usd = Column(sa.Numeric(), nullable=True)
+    period_start: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    operation_id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    counter_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    counter_generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    redis_epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    grant_sequence_watermark: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reservation_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    reserved_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(20, 8), nullable=False)
+    actual_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -5098,18 +5368,20 @@ class BudgetCounterEvent(Base):
 
     __tablename__ = "budget_counter_events"
 
-    period_start = Column(sa.Date, primary_key=True)
-    event_id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    settlement_sequence = Column(BigInteger, sa.Identity(always=True), nullable=False)
-    operation_id = Column(postgresql.UUID(as_uuid=True), nullable=False)
-    counter_key = Column(Text, nullable=False)
-    redis_epoch = Column(BigInteger, nullable=False)
-    counter_generation = Column(BigInteger, nullable=False)
-    event_kind = Column(Text, nullable=False)
-    reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
-    actual_cost_usd = Column(sa.Numeric(), nullable=True)
-    redis_capacity_returned = Column(Boolean, nullable=False, server_default=sa.false())
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    period_start: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+    )
+    settlement_sequence: Mapped[int] = mapped_column(BigInteger, sa.Identity(always=True), nullable=False)
+    operation_id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
+    counter_key: Mapped[str] = mapped_column(Text, nullable=False)
+    redis_epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    counter_generation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    event_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    reserved_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(20, 8), nullable=False)
+    actual_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(), nullable=True)
+    redis_capacity_returned: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -5144,23 +5416,29 @@ class UsageDailyRollup(Base):
 
     __tablename__ = "usage_daily_rollups"
 
-    usage_day = Column(sa.Date, primary_key=True)
-    rollup_schema = Column(Text, primary_key=True)
-    lineage_key = Column(Text, ForeignKey("budget_reporting_lineages.lineage_key"), primary_key=True)
-    subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), primary_key=True)
-    attribution_subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), primary_key=True)
-    dimension_set_key = Column(Text, ForeignKey("budget_dimension_sets.dimension_set_key"), primary_key=True)
-    total_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    embedding_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    input_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    output_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    cached_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    cache_write_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    reasoning_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    request_count = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    source_event_count = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    source_cost_digest = Column(Text, nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    usage_day: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    rollup_schema: Mapped[str] = mapped_column(Text, primary_key=True)
+    lineage_key: Mapped[str] = mapped_column(
+        Text, ForeignKey("budget_reporting_lineages.lineage_key"), primary_key=True
+    )
+    subject_key: Mapped[str] = mapped_column(Text, ForeignKey("budget_subjects.subject_key"), primary_key=True)
+    attribution_subject_key: Mapped[str] = mapped_column(
+        Text, ForeignKey("budget_subjects.subject_key"), primary_key=True
+    )
+    dimension_set_key: Mapped[str] = mapped_column(
+        Text, ForeignKey("budget_dimension_sets.dimension_set_key"), primary_key=True
+    )
+    total_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    embedding_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    cached_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    cache_write_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    reasoning_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    request_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    source_event_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("0"))
+    source_cost_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -5193,11 +5471,11 @@ class UsageRollupEvent(Base):
 
     __tablename__ = "usage_rollup_events"
 
-    usage_day = Column(sa.Date, primary_key=True)
-    usage_event_key = Column(Text, primary_key=True)
-    rollup_schema = Column(Text, primary_key=True)
-    dimension_set_key = Column(Text, primary_key=True)
-    applied_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    usage_day: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    usage_event_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    rollup_schema: Mapped[str] = mapped_column(Text, primary_key=True)
+    dimension_set_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = ({"postgresql_partition_by": "RANGE (usage_day)"},)
 
@@ -5207,14 +5485,14 @@ class LLMUsageEvent(Base):
 
     __tablename__ = "llm_usage_events"
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    tenant_name = Column(Text, nullable=False)
-    provider_attempt_id = Column(
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    tenant_name: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_attempt_id: Mapped[uuid.UUID | None] = mapped_column(
         postgresql.UUID(as_uuid=True),
         ForeignKey(
             "provider_attempt_evidence.attempt_id",
@@ -5224,64 +5502,66 @@ class LLMUsageEvent(Base):
         ),
         nullable=True,
     )
-    user_id = Column(Text, nullable=True)
-    principal_type = Column(Text, nullable=False)
-    agent_id = Column(Text, nullable=True)
-    agent_name = Column(Text, nullable=True)
-    conversation_id = Column(Text, nullable=True)
-    call_id = Column(Text, nullable=True)
-    provider = Column(Text, nullable=False)
-    model_name = Column(Text, nullable=False)
-    input_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
-    output_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
-    cached_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
-    cache_write_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
-    reasoning_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
-    input_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    output_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    cached_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    cache_write_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    total_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
-    pricing_version = Column(Text, nullable=False)
-    duration_ms = Column(Integer, nullable=True)
-    success = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    error_type = Column(Text, nullable=True)
-    event_metadata = Column("metadata", JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    usage_event_key = Column(Text, nullable=True)
-    pricing_basis = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    budget_provider = Column(Text, nullable=True)
-    budget_subject_type = Column(Text, nullable=True)
-    budget_subject_id = Column(Text, nullable=True)
-    budget_subject_key = Column(Text, nullable=True)
-    attribution_provider = Column(Text, nullable=True)
-    attribution_subject_type = Column(Text, nullable=True)
-    attribution_subject_id = Column(Text, nullable=True)
-    attribution_subject_key = Column(Text, nullable=True)
-    budget_period_start = Column(sa.Date, nullable=True)
-    budget_policy_id = Column(Text, nullable=True)
-    budget_policy_version = Column(BigInteger, nullable=True)
-    budget_policy_digest = Column(Text, nullable=True)
-    budget_operation_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    budget_reporting_lineage = Column(JSONB, nullable=True)
-    budget_context_snapshot = Column(JSONB, nullable=True)
-    requested_model_name = Column(Text, nullable=True)
-    resolved_model_name = Column(Text, nullable=True)
-    served_model_name = Column(Text, nullable=True)
-    operation_name = Column(Text, nullable=True)
-    service_tier = Column(Text, nullable=True)
-    accounting_contract_version = Column(sa.SmallInteger, nullable=True)
-    usage_event_digest = Column(Text, nullable=True)
-    billable_line_items = Column(JSONB, nullable=True)
-    charge_source = Column(Text, nullable=True)
-    charge_currency = Column(Text, nullable=True)
-    charge_digest = Column(Text, nullable=True)
-    charge_source_reference = Column(Text, nullable=True)
-    installation_id = Column(Text, nullable=True)
-    billing_scope_id = Column(Text, nullable=True)
-    credential_version_id = Column(Text, nullable=True)
-    rate_card_id = Column(Text, nullable=True)
-    price_snapshot = Column(JSONB, nullable=True)
-    price_snapshot_digest = Column(Text, nullable=True)
+    user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    principal_type: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    agent_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    call_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    model_name: Mapped[str] = mapped_column(Text, nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    cached_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    input_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    output_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    cached_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    cache_write_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    total_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    pricing_version: Mapped[str] = mapped_column(Text, nullable=False)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    success: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    error_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    event_metadata: Mapped[Any] = mapped_column(
+        "metadata", JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")
+    )
+    usage_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pricing_basis: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    budget_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_subject_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attribution_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attribution_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attribution_subject_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attribution_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_period_start: Mapped[date | None] = mapped_column(sa.Date, nullable=True)
+    budget_policy_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_policy_version: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    budget_policy_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_operation_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    budget_reporting_lineage: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    budget_context_snapshot: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    requested_model_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_model_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    served_model_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    operation_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    service_tier: Mapped[str | None] = mapped_column(Text, nullable=True)
+    accounting_contract_version: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
+    usage_event_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    billable_line_items: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    charge_source: Mapped[str | None] = mapped_column(Text, nullable=True)
+    charge_currency: Mapped[str | None] = mapped_column(Text, nullable=True)
+    charge_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
+    charge_source_reference: Mapped[str | None] = mapped_column(Text, nullable=True)
+    installation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    billing_scope_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    credential_version_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rate_card_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    price_snapshot: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    price_snapshot_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
         Index(
@@ -5559,24 +5839,26 @@ class LLMUsageAdjustment(Base):
 
     __tablename__ = "llm_usage_adjustments"
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    adjustment_key = Column(Text, nullable=False, unique=True)
-    usage_event_id = Column(
+    adjustment_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    usage_event_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         ForeignKey("llm_usage_events.id", name="llm_usage_adjustments_usage_event_fkey", ondelete="RESTRICT"),
         nullable=False,
     )
-    amount_usd = Column(sa.Numeric(), nullable=False)
-    currency = Column(Text, nullable=False)
-    actor_id = Column(Text, nullable=False)
-    reason = Column(Text, nullable=False)
-    event_metadata = Column("metadata", JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    adjustment_digest = Column(Text, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    amount_usd: Mapped[Decimal] = mapped_column(sa.Numeric(), nullable=False)
+    currency: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    event_metadata: Mapped[Any] = mapped_column(
+        "metadata", JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")
+    )
+    adjustment_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint("amount_usd <> 0", name="llm_usage_adjustments_nonzero_amount_check"),
@@ -5606,12 +5888,12 @@ class TenantMonthSpend(Base):
 
     __tablename__ = "tenant_month_spend"
 
-    tenant_name = Column(Text, primary_key=True)
-    month = Column(sa.Date, primary_key=True)
-    user_id = Column(Text, primary_key=True)
-    principal_type = Column(Text, primary_key=True)
-    total_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    tenant_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    month: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    principal_type: Mapped[str] = mapped_column(Text, primary_key=True)
+    total_cost_usd: Mapped[Decimal] = mapped_column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint(
@@ -5630,9 +5912,9 @@ class LegacyUsageOutboxArchive(Base):
 
     __tablename__ = "legacy_usage_outbox_archive"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    archived_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    source_row = Column(JSONB, nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    archived_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    source_row: Mapped[Any] = mapped_column(JSONB, nullable=False)
 
 
 class LegacyEstimateConflictArchive(Base):
@@ -5640,10 +5922,10 @@ class LegacyEstimateConflictArchive(Base):
 
     __tablename__ = "legacy_estimate_conflict_archive"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    archived_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    source_row = Column(JSONB, nullable=False)
-    durable_row = Column(JSONB, nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    archived_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    source_row: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    durable_row: Mapped[Any] = mapped_column(JSONB, nullable=False)
 
 
 class PersistenceOutbox(Base):
@@ -5651,28 +5933,28 @@ class PersistenceOutbox(Base):
 
     __tablename__ = "persistence_outbox"
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    handler = Column(Text, nullable=False)
-    payload = Column(JSONB, nullable=False)
-    attempts = Column(Integer, nullable=False, server_default=sa.text("0"))
-    last_error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    next_retry_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    usage_event_key = Column(Text, nullable=True)
-    usage_tenant_name = Column(Text, nullable=True)
-    usage_user_id = Column(Text, nullable=True)
-    usage_principal_type = Column(Text, nullable=True)
-    usage_created_at = Column(DateTime(timezone=True), nullable=True)
-    usage_total_cost_usd = Column(sa.Numeric(), nullable=True)
-    usage_budget_period_start = Column(sa.Date, nullable=True)
-    usage_budget_subject_key = Column(Text, nullable=True)
-    usage_attribution_subject_key = Column(Text, nullable=True)
-    usage_budget_operation_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    usage_budget_event_key = Column(Text, nullable=True)
+    handler: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    usage_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_tenant_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_principal_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    usage_total_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(), nullable=True)
+    usage_budget_period_start: Mapped[date | None] = mapped_column(sa.Date, nullable=True)
+    usage_budget_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_attribution_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_budget_operation_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    usage_budget_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
         Index(
@@ -5731,28 +6013,28 @@ class BudgetWarningDelivery(Base):
 
     __tablename__ = "budget_warning_deliveries"
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    user_id = Column(Text, nullable=False)
-    conversation_id = Column(
+    user_id: Mapped[str] = mapped_column(Text, nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    assistant_part_id = Column(
+    assistant_part_id: Mapped[str] = mapped_column(
         String(255),
         ForeignKey("conversation_parts.id", ondelete="CASCADE"),
         nullable=False,
     )
-    root_call_id = Column(String(255), nullable=False)
-    scope = Column(Text, nullable=False)
-    period_start = Column(DateTime(timezone=True), nullable=False)
-    remaining_percent = Column(sa.Numeric(5, 1), nullable=False)
-    period_resets_at = Column(DateTime(timezone=True), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    root_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    scope: Mapped[str] = mapped_column(Text, nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    remaining_percent: Mapped[Decimal] = mapped_column(sa.Numeric(5, 1), nullable=False)
+    period_resets_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         CheckConstraint("scope IN ('user', 'tenant')", name="check_budget_warning_delivery_scope"),
@@ -5786,23 +6068,23 @@ class ScheduledJob(Base):
 
     __tablename__ = "scheduled_jobs"
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    tenant_id = Column(String(255), nullable=False)
-    job_type = Column(String(255), nullable=False)
-    schedule = Column(String(255), nullable=False)
-    timezone = Column(String(100), nullable=False, server_default=sa.text("'UTC'"))
-    config_json = Column(JSONB, nullable=True)
-    active = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    last_run_at = Column(DateTime(timezone=True), nullable=True)
-    next_run_at = Column(DateTime(timezone=True), nullable=True)
-    last_error = Column(Text, nullable=True)
-    last_duration_ms = Column(Integer, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    job_type: Mapped[str] = mapped_column(String(255), nullable=False)
+    schedule: Mapped[str] = mapped_column(String(255), nullable=False)
+    timezone: Mapped[str] = mapped_column(String(100), nullable=False, server_default=sa.text("'UTC'"))
+    config_json: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "job_type", name="uq_scheduled_jobs_tenant_id_job_type"),
@@ -5816,12 +6098,12 @@ class ScheduledJobExecution(Base):
 
     __tablename__ = "scheduled_job_executions"
 
-    id = Column(
+    id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    job_id = Column(
+    job_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         ForeignKey(
             "scheduled_jobs.id",
@@ -5830,13 +6112,13 @@ class ScheduledJobExecution(Base):
         ),
         nullable=False,
     )
-    tenant_id = Column(String(255), nullable=False)
-    execution_key = Column(String(500), nullable=False)
-    status = Column(String(50), nullable=False, server_default=sa.text("'queued'"))
-    started_at = Column(DateTime(timezone=True), nullable=True)
-    completed_at = Column(DateTime(timezone=True), nullable=True)
-    error = Column(Text, nullable=True)
-    result_json = Column(JSONB, nullable=True)
+    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    execution_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(50), nullable=False, server_default=sa.text("'queued'"))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_json: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("execution_key", name="scheduled_job_executions_execution_key_key"),
@@ -5853,18 +6135,20 @@ class ScheduledJobExecution(Base):
 
 class ConversationTopicSettings(Base):
     __tablename__ = "conversation_topic_settings"
-    singleton = Column(Boolean, primary_key=True, server_default=sa.true())
-    enabled = Column(Boolean, nullable=False, server_default=sa.false())
-    allow_creation = Column(Boolean, nullable=False, server_default=sa.true())
-    max_topics = Column(Integer, nullable=False, server_default="30")
-    revision = Column(BigInteger, nullable=False, server_default="0")
-    last_run_at = Column(DateTime(timezone=True))
-    last_error = Column(Text)
-    last_result = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    activity_start_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
-    cycle_pending = Column(Boolean, nullable=False, server_default=sa.false())
-    run_token = Column(postgresql.UUID)
-    run_expires_at = Column(DateTime(timezone=True))
+    singleton: Mapped[bool] = mapped_column(Boolean, primary_key=True, server_default=sa.true())
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    allow_creation: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.true())
+    max_topics: Mapped[int] = mapped_column(Integer, nullable=False, server_default="30")
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_result: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    activity_start_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    )
+    cycle_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    run_token: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID)
+    run_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         CheckConstraint("singleton", name="conversation_topic_settings_singleton_check"),
         CheckConstraint("(run_token IS NULL) = (run_expires_at IS NULL)", name="topic_run_lease_pair"),
@@ -5874,12 +6158,12 @@ class ConversationTopicSettings(Base):
 
 class ConversationTopic(Base):
     __tablename__ = "conversation_topics"
-    id = Column(Text, primary_key=True)
-    name = Column(Text, nullable=False, unique=True)
-    description = Column(Text, nullable=False)
-    active = Column(Boolean, nullable=False, server_default=sa.true())
-    color = Column(Text, nullable=False, server_default="#4285F4")
-    source = Column(Text, nullable=False)
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.true())
+    color: Mapped[str] = mapped_column(Text, nullable=False, server_default="#4285F4")
+    source: Mapped[str] = mapped_column(Text, nullable=False)
     __table_args__ = (
         CheckConstraint("color ~ '^#[0-9A-Fa-f]{6}$'", name="conversation_topic_color_check"),
         CheckConstraint("length(name) BETWEEN 1 AND 80", name="conversation_topics_name_check"),
@@ -5893,18 +6177,20 @@ class ConversationTopic(Base):
 
 class ConversationTopicProgress(Base):
     __tablename__ = "conversation_topic_progress"
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
-    status = Column(Text, nullable=False)
-    claim_token = Column(postgresql.UUID, nullable=False)
-    failure_streak = Column(Integer, nullable=False, server_default="0")
-    retry_not_before = Column(DateTime(timezone=True))
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
-    source_digest = Column(Text)
-    source_ids = Column(JSONB)
-    model = Column(Text)
-    catalog_revision = Column(BigInteger)
-    prompt_version = Column(Integer, nullable=False, server_default="1")
-    error = Column(Text)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    claim_token: Mapped[uuid.UUID] = mapped_column(postgresql.UUID, nullable=False)
+    failure_streak: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    retry_not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+    source_digest: Mapped[str | None] = mapped_column(Text)
+    source_ids: Mapped[Any | None] = mapped_column(JSONB)
+    model: Mapped[str | None] = mapped_column(Text)
+    catalog_revision: Mapped[int | None] = mapped_column(BigInteger)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    error: Mapped[str | None] = mapped_column(Text)
     __table_args__ = (
         CheckConstraint(
             "status IN ('claimed','dispatching','succeeded','retry','failed','too_large')",
@@ -5922,24 +6208,26 @@ class ConversationTopicProgress(Base):
 
 class ConversationTopicAssignment(Base):
     __tablename__ = "conversation_topic_assignments"
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
-    topic_id = Column(Text, ForeignKey("conversation_topics.id"), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    topic_id: Mapped[str] = mapped_column(Text, ForeignKey("conversation_topics.id"), primary_key=True)
 
 
 class CatalogOwnershipActivation(Base):
     """Durable per-tenant writer barrier; readers enforce ownership unconditionally."""
 
     __tablename__ = "catalog_ownership_activation"
-    id = Column(
+    id: Mapped[int] = mapped_column(
         sa.SmallInteger,
         primary_key=True,
         server_default=sa.text("nextval('catalog_ownership_activation_id_seq'::regclass)"),
     )
-    state = Column(Text, nullable=False)
-    revision = Column(BigInteger, nullable=False, server_default="0")
-    receipt = Column(JSONB(none_as_null=True), nullable=True)
-    receipt_sha256 = Column(Text, nullable=True)
-    activated_at = Column(DateTime(timezone=True), nullable=True)
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    receipt: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    receipt_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_catalog_owner_activation_singleton"),
         CheckConstraint("state IN ('inactive', 'active')", name="ck_catalog_owner_activation_state"),
@@ -5960,16 +6248,18 @@ class AgentMcpExposure(Base):
 
     __tablename__ = "agent_mcp_exposures"
 
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    public_id = Column(String(32), nullable=False)
-    enabled = Column(Boolean, nullable=False)
-    enabled_tools = Column(JSONB, nullable=False)
-    server_name = Column(String(64), nullable=False)
-    instructions = Column(Text, nullable=True)
-    created_by_user_id = Column(String(255), nullable=False)
-    updated_by_user_id = Column(String(255), nullable=False)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    enabled_tools: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    server_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     __table_args__ = (
         UniqueConstraint("public_id", name="uq_agent_mcp_exposures_public_id"),
@@ -5998,29 +6288,29 @@ class AgentMcpGrant(Base):
 
     __tablename__ = "agent_mcp_grants"
 
-    id = Column(String(36), primary_key=True)
-    agent_id = Column(
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(
         String(255), ForeignKey("agent_mcp_exposures.agent_id", ondelete="CASCADE"), nullable=False, index=True
     )
-    public_id = Column(String(32), nullable=False)
-    user_id = Column(String(255), nullable=False, index=True)
-    user_email = Column(String(320), nullable=True)
-    user_name = Column(String(255), nullable=True)
-    user_permissions = Column(JSONB, nullable=False)
-    client_id = Column(Text, nullable=False)
-    client_name = Column(String(255), nullable=True)
-    redirect_uri = Column(Text, nullable=False)
-    scope = Column(String(255), nullable=False)
-    code_hash = Column(String(64), nullable=True)
-    code_challenge = Column(String(128), nullable=True)
-    code_expires_at = Column(DateTime(timezone=True), nullable=True)
-    refresh_token_hash = Column(String(64), nullable=True)
-    previous_refresh_token_hash = Column(String(64), nullable=True, index=True)
-    refresh_expires_at = Column(DateTime(timezone=True), nullable=True)
-    upstream_refresh_token_encrypted = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    last_used_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    public_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    user_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    user_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    user_permissions: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    client_id: Mapped[str] = mapped_column(Text, nullable=False)
+    client_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(String(255), nullable=False)
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    code_challenge: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refresh_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    previous_refresh_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    refresh_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    upstream_refresh_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("code_hash", name="uq_agent_mcp_grants_code_hash"),
@@ -6037,18 +6327,20 @@ class AgentMcpRun(Base):
 
     __tablename__ = "agent_mcp_runs"
 
-    id = Column(String(36), primary_key=True)
-    grant_id = Column(String(36), ForeignKey("agent_mcp_grants.id", ondelete="CASCADE"), nullable=False)
-    request_key = Column(String(64), nullable=False)
-    conversation_id = Column(String(255), nullable=True)
-    status = Column(String(16), nullable=False)
-    result = Column(JSONB, nullable=True)
-    lease_owner_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
-    lease_expires_at = Column(
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    grant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_mcp_grants.id", ondelete="CASCADE"), nullable=False
+    )
+    request_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    result: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    lease_owner_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, server_default=sa.text("(now() + '00:30:00'::interval)")
     )
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index("ix_agent_mcp_runs_grant_request_key", "grant_id", "request_key"),
@@ -6066,12 +6358,14 @@ class ConversationUntrustedContent(Base):
 
     __tablename__ = "conversation_untrusted_content"
 
-    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
-    tool_name = Column(String(255), primary_key=True)
-    content_trust = Column(String(64), primary_key=True)
-    first_call_id = Column(String(255), nullable=False)
-    first_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    tool_name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    content_trust: Mapped[str] = mapped_column(String(64), primary_key=True)
+    first_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -6086,33 +6380,33 @@ class ConnectionModel(Base):
 
     __tablename__ = "connections"
 
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    provider_id = Column(String(128), nullable=False)
-    auth_method = Column(String(32), nullable=False)
-    owner_kind = Column(String(16), nullable=False)
-    owner_user_id = Column(String(255), nullable=True)
-    external_account_id = Column(String(255), nullable=False)
-    label = Column(String(255), nullable=False)
-    is_default = Column(Boolean, nullable=False)
-    granted_capabilities = Column(JSONB, nullable=False)
-    granted_scopes = Column(JSONB, nullable=False)
-    shared_with = Column(JSONB, nullable=True)
-    credential_source = Column(String(16), nullable=False, server_default=sa.text("'stored'"))
-    secret_ciphertext = Column(Text, nullable=True)
-    key_id = Column(String(64), nullable=True)
-    secret_hints = Column(JSONB, nullable=True)
-    secret_version = Column(Integer, nullable=False)
-    offline = Column(Boolean, nullable=False)
-    token_expires_at = Column(DateTime(timezone=True), nullable=True)
-    issuer = Column(Text, nullable=True)
-    status = Column(String(16), nullable=False)
-    last_checked_at = Column(DateTime(timezone=True), nullable=True)
-    last_error_code = Column(String(64), nullable=True)
-    last_error_message = Column(Text, nullable=True)
-    last_used_at = Column(DateTime(timezone=True), nullable=True)
-    created_by = Column(String(255), nullable=False)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    provider_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    auth_method: Mapped[str] = mapped_column(String(32), nullable=False)
+    owner_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    owner_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    external_account_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    granted_capabilities: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    granted_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    shared_with: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    credential_source: Mapped[str] = mapped_column(String(16), nullable=False, server_default=sa.text("'stored'"))
+    secret_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    secret_hints: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    secret_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    offline: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    issuer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -6185,18 +6479,18 @@ class ConnectionOauthState(Base):
 
     __tablename__ = "connection_oauth_states"
 
-    state = Column(String(255), primary_key=True)
-    provider_id = Column(String(128), nullable=False)
-    user_id = Column(String(255), nullable=False)
-    requested_capabilities = Column(JSONB, nullable=False)
-    requested_scopes = Column(JSONB, nullable=False)
-    redirect_uri = Column(Text, nullable=False)
-    completion_url = Column(Text, nullable=False)
-    verifier_ciphertext = Column(Text, nullable=False)
-    key_id = Column(String(64), nullable=False)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-    consumed_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    state: Mapped[str] = mapped_column(String(255), primary_key=True)
+    provider_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    requested_capabilities: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    requested_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    completion_url: Mapped[str] = mapped_column(Text, nullable=False)
+    verifier_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    key_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("user_id = btrim(user_id) AND user_id <> ''", name="check_connection_oauth_states_user"),
@@ -6317,9 +6611,9 @@ class IconAsset(Base):
     """Small processed PNGs kept with their tenant's transactional configuration."""
 
     __tablename__ = "icon_assets"
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    name = Column(String(100), nullable=False)
-    png = Column(sa.LargeBinary(), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    png: Mapped[bytes] = mapped_column(sa.LargeBinary(), nullable=False)
     __table_args__ = (CheckConstraint("octet_length(png) BETWEEN 1 AND 262144", name="icon_asset_png_size"),)
 
 
@@ -6327,9 +6621,9 @@ class IconAssetReference(Base):
     """Database-maintained references, including icons nested in prompt-chip settings."""
 
     __tablename__ = "icon_asset_references"
-    resource_type = Column(String(32), primary_key=True)
-    resource_id = Column(Text, primary_key=True)
-    asset_id = Column(
+    resource_type: Mapped[str] = mapped_column(String(32), primary_key=True)
+    resource_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         sa.ForeignKey("icon_assets.id", name="fk_icon_asset_reference", ondelete="RESTRICT"),
         primary_key=True,
@@ -6341,8 +6635,8 @@ class CoreMemoryWithdrawal(Base):
     """Scoped withdrawal counters; immutable frozen prompt history remains retained."""
 
     __tablename__ = "core_memory_withdrawals"
-    scope_key = Column(sa.LargeBinary(), primary_key=True)
-    revision = Column(BigInteger, nullable=False, server_default=sa.text("1"))
+    scope_key: Mapped[bytes] = mapped_column(sa.LargeBinary(), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa.text("1"))
     __table_args__ = (
         CheckConstraint("octet_length(scope_key) = 32", name="core_memory_withdrawal_key"),
         CheckConstraint("revision > 0", name="core_memory_withdrawal_revision"),

@@ -1309,7 +1309,7 @@ async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAg
             agent_id=agent.id,
             name=agent.name,
             description=agent.description,
-            candidate_id=agent.extra_metadata["agent_lab_origin"]["candidate_id"],
+            candidate_id=cast(dict[str, Any], agent.extra_metadata)["agent_lab_origin"]["candidate_id"],
             **_promotion_receipt_fields(agent.extra_metadata),
         )
         for agent in agents

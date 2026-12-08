@@ -1736,7 +1736,7 @@ class _ConversationPartsMixin:
     @staticmethod
     def _finished_sub_agent_invocations_stmt(
         conversation_id: str, tool_name: str, before_seq: int
-    ) -> Select[tuple[str]]:
+    ) -> Select[tuple[str | None]]:
         """Select call_ids of finished prior invocations of a named sub-agent.
 
         Only completed, failed or cancelled invocations contribute prior memory,
@@ -1774,7 +1774,7 @@ class _ConversationPartsMixin:
                 result = await session.execute(
                     self._finished_sub_agent_invocations_stmt(conversation_id, tool_name, before_seq)
                 )
-                return sorted(result.scalars().all())
+                return sorted(call_id for call_id in result.scalars() if call_id is not None)
         except SQLAlchemyError as e:
             logger.error(f"Failed to get finished sub-agent invocations for {tool_name} in {conversation_id}: {e}")
             raise

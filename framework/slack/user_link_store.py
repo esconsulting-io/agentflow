@@ -38,7 +38,7 @@ async def bind_workspace_identity(
         link = await session.scalar(
             statement.on_conflict_do_update(
                 index_elements=[SlackUserLink.slack_team_id, SlackUserLink.slack_user_id],
-                index_where=SlackUserLink.is_active,
+                index_where=SlackUserLink.is_active.expression,
                 # Exact concurrent retries converge. A different principal can never take this row.
                 where=SlackUserLink.principal_id == statement.excluded.principal_id,
                 set_={"updated_at": now, **(profile if refresh_profile else {})},
