@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 import pytest
 
+from framework.first_party.brand.structured_data import extract_semantic_metadata
 from framework.first_party.brand.website import (
     _BRAND_LINK_SCHEMA,
     _BRAND_SUGGESTION_SCHEMA,
@@ -38,7 +39,6 @@ from framework.first_party.brand.website import (
     _extract_design_tokens,
     _extract_hero_image_url,
     _extract_profile_with_llm,
-    _extract_semantic_metadata,
     _extract_site_links,
     _extract_stylesheet_hexes_from_texts,
     _extract_typography_hints,
@@ -523,7 +523,7 @@ def test_extract_company_information_prefers_schema_org_organization() -> None:
       </head>
     </html>
     """
-    metadata = _extract_semantic_metadata(html, "https://acme-robotics.co.uk/")
+    metadata = extract_semantic_metadata(html, "https://acme-robotics.co.uk/")
 
     assert (
         _extract_company_information(
@@ -609,7 +609,7 @@ def test_extract_site_links_includes_schema_same_as_social_links() -> None:
     </script>
     <a href="https://www.instagram.com/contoso">Instagram</a>
     """
-    metadata = _extract_semantic_metadata(html, "https://contoso.com/")
+    metadata = extract_semantic_metadata(html, "https://contoso.com/")
 
     social_links, company_links = _extract_site_links(
         html,
@@ -664,7 +664,7 @@ def test_extract_hero_image_uses_schema_image_when_open_graph_is_missing() -> No
       }
     </script>
     """
-    metadata = _extract_semantic_metadata(html, "https://contoso.com/")
+    metadata = extract_semantic_metadata(html, "https://contoso.com/")
 
     assert (
         _extract_hero_image_url(

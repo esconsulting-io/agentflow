@@ -251,6 +251,11 @@ Declared in `config/environment.py`; code reads them through `EnvVar.get()`.
 
 | Variable | Type | Default | Flag | Description |
 |---|---|---|---|---|
+| `AGENTFLOW_LLM_TRACING_ENABLED` | string, read at call time | `unset` |  | 'false' turns LLM-call spans off (default on). |
+| `AGENTFLOW_LOG_TRACE_CORRELATION_ENABLED` | string, read at call time | `unset` |  | 'false' stops stamping trace ids onto log records (default on). |
+| `AGENTFLOW_METRICS_ENABLED` | string, read at call time | `unset` |  | 'false' turns metrics off (default on). |
+| `AGENTFLOW_OBSERVABILITY_BACKEND` | string, read at call time | `unset` |  | Telemetry backend: datadog (default, needs the [datadog] extra), none, or a registered name. |
+| `AGENTFLOW_TRACING_ENABLED` | string, read at call time | `unset` |  | 'false' turns trace spans off (default on). |
 | `ANTHROPIC_ADMIN_KEY` | string, read at call time | `unset` |  | Anthropic admin key for provider cost reconciliation. |
 | `ANTHROPIC_API_BASE` | string, read at call time | `unset` |  | Anthropic API base URL override. |
 | `AURORA_ENDPOINT` | string, read at call time | `unset` |  | Aurora host; with AURORA_USERNAME/PASSWORD it overrides DATABASE_URL. |

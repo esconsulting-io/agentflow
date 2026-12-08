@@ -566,6 +566,7 @@ so attempted changes fail with a clear message.
 | `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | M2M delegation | API | Additional scope required when a verified M2M token carries signed namespaced `actor_user_id`, `actor_issuer`, and `actor_provider` claims. Defaults to `agentflow:delegate`. |
 | `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Migration | API | Optional AgentFlow Auth service JWT verifier. Matching issuers are verified against the auth-service JWKS; other issuers keep the legacy Auth0 path. |
 | `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
+| `AGENTFLOW_OBSERVABILITY_BACKEND`, `AGENTFLOW_{METRICS,TRACING,LOG_TRACE_CORRELATION,LLM_TRACING}_ENABLED` | Optional | API, worker | Backend choice and per-signal switches; see [observability](observability.md). Datadog needs the `[datadog]` extra. |
 
 ### Tenant migration and worker inventory
 

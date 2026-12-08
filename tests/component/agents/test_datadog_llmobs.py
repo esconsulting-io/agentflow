@@ -18,7 +18,6 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
 )
-from framework.observability.llmobs import _llmobs_enabled
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -209,12 +208,6 @@ def _complete_execution_part_payload(enqueue_mock: AsyncMock) -> dict[str, objec
     handler, payload = enqueue_mock.await_args.args
     assert handler == HANDLER_COMPLETE_EXECUTION_PART
     return payload
-
-
-def test_llmobs_enabled_accepts_on(monkeypatch):
-    monkeypatch.setenv("DD_LLMOBS_ENABLED", "on")
-
-    assert _llmobs_enabled()
 
 
 @pytest.mark.asyncio

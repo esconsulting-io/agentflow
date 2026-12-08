@@ -38,6 +38,7 @@ from framework.llm.litellm_service import close_llm_counter_redis
 from framework.llm.provider_metadata_http import close_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.session_pool import close_mcp_sessions
+from framework.observability.backend import start_observability
 from framework.services import ServiceRegistry
 from framework.services.approval_manager import get_approval_manager
 from framework.services.outbox_service import OutboxQueue
@@ -109,22 +110,14 @@ def _report_budget_enforcement_unconfigured() -> None:
         )
 
 
-def _enable_llmobs() -> None:
-    """Enable Datadog LLM Observability if configured."""
-    if envvars.DD_LLMOBS_ENABLED.get("").strip().lower() not in {"1", "true", "yes", "on"}:
-        return
-    try:
-        from ddtrace.llmobs import LLMObs  # noqa: PLC0415  # LAYER-1: LLMObs loads only when DD_LLMOBS_ENABLED is set
-
-        ml_app = envvars.DD_LLMOBS_ML_APP.get() or envvars.DD_SERVICE.get() or "agentflow"
-        LLMObs.enable(ml_app=ml_app)
-        logger.info(f"Datadog LLM Observability enabled (ml_app={ml_app})")
-    except (ImportError, OSError, RuntimeError, ValueError) as error:
+def _start_observability() -> None:
+    """Select the telemetry backend and start its exporters (Datadog LLM Observability, when enabled)."""
+    backend = start_observability()
+    if backend.notes:
         logger.warning(
-            "Failed to enable Datadog LLM Observability",
-            event="llmobs.enable_failed",
-            data={"error_type": type(error).__name__},
-            exc_info=True,
+            "Requested telemetry is off; install agentflow-backend[datadog] for Datadog",
+            event="observability.backend_unavailable",
+            data={"backend": backend.name, "reasons": list(backend.notes)},
         )
 
 
@@ -155,7 +148,7 @@ async def lifespan(app: FastAPI):
         data={"worker_mode": worker_mode, "background_workers_enabled": worker_mode in {"worker", "both"}},
     )
     _report_budget_enforcement_unconfigured()
-    _enable_llmobs()
+    _start_observability()
 
     # Load extension-contributed code prices before serving;
     # Application.startup repeats this idempotently for non-ASGI callers.

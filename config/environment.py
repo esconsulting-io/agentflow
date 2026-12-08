@@ -81,6 +81,18 @@ DD_DOGSTATSD_PORT = EnvVar("DD_DOGSTATSD_PORT", "DogStatsD UDP port.")
 DD_LLMOBS_ENABLED = EnvVar("DD_LLMOBS_ENABLED", "Truthy enables Datadog LLM Observability.")
 DD_LLMOBS_ML_APP = EnvVar("DD_LLMOBS_ML_APP", "LLM Observability application name (lowercase).")
 DATADOG_API_KEY = EnvVar("DATADOG_API_KEY", "API key for direct Datadog log shipping.")
+AGENTFLOW_OBSERVABILITY_BACKEND = EnvVar(
+    "AGENTFLOW_OBSERVABILITY_BACKEND",
+    "Telemetry backend: datadog (default, needs the [datadog] extra), none, or a registered name.",
+)
+AGENTFLOW_METRICS_ENABLED = EnvVar("AGENTFLOW_METRICS_ENABLED", "'false' turns metrics off (default on).")
+AGENTFLOW_TRACING_ENABLED = EnvVar("AGENTFLOW_TRACING_ENABLED", "'false' turns trace spans off (default on).")
+AGENTFLOW_LOG_TRACE_CORRELATION_ENABLED = EnvVar(
+    "AGENTFLOW_LOG_TRACE_CORRELATION_ENABLED", "'false' stops stamping trace ids onto log records (default on)."
+)
+AGENTFLOW_LLM_TRACING_ENABLED = EnvVar(
+    "AGENTFLOW_LLM_TRACING_ENABLED", "'false' turns LLM-call spans off (default on)."
+)
 
 # ------------------------------------------------------------------------------------- local and eval identities
 

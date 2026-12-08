@@ -1,8 +1,8 @@
-"""Safe wrappers around Datadog LLM Observability.
+"""Safe wrappers around the backend's LLM observability (Datadog LLM Observability's API today).
 
-These helpers degrade to no-ops when ddtrace, ddtrace.llmobs, or the required
-environment flags are unavailable. The rest of the codebase can call them
-unconditionally without paying a failure penalty in local/dev environments.
+These helpers degrade to no-ops when the backend has no LLM trace signal: no backend, the ``[datadog]``
+extra missing, ``AGENTFLOW_LLM_TRACING_ENABLED=false``, or ``DD_LLMOBS_ENABLED`` unset. The rest of the codebase can
+call them unconditionally without paying a failure penalty in local/dev environments.
 """
 
 from __future__ import annotations
@@ -17,15 +17,13 @@ from config import environment as envvars
 from config.settings import settings
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.observability._noop import NOOP_SPAN
+from framework.observability.backend import observability_backend
 from framework.observability.metrics import suppress_telemetry_errors
 from framework.security.redaction import redact_text, redact_value
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import ExecutionContext
-
-_LLMOBS = None
-_LLMOBS_LOAD_ERROR: Exception | None = None
 
 _NOOP_SPAN = NOOP_SPAN
 
@@ -68,14 +66,6 @@ def resolve_ml_app(fallback: str | None = None, *, use_service_fallback: bool = 
     return _DD_ML_APP_ENV or fallback
 
 
-def _llmobs_enabled() -> bool:
-    # Keep this truthy set in sync with app/lifespan.py::_enable_llmobs.
-    # If this accepts a value lifespan doesn't, startup won't call
-    # LLMObs.enable() and per-call helpers would attempt spans against an
-    # uninitialized backend.
-    return envvars.DD_LLMOBS_ENABLED.get("").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def llmobs_capture_content_enabled() -> bool:
     """Return true when raw prompt/tool content may be sent to LLMObs."""
     return _resolve_capture_content()
@@ -87,21 +77,8 @@ def llmobs_active() -> bool:
 
 
 def _load_llmobs() -> Any | None:
-    global _LLMOBS, _LLMOBS_LOAD_ERROR
-    if _LLMOBS_LOAD_ERROR is not None:
-        return None
-    if _LLMOBS is not None:
-        return _LLMOBS
-    if not _llmobs_enabled():
-        return None
-    try:
-        from ddtrace.llmobs import LLMObs  # noqa: PLC0415  # LAYER-1: loads only when LLM Observability is enabled
-
-        _LLMOBS = LLMObs
-    except (ImportError, ValueError, TypeError, RuntimeError) as exc:  # pragma: no cover - environment dependent
-        _LLMOBS_LOAD_ERROR = exc
-        _LLMOBS = None
-    return _LLMOBS
+    """The backend's LLM observability API object, or None when LLM traces are off."""
+    return observability_backend().llm_observability
 
 
 def _filter_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:

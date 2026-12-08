@@ -60,7 +60,7 @@ class _RecordingTracer:
 @pytest.fixture
 def recording_tracer(monkeypatch: pytest.MonkeyPatch) -> _RecordingTracer:
     tracer = _RecordingTracer()
-    monkeypatch.setattr(tracing, "_tracer", tracer)
+    monkeypatch.setattr(tracing, "_tracer", lambda: tracer)
     return tracer
 
 
@@ -114,7 +114,7 @@ def test_start_span_skips_set_tags_when_tags_empty(recording_tracer: _RecordingT
 
 def test_start_span_yields_noop_when_tracer_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """With tracing disabled the wrapper yields the shared no-op span."""
-    monkeypatch.setattr(tracing, "_tracer", None)
+    monkeypatch.setattr(tracing, "_tracer", lambda: None)
 
     with tracing.start_span("agent.run", tags={"k": "v"}) as span:
         assert span is NOOP_SPAN

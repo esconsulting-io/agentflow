@@ -46,6 +46,8 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 - [Database query telemetry](database-query-telemetry.md).
 - [Supervised background workers](supervised-workers.md): how worker loops are restarted, time-boxed per tenant,
   and backed off.
+- [Observability backends](observability.md): metrics, traces and LLM spans without a required vendor; the
+  optional Datadog extra and the per-signal switches.
 - [Provider pricing verification](provider-pricing-verification.md).
 
 ## Contributing

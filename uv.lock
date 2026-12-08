@@ -41,8 +41,6 @@ dependencies = [
     { name = "chonkie", extra = ["semantic"] },
     { name = "croniter" },
     { name = "cryptography" },
-    { name = "datadog" },
-    { name = "ddtrace" },
     { name = "docstring-parser" },
     { name = "fastapi" },
     { name = "greenlet" },
@@ -113,11 +111,17 @@ brand = [
     { name = "extruct" },
     { name = "tldextract" },
 ]
+datadog = [
+    { name = "datadog" },
+    { name = "ddtrace" },
+]
 
 [package.dev-dependencies]
 dev = [
     { name = "ast-grep-py" },
     { name = "bandit" },
+    { name = "datadog" },
+    { name = "ddtrace" },
     { name = "diff-cover" },
     { name = "extruct" },
     { name = "pip-audit" },
@@ -170,8 +174,8 @@ requires-dist = [
     { name = "chonkie", extras = ["semantic"], specifier = "==1.7.0" },
     { name = "croniter", specifier = ">=1.3.0" },
     { name = "cryptography", specifier = ">=50.0.0" },
-    { name = "datadog", specifier = ">=0.49.0" },
-    { name = "ddtrace", specifier = ">=4.15.6" },
+    { name = "datadog", marker = "extra == 'datadog'", specifier = ">=0.49.0" },
+    { name = "ddtrace", marker = "extra == 'datadog'", specifier = ">=4.15.6" },
     { name = "docstring-parser", specifier = ">=0.15" },
     { name = "extruct", marker = "extra == 'brand'", specifier = ">=0.18.0" },
     { name = "fastapi", specifier = ">=0.109.0" },
@@ -237,12 +241,14 @@ requires-dist = [
     { name = "xmltodict", specifier = ">=0.13.0" },
     { name = "youtube-transcript-api", specifier = ">=1.2.4,<2" },
 ]
-provides-extras = ["brand"]
+provides-extras = ["brand", "datadog"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "ast-grep-py", specifier = ">=0.51.3" },
     { name = "bandit", specifier = ">=1.7.0" },
+    { name = "datadog", specifier = ">=0.49.0" },
+    { name = "ddtrace", specifier = ">=4.15.6" },
     { name = "diff-cover", specifier = ">=11.0.4,<12" },
     { name = "extruct", specifier = ">=0.18.0" },
     { name = "pip-audit", specifier = ">=2.10.1" },

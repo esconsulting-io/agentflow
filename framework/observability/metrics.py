@@ -1,4 +1,10 @@
-"""DogStatsD client singleton for custom metrics emission."""
+"""Metrics through the vendor-neutral backend, with bounded tag values (OBS-3, C29).
+
+``safe_increment`` / ``safe_histogram`` / ``safe_gauge`` are the call-site API; ``MetricsClient`` is the same surface
+for hot loops. Tags are ``key:value`` strings. Each metric keeps at most ``MAX_TAG_VALUES_PER_KEY`` distinct values per
+tag key; later new values are sent as ``key:_other`` and logged once (``telemetry.metric_tag_overflow``), so an id
+that slips into a tag cannot explode the backend's cardinality.
+"""
 
 from __future__ import annotations
 
@@ -6,58 +12,98 @@ from collections.abc import Iterator
 import contextlib
 from functools import cache
 from itertools import count
-from typing import Any
+import threading
 
-from config import environment as envvars
 from framework.context.tool_context import get_tenant_id
 from framework.logging import enhanced_logger
+from framework.observability.backend import MetricsSink, observability_backend
+
+MAX_TAG_VALUES_PER_KEY = 500
+# Distinct (metric, tag key) pairs tracked; past this, tags on new pairs collapse to ``_other`` as well.
+MAX_TRACKED_TAG_KEYS = 10_000
+OVERFLOW_TAG_VALUE = "_other"
+
+
+class _TagBounds:
+    """Caps the distinct values each (metric, tag key) pair may send. Process-local; memory is bounded by the caps."""
+
+    def __init__(self, *, max_values: int, max_keys: int) -> None:
+        self._max_values = max_values
+        self._max_keys = max_keys
+        self._seen: dict[tuple[str, str], set[str]] = {}
+        self._lock = threading.Lock()
+
+    def bound(self, metric: str, tags: list[str] | None) -> list[str] | None:
+        if not tags:
+            return tags
+        bounded: list[str] = []
+        overflowed: list[str] = []
+        with self._lock:
+            for tag in tags:
+                key, separator, value = tag.partition(":")
+                if not separator:
+                    key, value = "", tag
+                values = self._seen.get((metric, key))
+                if values is None and len(self._seen) < self._max_keys:
+                    values = self._seen[(metric, key)] = set()
+                if values is not None and (value in values or len(values) < self._max_values):
+                    values.add(value)
+                    bounded.append(tag)
+                    continue
+                bounded.append(f"{key}:{OVERFLOW_TAG_VALUE}" if key else OVERFLOW_TAG_VALUE)
+                marker = (metric, f"{key}\0overflow")
+                if marker not in self._seen and len(self._seen) < self._max_keys:
+                    self._seen[marker] = set()
+                    overflowed.append(key)
+        for key in overflowed:
+            enhanced_logger.get_logger().warning(
+                "Metric tag has too many distinct values; new values are sent as _other",
+                event="telemetry.metric_tag_overflow",
+                data={"metric": metric, "tag_key": key, "max_values": self._max_values},
+            )
+        return bounded
+
+
+_TAG_BOUNDS = _TagBounds(max_values=MAX_TAG_VALUES_PER_KEY, max_keys=MAX_TRACKED_TAG_KEYS)
 
 
 class MetricsClient:
-    """Singleton wrapper around DogStatsD.
+    """Counters, histograms and gauges sent to the active backend's metrics sink.
 
-    All public methods are no-ops when DD_TRACE_ENABLED is not ``"true"``
-    or when DogStatsD cannot be imported.
+    Every method is a no-op when the backend has no metrics signal (no backend, ``AGENTFLOW_METRICS_ENABLED=false``,
+    or Datadog without ``DD_TRACE_ENABLED=true``). Each call adds a ``tenant:<id>`` tag from the tool context unless
+    the caller passes one or ``include_tenant=False``.
     """
 
     @classmethod
     def get(cls) -> MetricsClient:
-        # Stacking ``@classmethod`` over ``@cache`` wraps a descriptor and
-        # was deprecated in Python 3.11 (removed in 3.13); delegate to the
-        # module-level cached factory instead so we match the same pattern
-        # the other lazy singletons in this audit use.
         return _cached_metrics_client()
 
-    def __init__(self) -> None:
-        self._enabled = envvars.DD_TRACE_ENABLED.get("").lower() == "true"
-        self._statsd: Any = None
-        if self._enabled:
-            try:
-                from datadog.dogstatsd.base import (  # noqa: PLC0415  # LAYER-1: statsd client loads only when DD_TRACE_ENABLED
-                    DogStatsd,
-                )
-
-                host = envvars.DD_AGENT_HOST.get("localhost")
-                port = int(envvars.DD_DOGSTATSD_PORT.get("8125"))
-                self._statsd = DogStatsd(host=host, port=port, namespace="agentflow")
-            except ImportError:
-                self._enabled = False
+    @staticmethod
+    def _sink() -> MetricsSink | None:
+        return observability_backend().metrics
 
     def increment(
         self, metric: str, value: int = 1, tags: list[str] | None = None, *, include_tenant: bool = True
     ) -> None:
-        if self._enabled and self._statsd is not None:
-            self._statsd.increment(metric, value, tags=self._with_tenant_tag(tags) if include_tenant else tags)
+        sink = self._sink()
+        if sink is not None:
+            sink.increment(metric, value, tags=self._tags(metric, tags, include_tenant=include_tenant))
 
     def histogram(
         self, metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True
     ) -> None:
-        if self._enabled and self._statsd is not None:
-            self._statsd.histogram(metric, value, tags=self._with_tenant_tag(tags) if include_tenant else tags)
+        sink = self._sink()
+        if sink is not None:
+            sink.histogram(metric, value, tags=self._tags(metric, tags, include_tenant=include_tenant))
 
     def gauge(self, metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
-        if self._enabled and self._statsd is not None:
-            self._statsd.gauge(metric, value, tags=self._with_tenant_tag(tags) if include_tenant else tags)
+        sink = self._sink()
+        if sink is not None:
+            sink.gauge(metric, value, tags=self._tags(metric, tags, include_tenant=include_tenant))
+
+    def _tags(self, metric: str, tags: list[str] | None, *, include_tenant: bool) -> list[str] | None:
+        return _TAG_BOUNDS.bound(metric, self._with_tenant_tag(tags) if include_tenant else tags)
 
     def _with_tenant_tag(self, tags: list[str] | None) -> list[str] | None:
         tenant_id = get_tenant_id()
@@ -94,9 +140,9 @@ def suppress_telemetry_errors(*, operation: str) -> Iterator[None]:
 def safe_increment(metric: str, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
     """Fire-and-forget counter increment.
 
-    Wraps the full ``MetricsClient`` lifecycle (import, singleton lookup,
-    statsd call) in one try/except so hot-path callers can emit metrics
-    without guarding against DogStatsD or ddtrace outages themselves.
+    Wraps the full ``MetricsClient`` lifecycle (backend lookup, sink call) in
+    one try/except so hot-path callers can emit metrics without guarding
+    against an unavailable metrics sink themselves.
 
     Use this at call sites where the metric is one line of telemetry in
     a critical request path. For bulk instrumentation inside a tight

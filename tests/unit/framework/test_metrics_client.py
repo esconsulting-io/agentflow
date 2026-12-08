@@ -14,10 +14,9 @@ def _clear_tool_context():
 
 
 def _enabled_client() -> tuple[MetricsClient, MagicMock]:
-    client = MetricsClient.__new__(MetricsClient)
+    client = MetricsClient()
     statsd = MagicMock()
-    client._enabled = True
-    client._statsd = statsd
+    client._sink = lambda: statsd  # type: ignore[method-assign]
     return client, statsd
 
 

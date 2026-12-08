@@ -41,9 +41,6 @@
       "app.endpoints.tools -> sqlalchemy",
       "app.endpoints.usage -> sqlalchemy"
     ],
-    "observability-vendor-confinement": [
-      "app.lifespan -> ddtrace",
-      "framework.logging.enhanced_logger -> ddtrace"
-    ]
+    "observability-vendor-confinement": []
   }
 }

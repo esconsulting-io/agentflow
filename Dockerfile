@@ -82,7 +82,7 @@ RUN python -I scripts/fetch_pyodide_assets.py /build/pyodide
 
 FROM build AS production-dependencies
 
-RUN uv sync --locked --no-default-groups --extra brand --no-install-project
+RUN uv sync --locked --no-default-groups --extra brand --extra datadog --no-install-project
 
 FROM build AS development-dependencies
 

@@ -15,6 +15,7 @@ import pydantic
 import requests
 
 from config import environment as envvars
+from framework.observability.backend import observability_backend
 from framework.security.redaction import redact_value
 
 
@@ -63,25 +64,9 @@ message_id_var: ContextVar[str | None] = ContextVar("message_id", default=None)
 call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
 
-def _ddtrace_correlation_fields() -> dict[str, str]:
-    try:
-        import ddtrace  # noqa: PLC0415  # LAYER-1: ddtrace stays unloaded until a record needs trace ids
-        from ddtrace.trace import (  # noqa: PLC0415  # LAYER-1: ddtrace stays unloaded until a record needs trace ids
-            tracer,
-        )
-    except ImportError:
-        return {}
-
-    span = tracer.current_span()
-    if not span:
-        return {}
-    return {
-        "dd.trace_id": str(span.trace_id),
-        "dd.span_id": str(span.span_id),
-        "dd.service": ddtrace.config.service or "agentflow",
-        "dd.env": ddtrace.config.env or "",
-        "dd.version": ddtrace.config.version or "",
-    }
+def _trace_correlation_fields() -> dict[str, str]:
+    correlate = observability_backend().log_correlation
+    return correlate() if correlate is not None else {}
 
 
 def _redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
@@ -163,7 +148,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             log_data["request_id"] = rid
 
         # DataDog log-trace correlation fields
-        log_data.update(_ddtrace_correlation_fields())
+        log_data.update(_trace_correlation_fields())
 
         if record.exc_info:
             log_data["exception"] = _redact_for_logging(self.formatException(record.exc_info))

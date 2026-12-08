@@ -238,7 +238,7 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
         return None
 
     snapshot = extension_contribution_registry.snapshot()
-    monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
+    monkeypatch.setattr(lifespan_module, "_start_observability", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_cleanup)
     monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_cleanup)

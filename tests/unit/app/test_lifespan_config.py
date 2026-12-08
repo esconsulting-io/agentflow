@@ -47,69 +47,6 @@ def test_worker_mode_rejects_unknown_value(monkeypatch):
         configure_process_settings(monkeypatch, WORKER_MODE="sidecar")
 
 
-def test_llmobs_disabled_is_noop(monkeypatch):
-    monkeypatch.setenv("DD_LLMOBS_ENABLED", "false")
-    enable = MagicMock()
-    monkeypatch.setattr("ddtrace.llmobs.LLMObs.enable", enable)
-
-    lifespan_module._enable_llmobs()
-
-    enable.assert_not_called()
-
-
-def test_llmobs_enable_succeeds(monkeypatch):
-    monkeypatch.setenv("DD_LLMOBS_ENABLED", "true")
-    monkeypatch.setenv("DD_LLMOBS_ML_APP", "test-agentflow")
-    enable = MagicMock()
-    info = MagicMock()
-    monkeypatch.setattr("ddtrace.llmobs.LLMObs.enable", enable)
-    monkeypatch.setattr(lifespan_module.logger, "info", info)
-
-    lifespan_module._enable_llmobs()
-
-    enable.assert_called_once_with(ml_app="test-agentflow")
-    info.assert_called_once_with("Datadog LLM Observability enabled (ml_app=test-agentflow)")
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        ImportError("ddtrace unavailable"),
-        OSError("Datadog transport unavailable"),
-        RuntimeError("Datadog initialization failed"),
-        ValueError("DD_API_KEY is required for agentless mode"),
-    ],
-)
-def test_llmobs_known_setup_failures_warn_without_escaping(monkeypatch, error):
-    monkeypatch.setenv("DD_LLMOBS_ENABLED", "true")
-    enable = MagicMock(side_effect=error)
-    warning = MagicMock()
-    monkeypatch.setattr("ddtrace.llmobs.LLMObs.enable", enable)
-    monkeypatch.setattr(lifespan_module.logger, "warning", warning)
-
-    lifespan_module._enable_llmobs()
-
-    warning.assert_called_once_with(
-        "Failed to enable Datadog LLM Observability",
-        event="llmobs.enable_failed",
-        data={"error_type": type(error).__name__},
-        exc_info=True,
-    )
-
-
-def test_llmobs_unexpected_errors_surface(monkeypatch):
-    monkeypatch.setenv("DD_LLMOBS_ENABLED", "true")
-    enable = MagicMock(side_effect=TypeError("unexpected API misuse"))
-    warning = MagicMock()
-    monkeypatch.setattr("ddtrace.llmobs.LLMObs.enable", enable)
-    monkeypatch.setattr(lifespan_module.logger, "warning", warning)
-
-    with pytest.raises(TypeError, match="unexpected API misuse"):
-        lifespan_module._enable_llmobs()
-
-    warning.assert_not_called()
-
-
 def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI, AsyncMock, list[AsyncMock]]:
     class Application:
         registry = object()
@@ -125,7 +62,7 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
 
     initialize_worker_tenants = AsyncMock()
     worker_loops = [AsyncMock() for _ in range(7)]
-    monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
+    monkeypatch.setattr(lifespan_module, "_start_observability", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app, **_kwargs: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
     # Infrastructure connections are tested by test_funder_runtime_lifecycle;

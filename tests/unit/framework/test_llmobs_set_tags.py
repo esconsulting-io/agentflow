@@ -50,13 +50,7 @@ class _RecordingSpan:
 
 @pytest.fixture
 def disabled_llmobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Force the fallback path: ``_load_llmobs`` returns ``None``.
-
-    Pins both the cached module-level handle and the loader so any future
-    re-enablement during the test still returns ``None``.
-    """
-    monkeypatch.setattr(llmobs, "_LLMOBS", None)
-    monkeypatch.setattr(llmobs, "_LLMOBS_LOAD_ERROR", RuntimeError("disabled-for-test"))
+    """Force the fallback path: ``_load_llmobs`` returns ``None``."""
     monkeypatch.setattr(llmobs, "_load_llmobs", lambda: None)
 
 

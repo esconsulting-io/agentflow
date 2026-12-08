@@ -17,8 +17,6 @@ def _project_dependencies() -> set[str]:
 @pytest.mark.parametrize(
     "dependency",
     [
-        "datadog",
-        "ddtrace",
         "litellm",
         "numpy",
         "pandas",
@@ -28,3 +26,16 @@ def test_imported_runtime_packages_are_required_dependencies(dependency: str) ->
     dependencies = _project_dependencies()
 
     assert dependency in dependencies
+
+
+def test_vendor_observability_packages_are_an_optional_extra() -> None:
+    """OBS-3: Datadog is the ``[datadog]`` extra, never a core dependency."""
+    repo_root = Path(__file__).resolve().parents[2]
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    extra = {
+        re.split(r"\s*(?:\[|<|>|=|!|~|;)", item, maxsplit=1)[0].lower()
+        for item in pyproject["project"]["optional-dependencies"]["datadog"]
+    }
+
+    assert extra == {"datadog", "ddtrace"}
+    assert not extra & _project_dependencies()

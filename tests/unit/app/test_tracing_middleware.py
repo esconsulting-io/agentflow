@@ -64,7 +64,7 @@ class _RecordingTracer:
 @pytest.fixture
 def recording_tracer(monkeypatch: pytest.MonkeyPatch) -> _RecordingTracer:
     tracer = _RecordingTracer()
-    monkeypatch.setattr(tracing, "_tracer", tracer)
+    monkeypatch.setattr(tracing, "_tracer", lambda: tracer)
     return tracer
 
 

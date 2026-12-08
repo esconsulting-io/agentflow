@@ -32,12 +32,11 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
 from bs4 import BeautifulSoup
-import extruct
 from pydantic import BaseModel, Field
 import tinycss2
-import tldextract
 import trafilatura
 
+from framework.first_party.brand.structured_data import extract_semantic_metadata, registered_domain_parts
 from framework.llm.litellm_service import get_llm_service, get_tenant_id
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
@@ -118,12 +117,6 @@ _GENERIC_COMPANY_NAME_CANDIDATES = {
 _WEBFONT_FAMILIES_RE = re.compile(r"families\s*:\s*\[(?P<families>.*?)\]", re.IGNORECASE | re.DOTALL)
 _QUOTED_STRING_RE = re.compile(r"""["']([^"']+)["']""")
 _WEIGHT_RE = re.compile(r"(?<!\d)([1-9]00(?:italic)?)(?!\d)", re.IGNORECASE)
-_SEMANTIC_METADATA_SYNTAXES = ["json-ld", "microdata", "opengraph"]
-_TLD_EXTRACTOR = tldextract.TLDExtract(
-    suffix_list_urls=(),
-    fallback_to_snapshot=True,
-    include_psl_private_domains=True,
-)
 _ORGANIZATION_SCHEMA_TYPES = {
     "brand",
     "corporation",
@@ -554,7 +547,7 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
 
     final_url = result.url
     html = result.text
-    semantic_metadata = _extract_semantic_metadata(html, final_url)
+    semantic_metadata = extract_semantic_metadata(html, final_url)
     assets = _extract_assets(html, final_url, semantic_metadata=semantic_metadata)
     text = _extract_main_text(html)
     color_hexes = _extract_color_hexes(html)
@@ -755,26 +748,6 @@ def _linked_stylesheet_urls(html: str, base_url: str) -> list[str]:
     return stylesheet_urls
 
 
-def _extract_semantic_metadata(html: str, base_url: str) -> dict[str, Any]:
-    try:
-        metadata = extruct.extract(
-            html,
-            base_url=base_url,
-            syntaxes=_SEMANTIC_METADATA_SYNTAXES,
-            errors="ignore",
-            uniform=True,
-            with_og_array=True,
-        )
-    except Exception as exc:  # noqa: BLE001 - malformed structured data should not block scraping
-        logger.info(
-            f"Structured metadata extraction skipped: {exc}",
-            event="website_to_brand.semantic_metadata_skipped",
-            data={"url": base_url, "error_type": type(exc).__name__},
-        )
-        return {}
-    return metadata if isinstance(metadata, dict) else {}
-
-
 def _extract_company_information(
     html: str,
     base_url: str,
@@ -870,7 +843,7 @@ def _company_name_from_url(url: str) -> str | None:
     if not hostname:
         return None
 
-    domain = _TLD_EXTRACTOR(hostname).domain
+    domain = registered_domain_parts(hostname).domain
     label = domain or next((label for label in hostname.split(".") if label and label != "www"), "")
     if not label:
         return None
@@ -1623,7 +1596,7 @@ def _absolute_http_url(base_url: str, href: str) -> str | None:
 
 def _host_without_www(url: str) -> str:
     hostname = (urlparse(url).hostname or "").lower().strip(".")
-    extracted = _TLD_EXTRACTOR(hostname)
+    extracted = registered_domain_parts(hostname)
     if extracted.domain and extracted.suffix:
         return f"{extracted.domain}.{extracted.suffix}"
     return hostname.removeprefix("www.")
