@@ -52,7 +52,7 @@ async def validate_custom_api_references(
                 ),
             )
             .where(
-                CustomApiIntegrationModel.deleted_at.is_(None),
+                CustomApiIntegrationModel.live(),
                 sa.or_(
                     CustomApiIntegrationModel.slug.in_(references),
                     sa.cast(CustomApiIntegrationModel.id, sa.String).in_(references),

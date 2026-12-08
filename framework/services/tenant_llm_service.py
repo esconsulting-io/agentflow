@@ -1099,11 +1099,7 @@ class TenantLLMService:
     async def _get_model_policy_in_session(self, session, policy_state: _TenantModelPolicyState) -> TenantModelPolicy:
         configs = []
         if policy_state.mode == "byo":
-            result = await session.execute(
-                sa.select(LLMConfigurationModel).where(
-                    sa.and_(LLMConfigurationModel.is_active, LLMConfigurationModel.deleted_at.is_(None))
-                )
-            )
+            result = await session.execute(sa.select(LLMConfigurationModel).where(LLMConfigurationModel.live()))
             configs = list(result.scalars().all())
         return self._with_model_availability(
             await self._build_model_policy_from_configs(policy_state.mode, configs),
@@ -1334,8 +1330,7 @@ class TenantLLMService:
                 .outerjoin(
                     LLMConfigurationModel,
                     sa.and_(
-                        LLMConfigurationModel.is_active,
-                        LLMConfigurationModel.deleted_at.is_(None),
+                        LLMConfigurationModel.live(),
                     ),
                 )
                 .where(TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID))
@@ -1704,8 +1699,7 @@ class TenantLLMService:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
-                        LLMConfigurationModel.is_active,
-                        LLMConfigurationModel.deleted_at.is_(None),
+                        LLMConfigurationModel.live(),
                     )
                 )
             )
@@ -1771,8 +1765,7 @@ class TenantLLMService:
                 result = await session.execute(
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
-                            LLMConfigurationModel.is_active,
-                            LLMConfigurationModel.deleted_at.is_(None),
+                            LLMConfigurationModel.live(),
                         )
                     )
                 )
@@ -1864,8 +1857,7 @@ class TenantLLMService:
                 result = await session.execute(
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
-                            LLMConfigurationModel.is_active,
-                            LLMConfigurationModel.deleted_at.is_(None),
+                            LLMConfigurationModel.live(),
                         )
                     )
                 )
@@ -2299,7 +2291,6 @@ class TenantLLMService:
                 config
                 for config in provider_snapshot.configurations
                 if cast(str, config.provider).lower() == provider
-                and cast(bool, config.is_active)
                 and cast(str, config.key_source) == "tenant"
                 and config.encrypted_api_key is not None
                 and config.deleted_at is None
@@ -2314,10 +2305,9 @@ class TenantLLMService:
                         sa.select(LLMConfigurationModel).where(
                             sa.and_(
                                 sa.func.lower(LLMConfigurationModel.provider) == provider,
-                                LLMConfigurationModel.is_active,
                                 LLMConfigurationModel.key_source == "tenant",
                                 LLMConfigurationModel.encrypted_api_key.isnot(None),
-                                LLMConfigurationModel.deleted_at.is_(None),
+                                LLMConfigurationModel.live(),
                             )
                         )
                     )
@@ -2669,11 +2659,9 @@ class TenantLLMService:
 
     @staticmethod
     def _live_provider_config_query(provider: str) -> Any:
-        """Select the provider's undeleted configuration row (active or not)."""
+        """Select the provider's live (undeleted) configuration row."""
         return sa.select(LLMConfigurationModel).where(
-            sa.and_(
-                sa.func.lower(LLMConfigurationModel.provider) == provider, LLMConfigurationModel.deleted_at.is_(None)
-            )
+            sa.and_(sa.func.lower(LLMConfigurationModel.provider) == provider, LLMConfigurationModel.live())
         )
 
     def _tenant_key_allowed_models(
@@ -2936,7 +2924,7 @@ class TenantLLMService:
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
                         sa.func.lower(LLMConfigurationModel.provider) == BEDROCK_PROVIDER_ID,
-                        LLMConfigurationModel.deleted_at.is_(None),
+                        LLMConfigurationModel.live(),
                     )
                 )
             )
@@ -3029,8 +3017,7 @@ class TenantLLMService:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
-                        LLMConfigurationModel.is_active,
-                        LLMConfigurationModel.deleted_at.is_(None),
+                        LLMConfigurationModel.live(),
                     )
                 )
             )
@@ -3042,8 +3029,7 @@ class TenantLLMService:
             sa.select(LLMConfigurationModel).where(
                 sa.and_(
                     sa.func.lower(LLMConfigurationModel.provider) == provider,
-                    LLMConfigurationModel.is_active,
-                    LLMConfigurationModel.deleted_at.is_(None),
+                    LLMConfigurationModel.live(),
                 )
             )
         )
@@ -3196,7 +3182,7 @@ class TenantLLMService:
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
                         LLMConfigurationModel.uuid == config_uuid,
-                        LLMConfigurationModel.deleted_at.is_(None),
+                        LLMConfigurationModel.live(),
                     )
                 )
             )
@@ -3218,8 +3204,7 @@ class TenantLLMService:
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
                             LLMConfigurationModel.uuid != config_uuid,
-                            LLMConfigurationModel.is_active,
-                            LLMConfigurationModel.deleted_at.is_(None),
+                            LLMConfigurationModel.live(),
                         )
                     )
                 )
@@ -3236,6 +3221,7 @@ class TenantLLMService:
 
             # Soft delete
             config.deleted_at = utc_now_naive()
+            config.is_active = False
             config.encrypted_api_key = None
             config.key_last_four = None
             config.key_fingerprint = None

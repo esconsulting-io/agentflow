@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, func
 
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, SlackBot, SlackInstallation
@@ -74,6 +74,7 @@ async def test_enabled_slack_installation_tokens_use_one_query_and_exclude_disab
                         slack_team_id=disabled_team_id,
                         encrypted_bot_token="cipher-bot-disabled",
                         is_enabled=False,
+                        disabled_at=func.now(),
                     ),
                 ]
             )

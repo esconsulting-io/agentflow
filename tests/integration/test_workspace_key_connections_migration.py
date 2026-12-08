@@ -110,10 +110,11 @@ async def _seed_previous_release_rows(session: Any) -> None:
                 """
                 INSERT INTO custom_api_integrations (
                     id, slug, display_name, description, base_url, auth_type, auth_header_name,
-                    created_by_user_id, updated_by_user_id, deleted_at
+                    created_by_user_id, updated_by_user_id, is_active, deleted_at
                 ) VALUES (
                     CAST(:id AS uuid), :slug, 'Orders API', 'Tenant orders', 'https://api.example.com', 'api_key',
-                    'X-Api-Key', :owner, :owner, CASE WHEN CAST(:deleted AS boolean) THEN now() END
+                    'X-Api-Key', :owner, :owner, NOT CAST(:deleted AS boolean),
+                    CASE WHEN CAST(:deleted AS boolean) THEN now() END
                 )
                 """
             ),

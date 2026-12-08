@@ -433,7 +433,7 @@ async def test_enabled_installation_tokens_batch_unique_teams_in_one_query() -> 
     assert len(session.statements) == 1
     compiled = str(session.statements[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     assert "slack_installations.slack_team_id IN ('T123', 'T456')" in compiled
-    assert "slack_installations.is_enabled" in compiled
+    assert "slack_installations.disabled_at IS NULL" in compiled
     assert "slack_installations.slack_team_name" not in compiled
 
 

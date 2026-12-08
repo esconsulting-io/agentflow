@@ -167,7 +167,7 @@ class CustomApiIntegrationService:
                 (
                     await session.execute(
                         sa.select(CustomApiIntegrationModel)
-                        .where(CustomApiIntegrationModel.deleted_at.is_(None))
+                        .where(CustomApiIntegrationModel.live())
                         .order_by(CustomApiIntegrationModel.display_name, CustomApiIntegrationModel.id)
                     )
                 )
@@ -231,7 +231,7 @@ class CustomApiIntegrationService:
                 await session.execute(
                     sa.select(CustomApiIntegrationModel).where(
                         predicate,
-                        CustomApiIntegrationModel.deleted_at.is_(None),
+                        CustomApiIntegrationModel.live(),
                     )
                 )
             ).scalar_one_or_none()
@@ -370,7 +370,7 @@ class CustomApiIntegrationService:
                     sa.select(CustomApiIntegrationModel)
                     .where(
                         CustomApiIntegrationModel.id == uuid.UUID(integration_id),
-                        CustomApiIntegrationModel.deleted_at.is_(None),
+                        CustomApiIntegrationModel.live(),
                     )
                     .with_for_update()
                 )
@@ -430,7 +430,7 @@ class CustomApiIntegrationService:
                     sa.select(CustomApiIntegrationModel)
                     .where(
                         CustomApiIntegrationModel.id == uuid.UUID(integration_id),
-                        CustomApiIntegrationModel.deleted_at.is_(None),
+                        CustomApiIntegrationModel.live(),
                     )
                     .with_for_update()
                 )
@@ -487,7 +487,7 @@ class CustomApiIntegrationService:
                 sa.select(CustomApiIntegrationModel)
                 .where(
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
-                    CustomApiIntegrationModel.deleted_at.is_(None),
+                    CustomApiIntegrationModel.live(),
                 )
                 .with_for_update()
             )
@@ -528,7 +528,7 @@ class CustomApiIntegrationService:
                 sa.select(CustomApiIntegrationModel)
                 .where(
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
-                    CustomApiIntegrationModel.deleted_at.is_(None),
+                    CustomApiIntegrationModel.live(),
                 )
                 .with_for_update()
             )
@@ -554,7 +554,7 @@ class CustomApiIntegrationService:
                 sa.update(CustomApiIntegrationModel)
                 .where(
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
-                    CustomApiIntegrationModel.deleted_at.is_(None),
+                    CustomApiIntegrationModel.live(),
                 )
                 .values(is_active=False, deleted_at=sa.func.now(), updated_by_user_id=user_id)
             )

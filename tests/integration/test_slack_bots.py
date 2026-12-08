@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, sqlstate
@@ -161,7 +162,11 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(pr
         session.add_all(
             [
                 SlackInstallation(
-                    bot_id=bot.bot_id, slack_team_id=team, encrypted_bot_token="test-only", is_enabled=False
+                    bot_id=bot.bot_id,
+                    slack_team_id=team,
+                    encrypted_bot_token="test-only",
+                    is_enabled=False,
+                    disabled_at=func.now(),
                 )
                 for bot, team in ((bots[0], shared_team), (bots[1], shared_team), (bots[1], other_team))
             ]

@@ -1567,7 +1567,13 @@ class SlackInstallation(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: an installation is live until disabled (``is_enabled`` mirrors it)."""
+        return cls.disabled_at.is_(None)
+
     __table_args__ = (
+        CheckConstraint("is_enabled = (disabled_at IS NULL)", name="ck_slack_installations_enabled_not_disabled"),
         Index("uq_slack_installations_bot_team", "bot_id", "slack_team_id", unique=True),
         Index("idx_slack_installations_enabled", "is_enabled"),
     )
@@ -4131,12 +4137,19 @@ class LLMConfigurationModel(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a configuration is live until deleted (``is_active`` mirrors it)."""
+        return cls.deleted_at.is_(None)
+
     # Indexes
     __table_args__ = (
         Index(
             "ix_llm_configs_active",
             "is_active",
         ),
+        # Migration 0467 also installs a trigger deriving is_active from deleted_at.
+        CheckConstraint("is_active = (deleted_at IS NULL)", name="ck_llm_configurations_active_not_deleted"),
         CheckConstraint(
             "key_source::text = ANY (ARRAY['platform'::character varying, 'tenant'::character varying]::text[])",
             name="check_llm_key_source",
@@ -4191,7 +4204,13 @@ class CustomApiIntegrationModel(Base):
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: an integration is live until deleted (``is_active`` mirrors it)."""
+        return cls.deleted_at.is_(None)
+
     __table_args__ = (
+        CheckConstraint("is_active = (deleted_at IS NULL)", name="ck_custom_api_integrations_active_not_deleted"),
         CheckConstraint("slug = btrim(slug) AND slug ~ '^[a-z][a-z0-9_]*$'", name="check_custom_api_slug"),
         CheckConstraint("btrim(display_name) <> ''", name="check_custom_api_display_name"),
         CheckConstraint("btrim(description) <> ''", name="check_custom_api_description"),

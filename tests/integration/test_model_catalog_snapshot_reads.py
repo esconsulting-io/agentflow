@@ -86,7 +86,8 @@ async def test_provider_snapshots_reuse_one_read_and_refresh_rotation(processing
         assert rotated.credential_version_id != first.credential_version_id
         async with db.async_session_factory() as writer:
             await writer.execute(
-                text("UPDATE llm_configurations SET is_active=false WHERE uuid=:id"), {"id": config_id}
+                text("UPDATE llm_configurations SET is_active=false, deleted_at=now() WHERE uuid=:id"),
+                {"id": config_id},
             )
             await writer.commit()
         disabled_snapshot = TenantProviderConfigurationSnapshot(

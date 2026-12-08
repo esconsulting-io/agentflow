@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, update
 
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
@@ -59,7 +59,9 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
             ] == "local-key-after"
             async with db.async_session_factory() as writer:
                 await writer.execute(
-                    update(LLMConfigurationModel).where(LLMConfigurationModel.uuid == ident).values(is_active=False)
+                    update(LLMConfigurationModel)
+                    .where(LLMConfigurationModel.uuid == ident)
+                    .values(deleted_at=func.now())
                 )
                 await writer.commit()
             with pytest.raises(RuntimeError, match="no key was found"):

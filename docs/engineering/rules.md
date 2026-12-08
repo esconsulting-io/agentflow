@@ -29,6 +29,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
+| [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
 | [DATA-1/closed-vocabulary](#data_1_closed_vocabulary) | string status/type/kind column without a closed vocabulary | ratchet | script |
@@ -1412,6 +1413,58 @@ class Tool:
 
     def validate(self, args: dict) -> None:
         self._validator.validate(args)
+```
+
+<a id="data_5_raw_liveness_predicate"></a>
+
+## DATA-5/raw-liveness-predicate: liveness spelled from a paired lifecycle flag instead of the model's live()
+
+- Mode: block
+- Detector: visitor in `rules/data_5_raw_liveness_predicate.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Waiver: `# allow[DATA-5/raw-liveness-predicate:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Two columns spell one state; readers that test one of them, or both differently, disagree about which rows are live (CQ-093).
+- Fix: Filter with `<Model>.live()`; a CHECK keeps the flag equal to `<timestamp> IS NULL`, and the timestamp is the truth.
+- Good example in the tree: `framework/integrations/custom_api_service.py:170`
+
+Violation (`framework/services/example.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import LLMConfigurationModel, SlackInstallation
+
+
+def live_configs():
+    return sa.select(LLMConfigurationModel).where(
+        LLMConfigurationModel.is_active,
+        LLMConfigurationModel.deleted_at.is_(None),
+    )
+
+
+def enabled_installations():
+    return sa.select(SlackInstallation).where(SlackInstallation.is_enabled)
+```
+
+Compliant (`framework/services/example.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import Agent, LLMConfigurationModel
+
+
+def live_configs():
+    return sa.select(LLMConfigurationModel).where(LLMConfigurationModel.live())
+
+
+def soft_delete(config):
+    config.deleted_at = sa.func.now()  # an instance write, not a predicate
+    return config.deleted_at is None
+
+
+def active_agents():
+    return sa.select(Agent).where(Agent.is_active)  # not a paired-flag entity
 ```
 
 <a id="data_6_table"></a>

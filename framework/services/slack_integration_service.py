@@ -965,7 +965,7 @@ class SlackIntegrationService:
                         .order_by(SlackInstallation.updated_at.desc())
                     )
                     if not include_disabled:
-                        query = query.where(SlackInstallation.is_enabled)
+                        query = query.where(SlackInstallation.live())
                     result = await read_session.execute(query)
                     return list(result.scalars().all())
             except ProgrammingError as exc:
@@ -991,7 +991,7 @@ class SlackIntegrationService:
                         .where(SlackInstallation.slack_team_id == team_id)
                     )
                     if not include_disabled:
-                        query = query.where(SlackInstallation.is_enabled)
+                        query = query.where(SlackInstallation.live())
                     result = await read_session.execute(query)
                     return result.scalar_one_or_none()
             except ProgrammingError as exc:
@@ -1056,7 +1056,7 @@ class SlackIntegrationService:
                     result = await read_session.execute(
                         sa.select(
                             SlackInstallation.slack_team_id,
-                            SlackInstallation.is_enabled,
+                            SlackInstallation.live().label("is_enabled"),
                             SlackInstallation.encrypted_bot_token,
                             SlackInstallation.encrypted_user_token,
                         )
@@ -1581,7 +1581,7 @@ async def resolve_workspace_slack_bot_id(
                     .join(SlackBot, SlackBot.id == SlackInstallation.bot_id)
                     .where(
                         SlackInstallation.slack_team_id == team_id,
-                        SlackInstallation.is_enabled,
+                        SlackInstallation.live(),
                         SlackBot.is_active,
                     )
                     .order_by(SlackInstallation.created_at, SlackInstallation.bot_id)
