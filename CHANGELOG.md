@@ -16,6 +16,52 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.9.0rc1] - 2026-12-08
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.4.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0446_retire_gpt_image_15`, `0453_resource_author`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.9.0rc1 -->
+
+### What's Changed
+#### Other changes
+* ci(migrations): lock merged migration history in versions.lock (MIG-2, C19) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2927
+* Allow complete Bugspray workflow suites to finish by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2837
+* Release 0.8.0rc1 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/2934
+* Central route authorization policy registry + mutating-route gate (SEC-2, C26) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2931
+* Revert the CORE_EVAL_TIMEZONE re-export from framework.evals.reference by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2928
+* Make evaluation question set creation idempotent by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/2942
+* ci: always run CI and quickstart so required checks report on docs-only changes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2939
+* Rules engine: one runner, one baseline, one file per rule by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2938
+* fix(stop): stopping an agent also stops the updates it was in the middle of sending by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2945
+* ci(extensions): snapshot the public extension API; examples/docs import public roots only (LAYER-3, C24) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2935
+* ci(layering): import contracts with explicit edge baselines (LAYER-1, LAYER-2, OBS-3; C23) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2933
+* Delete 23 unused functions, classes and members (ORG-3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2946
+* OBS-1/OBS-2: annotate instead of log-and-reraise in postgresql.py by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2952
+* OBS-2: event names for batch, execution and cancellation logs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2955
+* rules: QRY-1/3/4 gates on the rules engine (B11) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2930
+* feat(config): env-flag registry with remove-by enforcement + generated configuration reference (CFG-1, CFG-4; C28) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2937
+* feat(database): runtime nested-lease detector in TenantDatabaseRegistry.session (C21, QRY-2) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2932
+* Aggregate feedback quality over Analytics date bounds by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/2960
+* feat(database): table lifecycle registry and DATA-7 gate (C20) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2949
+* Supervised background workers: supervise + run_per_tenant_poller, while-True ratcheted to 0 in block mode (ASYNC-3, C27) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2954
+* Keep Chat available when personal Wiki scope is absent by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/2966
+* refactor(data): hoist the 36 imports kept lazy for source-patching tests (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2861
+* Rules engine stage 3: AF002-AF005, ERR-1 envelope and NEUT-1 gates become rules by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2953
+* TEST-4: replace long sleeps and wall-clock asserts with events and ordering by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2947
+* C30: hermetic unit and component tiers (pytest-socket, service-free conftest, diff-cover) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2951
+* refactor(billing): import get_model_spec at module level in request_price_ceiling (LAYER-1) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2961
+* OBS-1/OBS-2: annotate instead of log-and-reraise in catalog mixins by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2970
+* test(llm): fake LLM protocol tests at the tenant and transport seams (TEST-3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2943
+* TEST-2: integration prerequisites fail instead of skipping (env-skipif → 0) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/2959
+* [ES-1002] Export HTML review decks as PDF attachments by @zero-stroke in https://github.com/esconsulting-io/agentflow/pull/2759
+* Improve KB retrieval concurrency and runtime cleanup by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2985
+* Bind eval persistence tests to disposable tenants by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/2987
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.8.0rc1...v0.9.0rc1
+
 ## [0.8.0rc1] - 2026-12-07
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
