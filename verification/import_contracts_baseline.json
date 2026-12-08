@@ -19,8 +19,6 @@
       "app.endpoints.agent_portability -> sqlalchemy",
       "app.endpoints.artifact_types -> sqlalchemy",
       "app.endpoints.cancellation -> sqlalchemy",
-      "app.endpoints.catalog_origins -> framework.database.migration_models",
-      "app.endpoints.catalog_origins -> sqlalchemy",
       "app.endpoints.eval_question_sets -> framework.database.migration_models",
       "app.endpoints.evals -> framework.database.migration_models",
       "app.endpoints.integration_actions -> sqlalchemy",

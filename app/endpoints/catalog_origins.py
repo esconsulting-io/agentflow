@@ -7,23 +7,21 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
-from sqlalchemy import exists, select, text
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentId, load_assignment_agent
 from app.endpoints.catalog_scope import catalog_write_error_boundary, get_catalog_inspection_principal
 from app.endpoints.evals import _require_private_preview_access
 from app.endpoints.principal_guards import is_tenant_admin_principal
-from framework.database.connection import get_async_session
-from framework.database.migration_models import (
-    Agent,
-    ArtifactModel,
-    EvaluationCandidateAttempt,
-    EvaluationQuestion,
-    PromptBlock,
-    SkillModel,
-    ToolModel,
+from framework.database.catalog_origins import (
+    evaluation_candidate_attempt_exists,
+    read_active_definition_id,
+    read_active_prompt_block_owner_scope,
+    read_agent_authoring_metadata,
+    read_latest_origin_receipt,
+    read_tool_catalog_state,
 )
+from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
@@ -63,15 +61,7 @@ class CatalogOrigin(BaseModel):
 
 async def _agent_authoring_reference(session, agent_id: str, principal: AuthenticatedPrincipal):
     # These metadata keys are server-owned creation fields. A link also requires its retained source and current ACL.
-    row = (
-        await session.execute(
-            select(
-                Agent.extra_metadata["agent_lab_origin"].label("lab"),
-                Agent.extra_metadata["evaluation_origin"].label("evaluation"),
-                Agent.extra_metadata["initial_configuration"].label("initial"),
-            ).where(Agent.id == agent_id)
-        )
-    ).one_or_none()
+    row = await read_agent_authoring_metadata(session, agent_id)
     if row is None:
         raise ApiError(404, ErrorCode.CATALOG_RESOURCE_NOT_FOUND, "Catalog resource not found")
     # Ordinary clones intentionally drop this receipt. Older inherited origin metadata alone cannot prove a source.
@@ -99,16 +89,7 @@ async def _agent_authoring_reference(session, agent_id: str, principal: Authenti
             if exc.status_code in {403, 404}:
                 return None
             raise
-        present = await session.scalar(
-            select(
-                exists().where(
-                    EvaluationQuestion.run_id == run_id,
-                    EvaluationCandidateAttempt.question_id == EvaluationQuestion.id,
-                    EvaluationCandidateAttempt.candidate_position == position,
-                )
-            )
-        )
-        if present:
+        if await evaluation_candidate_attempt_exists(session, run_id, position):
             return CatalogAuthoringReference(kind="evaluation", id=run_id, candidate_position=position)
     return None
 
@@ -154,28 +135,15 @@ async def get_catalog_origin(
             await load_assignment_agent(id, principal, session=session)
             readable = True
         elif resource_kind == "prompt_block":
-            row = (
-                await session.execute(
-                    select(PromptBlock.owner_scope).where(
-                        PromptBlock.name == id,
-                        PromptBlock.is_active.is_(True),
-                        PromptBlock.owner_agent_id == owner_agent_id
-                        if owner_agent_id is not None
-                        else PromptBlock.owner_agent_id.is_(None),
-                    )
-                )
-            ).one_or_none()
+            row = await read_active_prompt_block_owner_scope(session, id, owner_agent_id)
             if owner_agent_id is not None:
                 await load_assignment_agent(owner_agent_id, principal, session=session)
             readable = row is not None and can_read_catalog_owner(row.owner_scope, principal)
         elif resource_kind == "tool":
-            row = (
-                await session.execute(select(ToolModel.name, ToolModel.archived_at).where(ToolModel.id == UUID(id)))
-            ).one_or_none()
+            row = await read_tool_catalog_state(session, id)
             readable = row is not None and row.archived_at is None and is_tool_exposed_in_catalog(row.name)
         else:
-            model = SkillModel if resource_kind == "skill" else ArtifactModel
-            active = await session.scalar(select(model.id).where(model.id == UUID(id), model.is_active.is_(True)))
+            active = await read_active_definition_id(session, resource_kind, id)
             owners = await catalog_owners(session, resource_kind, [id]) if active is not None else {}
             readable = id in owners and can_read_catalog_owner(owners[id], principal)
         if not readable:
@@ -185,21 +153,7 @@ async def get_catalog_origin(
         # Creation receipts use the shared prompt slug. Never attribute that receipt to an agent-owned shadow.
         if resource_kind == "prompt_block" and owner_agent_id is not None:
             raise ApiError(404, ErrorCode.CATALOG_ORIGIN_NOT_RECORDED, "Creation details were not recorded")
-        origin = (
-            (
-                await session.execute(
-                    text("""
-            SELECT surface, conversation_id, draft_artifact_id, source_part_id, source_call_id,
-                   model_name, model_evidence, definition_sha256, recorded_at
-            FROM catalog_origin_receipts WHERE resource_kind=:kind AND resource_id=:id
-            ORDER BY id DESC LIMIT 1
-        """),
-                    {"kind": resource_kind, "id": id},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
+        origin = await read_latest_origin_receipt(session, resource_kind, id)
         if origin is None:
             raise ApiError(
                 status.HTTP_404_NOT_FOUND, ErrorCode.CATALOG_ORIGIN_NOT_RECORDED, "Creation details were not recorded"
