@@ -826,7 +826,7 @@
       "framework/agents/history_rebuilder.py": 1,
       "framework/agents/tool_executor.py": 5,
       "framework/database/postgresql.py": 2,
-      "framework/llm/litellm_service.py": 7,
+      "framework/llm/litellm_service.py": 6,
       "framework/tools/registry.py": 1,
       "framework/tools/tool.py": 3,
       "tools/internal/retrieval.py": 1
@@ -849,7 +849,7 @@
       "framework/batch/processor.py": 3980,
       "framework/database/_conversation_parts_mixin.py": 2423,
       "framework/database/postgresql.py": 6085,
-      "framework/llm/litellm_service.py": 6256,
+      "framework/llm/litellm_service.py": 6175,
       "framework/mcp/service.py": 2451,
       "framework/services/conversation_service.py": 2490,
       "framework/services/evaluation_run_service.py": 2948,

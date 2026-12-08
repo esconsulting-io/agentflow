@@ -174,6 +174,11 @@ from framework.llm.model_registry import (
 )
 from framework.llm.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
 from framework.llm.provider_request import NativeRequestSnapshot, provider_request_snapshot
+from framework.llm.provider_request_ledger import (
+    NonStreamUsage,
+    ProviderRequestLedger,
+    attempt_usage_event_key,
+)
 from framework.llm.providers.chat import (
     JSON_OBJECT_INSTRUCTION,
     ChatRequest,
@@ -2459,6 +2464,51 @@ def get_llm_service() -> LiteLLMService:
         return ServiceRegistry.get("llm_service", LiteLLMService)
 
 
+def _emit_stream_open_metrics(span: Any, *, model: str, duration: float) -> None:
+    # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
+    span.set_tag("llm.stream_open_seconds", duration)
+    _emit_llm_histograms_async(
+        model=model,
+        histograms={"llm.stream_open_seconds": duration},
+        counters={"llm.calls": 1},
+    )
+
+
+async def _finish_unstarted_stream(
+    *,
+    metrics_stream: AsyncIterator[Any],
+    slot_stream: Any,
+    span_cm: Any,
+    llmobs_span_handle: LLMObsSpanHandle | None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None,
+    record_unconsumed: Callable[[], Awaitable[None]],
+) -> None:
+    """Settle a stream the caller never iterated: drain an armed attempt, else record it unconsumed and close it."""
+    try:
+        if provider_dispatch_attempt is not None:
+            async for _chunk in metrics_stream:
+                pass
+            return
+        await record_unconsumed()
+    finally:
+        if provider_dispatch_attempt is None:
+            await _close_async_resource(slot_stream)
+        with contextlib.suppress(Exception):
+            span_cm.__exit__(None, None, None)
+        if llmobs_span_handle is not None:
+            finish_llm_span(llmobs_span_handle)
+
+
+def _request_ledger(**fields: Any) -> ProviderRequestLedger:
+    """Bind this module's recorders and clock, so a request's accounting goes through the names callers patch."""
+    return ProviderRequestLedger(
+        **fields,
+        record_failure=record_provider_attempt_failure,
+        record_usage=record_raw_chat_completion_usage,
+        clock=time.perf_counter,
+    )
+
+
 class LiteLLMService:
     """Dispatch model requests through native chat adapters, LiteLLM and the Responses API."""
 
@@ -3762,6 +3812,62 @@ class LiteLLMService:
             else:
                 await finalize_stream()
 
+    def _begin_provider_request(
+        self,
+        model: str,
+        *,
+        tenant_id: str | None,
+        response_metadata: ResponseMetadata | None,
+        request_timeout: int | float | None,
+    ) -> tuple[float, str | None, ResponseMetadata]:
+        """Pre-flight shared by both API styles: timeout, model presence, tenant and the accounting guard."""
+        effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
+        if not model:
+            raise ValueError("Model must be specified")
+        if tenant_id is None:
+            tenant_id = get_tenant_id()
+        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
+        if response_metadata is None:
+            response_metadata = {}
+        return effective_request_timeout, tenant_id, response_metadata
+
+    def _record_nonstream_context_metrics(
+        self,
+        context: Any | None,
+        *,
+        model: str,
+        requested_model: str,
+        usage: NonStreamUsage,
+        cost: Any,
+        total_cost_usd: Any,
+        reasoning_effort: str | None,
+        label: str,
+    ) -> None:
+        metrics_context = llm_metrics_context(context)
+        if metrics_context is None:
+            return
+        self._record_context_metrics(
+            metrics_context,
+            model=model,
+            requested_model=requested_model,
+            resolved_model=model,
+            served_model=usage.cost_model,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            total_tokens=usage.total_tokens,
+            cost=cost,
+            reasoning_effort=reasoning_effort,
+            label=label,
+            cache_read_tokens=usage.cache_read_tokens,
+            cache_creation_tokens=usage.cache_creation_tokens,
+            input_cost_usd=_decimal_cost(usage.usage_input_cost),
+            output_cost_usd=_decimal_cost(usage.output_cost or 0),
+            cached_cost_usd=_decimal_cost(usage.cached_cost),
+            cache_write_cost_usd=_decimal_cost(usage.cache_write_cost),
+            total_cost_usd=total_cost_usd,
+            pricing_basis=usage.pricing_basis,
+        )
+
     async def create_chat_completion(
         self,
         messages: list[dict],
@@ -3807,16 +3913,9 @@ class LiteLLMService:
             tenant_id: Optional tenant identifier for API key lookup
         """
         target_model = model
-        effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
-
-        if not target_model:
-            raise ValueError("Model must be specified")
-
-        if tenant_id is None:
-            tenant_id = get_tenant_id()
-        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-        if response_metadata is None:
-            response_metadata = {}
+        effective_request_timeout, tenant_id, response_metadata = self._begin_provider_request(
+            target_model, tenant_id=tenant_id, response_metadata=response_metadata, request_timeout=request_timeout
+        )
 
         # Resolve the usage-event idempotency key once, here, so the usage event
         # and the request snapshot share it (and join) across the stream,
@@ -4049,6 +4148,17 @@ class LiteLLMService:
             sent_reasoning_effort = reasoning_decision.effective_effort
         sent_reasoning = litellm_params.get("reasoning")
         reasoning_fields = _reasoning_intent_fields(reasoning_config, sent_reasoning_effort)
+        ledger = _request_ledger(
+            tenant_id=tenant_id,
+            context=context,
+            model=target_model,
+            requested_model=model,
+            operation="chat_completion",
+            service_tier=effective_service_tier,
+            charge_plan=provider_charge_plan,
+            metadata=reasoning_fields,
+            request_start=request_start,
+        )
         sent_thinking_mechanism = (
             target_spec.thinking_mechanism
             if sent_reasoning_effort and sent_reasoning_effort != "none" and target_spec is not None
@@ -4236,11 +4346,7 @@ class LiteLLMService:
                     async def _open_chat_stream() -> Any:
                         nonlocal provider_attempt_number, provider_failure_recorded
                         provider_attempt_number += 1
-                        provider_event_key = (
-                            usage_event_key
-                            if provider_attempt_number == 1
-                            else f"{usage_event_key}:retry:{provider_attempt_number}"
-                        )
+                        provider_event_key = attempt_usage_event_key(usage_event_key, provider_attempt_number)
                         provider_started = False
                         provider_dispatch_attempt: ProviderDispatchAttempt | None = None
                         # One open attempt. The slot lives entirely inside this
@@ -4278,32 +4384,19 @@ class LiteLLMService:
                                     _record_provider_open_timing(open_span, wire_timing)
                                 except (asyncio.CancelledError, Exception) as exc:
                                     provider_failure_recorded = True
-                                    await await_cancellation_safe(
-                                        record_provider_attempt_failure(
-                                            tenant_id=tenant_id,
-                                            context=context,
-                                            model=target_model,
-                                            usage_event_key=provider_event_key,
-                                            duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                            error_type=type(exc).__name__,
-                                            operation="chat_completion",
-                                            stream=True,
-                                            reasoning_effort=sent_reasoning_effort,
-                                            provider_started=provider_started,
-                                            no_spend_proven=provider_rejection_proves_no_spend(exc),
-                                            provider_dispatch_attempt=provider_dispatch_attempt,
-                                        )
+                                    await ledger.record_attempt_failure(
+                                        usage_event_key=provider_event_key,
+                                        error_type=type(exc).__name__,
+                                        stream=True,
+                                        reasoning_effort=sent_reasoning_effort,
+                                        provider_started=provider_started,
+                                        no_spend_proven=provider_rejection_proves_no_spend(exc),
+                                        provider_dispatch_attempt=provider_dispatch_attempt,
                                     )
                                     raise
 
                             request_duration = time.perf_counter() - request_start
-                            # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
-                            _llm_span.set_tag("llm.stream_open_seconds", request_duration)
-                            _emit_llm_histograms_async(
-                                model=target_model,
-                                histograms={"llm.stream_open_seconds": request_duration},
-                                counters={"llm.calls": 1},
-                            )
+                            _emit_stream_open_metrics(_llm_span, model=target_model, duration=request_duration)
                             slot_stream = _slot.attach(result)
                             metrics_stream = self._wrap_stream_with_metrics(
                                 slot_stream,
@@ -4333,35 +4426,19 @@ class LiteLLMService:
 
                             async def _cleanup_unstarted_chat_stream() -> None:
                                 nonlocal provider_failure_recorded
-                                try:
-                                    provider_failure_recorded = True
-                                    if provider_dispatch_attempt is not None:
-                                        async for _chunk in metrics_stream:
-                                            pass
-                                        return
-                                    await await_cancellation_safe(
-                                        record_provider_attempt_failure(
-                                            tenant_id=tenant_id,
-                                            context=context,
-                                            model=target_model,
-                                            usage_event_key=provider_event_key,
-                                            duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                            error_type="StreamNotConsumed",
-                                            operation="chat_completion",
-                                            stream=True,
-                                            reasoning_effort=sent_reasoning_effort,
-                                            provider_started=True,
-                                            no_spend_proven=False,
-                                            provider_dispatch_attempt=provider_dispatch_attempt,
-                                        )
-                                    )
-                                finally:
-                                    if provider_dispatch_attempt is None:
-                                        await _close_async_resource(slot_stream)
-                                    with contextlib.suppress(Exception):
-                                        _llm_span_cm.__exit__(None, None, None)
-                                    if _cc_llmobs_span_handle is not None:
-                                        finish_llm_span(_cc_llmobs_span_handle)
+                                provider_failure_recorded = True
+                                await _finish_unstarted_stream(
+                                    metrics_stream=metrics_stream,
+                                    slot_stream=slot_stream,
+                                    span_cm=_llm_span_cm,
+                                    llmobs_span_handle=_cc_llmobs_span_handle,
+                                    provider_dispatch_attempt=provider_dispatch_attempt,
+                                    record_unconsumed=lambda: ledger.record_unconsumed_stream(
+                                        usage_event_key=provider_event_key,
+                                        reasoning_effort=sent_reasoning_effort,
+                                        provider_dispatch_attempt=provider_dispatch_attempt,
+                                    ),
+                                )
 
                             return _ManagedStream(
                                 metrics_stream,
@@ -4460,61 +4537,30 @@ class LiteLLMService:
                     request_duration = request_end - request_start
 
                     usage_committed = True
-                    tokens, breakdown, cost_model, _ = await await_cancellation_safe(
-                        record_raw_chat_completion_usage(
-                            tenant_id=tenant_id,
-                            context=context,
-                            model=target_model,
-                            response=result,
-                            duration_ms=int(request_duration * 1000),
-                            usage_event_key=usage_event_key,
-                            provider_dispatch_attempt=provider_dispatch_attempt,
-                            charge_plan=provider_charge_plan,
-                            operation="chat_completion",
-                            requested_model_name=model,
-                            resolved_model_name=target_model,
-                            requested_service_tier=effective_service_tier,
-                            metadata=reasoning_fields,
-                        )
+                    usage = await ledger.settle_receipt(
+                        result,
+                        duration_ms=int(request_duration * 1000),
+                        usage_event_key=usage_event_key,
+                        provider_dispatch_attempt=provider_dispatch_attempt,
                     )
-                    input_tokens, output_tokens = tokens.input_tokens, tokens.output_tokens
-                    cache_read_tokens, cache_creation_tokens = tokens.cache_read_tokens, tokens.cache_creation_tokens
-                    reasoning_tokens = tokens.reasoning_tokens
-                    total_tokens = input_tokens + output_tokens
-                    input_cost_val = sum_costs(
-                        breakdown["input_cost_usd"], breakdown["cached_cost_usd"], breakdown["cache_write_cost_usd"]
-                    )
-                    usage_input_cost = breakdown["input_cost_usd"]
-                    output_cost_val = breakdown["output_cost_usd"]
-                    cached_cost = breakdown["cached_cost_usd"]
-                    cache_write_cost = breakdown["cache_write_cost_usd"]
-                    cost = breakdown["total_cost_usd"]
-                    pricing_basis = breakdown["pricing_basis"]
+                    input_tokens, output_tokens = usage.input_tokens, usage.output_tokens
+                    cache_read_tokens, cache_creation_tokens = usage.cache_read_tokens, usage.cache_creation_tokens
+                    reasoning_tokens = usage.reasoning_tokens
+                    input_cost_val = usage.input_cost
+                    output_cost_val = usage.output_cost
+                    cost = usage.total_cost
                     _LAST_EXECUTION_COST_USD.set(_decimal_cost(cost))
 
-                    metrics_context = llm_metrics_context(context)
-                    if metrics_context is not None:
-                        self._record_context_metrics(
-                            metrics_context,
-                            model=target_model,
-                            requested_model=model,
-                            resolved_model=target_model,
-                            served_model=cost_model,
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
-                            total_tokens=total_tokens,
-                            cost=cost,
-                            reasoning_effort=_sent_reasoning_effort(litellm_params),
-                            label="non-stream",
-                            cache_read_tokens=cache_read_tokens,
-                            cache_creation_tokens=cache_creation_tokens,
-                            input_cost_usd=_decimal_cost(usage_input_cost),
-                            output_cost_usd=_decimal_cost(output_cost_val or 0),
-                            cached_cost_usd=_decimal_cost(cached_cost),
-                            cache_write_cost_usd=_decimal_cost(cache_write_cost),
-                            total_cost_usd=_decimal_cost(cost),
-                            pricing_basis=pricing_basis,
-                        )
+                    self._record_nonstream_context_metrics(
+                        context,
+                        model=target_model,
+                        requested_model=model,
+                        usage=usage,
+                        cost=cost,
+                        total_cost_usd=_decimal_cost(cost),
+                        reasoning_effort=_sent_reasoning_effort(litellm_params),
+                        label="non-stream",
+                    )
 
                     # Annotate and close the LLMObs span unconditionally — this must
                     # run regardless of whether ``context`` is present to avoid leaking
@@ -4591,44 +4637,15 @@ class LiteLLMService:
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
                         finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
-                    if not usage_committed and result is not None and provider_charge_plan is not None:
-                        await await_cancellation_safe(
-                            record_raw_chat_completion_usage(
-                                tenant_id=tenant_id,
-                                context=context,
-                                model=target_model,
-                                response=result,
-                                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                usage_event_key=usage_event_key,
-                                provider_dispatch_attempt=provider_dispatch_attempt,
-                                charge_plan=provider_charge_plan,
-                                success=False,
-                                error_type=type(e).__name__,
-                                original_error=e,
-                                metadata=reasoning_fields,
-                                requested_model_name=model,
-                                resolved_model_name=target_model,
-                                requested_service_tier=effective_service_tier,
-                            )
-                        )
-                        usage_committed = True
-                    if not usage_committed:
-                        await await_cancellation_safe(
-                            record_provider_attempt_failure(
-                                tenant_id=tenant_id,
-                                context=context,
-                                model=target_model,
-                                usage_event_key=usage_event_key,
-                                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                error_type=type(e).__name__,
-                                operation="chat_completion",
-                                stream=False,
-                                reasoning_effort=_sent_reasoning_effort(litellm_params),
-                                provider_started=provider_started,
-                                no_spend_proven=provider_rejection_proves_no_spend(e),
-                                provider_dispatch_attempt=provider_dispatch_attempt,
-                            )
-                        )
+                    await ledger.record_failed_request(
+                        e,
+                        result=result,
+                        usage_committed=usage_committed,
+                        provider_started=provider_started,
+                        usage_event_key=usage_event_key,
+                        provider_dispatch_attempt=provider_dispatch_attempt,
+                        reasoning_effort=_sent_reasoning_effort(litellm_params),
+                    )
                     logger.error(
                         f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
                     )
@@ -5270,16 +5287,9 @@ class LiteLLMService:
         from framework.llm.providers.litellm_transport import send_response, shared_request_client
 
         target_model = model
-        effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
-        if not target_model:
-            raise ValueError("Model must be specified")
-
-        if tenant_id is None:
-            tenant_id = get_tenant_id()
-        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-
-        if response_metadata is None:
-            response_metadata = {}
+        effective_request_timeout, tenant_id, response_metadata = self._begin_provider_request(
+            target_model, tenant_id=tenant_id, response_metadata=response_metadata, request_timeout=request_timeout
+        )
 
         request_setup_span = _start_diagnostic_span(
             response_metadata,
@@ -5555,6 +5565,17 @@ class LiteLLMService:
         reasoning_param = params.get("reasoning")
         sent_reasoning_effort = _sent_reasoning_effort(params)
         reasoning_fields = _reasoning_intent_fields(reasoning_config, sent_reasoning_effort)
+        ledger = _request_ledger(
+            tenant_id=tenant_id,
+            context=context,
+            model=target_model,
+            requested_model=model,
+            operation="responses_compact" if compact else "responses_api",
+            service_tier=effective_service_tier,
+            charge_plan=provider_charge_plan,
+            metadata=reasoning_fields,
+            request_start=request_start,
+        )
 
         _set_diagnostic_fields(
             response_metadata,
@@ -5709,62 +5730,31 @@ class LiteLLMService:
                     self._extract_reasoning_from_output(usage_field(result, "output") or [], response_metadata)
 
                     usage_committed = True
-                    tokens, breakdown, cost_model, actual_service_tier = await await_cancellation_safe(
-                        record_raw_chat_completion_usage(
-                            tenant_id=tenant_id,
-                            context=context,
-                            model=target_model,
-                            response=result,
-                            duration_ms=int(request_duration * 1000),
-                            usage_event_key=usage_event_key,
-                            provider_dispatch_attempt=provider_dispatch_attempt,
-                            charge_plan=provider_charge_plan,
-                            operation="responses_compact" if compact else "responses_api",
-                            requested_model_name=model,
-                            resolved_model_name=target_model,
-                            requested_service_tier=effective_service_tier,
-                            metadata=reasoning_fields,
-                        )
+                    usage = await ledger.settle_receipt(
+                        result,
+                        duration_ms=int(request_duration * 1000),
+                        usage_event_key=usage_event_key,
+                        provider_dispatch_attempt=provider_dispatch_attempt,
                     )
-                    input_tokens, output_tokens = tokens.input_tokens, tokens.output_tokens
-                    cache_read_tokens, cache_creation_tokens = tokens.cache_read_tokens, tokens.cache_creation_tokens
-                    reasoning_tokens = tokens.reasoning_tokens
-                    total_tokens = input_tokens + output_tokens
-                    input_cost = sum_costs(
-                        breakdown["input_cost_usd"], breakdown["cached_cost_usd"], breakdown["cache_write_cost_usd"]
-                    )
-                    usage_input_cost = breakdown["input_cost_usd"]
-                    output_cost = breakdown["output_cost_usd"]
-                    cached_cost = breakdown["cached_cost_usd"]
-                    cache_write_cost = breakdown["cache_write_cost_usd"]
-                    total_cost = breakdown["total_cost_usd"]
-                    pricing_basis = breakdown["pricing_basis"]
-                    if actual_service_tier is not None:
-                        response_metadata["service_tier"] = actual_service_tier
+                    input_tokens, output_tokens = usage.input_tokens, usage.output_tokens
+                    cache_read_tokens, cache_creation_tokens = usage.cache_read_tokens, usage.cache_creation_tokens
+                    reasoning_tokens = usage.reasoning_tokens
+                    input_cost = usage.input_cost
+                    output_cost = usage.output_cost
+                    total_cost = usage.total_cost
+                    if usage.actual_service_tier is not None:
+                        response_metadata["service_tier"] = usage.actual_service_tier
 
-                    metrics_context = llm_metrics_context(context)
-                    if metrics_context is not None:
-                        self._record_context_metrics(
-                            metrics_context,
-                            model=target_model,
-                            requested_model=model,
-                            resolved_model=target_model,
-                            served_model=cost_model,
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
-                            total_tokens=total_tokens,
-                            cost=total_cost or 0.0,
-                            reasoning_effort=sent_reasoning_effort,
-                            label="non-stream-responses",
-                            cache_read_tokens=cache_read_tokens,
-                            cache_creation_tokens=cache_creation_tokens,
-                            input_cost_usd=_decimal_cost(usage_input_cost),
-                            output_cost_usd=_decimal_cost(output_cost or 0),
-                            cached_cost_usd=_decimal_cost(cached_cost),
-                            cache_write_cost_usd=_decimal_cost(cache_write_cost),
-                            total_cost_usd=_decimal_cost(total_cost or 0),
-                            pricing_basis=pricing_basis,
-                        )
+                    self._record_nonstream_context_metrics(
+                        context,
+                        model=target_model,
+                        requested_model=model,
+                        usage=usage,
+                        cost=total_cost or 0.0,
+                        total_cost_usd=_decimal_cost(total_cost or 0),
+                        reasoning_effort=sent_reasoning_effort,
+                        label="non-stream-responses",
+                    )
 
                     _resp_span.set_tag("llm.completion_seconds", request_duration)
                     _resp_span.set_tag("llm.input_tokens", input_tokens)
@@ -5829,46 +5819,15 @@ class LiteLLMService:
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
-                    if not usage_committed and result is not None and provider_charge_plan is not None:
-                        await await_cancellation_safe(
-                            record_raw_chat_completion_usage(
-                                tenant_id=tenant_id,
-                                context=context,
-                                model=target_model,
-                                response=result,
-                                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                usage_event_key=usage_event_key,
-                                provider_dispatch_attempt=provider_dispatch_attempt,
-                                charge_plan=provider_charge_plan,
-                                success=False,
-                                error_type=type(e).__name__,
-                                original_error=e,
-                                metadata=reasoning_fields,
-                                operation="responses_compact" if compact else "responses_api",
-                                requested_model_name=model,
-                                resolved_model_name=target_model,
-                                requested_service_tier=effective_service_tier,
-                            )
-                        )
-                        usage_committed = True
-                    if not usage_committed:
-                        usage_committed = True
-                        await await_cancellation_safe(
-                            record_provider_attempt_failure(
-                                tenant_id=tenant_id,
-                                context=context,
-                                model=target_model,
-                                usage_event_key=usage_event_key,
-                                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                error_type=type(e).__name__,
-                                operation="responses_compact" if compact else "responses_api",
-                                stream=False,
-                                reasoning_effort=sent_reasoning_effort,
-                                provider_started=provider_started,
-                                no_spend_proven=provider_rejection_proves_no_spend(e),
-                                provider_dispatch_attempt=provider_dispatch_attempt,
-                            )
-                        )
+                    await ledger.record_failed_request(
+                        e,
+                        result=result,
+                        usage_committed=usage_committed,
+                        provider_started=provider_started,
+                        usage_event_key=usage_event_key,
+                        provider_dispatch_attempt=provider_dispatch_attempt,
+                        reasoning_effort=sent_reasoning_effort,
+                    )
                     redacted_error = _redact_provider_diagnostic(e)
                     logger.error(f"Responses API non-stream request failed for '{target_model}': {redacted_error}")
                     raise
@@ -5894,11 +5853,7 @@ class LiteLLMService:
                     nonlocal provider_attempt_number, provider_failure_recorded
                     nonlocal provider_dispatch_attempt_for_failure
                     provider_attempt_number += 1
-                    provider_event_key = (
-                        usage_event_key
-                        if provider_attempt_number == 1
-                        else f"{usage_event_key}:retry:{provider_attempt_number}"
-                    )
+                    provider_event_key = attempt_usage_event_key(usage_event_key, provider_attempt_number)
                     provider_started = False
                     provider_dispatch_attempt: ProviderDispatchAttempt | None = None
                     # One open attempt; slot scoped to this ``async with``.
@@ -5933,21 +5888,14 @@ class LiteLLMService:
                                 _record_provider_open_timing(open_span, wire_timing)
                             except (asyncio.CancelledError, Exception) as exc:
                                 provider_failure_recorded = True
-                                await await_cancellation_safe(
-                                    record_provider_attempt_failure(
-                                        tenant_id=tenant_id,
-                                        context=context,
-                                        model=target_model,
-                                        usage_event_key=provider_event_key,
-                                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                        error_type=type(exc).__name__,
-                                        operation="responses_compact" if compact else "responses_api",
-                                        stream=True,
-                                        reasoning_effort=sent_reasoning_effort,
-                                        provider_started=provider_started,
-                                        no_spend_proven=provider_rejection_proves_no_spend(exc),
-                                        provider_dispatch_attempt=provider_dispatch_attempt,
-                                    )
+                                await ledger.record_attempt_failure(
+                                    usage_event_key=provider_event_key,
+                                    error_type=type(exc).__name__,
+                                    stream=True,
+                                    reasoning_effort=sent_reasoning_effort,
+                                    provider_started=provider_started,
+                                    no_spend_proven=provider_rejection_proves_no_spend(exc),
+                                    provider_dispatch_attempt=provider_dispatch_attempt,
                                 )
                                 raise
 
@@ -5956,13 +5904,7 @@ class LiteLLMService:
                             f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
                         )
 
-                        # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
-                        _resp_span.set_tag("llm.stream_open_seconds", request_duration)
-                        _emit_llm_histograms_async(
-                            model=target_model,
-                            histograms={"llm.stream_open_seconds": request_duration},
-                            counters={"llm.calls": 1},
-                        )
+                        _emit_stream_open_metrics(_resp_span, model=target_model, duration=request_duration)
 
                         slot_stream = _slot.attach(raw_stream)
                         expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
@@ -6008,35 +5950,19 @@ class LiteLLMService:
 
                         async def _cleanup_unstarted_responses_stream() -> None:
                             nonlocal provider_failure_recorded
-                            try:
-                                provider_failure_recorded = True
-                                if provider_dispatch_attempt is not None:
-                                    async for _chunk in metrics_stream:
-                                        pass
-                                    return
-                                await await_cancellation_safe(
-                                    record_provider_attempt_failure(
-                                        tenant_id=tenant_id,
-                                        context=context,
-                                        model=target_model,
-                                        usage_event_key=provider_event_key,
-                                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                        error_type="StreamNotConsumed",
-                                        operation="responses_compact" if compact else "responses_api",
-                                        stream=True,
-                                        reasoning_effort=sent_reasoning_effort,
-                                        provider_started=True,
-                                        no_spend_proven=False,
-                                        provider_dispatch_attempt=provider_dispatch_attempt,
-                                    )
-                                )
-                            finally:
-                                if provider_dispatch_attempt is None:
-                                    await _close_async_resource(slot_stream)
-                                with contextlib.suppress(Exception):
-                                    _resp_span_cm.__exit__(None, None, None)
-                                if llmobs_span_handle is not None:
-                                    finish_llm_span(llmobs_span_handle)
+                            provider_failure_recorded = True
+                            await _finish_unstarted_stream(
+                                metrics_stream=metrics_stream,
+                                slot_stream=slot_stream,
+                                span_cm=_resp_span_cm,
+                                llmobs_span_handle=llmobs_span_handle,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                                record_unconsumed=lambda: ledger.record_unconsumed_stream(
+                                    usage_event_key=provider_event_key,
+                                    reasoning_effort=sent_reasoning_effort,
+                                    provider_dispatch_attempt=provider_dispatch_attempt,
+                                ),
+                            )
 
                         return _ManagedStream(
                             metrics_stream,
@@ -6063,21 +5989,14 @@ class LiteLLMService:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             if not provider_failure_recorded:
                 provider_failure_recorded = True
-                await await_cancellation_safe(
-                    record_provider_attempt_failure(
-                        tenant_id=tenant_id,
-                        context=context,
-                        model=target_model,
-                        usage_event_key=usage_event_key,
-                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                        error_type=type(e).__name__,
-                        operation="responses_compact" if compact else "responses_api",
-                        stream=True,
-                        reasoning_effort=sent_reasoning_effort,
-                        provider_started=provider_dispatch_attempt_for_failure is not None,
-                        no_spend_proven=provider_rejection_proves_no_spend(e),
-                        provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
-                    )
+                await ledger.record_attempt_failure(
+                    usage_event_key=usage_event_key,
+                    error_type=type(e).__name__,
+                    stream=True,
+                    reasoning_effort=sent_reasoning_effort,
+                    provider_started=provider_dispatch_attempt_for_failure is not None,
+                    no_spend_proven=provider_rejection_proves_no_spend(e),
+                    provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
                 )
             logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")
             raise
