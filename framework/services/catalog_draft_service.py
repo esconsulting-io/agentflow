@@ -26,6 +26,18 @@ class CatalogDraftError(ValueError):
     pass
 
 
+class CatalogDraftAlreadyFinalized(Exception):  # noqa: N818 - a control-flow signal, not an error
+    """A concurrent retry finalized the draft while this request waited on its lock.
+
+    Raised inside the finalizing session so the session closes before the caller reads the saved resource: the
+    read opens its own tenant session, and opening it while the lock session is still held nests (QRY-2).
+    """
+
+    def __init__(self, resource_id: str) -> None:
+        super().__init__(resource_id)
+        self.resource_id = resource_id
+
+
 CatalogDraftKind = Literal["tool", "skill", "agent", "guardrail", "knowledge_base"]
 
 

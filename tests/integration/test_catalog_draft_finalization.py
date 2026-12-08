@@ -201,6 +201,17 @@ async def test_finalize_rolls_back_all_writes_then_concurrent_retries_share_one_
         assert first.status_code == second.status_code == 201, (first.text, second.text)
         resource_id = first.json()["id"]
         assert second.json()["id"] == resource_id
+
+        # A retry that read the draft before the winner committed passes the endpoint's saved-draft check and
+        # only learns the draft is finalized under the draft lock. It must answer with the winner's resource
+        # without reading it while the lock session is still open (QRY-2; the autouse detector fails the test).
+        async def read_before_commit(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr(module, "assign_saved_catalog_draft", read_before_commit)
+        late = await client.post(path, json=payload)
+        assert late.status_code == 201, late.text
+        assert late.json()["id"] == resource_id
     async with db.async_session_factory() as session:
         assert await session.scalar(text(f"SELECT count(*) FROM {kind}s WHERE name=:name"), {"name": name}) == 1
         draft = await session.get(ArtifactInstance, draft_id)

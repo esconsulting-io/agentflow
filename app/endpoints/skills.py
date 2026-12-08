@@ -69,6 +69,7 @@ from framework.services.brand_profile_service import is_managed_brand_skill
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
+    CatalogDraftAlreadyFinalized,
     CatalogDraftError,
     assign_saved_catalog_draft,
     lock_catalog_draft,
@@ -734,7 +735,9 @@ async def _create_skill(
                     raise ValueError("A draft finalization requires its persisted content")
                 draft = await lock_catalog_draft(session, draft_id, "skill", draft_content)
                 if draft.state.get("created"):
-                    return await _written_skill_detail(db, UUID(draft.state["skill_id"]), current_user=current_user)
+                    # A concurrent retry finalized it while this one waited on the draft lock; read it after
+                    # the session closes (QRY-2).
+                    raise CatalogDraftAlreadyFinalized(draft.state["skill_id"])
             ToolGrantChanges.track(session)
             row = await db.create_db_skill(
                 name=request.name,
@@ -765,6 +768,8 @@ async def _create_skill(
                 origin_draft=draft,
             )
             await session.commit()
+    except CatalogDraftAlreadyFinalized as finalized:
+        return await _written_skill_detail(db, UUID(finalized.resource_id), current_user=current_user)
     except AgentsNotFoundError as exc:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,

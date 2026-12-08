@@ -8,7 +8,6 @@
 * <- held by app/endpoints/attachments.py in list_universal_attachments
 * <- held by app/endpoints/catalog_origins.py in get_catalog_origin
 * <- held by app/endpoints/prompt_blocks.py in _update_saved_prompt_block
-* <- held by app/endpoints/tools.py in _create_tool
 * <- held by app/endpoints/tools.py in delete_tool
 * <- held by framework/agents/agent.py in _has_pending_continuation_parts
 * <- held by framework/agents/configuration_service.py in create_agent
