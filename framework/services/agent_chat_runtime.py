@@ -52,6 +52,7 @@ from framework.services.execution_contract import (
 from framework.services.foreground_approvals import is_foreground_approval_event, require_parked_foreground_approval
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event
+from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 
@@ -531,8 +532,12 @@ async def settle_conversation_run(
             return None
         for attempt in range(3):
             try:
-                settled = await ConversationService.finalize_run(
-                    run_id, status=status, error_info=error_info, consume_receipt_seqs=receipts
+                # A Stop's cancellation signal can land while the outcome is being written; the write still
+                # finishes first, so a stopped turn never leaves its run open for orphan recovery.
+                settled = await await_cancellation_safe(
+                    ConversationService.finalize_run(
+                        run_id, status=status, error_info=error_info, consume_receipt_seqs=receipts
+                    )
                 )
                 break
             except DatabaseBusyError as exc:
@@ -566,7 +571,7 @@ async def settle_conversation_run(
     try:
         # The run belongs to this caller even when its root-turn authority was lost.
         with detached_root_turn():
-            await ConversationService.finalize_run(run_id, status="failed", error_info=failure)
+            await await_cancellation_safe(ConversationService.finalize_run(run_id, status="failed", error_info=failure))
     except Exception as exc:  # noqa: BLE001 - orphan recovery settles a run whose failure could not be written
         logger.error(
             f"Failed to settle conversation run {run_id} as failed; orphan recovery will settle it",

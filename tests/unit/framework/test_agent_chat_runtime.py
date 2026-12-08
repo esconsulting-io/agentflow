@@ -107,6 +107,33 @@ async def test_completion_recovery_is_bounded_and_never_retries_uncertain_databa
     assert sleep.await_count == expected_attempts - 1
 
 
+@pytest.mark.parametrize("first_write", ["lands", "loses_authority"])
+async def test_a_stop_signal_during_settlement_cancels_only_after_the_run_is_settled(monkeypatch, first_write) -> None:
+    """The Stop's runtime signal can arrive while the outcome is being written; the run must not stay open."""
+    writing = asyncio.Event()
+    release = asyncio.Event()
+    settled: list[str] = []
+
+    async def finalize(run_id: str, *, status: str, **_: object) -> None:
+        if first_write == "loses_authority" and status != "failed":
+            raise RuntimeError("authority lost")
+        writing.set()
+        await release.wait()
+        settled.append(status)
+
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "finalize_run", finalize)
+    status = "cancelled" if first_write == "lands" else "completed"
+    settlement = asyncio.create_task(agent_chat_runtime.settle_conversation_run(run_id="run_123", status=status))
+    await writing.wait()
+    settlement.cancel()
+    await asyncio.sleep(0)
+    assert not settlement.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await settlement
+    assert settled == [status if first_write == "lands" else "failed"]
+
+
 async def test_auto_skip_pending_question_requests_keeps_marker_when_user_cannot_answer(monkeypatch) -> None:
     marker = SimpleNamespace(id="marker_123", source_type="question_request", source_id="question_123")
     list_markers = AsyncMock(return_value=[marker])

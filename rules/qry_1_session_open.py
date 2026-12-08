@@ -19,11 +19,9 @@ RULE = Rule(
         ]
     ),
     fix=(
-        "Take `session: AsyncSession | None = None` and open through `session_scope(db, session)` for reads or "
-        "`write_scope(db, session)` for writes (`tenant_session_scope` / `tenant_write_scope` where the code uses "
-        "`get_async_session`), so callers can pass the session they already hold. A joined write never commits: "
-        "the caller owns the transaction. Only boundary code (endpoints, workers, the turn orchestrator) opens a "
-        "session for others."
+        "Take `session: AsyncSession | None = None` and open through `session_scope(db, session)` (reads) so callers "
+        "can pass the session they already hold. Only boundary code (endpoints, workers, the turn orchestrator) opens"
+        " a session for others."
     ),
     example="framework/utils/db_session.py:1",
     rationale=(
