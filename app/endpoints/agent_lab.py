@@ -579,15 +579,13 @@ def _agent_lab_tool_definition(tool: ToolData) -> dict[str, Any]:
             tool_registry.get_tool(tool.name) if tool.source == SYSTEM_TOOL_SOURCE else tool_runtime_from_data(tool)
         )
     except (ValueError, TypeError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Assigned tool '{tool.name}' cannot be loaded: {redact_text(str(exc), max_chars=500)}",
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            f"Assigned tool '{tool.name}' cannot be loaded: {redact_text(str(exc), max_chars=500)}",
         ) from exc
     if runtime_tool is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"The definition for assigned tool '{tool.name}' is unavailable",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, f"The definition for assigned tool '{tool.name}' is unavailable")
     definition = runtime_tool.get_tool_definition()
     hidden = configured_locked_arguments(runtime_tool, tool.configuration)
     if not hidden:
@@ -603,7 +601,7 @@ def _agent_lab_tool_definition(tool: ToolData) -> dict[str, Any]:
 
 def _iso(value: datetime | None) -> str:
     if value is None:
-        raise HTTPException(409, "The stored Lab record has no timestamp")
+        raise ApiError(409, ErrorCode.CONFLICT, "The stored Lab record has no timestamp")
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc).isoformat()
     return value.astimezone(timezone.utc).isoformat()
@@ -784,7 +782,7 @@ async def _resolve_candidates(candidate_ids: list[str]) -> list[AgentLabCandidat
     candidates_by_id = {candidate.id: candidate for candidate in await _agent_lab_candidates()}
     missing = [candidate_id for candidate_id in candidate_ids if candidate_id not in candidates_by_id]
     if missing:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown Agent Lab candidates: {missing}")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Unknown Agent Lab candidates: {missing}")
     resolved: list[AgentLabCandidate] = []
     for candidate_id in candidate_ids:
         selected = candidates_by_id[candidate_id]
@@ -869,12 +867,9 @@ async def _require_agent_lab_session(
     await require_conversation_access(session_id, user_id, required_access_level=access_level)
     conversation = await ConversationService.get_conversation(session_id)
     if conversation is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab session '{session_id}' not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent Lab session '{session_id}' not found")
     if not is_agent_lab_session_conversation(conversation):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Conversation '{session_id}' is not an Agent Lab session",
-        )
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation '{session_id}' is not an Agent Lab session")
     return conversation
 
 
@@ -913,12 +908,11 @@ async def _session_messages(
         for response in responses:
             conversation_id = conversation_id_by_candidate_id.get(response.candidate_id)
             if conversation_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        f"Agent Lab message references unknown candidate '{response.candidate_id}' "
-                        f"in experiment '{session_id}'"
-                    ),
+                raise ApiError(
+                    409,
+                    ErrorCode.CONFLICT,
+                    f"Agent Lab message references unknown candidate '{response.candidate_id}' "
+                    f"in experiment '{session_id}'",
                 )
             if response.observed:
                 continue
@@ -989,9 +983,9 @@ async def _load_agent_lab_seed(
     )
     source_conversation = await ConversationService.get_conversation(request.source_conversation_id)
     if source_conversation is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source conversation not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Source conversation not found")
     if source_conversation.agent_id != request.source_agent_id:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source agent does not match the conversation")
+        raise ApiError(409, ErrorCode.CONFLICT, "Source agent does not match the conversation")
 
     assistant_part, user_part = await asyncio.gather(
         ConversationService.get_conversation_part(
@@ -1011,7 +1005,7 @@ async def _load_agent_lab_seed(
         or not isinstance(assistant_part.content, str)
         or not assistant_part.content.strip()
     ):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Source response is unavailable")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Source response is unavailable")
     if (
         user_part is None
         or user_part.part_type != "user"
@@ -1022,16 +1016,14 @@ async def _load_agent_lab_seed(
             and not (user_part.enrichment_data is not None and user_part.enrichment_data.get("attachments"))
         )
     ):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Source prompt is unavailable")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Source prompt is unavailable")
     if len(user_part.content) > _PROMPT_MAX_CHARS:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Source prompt exceeds the {_PROMPT_MAX_CHARS}-character limit",
-        )
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, f"Source prompt exceeds the {_PROMPT_MAX_CHARS}-character limit")
     if len(assistant_part.content) > _OBSERVED_RESPONSE_MAX_CHARS:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Source response exceeds the {_OBSERVED_RESPONSE_MAX_CHARS}-character limit",
+        raise ApiError(
+            422,
+            ErrorCode.REQUEST_INVALID,
+            f"Source response exceeds the {_OBSERVED_RESPONSE_MAX_CHARS}-character limit",
         )
 
     nearest_user_part = await ConversationService.get_latest_root_user_part_before_seq(
@@ -1039,20 +1031,17 @@ async def _load_agent_lab_seed(
         assistant_part.seq,
     )
     if nearest_user_part is None or nearest_user_part.id != user_part.id:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Source prompt is not the response trigger",
-        )
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Source prompt is not the response trigger")
 
     db = await get_database()
     source_agent = await db.get_agent(request.source_agent_id)
     if source_agent is None:
-        raise HTTPException(409, "The selected response's source agent is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The selected response's source agent is unavailable")
     try:
         source_runtime_defaults = _runtime_defaults_from_agent_config(source_agent)
     except ValidationError as exc:
-        raise HTTPException(
-            409, f"Source agent '{request.source_agent_id}' has invalid runtime settings for Lab"
+        raise ApiError(
+            409, ErrorCode.CONFLICT, f"Source agent '{request.source_agent_id}' has invalid runtime settings for Lab"
         ) from exc
 
     [assistant_part] = await expand_visible_citation_parts([assistant_part], surface="agent_lab_seed")
@@ -1169,9 +1158,8 @@ async def _require_configurable_agent_lab_session(
     )
     allowed_message_count = 1 if isinstance(payload.get("source_seed"), dict) else 0
     if len(message_parts) > allowed_message_count:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Agent Lab candidates can only be changed before comparison prompts are sent",
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "Agent Lab candidates can only be changed before comparison prompts are sent"
         )
     return conversation, payload, message_parts
 
@@ -1190,7 +1178,7 @@ async def _commit_agent_lab_candidate_change(conversation: ConversationData, **c
     try:
         return await commit_candidate_change(conversation, **changes)
     except AgentLabCandidateConflict as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
 
 def _stored_message_id(part: Any) -> str:
@@ -1406,7 +1394,9 @@ async def _persist_current_agent_lab_message(
                 )
                 if existing is not None:
                     if existing.extra_metadata.get("submission") != submission:
-                        raise HTTPException(409, "This Lab request ID belongs to a different accepted prompt.")
+                        raise ApiError(
+                            409, ErrorCode.CONFLICT, "This Lab request ID belongs to a different accepted prompt."
+                        )
                     return AgentLabMessage(
                         id=message_id,
                         tool_behavior=stored_tool_behavior(cast(dict[str, Any], existing.extra_metadata)),
@@ -1459,7 +1449,7 @@ async def _persist_current_agent_lab_message(
                     }
                 )
     except AgentLabCandidateConflict as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     await notify_conversation_stream_changed(conversation.id)
     return message
 
@@ -1485,7 +1475,7 @@ def _source_response_request_snapshot(trace: dict[str, Any], call_id: str | None
         except (KeyError, TypeError, ValueError):
             pass
     if selected is None or not isinstance(selected.get("request_snapshot"), dict):
-        raise HTTPException(409, "The source response request snapshot is unavailable or ambiguous")
+        raise ApiError(409, ErrorCode.CONFLICT, "The source response request snapshot is unavailable or ambiguous")
     return selected["request_snapshot"]
 
 
@@ -1498,23 +1488,22 @@ async def _build_agent_lab_recommendation_evidence(
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     raw_seed = payload.get("source_seed")
     if not isinstance(raw_seed, dict):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Automatic recommendations require a Lab session seeded from an original response",
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "Automatic recommendations require a Lab session seeded from an original response"
         )
     seed = AgentLabSeedAudit.model_validate(raw_seed)
     source_conversation = await ConversationService.get_conversation(seed.source_conversation_id)
     if source_conversation is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source conversation not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Source conversation not found")
     if not await is_tenant_admin_principal(current_user, detail="Tenant admin permission required"):
         await require_conversation_access(source_conversation.id, current_user.user_id, required_access_level="viewer")
     if source_conversation.agent_id != seed.source_agent_id:
-        raise HTTPException(409, "The source agent no longer matches the saved Lab seed")
+        raise ApiError(409, ErrorCode.CONFLICT, "The source agent no longer matches the saved Lab seed")
     source_agent_id = seed.source_agent_id
     db = await get_database()
     source_agent = await db.get_agent(source_agent_id)
     if source_agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source agent not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Source agent not found")
 
     source_user_part = await ConversationService.get_conversation_part(
         seed.source_user_part_id,
@@ -1525,9 +1514,9 @@ async def _build_agent_lab_recommendation_evidence(
         conversation_id=source_conversation.id,
     )
     if source_user_part is None or source_user_part.part_type != "user":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The source user message is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The source user message is unavailable")
     if source_assistant_part is None or source_assistant_part.part_type != AGENT_TEXT_PART_TYPE:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The source assistant response is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The source assistant response is unavailable")
 
     source_parts = await ConversationService.get_conversation_parts(
         source_conversation.id,
@@ -1662,8 +1651,10 @@ async def _build_agent_lab_recommendation_evidence(
 
     available_models = sorted(model["id"] for model in await tenant_model_payloads(current_user) if model["available"])
     if not available_models:
-        raise HTTPException(
-            409, "No accessible models are available for recommendations. Check model access and retry."
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "No accessible models are available for recommendations. Check model access and retry.",
         )
     model_details = {}
     for model_id in available_models:
@@ -1731,7 +1722,7 @@ async def _build_agent_lab_recommendation_evidence(
             },
         )
     except AgentLabEvidenceTooLarge as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -1745,7 +1736,7 @@ class AgentLabResolutionContext:
 async def _load_agent_lab_resolution_context(db: Any, agent_id: str) -> AgentLabResolutionContext:
     source_agent = await db.get_agent(agent_id)
     if source_agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source agent not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Source agent not found")
     assignments = await get_active_agent_tool_assignments(db, [agent_id])
     skill_ids, artifact_ids = await get_agent_lab_available_resource_ids(db, agent_id)
     return AgentLabResolutionContext(
@@ -1771,10 +1762,7 @@ async def _resolve_agent_lab_effective_config(
     try:
         runtime_overrides = AgentRuntimeOverrides.model_validate(config.runtime_overrides)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Recommendation runtime settings are invalid: {exc}",
-        ) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, f"Recommendation runtime settings are invalid: {exc}") from exc
 
     if context is None:
         context = await _load_agent_lab_resolution_context(db, agent_id)
@@ -1789,15 +1777,11 @@ async def _resolve_agent_lab_effective_config(
 
         missing = [value for value in values if value not in allowed_ids]
         if missing:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Recommendation references unknown {label}: {sorted(set(missing))}",
+            raise ApiError(
+                422, ErrorCode.REQUEST_INVALID, f"Recommendation references unknown {label}: {sorted(set(missing))}"
             )
         if len(values) != len(set(values)):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Recommendation contains duplicate {label} assignments",
-            )
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, f"Recommendation contains duplicate {label} assignments")
         return list(values)
 
     selected_tools = resolve_values(config.selected_tools, "tools", context.tool_ids)
@@ -1817,7 +1801,7 @@ async def _resolve_agent_lab_effective_config(
             tool_names=frozenset(tool.name for tool in await ToolService.list_tools_by_ids(sorted(selected_tool_ids))),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
 
     source_llm_config = dict(
         runtime_defaults if runtime_defaults is not None else context.source_agent.llm_config or {}
@@ -1847,10 +1831,7 @@ async def _resolve_agent_lab_effective_config(
             require_json_schema=require_json_schema,
         )
     except TenantModelPolicyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     if runtime_overrides.model is not None:
         runtime_overrides = runtime_overrides.model_copy(update={"model": resolved_model.model})
 
@@ -1884,15 +1865,14 @@ async def _resolve_agent_lab_effective_config(
             )
             if reasoning_error is not None:
                 raise reasoning_error from exc
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                "These settings cannot run: "
-                + (
-                    exc.errors(include_url=False)[0]["msg"].removeprefix("Value error, ")
-                    if isinstance(exc, ValidationError)
-                    else str(exc)
-                )
+        raise ApiError(
+            422,
+            ErrorCode.REQUEST_INVALID,
+            "These settings cannot run: "
+            + (
+                exc.errors(include_url=False)[0]["msg"].removeprefix("Value error, ")
+                if isinstance(exc, ValidationError)
+                else str(exc)
             ),
         ) from exc
 
@@ -1903,12 +1883,11 @@ async def _resolve_agent_lab_effective_config(
             else None
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                "This recommendation has incompatible instruction settings. "
-                "Generate new recommendations or edit its prompt blocks."
-            ),
+        raise ApiError(
+            422,
+            ErrorCode.REQUEST_INVALID,
+            "This recommendation has incompatible instruction settings. "
+            "Generate new recommendations or edit its prompt blocks.",
         ) from exc
 
     return config.model_copy(
@@ -1991,7 +1970,7 @@ async def page_agent_lab_mock_tool_catalog(
     try:
         after = decode_named_cursor(cursor, context=context) if cursor is not None else None
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     tools = sorted(await available_mock_tools(), key=lambda tool: (tool.name, str(tool.id)))
     page = [tool for tool in tools if after is None or (tool.name, str(tool.id)) > after][: limit + 1]
     next_cursor = None
@@ -2044,7 +2023,7 @@ async def generate_agent_lab_recommendations(
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     tenant_id = getattr(current_user, "tenant_name", None)
     if not isinstance(tenant_id, str) or not tenant_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tenant context is required")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Tenant context is required")
     auto = agent_lab_auto_state(conversation)
     if auto.attempt is not None and auto.attempt.status in {"queued", "processing"}:
         if not auto.attempt.job_id or not await expire_agent_lab_recommendation_if_stale(auto.attempt.job_id):
@@ -2066,7 +2045,9 @@ async def generate_agent_lab_recommendations(
     current_user = execution_principal
     funding = execution_principal.runtime_budget_context
     if funding is None:
-        raise HTTPException(409, "Recommendation generation requires the caller's trusted budget context")
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "Recommendation generation requires the caller's trusted budget context"
+        )
     snapshot = await _build_agent_lab_recommendation_evidence(
         conversation=conversation,
         feedback=request.feedback,
@@ -2164,7 +2145,7 @@ async def get_agent_lab_recommendation_state(
 def _recommendation_by_id(auto: AgentLabAutoState, proposal_id: str) -> AgentLabStoredProposal:
     stored = next((item for item in auto.proposals if item.proposal.id == proposal_id), None)
     if stored is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Recommendation '{proposal_id}' not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Recommendation '{proposal_id}' not found")
     return stored
 
 
@@ -2182,10 +2163,7 @@ async def _update_agent_lab_auto(
         )
     except ValueError as exc:
         if expected_auto is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This recommendation changed; reload and try again",
-            ) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, "This recommendation changed; reload and try again") from exc
         raise
 
 
@@ -2205,17 +2183,11 @@ async def update_agent_lab_recommendation(
     auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
     if stored.status in {"approved", "rejected"}:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This recommendation can no longer be edited")
+        raise ApiError(409, ErrorCode.CONFLICT, "This recommendation can no longer be edited")
     if stored.revision != request.revision:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This recommendation changed; reload and try again",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, "This recommendation changed; reload and try again")
     if request.proposal.id != proposal_id:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Proposal id does not match the route",
-        )
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Proposal id does not match the route")
     next_proposals = [
         item.model_copy(update={"proposal": request.proposal, "status": "edited", "revision": item.revision + 1})
         if item.proposal.id == proposal_id
@@ -2245,10 +2217,7 @@ async def reject_agent_lab_recommendation(
     auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
     if stored.status == "approved":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An approved recommendation cannot be rejected",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, "An approved recommendation cannot be rejected")
     next_proposals = [
         item.model_copy(update={"status": "rejected"}) if item.proposal.id == proposal_id else item
         for item in auto.proposals
@@ -2288,22 +2257,19 @@ async def approve_agent_lab_recommendation(
                 principal=current_user,
             )
         if stored_proposal.status == "rejected":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail="A rejected recommendation cannot be approved"
-            )
+            raise ApiError(409, ErrorCode.CONFLICT, "A rejected recommendation cannot be approved")
         candidates = agent_lab_sessions.stored_candidates(conversation)
         if len(candidates) >= _MAX_CANDIDATES:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Agent Lab supports at most {_MAX_CANDIDATES} candidates",
-            )
+            raise ApiError(409, ErrorCode.CONFLICT, f"Agent Lab supports at most {_MAX_CANDIDATES} candidates")
         if "source_seed" not in payload:
-            raise HTTPException(409, "This recommendation has no source response; create a seeded Lab session")
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "This recommendation has no source response; create a seeded Lab session"
+            )
         try:
             source_seed = AgentLabSeedAudit.model_validate(payload["source_seed"])
         except ValidationError as exc:
-            raise HTTPException(
-                409, "The retained source response is invalid; create a new seeded Lab session"
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "The retained source response is invalid; create a new seeded Lab session"
             ) from exc
         resolved_source_candidates = await _resolve_candidates([source_seed.source_agent_id])
         source_catalog_candidate = next(
@@ -2315,7 +2281,7 @@ async def approve_agent_lab_recommendation(
             None,
         )
         if source_catalog_candidate is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The source agent is no longer available")
+            raise ApiError(404, ErrorCode.NOT_FOUND, "The source agent is no longer available")
         next_candidate = _candidate_with_next_slot_id(source_catalog_candidate, candidates)
         db = await get_database()
         effective_config = await _resolve_agent_lab_effective_config(
@@ -2343,7 +2309,7 @@ async def approve_agent_lab_recommendation(
         approved_auto = auto.model_copy(update={"proposals": approved_proposals})
         message_parts = await _session_message_parts_for_mutation(session_id)
         if not message_parts:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The seeded Lab response is unavailable")
+            raise ApiError(409, ErrorCode.CONFLICT, "The seeded Lab response is unavailable")
         message_part = message_parts[0]
         existing_message_responses = agent_lab_sessions.stored_message_responses(message_part)
         candidate_origin_id = f"{AGENT_LAB_METADATA_KEY}:recommendation:{session_id}:{proposal_id}"
@@ -2369,7 +2335,7 @@ async def approve_agent_lab_recommendation(
             },
         }
         if conversation.owner_user_id is None:
-            raise HTTPException(409, "The Lab session has no owner")
+            raise ApiError(409, ErrorCode.CONFLICT, "The Lab session has no owner")
         try:
             approval_result = await ConversationService.commit_agent_lab_recommendation_approval(
                 session_id=session_id,
@@ -2406,7 +2372,7 @@ async def approve_agent_lab_recommendation(
                 message_responses=[_stored_message_response_payload(item) for item in next_message_responses],
             )
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         if approval_result is None:
             latest = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
             latest_auto = agent_lab_auto_state(latest)
@@ -2418,7 +2384,7 @@ async def approve_agent_lab_recommendation(
                     claims=request_claims,
                     principal=current_user,
                 )
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The Agent Lab recommendation changed")
+            raise ApiError(409, ErrorCode.CONFLICT, "The Agent Lab recommendation changed")
         updated, _candidate_conversation = approval_result
         return request_owned_lab_response(
             await _agent_lab_session_response(updated),
@@ -2448,18 +2414,18 @@ async def promote_agent_lab_response(
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
     if part is None or not isinstance(part.extra_metadata, dict):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab message not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab message not found")
     responses = agent_lab_sessions.stored_message_responses(part)
     response = next((item for item in responses if item.candidate_id == candidate_id), None)
     if response is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab response not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab response not found")
     if response.observed:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The original response cannot be promoted")
+        raise ApiError(409, ErrorCode.CONFLICT, "The original response cannot be promoted")
     candidate = next(
         (item for item in agent_lab_sessions.stored_candidates(conversation) if item.id == candidate_id), None
     )
     if candidate is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab candidate not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab candidate not found")
     source_request_sha = None
     if request.destination == "source":
         require_user_principal(current_user, detail="Source apply requires an explicit user review")
@@ -2477,7 +2443,7 @@ async def promote_agent_lab_response(
                 candidate.agent_id, cast(uuid.UUID, request.request_id), source_request_sha, current_user
             )
         except SourceChangeConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         if replay is not None:
             return await _source_change_result(replay, current_user)
     try:
@@ -2500,7 +2466,7 @@ async def promote_agent_lab_response(
                     candidate.agent_id, cast(uuid.UUID, request.request_id), cast(str, source_request_sha), current_user
                 )
             except SourceChangeConflict as exc:
-                raise HTTPException(409, str(exc)) from exc
+                raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
             if replay is not None:
                 return await _source_change_result(replay, current_user)
         raise
@@ -2522,7 +2488,7 @@ async def _promote_selected_response(
     if request.evaluation_run_id is not None and "evaluation_source" not in agent_lab_sessions.agent_lab_payload(
         conversation
     ):
-        raise HTTPException(status_code=409, detail="This Lab session has no evaluation configuration to select")
+        raise ApiError(409, ErrorCode.CONFLICT, "This Lab session has no evaluation configuration to select")
     if "evaluation_source" in agent_lab_sessions.agent_lab_payload(conversation):
         # agent_lab_evaluations imports this module at load for its route models.
         from app.endpoints.agent_lab_evaluations import (  # noqa: PLC0415  # LAYER-1: import cycle
@@ -2550,7 +2516,9 @@ async def _promote_selected_response(
                 validated=product_scoring_receipt(saved_run, candidate_position=validated_winner.candidate_position),
             )
         except ValueError as exc:
-            raise HTTPException(409, "The validation scoring evidence is incomplete; run a new validation") from exc
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "The validation scoring evidence is incomplete; run a new validation"
+            ) from exc
         promotion_origin = await retain_promotion_evidence(promotion_evidence)
         if request.destination == "source":
             source_intent = AgentLabSourceApplyIntent(
@@ -2566,10 +2534,7 @@ async def _promote_selected_response(
             candidate.conversation_id, message_ids=(response.message_id,), limit=1
         )
         if not runs or runs[0].status != "completed":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Only a completed candidate response can be promoted",
-            )
+            raise ApiError(409, ErrorCode.CONFLICT, "Only a completed candidate response can be promoted")
     effective_config = response.effective_config
     if evaluated_runtime is not None:
         # agent_lab_evaluations imports this module at load for its route models.
@@ -2628,8 +2593,10 @@ def _require_persistable_agent_overrides(overrides: dict[str, Any]) -> None:
     }
     unsupported = sorted(set(overrides) - persistent_fields)
     if unsupported:
-        raise HTTPException(
-            409, "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported)
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported),
         )
 
 
@@ -2665,12 +2632,10 @@ async def _create_improved_agent(
         try:
             source_config_fingerprint = await configuration_fingerprint(source_agent_id, current_user.user_id)
         except EvaluationConfigurationConflict as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists"
-            ) from exc
+            raise ApiError(404, ErrorCode.NOT_FOUND, "The candidate agent no longer exists") from exc
     source_agent = await db.get_agent(source_agent_id)
     if source_agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "The candidate agent no longer exists")
     if effective_config is not None:
         effective_config = await _resolve_agent_lab_effective_config(
             effective_config,
@@ -2703,16 +2668,12 @@ async def _create_improved_agent(
     block_mutations: list[dict[str, Any]] = []
     if effective_config is not None and effective_config.prompt_block_removals:
         if not isinstance(block_ids, list):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="The source agent prompt configuration is unavailable",
-            )
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, "The source agent prompt configuration is unavailable")
         removals = set(effective_config.prompt_block_removals)
         missing_block_ids = sorted(removals - set(block_ids))
         if missing_block_ids:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Cannot remove unavailable prompt blocks: {missing_block_ids}",
+            raise ApiError(
+                422, ErrorCode.REQUEST_INVALID, f"Cannot remove unavailable prompt blocks: {missing_block_ids}"
             )
         block_ids = [block_id for block_id in block_ids if block_id not in removals]
     if effective_config is not None and effective_config.prompt_blocks:
@@ -2721,12 +2682,10 @@ async def _create_improved_agent(
         for block in effective_config.prompt_blocks:
             inline_block = InlinePromptBlock.model_validate(block)
             if inline_block.name in existing_block_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=(
-                        f"Cannot promote prompt block '{inline_block.name}' because it already exists "
-                        "on the source agent"
-                    ),
+                raise ApiError(
+                    422,
+                    ErrorCode.REQUEST_INVALID,
+                    f"Cannot promote prompt block '{inline_block.name}' because it already exists on the source agent",
                 )
             block_mutations.append(
                 {
@@ -2807,9 +2766,9 @@ async def _create_improved_agent(
                 role=ExecutionType(source_apply.role),
             )
         except PermissionError as exc:
-            raise HTTPException(403, str(exc)) from exc
+            raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
         except (SourceChangeConflict, EvaluationConfigurationConflict, ValueError) as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         return await _source_change_result(receipt, current_user)
     kb_ids = (
         list(source_agent.knowledge_bases)
@@ -2817,15 +2776,14 @@ async def _create_improved_agent(
         else await db.get_knowledge_bases(source_agent_id)
     )
     if name is None:
-        raise HTTPException(422, "Fork promotion requires an agent name")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Fork promotion requires an agent name")
     assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
     if kb_ids:
         assignment_authorization = await assignment_authorizer(kb_ids, None)
         unassignable = sorted(set(kb_ids) - set(assignment_authorization.manageable_ids))
         if unassignable:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot promote with unassignable knowledge bases: {', '.join(unassignable)}",
+            raise ApiError(
+                409, ErrorCode.CONFLICT, f"Cannot promote with unassignable knowledge bases: {', '.join(unassignable)}"
             )
     try:
         created = await AgentConfigurationService.create_agent(
@@ -2861,7 +2819,7 @@ async def _create_improved_agent(
             record_initial_configuration=True,
         )
     except AgentCatalogAccessDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     except (
         AgentConfigurationConflict,
         AgentConfigurationTargetMissing,
@@ -2870,7 +2828,7 @@ async def _create_improved_agent(
         InvalidToolAssignmentsError,
         RequiredToolError,
     ) as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return AgentLabPromotedAgent(
         agent_id=created.id,
         name=created.name,
@@ -2886,7 +2844,7 @@ async def _source_change_result(
     agent = await db.get_agent(receipt.agent_id)
     evidence = await load_source_change_evidence(receipt.agent_id, receipt.id, principal)
     if agent is None or evidence is None:
-        raise HTTPException(404, "Applied source agent not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Applied source agent not found")
     return AgentLabPromotedAgent(
         agent_id=agent.id,
         name=agent.name,
@@ -3042,10 +3000,7 @@ async def _create_agent_lab_session(
     candidates = await _resolve_candidates(request.candidate_ids)
     seed = await _load_agent_lab_seed(request.seed, current_user) if request.seed is not None else None
     if seed is not None and seed.source_agent_id not in {candidate.agent_id for candidate in candidates}:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="The source agent must remain selected for a seeded experiment",
-        )
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "The source agent must remain selected for a seeded experiment")
     if evaluation_source is not None:
         if seed is None:
             raise ValueError("Evaluation provenance requires a seeded experiment")
@@ -3059,7 +3014,7 @@ async def _create_agent_lab_session(
         try:
             await validate_saved_tool_mocks(behavior.tool_mocks)
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     title = request.title or _DEFAULT_CONVERSATION_TITLE
     title_mode = _TITLE_MODE_MANUAL if request.title is not None else _TITLE_MODE_AUTO
     source_conversation_id = seed.source_conversation_id if seed is not None else None
@@ -3185,9 +3140,8 @@ async def add_agent_lab_candidate(
     )
     candidates = agent_lab_sessions.stored_candidates(conversation)
     if len(candidates) >= _MAX_CANDIDATES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Agent Lab sessions cannot contain more than {_MAX_CANDIDATES} candidates",
+        raise ApiError(
+            422, ErrorCode.REQUEST_INVALID, f"Agent Lab sessions cannot contain more than {_MAX_CANDIDATES} candidates"
         )
 
     candidate = _candidate_with_next_slot_id((await _resolve_candidates([request.candidate_id]))[0], candidates)
@@ -3232,15 +3186,11 @@ async def replace_agent_lab_candidate(
     candidates = agent_lab_sessions.stored_candidates(conversation)
     candidate_index = next((index for index, candidate in enumerate(candidates) if candidate.id == candidate_id), None)
     if candidate_index is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Agent Lab candidate '{candidate_id}' not found in session '{session_id}'",
+        raise ApiError(
+            404, ErrorCode.NOT_FOUND, f"Agent Lab candidate '{candidate_id}' not found in session '{session_id}'"
         )
     if _seed_candidate_id(payload, candidates) == candidate_id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="The original Agent Lab response is read-only",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, "The original Agent Lab response is read-only")
 
     current_candidate = candidates[candidate_index]
     requested_candidate = (await _resolve_candidates([request.candidate_id]))[0]
@@ -3303,21 +3253,16 @@ async def remove_agent_lab_candidate(
     )
     candidates = agent_lab_sessions.stored_candidates(conversation)
     if len(candidates) <= _MIN_CANDIDATES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Agent Lab sessions must contain at least {_MIN_CANDIDATES} candidate",
+        raise ApiError(
+            422, ErrorCode.REQUEST_INVALID, f"Agent Lab sessions must contain at least {_MIN_CANDIDATES} candidate"
         )
     candidate_index = next((index for index, candidate in enumerate(candidates) if candidate.id == candidate_id), None)
     if candidate_index is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Agent Lab candidate '{candidate_id}' not found in session '{session_id}'",
+        raise ApiError(
+            404, ErrorCode.NOT_FOUND, f"Agent Lab candidate '{candidate_id}' not found in session '{session_id}'"
         )
     if _seed_candidate_id(payload, candidates) == candidate_id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="The original Agent Lab response is read-only",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, "The original Agent Lab response is read-only")
     current_candidate = candidates[candidate_index]
     next_candidates = [candidate for candidate in candidates if candidate.id != candidate_id]
     stored_responses = None
@@ -3353,7 +3298,7 @@ async def delete_agent_lab_session(
     # Configuration drift prevents execution, but must not prevent owner erasure.
     await _require_agent_lab_session(session_id, current_user.user_id, access_level="owner")
     if not await ConversationService.delete_conversation(session_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Agent Lab session not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab session not found")
 
 
 @router.get("/sessions/{session_id}", response_model=AgentLabSession)
@@ -3404,9 +3349,8 @@ async def update_agent_lab_candidate_overrides(
             matched_candidate = True
         updated_candidates.append(candidate)
     if not matched_candidate:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Agent Lab candidate '{candidate_id}' not found in session '{session_id}'",
+        raise ApiError(
+            404, ErrorCode.NOT_FOUND, f"Agent Lab candidate '{candidate_id}' not found in session '{session_id}'"
         )
 
     updated = await _commit_agent_lab_candidate_change(
@@ -3448,15 +3392,13 @@ async def create_agent_lab_message(
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         candidates = agent_lab_sessions.stored_candidates(conversation)
         if len(candidates) > _MAX_CANDIDATES:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Agent Lab sessions cannot run more than {_MAX_CANDIDATES} candidates; start a new experiment",
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                f"Agent Lab sessions cannot run more than {_MAX_CANDIDATES} candidates; start a new experiment",
             )
         if not candidates:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Agent Lab message must select at least one configured run",
-            )
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent Lab message must select at least one configured run")
 
         attachment_metadata = await gather_authorized_attachment_metadata_by_file_id(
             request.attachment_ids, current_user
@@ -3485,7 +3427,7 @@ async def create_agent_lab_message(
             try:
                 await validate_saved_tool_mocks(behavior.tool_mocks)
             except ValueError as exc:
-                raise HTTPException(422, str(exc)) from exc
+                raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
         message = await _persist_current_agent_lab_message(
             conversation,
             message_id=message_id,
@@ -3546,7 +3488,7 @@ async def update_agent_lab_message_response(
             recommended_reason=request.recommended_reason,
         )
     except AgentLabCandidateConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return AgentLabUpdateMessageResponse(response=response)
 
 
@@ -3586,7 +3528,7 @@ async def start_agent_lab_message_response(
                 request_claims=request_claims,
             )
         except AgentLabCandidateConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         return request_owned_lab_response(
             AgentLabUpdateMessageResponse(response=response),
             tasks=background_tasks,
@@ -3631,7 +3573,7 @@ async def retry_agent_lab_message_response(
                 request_claims=request_claims,
             )
         except AgentLabCandidateConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         return request_owned_lab_response(
             AgentLabUpdateMessageResponse(response=response),
             tasks=background_tasks,

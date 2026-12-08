@@ -11,6 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
+from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
@@ -55,6 +56,7 @@ from framework.artifacts.specs import (
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
@@ -210,12 +212,11 @@ def _serialize_action_summary(summary: dict[str, Any]) -> str:
     summary_text = json.dumps(summary, ensure_ascii=False, default=str)
     summary_bytes = len(summary_text.encode("utf-8"))
     if summary_bytes > _MAX_ACTION_SUMMARY_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=(
-                f"Artifact action summary exceeds {_MAX_ACTION_SUMMARY_BYTES} bytes "
-                f"(received {summary_bytes}). Trim the payload."
-            ),
+        raise ApiError(
+            413,
+            ErrorCode.REQUEST_TOO_LARGE,
+            f"Artifact action summary exceeds {_MAX_ACTION_SUMMARY_BYTES} bytes "
+            f"(received {summary_bytes}). Trim the payload.",
         )
     return summary_text
 
@@ -241,7 +242,7 @@ async def list_artifacts(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ArtifactListResponse:
     if current_user.principal_kind != "human":
-        raise HTTPException(status_code=403, detail="Artifact listing requires a user principal")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Artifact listing requires a user principal")
     artifacts, total = await ArtifactService.list_artifacts_for_user(
         current_user.user_id,
         artifact_type=artifact_type,
@@ -268,7 +269,7 @@ async def get_artifact(
     """
     artifact = await _require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -285,7 +286,7 @@ async def delete_artifact(
 ) -> None:
     artifact = await _require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -294,7 +295,7 @@ async def delete_artifact(
     )
 
     if not await ArtifactService.delete_artifact(artifact_id):
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
     return None
 
 
@@ -319,9 +320,10 @@ async def update_artifact_state(
     """
     encoded_state = json.dumps(body.state, ensure_ascii=False, separators=(",", ":")).encode()
     if len(encoded_state) > _MAX_ARTIFACT_STATE_UPDATE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Artifact state update cannot exceed {_MAX_ARTIFACT_STATE_UPDATE_BYTES} bytes",
+        raise ApiError(
+            413,
+            ErrorCode.REQUEST_TOO_LARGE,
+            f"Artifact state update cannot exceed {_MAX_ARTIFACT_STATE_UPDATE_BYTES} bytes",
         )
 
     # Resolve every dependency needed by the post-commit goal wake before the
@@ -339,7 +341,7 @@ async def update_artifact_state(
         )
         artifact, action_events, review_marker = state_result
     except ArtifactContentConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ArtifactStatePermissionError as exc:
         raise HTTPException(
             status_code=400,
@@ -358,7 +360,7 @@ async def update_artifact_state(
         ) from exc
 
     if not artifact:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await _queue_goal_progress_for_artifact_state_actions(
         conversation_id=artifact.conversation_id,
@@ -426,7 +428,7 @@ async def record_artifact_action(
     """
     artifact = await _require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -442,20 +444,18 @@ async def record_artifact_action(
         include_archived=True,
     )
     if not spec:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
+        raise ApiError(
+            500, ErrorCode.SERVER_ERROR, f"Artifact type '{artifact.artifact_type}' is not registered in this tenant."
         )
     declared_events = get_event_actions(artifact.artifact_type)
     form_source = spec.mdx_source if body.action_name in {FORM_SUBMITTED_ACTION, BUTTON_CLICKED_ACTION} else None
     if form_source is None and body.action_name not in declared_events:
         declared = ", ".join(sorted(declared_events)) or "(none)"
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Event action '{body.action_name}' is not declared on artifact type "
-                f"'{artifact.artifact_type}'. Declared event actions: {declared}"
-            ),
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            f"Event action '{body.action_name}' is not declared on artifact type "
+            f"'{artifact.artifact_type}'. Declared event actions: {declared}",
         )
 
     summary = body.summary
@@ -482,7 +482,7 @@ async def record_artifact_action(
                 summary = prepared.summary
                 expected_updated_at = prepared.expected_updated_at
         except ArtifactContentConflict as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         except ValidationError as exc:
             raise HTTPException(
                 status_code=400,
@@ -492,7 +492,7 @@ async def record_artifact_action(
                 },
             ) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     else:
         summary = _validate_action_summary(
             artifact_type=artifact.artifact_type,
@@ -516,7 +516,7 @@ async def record_artifact_action(
     outbox_intent = None
     if triggers_follow_up:
         if execution_user.runtime_budget_context is None:
-            raise HTTPException(status_code=503, detail="Budget context is unavailable for artifact follow-up.")
+            raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget context is unavailable for artifact follow-up.")
         follow_up_part_id = artifact_action_follow_up_part_id(
             artifact_id=artifact.id, action_name=body.action_name, event_id=body.event_id
         )
@@ -561,7 +561,7 @@ async def record_artifact_action(
             outbox_intent=outbox_intent,
         )
     except (ArtifactActionEventLimitError, ArtifactContentConflict, ArtifactCatalogChangedError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     if not is_new_action:
         return ArtifactActionResponse(
             ok=True,
@@ -606,13 +606,13 @@ async def _apply_plan_ops(
             user_id=current_user.user_id,
         )
     except UserPlanOpError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except PlanStepNotFoundError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except OptimisticLockError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     if not updated:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
     return await _artifact_to_response(updated)
 
@@ -659,11 +659,11 @@ async def update_artifact_content(
             },
         ) from exc
     except OptimisticLockError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ArtifactCatalogChangedError as exc:
-        raise HTTPException(status_code=409, detail="This artifact type changed. Reload it before editing.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "This artifact type changed. Reload it before editing.") from exc
     if not updated:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
     return await _artifact_to_response(updated)
 
@@ -695,18 +695,18 @@ async def download_artifact(
 
     content = artifact.content if isinstance(artifact.content, dict) else {}
     if sheet_name is not None and output_format != "csv":
-        raise HTTPException(status_code=400, detail="sheet_name is only supported for spreadsheet CSV exports")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "sheet_name is only supported for spreadsheet CSV exports")
     if output_format in {"xlsx", "csv"}:
         if artifact.artifact_type != "spreadsheet":
-            raise HTTPException(
-                status_code=400, detail=f"{output_format.upper()} export requires a spreadsheet artifact"
+            raise ApiError(
+                400, ErrorCode.BAD_REQUEST, f"{output_format.upper()} export requires a spreadsheet artifact"
             )
         try:
             export_bytes = (
                 workbook_csv(content, sheet_name=sheet_name) if output_format == "csv" else workbook_xlsx(content)
             )
         except ValidationError as exc:
-            raise HTTPException(status_code=400, detail="Spreadsheet has no valid calculated snapshot") from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "Spreadsheet has no valid calculated snapshot") from exc
         except ValueError as exc:
             detail = str(exc) if output_format == "csv" else "Spreadsheet has no valid calculated snapshot"
             raise HTTPException(status_code=400, detail=detail) from exc
@@ -720,7 +720,7 @@ async def download_artifact(
     title = str(content.get("title") or "Report")
 
     if not isinstance(markdown, str) or not markdown:
-        raise HTTPException(status_code=400, detail="Artifact has no markdown content to export")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Artifact has no markdown content to export")
 
     safe_filename = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip() or "Report"
     try:
@@ -742,7 +742,7 @@ async def download_artifact(
             media_type = "application/pdf"
     except Exception as e:  # noqa: BLE001 - convert arbitrary converter failures to the correlated HTTP error boundary
         logger.error(f"Failed to convert artifact {artifact_id} to {output_format.upper()}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to convert artifact to {output_format.upper()}") from e
+        raise ApiError(500, ErrorCode.SERVER_ERROR, f"Failed to convert artifact to {output_format.upper()}") from e
 
     return Response(
         content=export_bytes,

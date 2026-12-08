@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 
 from app.endpoints import admin
@@ -178,7 +179,7 @@ async def test_attach_provider_batch_recovery_redacts_exception_secrets(
         AsyncMock(side_effect=error(f"provider rejected api_key={secret}")),
     )
 
-    with pytest.raises(admin.HTTPException) as exc:
+    with pytest.raises(HTTPException) as exc:
         await admin.attach_admin_provider_batch_recovery(
             job_id="job-1",
             request=admin.AttachProviderBatchRequest(

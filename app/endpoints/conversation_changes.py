@@ -8,10 +8,10 @@ import hashlib
 import json
 from typing import Any
 
-from fastapi import HTTPException
-
+from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.streaming.conversation_stream_notifications import (
     ConversationStreamWakeCursor,
     capture_conversation_stream_wake_cursor,
@@ -26,7 +26,7 @@ async def conversation_revision(conversation_id: str) -> str:
     db = await get_database()
     token = await db.get_conversation_stream_change_token(conversation_id)
     if token is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
     # Includes persisted part revisions and run/marker changes, not just max(seq).
     encoded = json.dumps(token, sort_keys=True, default=str, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()

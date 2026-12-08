@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
+from app.api_errors import ApiError
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.request_context import set_request_tool_context
@@ -18,6 +19,7 @@ from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, K
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
+from framework.error_codes import ErrorCode
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
@@ -34,7 +36,7 @@ RequireArtifact = Callable[[str], Awaitable[ArtifactData]]
 async def require_artifact(artifact_id: str) -> ArtifactData:
     artifact = await ArtifactService.get_artifact(artifact_id)
     if artifact is None:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
     return artifact
 
 
@@ -78,7 +80,7 @@ async def apply_artifact_state_delta_if_matches(
     )
     updated_artifact, _previous, updated = update_result
     if updated_artifact is None:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
     if not updated:
         raise HTTPException(status_code=409, detail=conflict_detail)
 

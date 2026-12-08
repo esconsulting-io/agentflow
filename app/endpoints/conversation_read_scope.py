@@ -4,8 +4,9 @@ Personal chat reads retain their existing grant checks and exact runtime
 partition. Tenant-admin HQ reads additionally include authorized child accounts.
 """
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 
+from app.api_errors import ApiError
 from app.endpoints.scope_payload import scope_path_payload
 from app.endpoints.scope_selection import resolve_verified_scope_selection
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
@@ -13,6 +14,7 @@ from app.scope_headers import selected_scope_headers_present
 from config import settings
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database.connection import get_current_tenant
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopeDirectoryError, ScopePath
@@ -27,13 +29,17 @@ async def resolve_conversation_read_visibility(
     if not selected_scope_headers_present(request):
         return None
     if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
-        raise HTTPException(403, detail="Runtime session scope cannot be overridden by request headers.")
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Runtime session scope cannot be overridden by request headers."
+        )
     if get_current_tenant() != current_user.tenant_name:
-        raise HTTPException(403, detail="Conversation scope does not match the authenticated tenant.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Conversation scope does not match the authenticated tenant.")
     try:
         selection = await resolve_verified_scope_selection(request, current_user, scope_label="Conversation")
     except ScopeDirectoryError as exc:
-        raise HTTPException(503, detail="Conversation scope resolution is temporarily unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Conversation scope resolution is temporarily unavailable."
+        ) from exc
     if selection is None:
         raise RuntimeError("scope selection headers were present")
     provider, path = selection
@@ -61,10 +67,14 @@ async def resolve_conversation_read_visibility(
                 raise ValueError("Scope directory returned an unauthorized child")
             paths = (path, *(ScopePath(segments=(*path.segments, child)) for child in children))
         except (PluginProviderNotFoundError, PluginProviderUnavailableError, ScopeDirectoryError) as exc:
-            raise HTTPException(503, detail="Conversation scope directory is temporarily unavailable.") from exc
+            raise ApiError(
+                503, ErrorCode.SERVICE_UNAVAILABLE, "Conversation scope directory is temporarily unavailable."
+            ) from exc
         except (TypeError, ValueError) as exc:
-            raise HTTPException(403, detail="Conversation scope is invalid or no longer authorized.") from exc
+            raise ApiError(
+                403, ErrorCode.PERMISSION_DENIED, "Conversation scope is invalid or no longer authorized."
+            ) from exc
     else:
-        raise HTTPException(403, detail="Conversation scope type is not supported.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Conversation scope type is not supported.")
     keys = tuple(sorted({canonical_scope_partition(current_user.tenant_name, scope_path_payload(p)) for p in paths}))
     return ConversationReadVisibility(current_user.tenant_name, keys)

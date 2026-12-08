@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api_errors import ApiError, api_error_responses
@@ -201,16 +201,16 @@ async def regenerate_brand_profile_endpoint(
             503, ErrorCode.BRAND_UNAVAILABLE, "Website autofill is unavailable in this installation."
         ) from None
     except UnsafeUrlError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
     except LookupError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from None
     except Exception as exc:  # noqa: BLE001 — surface upstream HTTP / parser failures as 502
         logger.warning(
             f"Brand regenerate failed: {exc}",
             event="brand_profile.regenerate.failed",
             data={"error": str(exc)},
         )
-        raise HTTPException(status_code=502, detail="Could not regenerate brand profile.") from None
+        raise ApiError(502, ErrorCode.SERVER_ERROR, "Could not regenerate brand profile.") from None
 
 
 @router.post(

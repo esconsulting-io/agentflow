@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.api_errors import ApiError
 from app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.mcp_server.delegation import end_upstream_session
@@ -30,6 +31,7 @@ from framework.agent_mcp.exposure_service import (
     validate_server_name,
 )
 from framework.agent_mcp.grant_service import list_user_connected_apps, revoke_user_connected_app
+from framework.error_codes import ErrorCode
 from framework.identity.principal import normalize_issuer
 from framework.services.admin_audit_log_service import record_audit_event
 
@@ -97,10 +99,10 @@ async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
 async def _require_exposure_view(agent_ref: str) -> AgentMcpExposureView:
     """Resolve the agent and its exposure with a single checkout (read-path budget)."""
     if not agent_ref or agent_ref != agent_ref.strip():
-        raise HTTPException(status_code=400, detail="Agent ID is required")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent ID is required")
     view = await load_agent_mcp_exposure_view(agent_ref)
     if view is None:
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_ref}' not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent with ID '{agent_ref}' not found")
     return view
 
 
@@ -186,7 +188,7 @@ async def delete_agent_mcp_server(
     """Remove this agent's MCP exposure. Connected clients get 404 on their next request."""
     agent_db_id = (await _require_exposure_view(agent_id)).agent_id
     if not await delete_agent_mcp_exposure(agent_db_id):
-        raise HTTPException(status_code=404, detail="MCP server exposure not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "MCP server exposure not found")
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -220,7 +222,7 @@ def _connection_subject(current_user: AuthenticatedPrincipal) -> str:
         or not issuer
         or current_user.identity.issuer != normalize_issuer(issuer)
     ):
-        raise HTTPException(status_code=403, detail="This sign-in cannot manage MCP connections")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "This sign-in cannot manage MCP connections")
     # OAuth grants store the verified upstream subject, while REST uses canonical provider-qualified identities.
     return current_user.identity.subject
 
@@ -248,5 +250,5 @@ async def delete_my_mcp_connection(
     subject = _connection_subject(current_user)
     revoked = await revoke_user_connected_app(grant_id=str(grant_id), user_id=subject)
     if revoked is None:
-        raise HTTPException(status_code=404, detail="MCP connection not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "MCP connection not found")
     await end_upstream_session(revoked.upstream_refresh_token_encrypted)

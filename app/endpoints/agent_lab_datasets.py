@@ -2,13 +2,15 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, Path
 from pydantic import ValidationError
 
+from app.api_errors import ApiError
 from app.domain_errors import http_domain_boundary
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.services.evaluation_dataset_sources import (
     DatasetSourceChanged,
     PreparedDatasetQuestion,
@@ -30,7 +32,7 @@ async def _prepare(kind: Literal["lab", "conversation"], conversation_id: str, p
                 session, kind=kind, conversation_id=conversation_id, part_id=part_id, user_id=current_user.user_id
             )
     except (DatasetSourceChanged, ValidationError) as exc:
-        raise HTTPException(409, "The saved source is unavailable. Reload it before copying.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "The saved source is unavailable. Reload it before copying.") from exc
 
 
 @router.get("/{session_id}/messages/{message_id}/dataset-question", response_model=PreparedDatasetQuestion)

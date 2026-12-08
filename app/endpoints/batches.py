@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
@@ -48,6 +49,7 @@ from framework.batch.provider_batches import (
     captured_provider_batch_credentials,
 )
 from framework.cancellation import cancel_call
+from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.streaming.capacity import acquire_sse_slot_or_503
@@ -117,13 +119,13 @@ class BackgroundSubAgentTaskListResponse(BaseModel):
 def _require_batch_owner(job: dict, current_user: AuthenticatedPrincipal) -> None:
     """Require matching owner and reject cross-tenant rows when tenant metadata is present."""
     if job.get("created_by_user_id") != current_user.user_id:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     metadata = parse_metadata_dict(job.get("metadata"))
     tenant_id = metadata.get("tenant_id") if metadata else None
     if tenant_id is None:
         return
     if tenant_id != current_user.tenant_name:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
 
 
 def _public_metadata(metadata: object) -> dict[str, object] | None:
@@ -460,7 +462,7 @@ async def list_background_sub_agent_tasks(
 ) -> BackgroundSubAgentTaskListResponse:
     """List durable background sub-agent tasks as first-class task projections."""
     if conversation_id is not None and conversation_id != conversation_id.strip():
-        raise HTTPException(status_code=400, detail="conversation_id cannot include leading or trailing whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id cannot include leading or trailing whitespace")
     jobs, total = await list_jobs(
         user_id=current_user.user_id,
         tenant_id=current_user.tenant_name,
@@ -490,7 +492,7 @@ async def get_batch_status(
     """Get batch job status."""
     job = await get_status(batch_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     _require_batch_owner(job, current_user)
 
     metadata = parse_metadata_dict(job.get("metadata")) or {}
@@ -563,7 +565,7 @@ async def stream_batch_status(
     """Stream durable batch/background job status until it reaches a terminal state."""
     job = await get_status(batch_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     _require_batch_owner(job, current_user)
 
     sse_lease = await acquire_sse_slot_or_503(
@@ -605,7 +607,7 @@ async def get_batch_output(
     """Get batch job results."""
     job = await get_status(batch_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     _require_batch_owner(job, current_user)
 
     results = await get_results(batch_id, offset=offset, limit=limit)
@@ -649,7 +651,7 @@ async def cancel_batch(
     """Request cancellation for a queued, processing, or submitted batch job."""
     job = await get_status(batch_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
 
     # Only the batch submitter can cancel. Fail-closed: if the job has no
     # `created_by_user_id` recorded (legacy row, script-created, or a code
@@ -659,9 +661,8 @@ async def cancel_batch(
     metadata_dict = parse_metadata_dict(job.get("metadata"))
     if isinstance(metadata_dict, dict) and metadata_dict.get("operation") == "evaluation_run":
         # Cancelling the job alone would strand its run and leave its in-flight chats running.
-        raise HTTPException(
-            status_code=409,
-            detail="Evaluation runs are cancelled with POST /api/v1/evals/runs/{run_id}/cancel",
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "Evaluation runs are cancelled with POST /api/v1/evals/runs/{run_id}/cancel"
         )
     current_status = str(job.get("status") or "")
     if current_status == "cancelled":
@@ -672,10 +673,7 @@ async def cancel_batch(
             "message": "Batch job already cancelled",
         }
     if current_status in {"completed", "failed", "submission_unknown"}:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot cancel batch job in terminal state '{current_status}'",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, f"Cannot cancel batch job in terminal state '{current_status}'")
 
     provider_metadata = metadata_dict.get("provider_batch") if isinstance(metadata_dict, dict) else None
     if current_status == "submitted" and isinstance(provider_metadata, dict):
@@ -687,14 +685,14 @@ async def cancel_batch(
                 ),
             )
         except ProviderBatchError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
         except Exception as exc:
             logger.error(
                 "Provider batch cancellation failed",
                 exc_info=True,
                 data={"batch_id": batch_id, "user_id": current_user.user_id, "error": str(exc)},
             )
-            raise HTTPException(status_code=502, detail="Provider batch cancellation failed") from exc
+            raise ApiError(502, ErrorCode.SERVER_ERROR, "Provider batch cancellation failed") from exc
 
     await cancel_call(
         f"batch_{batch_id}",
@@ -714,9 +712,8 @@ async def cancel_batch(
     if not cancelled:
         # A concurrent worker transition can make this non-cancellable between reads.
         fresh = await get_status(batch_id)
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot cancel batch job in state '{fresh.get('status') if fresh else 'unknown'}'",
+        raise ApiError(
+            409, ErrorCode.CONFLICT, f"Cannot cancel batch job in state '{fresh.get('status') if fresh else 'unknown'}'"
         )
 
     logger.info(
@@ -744,23 +741,24 @@ async def retry_failed_batch_items(
     """Create a new batch containing only failed items from a previous batch."""
     job = await get_status(batch_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     _require_batch_owner(job, current_user)
 
     if str(job.get("status") or "") == "submission_unknown":
-        raise HTTPException(
-            status_code=409,
-            detail="Provider submission outcome is unknown and must be resolved by a tenant admin before retrying",
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "Provider submission outcome is unknown and must be resolved by a tenant admin before retrying",
         )
 
     metadata = parse_metadata_dict(job.get("metadata"))
     config = metadata.get("config") if isinstance(metadata, dict) else None
     if not isinstance(config, dict):
-        raise HTTPException(status_code=409, detail="Batch job cannot be retried because its request config is missing")
+        raise ApiError(409, ErrorCode.CONFLICT, "Batch job cannot be retried because its request config is missing")
 
     failed_items = await get_failed_items(batch_id)
     if not failed_items:
-        raise HTTPException(status_code=409, detail="Batch job has no failed items to retry")
+        raise ApiError(409, ErrorCode.CONFLICT, "Batch job has no failed items to retry")
 
     try:
         retry_request = CompletionRequest(
@@ -768,7 +766,7 @@ async def retry_failed_batch_items(
             items=[item.data for item in failed_items],
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=f"Batch job cannot be retried: {exc}") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, f"Batch job cannot be retried: {exc}") from exc
 
     return await submit_async_operation(
         retry_request,
@@ -786,14 +784,14 @@ async def delete_batch(
     """Delete a completed batch job and its stored results."""
     job = await get_status(batch_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     _require_batch_owner(job, current_user)
     if str(job.get("status") or "") in {"queued", "processing", "submitted", "submission_unknown"}:
-        raise HTTPException(status_code=409, detail="Cancel the batch before deleting it")
+        raise ApiError(409, ErrorCode.CONFLICT, "Cancel the batch before deleting it")
     try:
         deleted = await delete_job(batch_id)
     except BatchJobDeletionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     if not deleted:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     return Response(status_code=204)

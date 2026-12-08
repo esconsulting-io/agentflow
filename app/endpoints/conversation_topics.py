@@ -3,15 +3,17 @@
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
 from framework.conversation_topics import store
 from framework.conversation_topics.analytics import TopicAnalytics, analytics
 from framework.conversation_topics.models import Topic, TopicOverview, TopicSettings, TopicWrite
 from framework.database.connection import get_current_tenant
 from framework.database.errors import ConstraintViolation
+from framework.error_codes import ErrorCode
 
 router = APIRouter(
     prefix="/conversation-topics",
@@ -33,7 +35,7 @@ async def update_settings(value: TopicSettings) -> None:
     try:
         await store.save_settings(value, tenant)
     except ValueError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
 
 @router.post("/catalog", status_code=204, response_model=None)
@@ -41,9 +43,9 @@ async def create_topic(value: TopicWrite) -> None:
     try:
         await store.save_topic(value)
     except ValueError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ConstraintViolation as exc:
-        raise HTTPException(409, detail="A topic with this name already exists.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "A topic with this name already exists.") from exc
 
 
 @router.put("/catalog/{topic_id}", status_code=204, response_model=None)
@@ -51,9 +53,9 @@ async def update_topic(topic_id: Annotated[str, Path(min_length=1, max_length=10
     try:
         await store.save_topic(value, topic_id)
     except ValueError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ConstraintViolation as exc:
-        raise HTTPException(409, detail="A topic with this name already exists.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "A topic with this name already exists.") from exc
 
 
 class AssignmentRequest(BaseModel):
@@ -70,5 +72,5 @@ async def get_assignments(value: AssignmentRequest) -> dict[str, list[Topic]]:
 async def get_analytics(start: date = Query(...), end: date = Query(...)) -> TopicAnalytics:
     """Creation-date range [start, end), in UTC; at most one year."""
     if not 0 < (end - start).days <= 366:
-        raise HTTPException(422, detail="Choose a date range of 1 to 366 days; end is exclusive.")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Choose a date range of 1 to 366 days; end is exclusive.")
     return await analytics(start, end)

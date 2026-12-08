@@ -27,6 +27,7 @@ from redis.exceptions import RedisError
 
 from app import agent_lab_sessions
 from app.agent_catalog import get_active_agent_catalog_entry, require_main_agent
+from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from app.endpoints._artifact_response import ArtifactResponse, artifacts_to_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
@@ -145,6 +146,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.evals.context import eval_environment_scope
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
@@ -364,14 +366,11 @@ def _validate_context_ref_filter_value(
     if value is None:
         return None
     if not value:
-        raise HTTPException(status_code=400, detail=f"{query_param_name} cannot be empty.")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} cannot be empty.")
     if value != value.strip():
-        raise HTTPException(
-            status_code=400,
-            detail=f"{query_param_name} cannot include leading or trailing whitespace.",
-        )
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} cannot include leading or trailing whitespace.")
     if len(value) > max_chars:
-        raise HTTPException(status_code=400, detail=f"{query_param_name} is too long.")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} is too long.")
     return value
 
 
@@ -422,10 +421,8 @@ def _conversation_context_ref_filter(
         return None
 
     if validated_ref_system is None or validated_ref_type is None or validated_ref_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail="context_ref_system, context_ref_type, and context_ref_id must be provided together.",
-        )
+        message = "context_ref_system, context_ref_type, and context_ref_id must be provided together."
+        raise ApiError(400, ErrorCode.BAD_REQUEST, message)
 
     context_ref_filter = {
         "ref_system": validated_ref_system,
@@ -541,9 +538,10 @@ async def _conversation_agent_id_or_default(agent_id: str | None) -> str:
     agent = await require_main_agent()
     default_agent_id = getattr(agent, "_db_agent_id", None)
     if not isinstance(default_agent_id, str) or not default_agent_id or default_agent_id != default_agent_id.strip():
-        raise HTTPException(
-            status_code=503,
-            detail="MainAgent database id must be available before conversation persistence.",
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "MainAgent database id must be available before conversation persistence.",
         )
     return default_agent_id
 
@@ -1187,7 +1185,7 @@ def _validate_owner_user_id_filter(owner_user_id: str | None) -> str | None:
     try:
         return parse_canonical_principal_id(owner_user_id).user_id
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail="owner_user_id must be a canonical principal ID") from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "owner_user_id must be a canonical principal ID") from exc
 
 
 def _validate_owner_user_ids_filter(owner_user_ids: str | None) -> list[str] | None:
@@ -1195,15 +1193,12 @@ def _validate_owner_user_ids_filter(owner_user_ids: str | None) -> list[str] | N
         return None
     values = [value.strip() for value in owner_user_ids.split(",")]
     if not values or any(not value for value in values):
-        raise HTTPException(status_code=400, detail="owner_user_ids must contain canonical principal IDs")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "owner_user_ids must contain canonical principal IDs")
     try:
         for value in values:
             parse_canonical_principal_id(value)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="owner_user_ids must contain canonical principal IDs",
-        ) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "owner_user_ids must contain canonical principal IDs") from exc
     return values
 
 
@@ -1432,7 +1427,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
     """Build the lightweight state used to decide whether a full stream snapshot changed."""
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     db = await get_database()
     parts_stats, run_result, markers = await asyncio.gather(
@@ -1500,7 +1495,7 @@ async def _build_conversation_stream_snapshot(
     if conversation is None:
         conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     db = await get_database()
     preceding_source = recovery_source
@@ -1782,7 +1777,7 @@ def _conversation_stream_cursor_seq(cursor: Any, *, conversation_id: str | None 
 def _validate_conversation_stream_resume_cursor(cursor: str, *, conversation_id: str) -> int:
     seq = _conversation_stream_cursor_seq(cursor, conversation_id=conversation_id)
     if seq is None:
-        raise HTTPException(status_code=400, detail="Invalid conversation stream cursor")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid conversation stream cursor")
     return seq
 
 
@@ -1909,7 +1904,7 @@ async def _conversation_stream_events(
         if resume_seq is None:
             resume_seq = cursor_seq
         elif resume_seq != cursor_seq:
-            raise HTTPException(status_code=400, detail="Conversation stream cursor sequence mismatch")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "Conversation stream cursor sequence mismatch")
 
     # This stream is the reconnect path for a detached run whose originating
     # SSE has closed. While it is connected it is a subscriber for that run,
@@ -1965,7 +1960,7 @@ async def _conversation_stream_events(
                     conversation_id, recovery_snapshot=previous_source.snapshot if previous_source is not None else None
                 )
                 if change_token is None:
-                    raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+                    raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
                 title_wait_expired = (
                     last_emitted_snapshot is not None
                     and not last_emitted_snapshot["is_active"]
@@ -2151,10 +2146,7 @@ async def create_conversation(
     """
     try:
         if payload.origin_type not in CONVERSATION_ORIGIN_TYPES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported origin_type: {payload.origin_type}",
-            )
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Unsupported origin_type: {payload.origin_type}")
         agent_id = await _conversation_agent_id_or_default(payload.agent_id)
         access_grants = conversation_access_policy_to_grants(
             payload.conversation_access,
@@ -2214,7 +2206,7 @@ async def create_conversation(
             created=created,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
 
 
 @router.get("/{conversation_id}/grants", response_model=ConversationGrantListResponse)
@@ -2251,7 +2243,7 @@ async def upsert_conversation_grant(
             payload.access_level,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     try:
         grant = await ConversationService.upsert_grant(
             conversation_id=conversation_id,
@@ -2262,7 +2254,7 @@ async def upsert_conversation_grant(
             granted_by_user_id=current_user.user_id,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     return _conversation_grant_response(grant)
 
 
@@ -2281,11 +2273,11 @@ async def revoke_conversation_grant(
     grants = await ConversationService.list_grants(conversation_id)
     grant = next((candidate for candidate in grants if candidate.id == grant_id), None)
     if grant is None:
-        raise HTTPException(status_code=404, detail=f"Conversation grant {grant_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation grant {grant_id} not found")
     if grant.grant_source == CONVERSATION_OWNER_GRANT_SOURCE or grant.access_level == "owner":
-        raise HTTPException(status_code=400, detail="Owner grants cannot be revoked through direct-share APIs")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Owner grants cannot be revoked through direct-share APIs")
     if not await ConversationService.revoke_grant(conversation_id, grant_id):
-        raise HTTPException(status_code=404, detail=f"Conversation grant {grant_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation grant {grant_id} not found")
 
 
 @router.get("", response_model=ConversationListResponse)
@@ -2368,18 +2360,18 @@ async def list_all_conversations(
         _require_conversation_api_access(current_user)
     visibility = await resolve_conversation_read_visibility(request, current_user) if scope == "tenant" else None
     if "offset" in request.query_params:
-        raise HTTPException(400, detail="offset is not supported; use cursor pagination")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "offset is not supported; use cursor pagination")
     if topic_id is not None and scope != "tenant":
-        raise HTTPException(status_code=400, detail="Topic filters require tenant scope")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Topic filters require tenant scope")
     try:
         owner_user_id = _validate_owner_user_id_filter(owner_user_id)
         validated_owner_user_ids = _validate_owner_user_ids_filter(owner_user_ids)
         if owner_user_id is not None and validated_owner_user_ids is not None:
-            raise HTTPException(status_code=400, detail="Use either owner_user_id or owner_user_ids, not both")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "Use either owner_user_id or owner_user_ids, not both")
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     try:
         context_ref_filter = _conversation_context_ref_filter(
             ref_system=context_ref_system,
@@ -2388,7 +2380,7 @@ async def list_all_conversations(
             relationship=context_ref_relationship,
         )
         if created_from is not None and created_before is not None and created_from >= created_before:
-            raise HTTPException(422, detail="created_before must be after created_from")
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, "created_before must be after created_from")
     except HTTPException:
         await _reject_unknown_agent_filter_first(agent_id)
         raise
@@ -2430,7 +2422,9 @@ async def list_all_conversations(
                 filters=filters, limit=limit, after=after, visibility=visibility, session=session
             )
         except PermissionError as exc:
-            raise HTTPException(403, detail="Conversation scope does not match the authenticated tenant.") from exc
+            raise ApiError(
+                403, ErrorCode.PERMISSION_DENIED, "Conversation scope does not match the authenticated tenant."
+            ) from exc
 
         owner_profiles = {}
         if scope == "tenant":
@@ -2510,7 +2504,7 @@ async def count_conversation_inbox(
 ) -> ConversationCountsResponse:
     """Return aggregate inbox counts with one API request."""
     if unread is not None:
-        raise HTTPException(status_code=400, detail="unread filter is not supported for aggregate conversation counts")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "unread filter is not supported for aggregate conversation counts")
     # Tenant-scope M2M callers may carry only the all-conversations scope, so branch before user-scope auth.
     if scope == "tenant":
         await _require_tenant_scope_conversation_access(current_user)
@@ -2554,7 +2548,7 @@ async def count_conversation_inbox(
                 session=session,
             )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
     return ConversationCountsResponse(**counts)
 
@@ -2572,7 +2566,7 @@ async def search_conversations(
     """Search the current user's conversation titles and flat chat history."""
     search_text = q.strip()
     if not search_text:
-        raise HTTPException(status_code=400, detail="Search query cannot be blank")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Search query cannot be blank")
     conversations = await ConversationService.search_conversations(
         search_text,
         limit=limit,
@@ -2632,7 +2626,7 @@ async def get_conversation(
         **({"visibility": visibility} if visibility is not None else {}),
     )
     if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     payload = _conversation_metadata_payload(conversation)
     payload["attention_status"] = await ConversationService.get_attention_status(
@@ -2662,10 +2656,10 @@ async def get_conversation_info_view(
             conversation_id, **({"visibility": visibility} if visibility is not None else {})
         )
         if conversation is None:
-            raise HTTPException(status_code=404, detail="Conversation not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
     info = await get_conversation_info(conversation_id)
     if info is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
     return ConversationInfoResponse(
         conversation_id=info.conversation_id,
         owner_user_id=info.owner_user_id,
@@ -2687,7 +2681,7 @@ async def list_conversation_artifacts(
     if scope == "tenant":
         await require_tenant_admin_principal(current_user, detail="Tenant admin permission required")
         if await ConversationService.get_conversation(conversation_id) is None:
-            raise HTTPException(status_code=404, detail="Conversation not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
     else:
         await require_conversation_access(conversation_id, current_user.user_id)
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
@@ -2711,7 +2705,7 @@ async def _run_conversation_goal_action(
     )
 
     if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     try:
         snapshot = await action(
@@ -2720,9 +2714,9 @@ async def _run_conversation_goal_action(
             status_message=payload.status_message if payload is not None else None,
         )
     except GoalNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except GoalServiceError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
@@ -2735,7 +2729,7 @@ def _require_goal_feature_tenant(current_user: AuthenticatedPrincipal) -> None:
     try:
         require_goal_feature_enabled(current_user.tenant_name)
     except GoalFeatureDisabledError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
 
 
 class CompareVariantSelectRequest(BaseModel):
@@ -2828,18 +2822,17 @@ async def select_compare_variant(
         required_access_level="editor",
     )
     if conversation is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     try:
         sibling_root_call_ids, parts_replaced, writer = await ConversationService.select_compare_variant(
             conversation_id, payload.root_call_id, selector_user_id=current_user.user_id
         )
     except RootTurnAuthorityLost as exc:
-        raise HTTPException(status_code=409, detail="Selected compare response is no longer available.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "Selected compare response is no longer available.") from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No compare variant {payload.root_call_id!r} in conversation {conversation_id}.",
+        raise ApiError(
+            404, ErrorCode.NOT_FOUND, f"No compare variant {payload.root_call_id!r} in conversation {conversation_id}."
         ) from exc
 
     discarded = [root for root in sibling_root_call_ids if root != payload.root_call_id]
@@ -2913,15 +2906,15 @@ async def start_authorized_conversation_goal(
     )
 
     if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
     if not conversation.agent_id:
-        raise HTTPException(status_code=400, detail="Conversation goal start requires an agent.")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Conversation goal start requires an agent.")
     await bind_knowledge_base_scope_authority(http_request, current_user)
 
     try:
         budget_context = current_user.runtime_budget_context
         if budget_context is None:
-            raise HTTPException(status_code=503, detail="Goal budget context is unavailable.")
+            raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Goal budget context is unavailable.")
         metadata = {GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(budget_context)}
         knowledge_base_scope = get_knowledge_base_scope()
         if knowledge_base_scope is not None:
@@ -2934,13 +2927,13 @@ async def start_authorized_conversation_goal(
             )
         )
     except ActiveGoalConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except GoalDeadlineNotFutureError as exc:
         raise RequestValidationError(
             [{"type": "value_error", "loc": ("body", "deadline_at"), "msg": f"Value error, {exc}"}]
         ) from exc
     except GoalServiceError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
     if eval_environment is None:
         fire_and_forget(
@@ -3016,7 +3009,7 @@ async def get_conversation_goal_overview(
 
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
     return await _goal_overview_for_snapshot(
@@ -3044,7 +3037,7 @@ async def get_conversation_goal_events(
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
     if snapshot is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} has no goal")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} has no goal")
 
     events = await GoalService.list_recent_events(
         snapshot.goal.id,
@@ -3090,26 +3083,26 @@ async def update_conversation_goal(
         required_access_level="editor",
     )
     if conversation is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
     if snapshot is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} has no goal")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} has no goal")
     try:
         snapshot = await GoalService.update_goal_details(
             snapshot.goal.id,
             payload.to_goal_details_update(actor_id=current_user.user_id),
         )
     except GoalNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except GoalVersionConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except GoalDeadlineNotFutureError as exc:
         raise RequestValidationError(
             [{"type": "value_error", "loc": ("body", "deadline_at"), "msg": f"Value error, {exc}"}]
         ) from exc
     except GoalServiceError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
@@ -3171,18 +3164,18 @@ async def check_conversation_goal_now(
     )
 
     if not conversation:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
     if snapshot is None or not snapshot.is_open:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} has no open goal")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} has no open goal")
     if snapshot.goal.status == "paused":
-        raise HTTPException(status_code=409, detail="Resume the goal first.")
+        raise ApiError(409, ErrorCode.CONFLICT, "Resume the goal first.")
     if snapshot.goal.status == "blocked":
-        raise HTTPException(status_code=409, detail="Reply in chat to unblock this goal.")
+        raise ApiError(409, ErrorCode.CONFLICT, "Reply in chat to unblock this goal.")
     budget_context = current_user.runtime_budget_context
     if budget_context is None:
-        raise HTTPException(status_code=503, detail="Goal budget context is unavailable.")
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Goal budget context is unavailable.")
 
     try:
         await enqueue_goal_check_now(
@@ -3192,9 +3185,9 @@ async def check_conversation_goal_now(
             budget_context=budget_context,
         )
     except GoalBackgroundRunInFlightError as exc:
-        raise HTTPException(status_code=409, detail="The agent is already working on this goal.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "The agent is already working on this goal.") from exc
     except GoalCheckNowAlreadyQueuedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
@@ -3292,7 +3285,7 @@ async def get_cached_result(
     except ToolError as error:
         raise HTTPException(status_code=404, detail=error.message) from error
     if result is None:
-        raise HTTPException(status_code=404, detail="Cached result not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Cached result not found")
     return {"id": cache_id, "conversation_id": conversation_id, "data": result.value}
 
 
@@ -3314,7 +3307,7 @@ async def get_cached_result_items(
         raise HTTPException(status_code=404, detail=error.message) from error
     items = cached_result_items(result.tool_name, result.value) if result is not None else None
     if items is None:
-        raise HTTPException(status_code=404, detail="Cached result items not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Cached result items not found")
     return {"cache_id": cache_id, "conversation_id": conversation_id, "items": items}
 
 
@@ -3330,13 +3323,13 @@ async def get_conversation_dataset(
         current_user.user_id,
     )
     if _DATASET_CACHE_ID.fullmatch(cache_id) is None:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Dataset not found")
     try:
         resolved = await resolve_dataset(conversation_id, cache_id)
     except DatasetUnavailableError as exc:
-        raise HTTPException(status_code=422, detail=redact_text(str(exc))) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, redact_text(str(exc))) from exc
     if resolved is None:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Dataset not found")
     return ConversationDatasetResponse(
         cache_id=resolved.cache_id,
         tool_name=resolved.tool_name,
@@ -3426,7 +3419,7 @@ async def add_conversation_message(
     part = await ConversationService.get_conversation_part(message_id)
     response = _conversation_part_message_response(part)
     if response is None:
-        raise HTTPException(status_code=500, detail="Failed to create conversation message")
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to create conversation message")
     return response
 
 
@@ -3642,11 +3635,11 @@ async def update_conversation_part_feedback(
     db = await get_database()
     part = await ConversationService.get_conversation_part(part_id, conversation_id=conversation_id)
     if part is None:
-        raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation part {part_id} not found")
     if part.part_type != AGENT_TEXT_PART_TYPE:
-        raise HTTPException(status_code=400, detail="Feedback can only be set on assistant messages")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Feedback can only be set on assistant messages")
     if not await ConversationService.is_visible_feedback_assistant_part(conversation_id, part_id):
-        raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Feedback can only be set on visible assistant messages")
 
     saved_definition = (
         await get_final_saved_agent_definition(conversation_id, part.call_id) if part.call_id is not None else None
@@ -3665,7 +3658,7 @@ async def update_conversation_part_feedback(
         },
     )
     if updated is None:
-        raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation part {part_id} not found")
 
     return ConversationPartFeedbackResponse(
         success=True,
@@ -3700,7 +3693,7 @@ async def delete_conversation_messages_from_part(
         or part.part_type != "user"
         or not _is_visible_flat_message_part(part)
     ):
-        raise HTTPException(status_code=404, detail=f"Conversation message {part_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation message {part_id} not found")
 
     try:
         admission = await try_acquire_request_lock(
@@ -3710,9 +3703,13 @@ async def delete_conversation_messages_from_part(
             ttl_sec=300,
         )
     except RequestLockUnavailable as exc:
-        raise HTTPException(503, "Conversation admission is unavailable; retry truncation later") from exc
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Conversation admission is unavailable; retry truncation later"
+        ) from exc
     if admission is None:
-        raise HTTPException(409, "Another turn is being submitted; retry truncation after admission completes")
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "Another turn is being submitted; retry truncation after admission completes"
+        )
     try:
         await cancel_active_runs_for_conversation(
             conversation_id,
@@ -3723,20 +3720,26 @@ async def delete_conversation_messages_from_part(
         try:
             replaced_count, _ = await ConversationService.truncate_from_user_part(conversation_id, part_id)
         except ConversationTruncationBlocked as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         except RootTurnBusy as exc:
-            raise HTTPException(
-                409, "A conversation turn still owns the timeline; retry truncation after it settles"
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                "A conversation turn still owns the timeline; retry truncation after it settles",
             ) from exc
         except RootTurnAuthorityLost as exc:
-            raise HTTPException(
-                409, "Timeline ownership changed; reload the conversation and retry truncation"
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "Timeline ownership changed; reload the conversation and retry truncation"
             ) from exc
         except RootTurnAuthorityUnavailable as exc:
-            raise HTTPException(503, "Timeline ownership is unavailable; retry truncation later") from exc
+            raise ApiError(
+                503, ErrorCode.SERVICE_UNAVAILABLE, "Timeline ownership is unavailable; retry truncation later"
+            ) from exc
         if replaced_count == 0:
-            raise HTTPException(
-                409, "Conversation message was concurrently replaced; reload the conversation and retry"
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                "Conversation message was concurrently replaced; reload the conversation and retry",
             )
     finally:
         await admission.release()
@@ -3765,7 +3768,7 @@ async def mark_conversation_read(
         current_user.user_id,
     )
     if stamped is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
     return ConversationMarkReadResponse(
         id=conversation_id,
         last_read_at=stamped.isoformat(),
@@ -3799,7 +3802,7 @@ async def list_conversation_runs(
             ConversationService.count_runs(conversation_id, status=status),
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     return ConversationRunListResponse(
         runs=[conversation_run_to_response(run) for run in runs],
         total=total,
@@ -3831,7 +3834,7 @@ async def read_accessible_run(
         await require_conversation_access(conversation_id, current_user.user_id)
     run = await ConversationService.get_run(run_id)
     if run is None or (conversation_id is not None and run.conversation_id != conversation_id):
-        raise HTTPException(status_code=404, detail=f"Conversation run {run_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation run {run_id} not found")
     if conversation_id is None:
         await require_conversation_access(run.conversation_id, current_user.user_id)
     return run
@@ -3864,13 +3867,13 @@ async def create_run_event_stream(
     conversation_id = run.conversation_id
     run_id = run.id
     if not run.root_call_id:
-        raise HTTPException(status_code=404, detail="Conversation run not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation run not found")
     root = run.root_call_id
     if after is not None and last_event_id is not None and after != last_event_id:
-        raise HTTPException(status_code=400, detail="Run event cursors disagree")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Run event cursors disagree")
     redis = await get_shared_redis()
     if redis is None:
-        raise HTTPException(status_code=503, detail="Run event storage is unavailable")
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Run event storage is unavailable")
     journal = RunEventJournal(redis, current_user.tenant_name, conversation_id, root)
     try:
         offset = journal.parse_cursor(after if after is not None else last_event_id)
@@ -3880,9 +3883,9 @@ async def create_run_event_stream(
             status_code=410, detail="Run event history expired. Read the conversation snapshot."
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except (RedisError, TimeoutError) as exc:
-        raise HTTPException(status_code=503, detail="Run event storage is unavailable") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Run event storage is unavailable") from exc
 
     async def events():
         if finished:
@@ -3947,7 +3950,7 @@ async def list_conversation_markers(
             ),
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     return ConversationMarkerListResponse(
         markers=[_conversation_marker_to_response(marker) for marker in markers],
         total=total,
@@ -3977,11 +3980,11 @@ async def resolve_conversation_marker(
         or marker.conversation_id != conversation_id
         or (marker.user_id is not None and marker.user_id != current_user.user_id)
     ):
-        raise HTTPException(status_code=404, detail=f"Conversation marker {marker_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation marker {marker_id} not found")
 
     resolved = await ConversationService.resolve_marker(marker_id)
     if resolved is None:
-        raise HTTPException(status_code=404, detail=f"Conversation marker {marker_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation marker {marker_id} not found")
     return _conversation_marker_to_response(resolved)
 
 
@@ -4007,7 +4010,7 @@ async def dismiss_conversation_attention(
         marker_ids=payload.marker_ids,
     )
     if resolved_markers is None:
-        raise HTTPException(status_code=404, detail="Conversation attention marker not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation attention marker not found")
 
     return ConversationAttentionDismissResponse(
         markers=[_conversation_marker_to_response(marker) for marker in resolved_markers],
@@ -4125,7 +4128,7 @@ async def get_conversation_call_request_snapshot(
 
     snapshot = await get_request_snapshot(call_id)
     if snapshot is None or snapshot.conversation_id != conversation_id:
-        raise HTTPException(status_code=404, detail=f"Request snapshot for call {call_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Request snapshot for call {call_id} not found")
     payload = asdict(snapshot)
     payload["created_at"] = _to_iso(payload["created_at"])
     artifact_privacy = await load_artifact_privacy_context(conversation_id)
@@ -4177,30 +4180,26 @@ async def get_conversation_context_usage_detail(
     )
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
-        raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation '{conversation_id}' not found")
     is_agent_lab_candidate = is_agent_lab_candidate_conversation(conversation)
     if getattr(conversation, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE and not is_agent_lab_candidate:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Conversation '{conversation_id}' is not an Agent Lab candidate conversation",
+        raise ApiError(
+            404, ErrorCode.NOT_FOUND, f"Conversation '{conversation_id}' is not an Agent Lab candidate conversation"
         )
 
     db = await get_database()
     metrics = await db.get_execution_metrics(call_id)
     metric = next((item for item in metrics if item.conversation_id == conversation_id), None)
     if metric is None:
-        raise HTTPException(status_code=404, detail=f"Context usage for call {call_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Context usage for call {call_id} not found")
 
     custom_metrics = metric.custom_metrics or {}
     if not is_agent_lab_candidate and custom_metrics.get(DEBUG_CAPTURE_METRIC_KEY) is not True:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Context usage for call {call_id} was not captured in debug mode",
-        )
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Context usage for call {call_id} was not captured in debug mode")
     summary = public_context_usage_from_metrics(custom_metrics)
     detail = context_usage_detail_from_metrics(custom_metrics)
     if summary is None or detail is None:
-        raise HTTPException(status_code=404, detail=f"Context usage for call {call_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Context usage for call {call_id} not found")
 
     privacy_call_ids = [call_id]
     assistant_tool_call_ids_by_item: dict[int, tuple[list[str], bool]] = {}
@@ -4383,7 +4382,7 @@ async def delete_conversation(
     )
 
     if not await ConversationService.delete_conversation(conversation_id):
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
 
 @router.patch("/{conversation_id}", response_model=ConversationMetadataResponse)
@@ -4412,7 +4411,7 @@ async def update_conversation(
     )
     conversation = await ConversationService.get_conversation(conversation_id, user_id=current_user.user_id)
     if conversation is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
     payload = _conversation_metadata_payload(conversation)
     payload["attention_status"] = await ConversationService.get_attention_status(conversation_id, current_user.user_id)
     return ConversationMetadataResponse(**payload)

@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, StrictStr
 
+from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.conversations import ConversationRunListResponse, conversation_run_to_response
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -21,6 +22,7 @@ from framework.batch.provider_batch_recovery import (
     list_ambiguous_provider_batch_submissions,
 )
 from framework.database.base import ConversationRunStatus
+from framework.error_codes import ErrorCode
 from framework.security.redaction import redact_text
 from framework.services.admin_audit_log_service import count_audit_events, list_audit_events
 from framework.services.conversation_service import ConversationService
@@ -102,7 +104,7 @@ async def list_admin_runs(
             ConversationService.count_all_runs(status=status, since=since),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     return ConversationRunListResponse(
         runs=[conversation_run_to_response(run) for run in runs],
         total=total,
@@ -195,11 +197,11 @@ async def attach_admin_provider_batch_recovery(
             actor_principal_kind=current_user.principal_kind,
         )
     except ProviderBatchRecoveryNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Provider-batch recovery was not found.") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Provider-batch recovery was not found.") from exc
     except ProviderBatchRecoveryConflictError as exc:
-        raise HTTPException(status_code=409, detail=redact_text(str(exc))) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, redact_text(str(exc))) from exc
     except ProviderBatchRecoveryVerificationError as exc:
-        raise HTTPException(status_code=502, detail=redact_text(str(exc))) from exc
+        raise ApiError(502, ErrorCode.SERVER_ERROR, redact_text(str(exc))) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
     return AttachProviderBatchResponse(**result)

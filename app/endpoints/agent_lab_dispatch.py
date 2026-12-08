@@ -44,7 +44,7 @@ _TRANSPORT_FIELDS = {
 
 
 def _conflict(detail: str) -> HTTPException:
-    return HTTPException(409, detail=f"Agent Lab {detail}")
+    return ApiError(409, ErrorCode.CONFLICT, f"Agent Lab {detail}")
 
 
 def build_stored_dispatch_request(

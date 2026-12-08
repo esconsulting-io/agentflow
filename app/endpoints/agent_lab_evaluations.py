@@ -4,11 +4,12 @@ from decimal import Decimal
 import json
 from typing import Annotated, Any, Literal, NamedTuple, cast
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator, model_validator
 from starlette.requests import Request
 
 from app import agent_lab_sessions
+from app.api_errors import ApiError
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -16,6 +17,7 @@ from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import EvaluationJudgeContract
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationJudgeCreateRequest
@@ -88,7 +90,11 @@ async def _snapshot_parameters(
         for receipt in receipts:
             assert receipt is not None
             if expected_model is not None and receipt.model_id != expected_model:
-                raise HTTPException(409, "The retained provider model differs from the evaluation; run a new baseline")
+                raise ApiError(
+                    409,
+                    ErrorCode.CONFLICT,
+                    "The retained provider model differs from the evaluation; run a new baseline",
+                )
             value = receipt.model_dump(
                 exclude_none=True, exclude={"model_id", "response_format_type", "response_format_sha256"}
             )
@@ -99,7 +105,9 @@ async def _snapshot_parameters(
                     else {"type": receipt.response_format_type}
                 )
                 if response_format is None or response_format_digest(response_format) != receipt.response_format_sha256:
-                    raise HTTPException(409, "The original response schema was not retained; run a new baseline")
+                    raise ApiError(
+                        409, ErrorCode.CONFLICT, "The original response schema was not retained; run a new baseline"
+                    )
                 value["response_format"] = response_format
             values.append(value)
     else:
@@ -117,14 +125,18 @@ async def _snapshot_parameters(
             or not isinstance(call["request_snapshot"].get("params"), dict)
             for call in calls
         ):
-            raise HTTPException(409, "The original request parameters were not retained; run a new baseline")
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "The original request parameters were not retained; run a new baseline"
+            )
         snapshots = [call["request_snapshot"]["params"] for call in calls]
         if expected_model is not None and any(item.get("model") != expected_model for item in snapshots):
-            raise HTTPException(409, "The retained provider model differs from the evaluation; run a new baseline")
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "The retained provider model differs from the evaluation; run a new baseline"
+            )
         fields = ("temperature", "max_tokens", "top_p", "frequency_penalty", "presence_penalty", "response_format")
         values = [{key: item[key] for key in fields if item.get(key) is not None} for item in snapshots]
     if len({json.dumps(value, sort_keys=True) for value in values}) != 1 or "max_tokens" not in values[0]:
-        raise HTTPException(409, "The original request settings are missing or ambiguous")
+        raise ApiError(409, ErrorCode.CONFLICT, "The original request settings are missing or ambiguous")
     return values[0]
 
 
@@ -142,7 +154,7 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
     values = runtime.model_dump(mode="json", exclude_none=True)
     reasoning = configured_llm_reasoning(values)
     if runtime.model is None or reasoning is None:
-        raise HTTPException(409, "The proposed model and reasoning settings must be explicit")
+        raise ApiError(409, ErrorCode.CONFLICT, "The proposed model and reasoning settings must be explicit")
     EvaluationCandidateCreateRequest(model_id=runtime.model, reasoning=reasoning)
     overrides = merge_inherited_llm_config(
         source.request_overrides,
@@ -179,13 +191,13 @@ async def improve_evaluation_in_lab(
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required to improve in Lab")
     run = await evals.require_tenant_evaluation_run(run_id, current_user)
     if run.agent_configuration is not None and run.agent_configuration.get("skill_preview") is not None:
-        raise HTTPException(409, "Save the skill from its draft before improving this agent in Lab")
+        raise ApiError(409, ErrorCode.CONFLICT, "Save the skill from its draft before improving this agent in Lab")
     match = next(((q, a) for q in run.questions for a in q.candidate_attempts if a.id == attempt_id), None)
     if match is None:
-        raise HTTPException(404, "Evaluation attempt not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Evaluation attempt not found")
     question, attempt = match
     if attempt.status != "completed" or not attempt.conversation_id:
-        raise HTTPException(409, "Improve in Lab requires a completed candidate response")
+        raise ApiError(409, ErrorCode.CONFLICT, "Improve in Lab requires a completed candidate response")
     try:
         EvaluationQuestionInput(
             turns=question.turns,
@@ -195,8 +207,10 @@ async def improve_evaluation_in_lab(
             tool_effects_mode=question.tool_effects_mode,
         )
     except ValidationError as exc:
-        raise HTTPException(
-            409, "Historical questions do not meet the current evaluation contract; create a new question set."
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "Historical questions do not meet the current evaluation contract; create a new question set.",
         ) from exc
     parts = await ConversationService.get_conversation_parts(attempt.conversation_id, limit=None)
     assistants = [
@@ -205,7 +219,7 @@ async def improve_evaluation_in_lab(
         if p.part_type == AGENT_TEXT_PART_TYPE and p.parent_call_id is None and p.status == "completed" and p.content
     ]
     if not assistants:
-        raise HTTPException(409, "The original assistant response is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The original assistant response is unavailable")
     assistant = assistants[-1]
     user = next(
         (
@@ -220,10 +234,10 @@ async def improve_evaluation_in_lab(
         None,
     )
     if user is None:
-        raise HTTPException(409, "The original user message is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The original user message is unavailable")
     judge = max(attempt.judge_attempts, key=lambda j: j.attempt_number, default=None)
     if judge is None or not judge.conversation_id:
-        raise HTTPException(409, "The original judge request is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The original judge request is unavailable")
     saved_configuration = getattr(run, "agent_configuration", None)
     saved_response_format = (attempt.request_overrides or {}).get("response_format")
     if saved_response_format is None and saved_configuration is not None:
@@ -250,8 +264,8 @@ async def improve_evaluation_in_lab(
     try:
         runtime_overrides = AgentRuntimeOverrides.model_validate(runtime)
     except ValidationError as exc:
-        raise HTTPException(
-            409, "The retained parameters no longer meet the current contract; run a new baseline"
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "The retained parameters no longer meet the current contract; run a new baseline"
         ) from exc
     runtime_payload = runtime_overrides.model_dump(mode="json", exclude_unset=True)
     judge_parameters = await _snapshot_parameters(
@@ -261,14 +275,16 @@ async def improve_evaluation_in_lab(
     if saved_configuration is not None:
         saved = EvaluationAgentConfiguration.model_validate(saved_configuration)
         if saved.agent_id != attempt.agent_id:
-            raise HTTPException(409, "The agent changed since this run; run a new baseline before improving it")
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "The agent changed since this run; run a new baseline before improving it"
+            )
         try:
             await require_configuration_fingerprint(
                 attempt.agent_id, current_user.user_id, saved.fingerprint, snapshot=True
             )
         except ValueError as exc:
-            raise HTTPException(
-                409, "The agent changed since this run; run a new baseline before improving it"
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "The agent changed since this run; run a new baseline before improving it"
             ) from exc
     source = EvaluationLabSource(
         run_id=run.id,
@@ -322,7 +338,7 @@ async def evaluate_lab_configurations(
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     if "evaluation_source" not in payload:
-        raise HTTPException(409, "This Lab session did not originate from an evaluation")
+        raise ApiError(409, ErrorCode.CONFLICT, "This Lab session did not originate from an evaluation")
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
     await agent_lab_sessions.require_source_unchanged(
         source, payload["source_seed"]["source_agent_id"], current_user.user_id
@@ -331,7 +347,7 @@ async def evaluate_lab_configurations(
     candidates = {c.id: c for c in agent_lab_sessions.stored_candidates(conversation)}
     message_parts = await lab._session_message_parts_for_mutation(session_id)
     if not message_parts:
-        raise HTTPException(409, "The preserved original response is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The preserved original response is unavailable")
     responses = {r.candidate_id: r for r in agent_lab_sessions.stored_message_responses(message_parts[0])}
     draft_numbers = {
         candidate.id: position
@@ -345,9 +361,13 @@ async def evaluate_lab_configurations(
     for candidate_id in request.candidate_ids:
         candidate, response = candidates.get(candidate_id), responses.get(candidate_id)
         if candidate is None or response is None or response.observed:
-            raise HTTPException(422, "Select a proposed configuration, not the preserved original")
+            raise ApiError(
+                422, ErrorCode.REQUEST_INVALID, "Select a proposed configuration, not the preserved original"
+            )
         if candidate.agent_id != payload["source_seed"]["source_agent_id"]:
-            raise HTTPException(422, "Eval improvements must use configurations of the original agent")
+            raise ApiError(
+                422, ErrorCode.REQUEST_INVALID, "Eval improvements must use configurations of the original agent"
+            )
         if response.effective_config is not None:
             resolved = await lab._resolve_agent_lab_effective_config(
                 response.effective_config,
@@ -362,7 +382,7 @@ async def evaluate_lab_configurations(
         try:
             model, reasoning, overrides = _execution_config(source, response)
         except ValidationError as exc:
-            raise HTTPException(422, "The proposed execution settings are invalid") from exc
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, "The proposed execution settings are invalid") from exc
         if request.evaluation_run_id is not None:
             model, reasoning, overrides = await _selected_configuration(
                 conversation.id,
@@ -397,10 +417,10 @@ async def evaluate_lab_configurations(
     if request.validation_question_set_ids is not None and set(request.validation_question_set_ids) & set(
         original.question_set_ids
     ):
-        raise HTTPException(422, "Choose different question sets for this validation")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Choose different question sets for this validation")
     questions = [q for q in original.questions if request.scope == "question_set" or q.id == source.question_id]
     if not questions:
-        raise HTTPException(409, "The original evaluation question is unavailable")
+        raise ApiError(409, ErrorCode.CONFLICT, "The original evaluation question is unavailable")
     if request.scope == "question_set" and original.source_evaluation is not None:
         previous_trials = EvaluationLabRunLink.model_validate(original.source_evaluation).trials_per_question
         if previous_trials > 1:
@@ -412,7 +432,7 @@ async def evaluate_lab_configurations(
                 for offset in range(0, len(questions), previous_trials)
                 if (group := identities[offset : offset + previous_trials])
             ):
-                raise HTTPException(409, "The original repeated-question layout is inconsistent")
+                raise ApiError(409, ErrorCode.CONFLICT, "The original repeated-question layout is inconsistent")
             questions = questions[::previous_trials]
     judge_id, judge_config = await evals._evaluation_judge_config(
         EvaluationJudgeCreateRequest(
@@ -486,7 +506,7 @@ async def evaluate_lab_configurations(
             agent_configuration=saved_configuration,
         )
     except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     result = await EvaluationRunService.get_run(run_id=run_id)
     if result is None:
         raise RuntimeError("Queued evaluation run is unavailable")
@@ -504,7 +524,7 @@ async def _selected_configuration(
     """Resolve a fully judged slot only through its server-owned Lab lineage."""
     run = cast(Any, await EvaluationRunService.get_run(run_id=run_id))
     if run is None or run.status != "completed" or not run.questions or not run.source_evaluation:
-        raise HTTPException(409, "The selected evaluation has not completed")
+        raise ApiError(409, ErrorCode.CONFLICT, "The selected evaluation has not completed")
     link = EvaluationLabRunLink.model_validate(run.source_evaluation)
     if (
         link.session_id != session_id
@@ -514,7 +534,9 @@ async def _selected_configuration(
         or link.scope != "question_set"
         or link.source_config_fingerprint != fingerprint
     ):
-        raise HTTPException(409, "The selected configuration does not belong to this tested Lab candidate")
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "The selected configuration does not belong to this tested Lab candidate"
+        )
     selected = None
     for question in run.questions:
         attempt = max(
@@ -523,16 +545,18 @@ async def _selected_configuration(
             default=None,
         )
         if attempt is None or attempt.status != "completed" or attempt.request_overrides != expected_overrides:
-            raise HTTPException(409, "The selected configuration changed or did not complete its question-set check")
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "The selected configuration changed or did not complete its question-set check"
+            )
         judge = max(attempt.judge_attempts, key=lambda j: j.attempt_number, default=None)
         if judge is None or judge.status != "completed" or judge.verdict is None:
-            raise HTTPException(409, "Every selected answer must have a verdict")
+            raise ApiError(409, ErrorCode.CONFLICT, "Every selected answer must have a verdict")
         signature = (attempt.model_id, attempt.reasoning, attempt.request_overrides)
         if selected is not None and selected != signature:
-            raise HTTPException(409, "The selected evaluation contains inconsistent configurations")
+            raise ApiError(409, ErrorCode.CONFLICT, "The selected evaluation contains inconsistent configurations")
         selected = signature
     if selected is None:
-        raise HTTPException(409, "The selected evaluation contains no completed configuration")
+        raise ApiError(409, ErrorCode.CONFLICT, "The selected evaluation contains no completed configuration")
     return selected[0], ReasoningConfig.model_validate(selected[1]), selected[2]
 
 
@@ -541,13 +565,15 @@ def _require_paired_improvement(
 ) -> None:
     baseline_position = link.baseline_candidate_position
     if baseline_position is None or baseline_position < len(link.candidate_ids):
-        raise HTTPException(409, "Re-evaluate with a paired baseline before promoting an improved agent")
+        raise ApiError(409, ErrorCode.CONFLICT, "Re-evaluate with a paired baseline before promoting an improved agent")
     model, reasoning, overrides = _execution_config(
         source, lab.AgentLabStoredMessageResponse(candidate_id="baseline", message_id="baseline")
     )
     if source.judge_contract is None:
-        raise HTTPException(
-            409, "The original judge rubric is unversioned; run a new baseline and create a new Lab session"
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "The original judge rubric is unversioned; run a new baseline and create a new Lab session",
         )
     wins = losses = 0
     for question in run.questions:
@@ -559,37 +585,51 @@ def _require_paired_improvement(
                 default=None,
             )
             if attempt is None or attempt.status != "completed":
-                raise HTTPException(
-                    409, "The paired baseline and selected draft must complete every validation question"
+                raise ApiError(
+                    409,
+                    ErrorCode.CONFLICT,
+                    "The paired baseline and selected draft must complete every validation question",
                 )
             if slot == baseline_position and (
                 attempt.model_id != model
                 or attempt.reasoning != reasoning.model_dump(mode="json")
                 or attempt.request_overrides != overrides
             ):
-                raise HTTPException(409, "The paired baseline does not match the preserved source configuration")
+                raise ApiError(
+                    409, ErrorCode.CONFLICT, "The paired baseline does not match the preserved source configuration"
+                )
             judge = max(attempt.judge_attempts, key=lambda judge: judge.attempt_number, default=None)
             if judge is None or judge.status != "completed" or judge.verdict is None:
-                raise HTTPException(409, "The paired baseline and selected draft require completed verdicts")
+                raise ApiError(
+                    409, ErrorCode.CONFLICT, "The paired baseline and selected draft require completed verdicts"
+                )
             try:
                 contract = EvaluationJudgeContract.model_validate(judge.judge_contract)
             except ValidationError as exc:
-                raise HTTPException(409, "Rejudge every validation answer with the original versioned rubric") from exc
+                raise ApiError(
+                    409, ErrorCode.CONFLICT, "Rejudge every validation answer with the original versioned rubric"
+                ) from exc
             if (
                 contract != source.judge_contract
                 or judge.model_id != source.judge_model_id
                 or judge.reasoning != source.judge_reasoning.model_dump(mode="json")
             ):
-                raise HTTPException(409, "Validation verdicts must use the original judge model, reasoning and rubric")
+                raise ApiError(
+                    409,
+                    ErrorCode.CONFLICT,
+                    "Validation verdicts must use the original judge model, reasoning and rubric",
+                )
             verdict = judge.verdict.get("verdict")
             if verdict not in {"pass", "fail"}:
-                raise HTTPException(409, "The paired comparison contains an invalid verdict")
+                raise ApiError(409, ErrorCode.CONFLICT, "The paired comparison contains an invalid verdict")
             verdicts.append(verdict == "pass")
         wins += verdicts[0] and not verdicts[1]
         losses += verdicts[1] and not verdicts[0]
     if wins <= losses:
-        raise HTTPException(
-            409, f"No measured improvement over the paired baseline ({wins} improved, {losses} regressed questions)"
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            f"No measured improvement over the paired baseline ({wins} improved, {losses} regressed questions)",
         )
 
 
@@ -614,7 +654,7 @@ async def require_evaluated_lab_winner(
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
     candidate = next((c for c in agent_lab_sessions.stored_candidates(conversation) if c.id == candidate_id), None)
     if candidate is None:
-        raise HTTPException(404, "Agent Lab candidate not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab candidate not found")
     await agent_lab_sessions.require_source_unchanged(source, candidate.agent_id, conversation.owner_user_id)
     model, reasoning, overrides = _execution_config(source, response)
     explicit_selection = evaluation_run_id is not None
@@ -624,24 +664,28 @@ async def require_evaluated_lab_winner(
             (r for r in reversed(references) if r.scope == "question_set" and candidate_id in r.candidate_ids), None
         )
         if reference is None:
-            raise HTTPException(
-                409, "Evaluate this configuration on the question set before creating an improved agent"
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                "Evaluate this configuration on the question set before creating an improved agent",
             )
         evaluation_run_id = reference.run_id
         candidate_position = reference.candidate_ids.index(candidate_id)
     run = cast(Any, await EvaluationRunService.get_run(run_id=evaluation_run_id))
     if run is None or run.status != "completed":
-        raise HTTPException(409, "Question-set validation has not completed")
+        raise ApiError(409, ErrorCode.CONFLICT, "Question-set validation has not completed")
     original = cast(Any, await EvaluationRunService.get_run(run_id=source.run_id))
     if not run.source_evaluation:
-        raise HTTPException(409, "Question-set check has no Lab provenance")
+        raise ApiError(409, ErrorCode.CONFLICT, "Question-set check has no Lab provenance")
     link = EvaluationLabRunLink.model_validate(run.source_evaluation)
     if link.validation_question_set_ids is None:
-        raise HTTPException(409, "Validate on held-out question sets before promoting an improved agent")
+        raise ApiError(409, ErrorCode.CONFLICT, "Validate on held-out question sets before promoting an improved agent")
     if original is not None:
         original_questions = {tuple(turn["question"] for turn in question.turns) for question in original.questions}
         if any(tuple(turn["question"] for turn in question.turns) in original_questions for question in run.questions):
-            raise HTTPException(409, "Validation questions must be held out from the original evaluation")
+            raise ApiError(
+                409, ErrorCode.CONFLICT, "Validation questions must be held out from the original evaluation"
+            )
 
     def question_settings(question: Any) -> tuple[Any, ...]:
         return (
@@ -671,8 +715,10 @@ async def require_evaluated_lab_winner(
         or run.judge_reasoning != source.judge_reasoning.model_dump(mode="json")
         or run.judge_request_overrides != {"max_tokens": source.judge_max_tokens}
     ):
-        raise HTTPException(
-            409, "Validation must cover the full original question set under the original judge settings"
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "Validation must cover the full original question set under the original judge settings",
         )
     selected_model, selected_reasoning, selected_overrides = await _selected_configuration(
         conversation.id,
@@ -684,7 +730,7 @@ async def require_evaluated_lab_winner(
     )
     _require_paired_improvement(run, link, cast(int, candidate_position), source)
     if not explicit_selection and (selected_model, selected_reasoning) != (model, reasoning):
-        raise HTTPException(409, "Select the evaluated model configuration explicitly")
+        raise ApiError(409, ErrorCode.CONFLICT, "Select the evaluated model configuration explicitly")
     evals.require_recorded_model_in_catalog(selected_model)
     return ValidatedLabWinner(
         lab._evaluated_agent_runtime(selected_model, selected_reasoning, selected_overrides),

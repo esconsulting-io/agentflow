@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 
+from app.api_errors import ApiError
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
@@ -57,6 +58,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
+from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_guidance, eval_environment_now, eval_environment_timezone
@@ -253,7 +255,7 @@ async def _with_required_timeout(coro, timeout_sec: float, label: str):
         return await asyncio.wait_for(coro, timeout=timeout_sec)
     except asyncio.TimeoutError as exc:
         logger.warning(f"Required pre-LLM task '{label}' timed out after {timeout_sec:.1f}s")
-        raise HTTPException(status_code=504, detail=f"Required preparation step timed out: {label}") from exc
+        raise ApiError(504, ErrorCode.SERVER_ERROR, f"Required preparation step timed out: {label}") from exc
 
 
 async def _cancel_and_drain_tasks(tasks: list[asyncio.Task[Any]]) -> None:
@@ -570,7 +572,7 @@ async def _persist_user_message(
             if not isinstance(existing_reference_ids, list) or not all(
                 isinstance(attachment_id, str) for attachment_id in existing_reference_ids
             ):
-                raise HTTPException(status_code=400, detail="Invalid attachment reference metadata") from None
+                raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid attachment reference metadata") from None
             reference_id_set = {*existing_reference_ids, *already_linked_ids}
             reference_metadata[ATTACHMENT_REFERENCE_IDS_METADATA_KEY] = [
                 attachment_id for attachment_id in snapshot_ids if attachment_id in reference_id_set
@@ -602,7 +604,7 @@ async def _persist_user_message(
             f"Failed to link attachments to user message conversation_id={conversation_id} "
             f"message_id={message_id} attachment_ids={list(e.attachment_ids)}"
         )
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     except HTTPException:
         raise
     except Exception as e:
@@ -1177,7 +1179,7 @@ async def admit_agent_chat_input(
         else await gather_authorized_attachment_contents(request.attachment_ids, current_user)
     )
     if request.attachment_ids and not file_contents:
-        raise HTTPException(status_code=400, detail="No valid attachments found")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid attachments found")
     # Admission persists the turn before history is rebuilt; preparation resolves again with the history.
     await _use_vision_model_for_images(request, file_contents, [], current_user)
     replay_text, user_turn_metadata = _prepare_enriched_llm_input(
@@ -1260,7 +1262,7 @@ async def admit_failed_chat_turn_retry(
         retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
         file_contents = await gather_authorized_attachment_contents(request.attachment_ids, current_user)
         if request.attachment_ids and not file_contents:
-            raise HTTPException(status_code=400, detail="No valid attachments found")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid attachments found")
         if admission.user_seq is None:
             admitted = await admit_agent_chat_input(
                 request=request,
@@ -1296,26 +1298,16 @@ async def validate_regenerate_target(
     is_new_conversation: bool,
 ) -> ConversationPartData:
     if is_new_conversation:
-        raise HTTPException(
-            status_code=404,
-            detail="Cannot regenerate in a new conversation: the target user message does not exist.",
+        raise ApiError(
+            404, ErrorCode.NOT_FOUND, "Cannot regenerate in a new conversation: the target user message does not exist."
         )
     target_part = await ConversationService.get_conversation_part(target_part_id)
     if target_part is None or target_part.conversation_id != conversation_id:
-        raise HTTPException(
-            status_code=404,
-            detail=(f"Regenerate target part not found: {target_part_id}"),
-        )
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Regenerate target part not found: {target_part_id}")
     if target_part.part_type != "user":
-        raise HTTPException(
-            status_code=400,
-            detail="Regenerate target must be a user message.",
-        )
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Regenerate target must be a user message.")
     if target_part.replaced_at is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Regenerate target has already been replaced.",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, "Regenerate target has already been replaced.")
     return target_part
 
 
@@ -1381,7 +1373,7 @@ async def _rebuild_chat_history_for_request(
                 preserve_part_id=admitted_input.message_id if admitted_input is not None else None,
             )
         except ConversationTruncationBlocked as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         logger.info(
             "Regenerate marked conversation parts replaced",
             data={
@@ -1398,11 +1390,10 @@ async def _rebuild_chat_history_for_request(
             if admitted_input is not None:
                 # The losing regenerate's admitted message must not linger under the superseded ancestor.
                 await ConversationService.mark_conversation_part_replaced(conversation_id, admitted_input.message_id)
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Regenerate target was concurrently replaced by another request; reload the conversation and retry."
-                ),
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                "Regenerate target was concurrently replaced by another request; reload the conversation and retry.",
             )
 
     conversation_origin_type = conversation.origin_type
@@ -1610,7 +1601,7 @@ async def _prepare_agent_chat_run(
                 ),
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     defer_kb_search_until_history = bool(allowed_kb_ids and retrieval_options.enable_query_rewrite)
 
     async def _reserve_input_seq() -> int:
@@ -2003,7 +1994,7 @@ async def _prepare_agent_chat_run(
             )
         )
     if request.attachment_ids and not file_contents:
-        raise HTTPException(status_code=400, detail="No valid attachments found")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid attachments found")
 
     await _use_vision_model_for_images(request, file_contents, conversation_history or [], current_user)
     llm_input, user_turn_metadata = _prepare_enriched_llm_input(

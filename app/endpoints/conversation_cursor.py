@@ -4,10 +4,12 @@ from dataclasses import asdict
 import hashlib
 import json
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 
+from app.api_errors import ApiError
 from framework.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.conversation_visibility import ConversationReadVisibility
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
@@ -51,4 +53,4 @@ def decode_conversation_cursor(cursor: str, *, context: str) -> ConversationPage
     try:
         return ConversationPagePosition(*decode_timestamp_cursor(cursor, context=context, field="updated_at"))
     except ValueError as exc:
-        raise HTTPException(400, detail="Invalid or mismatched conversation cursor.") from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or mismatched conversation cursor.") from exc

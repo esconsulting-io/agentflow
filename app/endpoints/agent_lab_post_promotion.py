@@ -3,11 +3,12 @@
 from decimal import Decimal
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from sqlalchemy import select
 
 from app import agent_lab_sessions
+from app.api_errors import ApiError
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
@@ -17,6 +18,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRun
+from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import capture_judge_contract
 from framework.evals.regression import (
@@ -83,30 +85,34 @@ async def _target(
     db = await get_database()
     agent = await db.get_agent(agent_id)
     if agent is None or not agent.is_active or agent.metadata is None:
-        raise HTTPException(404, "Promoted agent not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Promoted agent not found")
     if source_change_id is not None:
         await require_tenant_admin_principal(user, detail="Tenant admin permission required to inspect source checks")
         await load_assignment_agent(agent_id, user)
         try:
             change = await get_source_change(agent_id, source_change_id, user)
         except PermissionError as exc:
-            raise HTTPException(403, str(exc)) from exc
+            raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
         if change is None or change.session_id != session_id:
-            raise HTTPException(404, "Applied source change not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, "Applied source change not found")
         if write and change.rolled_back_at is not None:
-            raise HTTPException(409, "This source change was rolled back; validate the current configuration instead")
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                "This source change was rolled back; validate the current configuration instead",
+            )
         evidence = AgentLabPromotionEvidence.model_validate(change.validation)
         return agent, change.after_fingerprint, {"promotion_receipt_id": change.id}, evidence, parent
     origin = agent.metadata.get("agent_lab_origin")
     initial = agent.metadata.get("initial_configuration")
     if not isinstance(origin, dict) or origin.get("session_id") != session_id:
-        raise HTTPException(404, "Promoted agent not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Promoted agent not found")
     if not isinstance(initial, dict) or not isinstance(initial.get("fingerprint"), str):
-        raise HTTPException(409, "This historical copy has no retained initial configuration")
+        raise ApiError(409, ErrorCode.CONFLICT, "This historical copy has no retained initial configuration")
     try:
         evidence = await load_promotion_evidence(session_id, origin)
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return agent, initial["fingerprint"], origin, evidence, parent
 
 
@@ -140,7 +146,7 @@ def _result(
         or saved.baseline_run_id != evidence.baseline.run_id
         or saved.promotion_session_id != evidence.session_id
     ):
-        raise HTTPException(409, "This evaluation belongs to a different saved agent configuration")
+        raise ApiError(409, ErrorCode.CONFLICT, "This evaluation belongs to a different saved agent configuration")
     result.run_id, result.request_id = run.id, saved.promotion_request_id
     if run.status in {"queued", "running"}:
         return result
@@ -229,8 +235,10 @@ async def evaluate_saved_agent(
     )
     saved = await capture_configuration(agent_id, current_user.user_id)
     if request.configuration_fingerprint != fingerprint or saved.fingerprint != fingerprint:
-        raise HTTPException(
-            409, "The agent changed since creation; validate the changed configuration before comparing it"
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "The agent changed since creation; validate the changed configuration before comparing it",
         )
     current_contract = capture_judge_contract(
         instructions=evals.JUDGE_INSTRUCTIONS,
@@ -238,10 +246,14 @@ async def evaluate_saved_agent(
         response_format=cast(dict[str, Any], evals.EVALUATION_JUDGE_RESPONSE_FORMAT),
     )
     if any(q.judge_contract_sha256 != current_contract.sha256 for q in evidence.validated.questions):
-        raise HTTPException(409, "The scoring contract changed; create a newly validated promotion before comparing it")
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "The scoring contract changed; create a newly validated promotion before comparing it",
+        )
     original = await EvaluationRunService.get_run(run_id=evidence.validated.run_id)
     if original is None:
-        raise HTTPException(409, "The validated questions are no longer available")
+        raise ApiError(409, ErrorCode.CONFLICT, "The validated questions are no longer available")
     try:
         reference = ProductRunReceipt.model_validate(original, from_attributes=True)
         if product_question_references(reference) != [
@@ -249,10 +261,10 @@ async def evaluate_saved_agent(
         ]:
             raise ValueError("The retained validation questions changed")
     except ValueError as exc:
-        raise HTTPException(409, "The retained validation questions changed or are incomplete") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "The retained validation questions changed or are incomplete") from exc
     selected = evidence.validated.questions[0]
     if saved.model_id != selected.model_id or saved.reasoning != selected.reasoning:
-        raise HTTPException(409, "The persisted agent does not retain the validated model and reasoning")
+        raise ApiError(409, ErrorCode.CONFLICT, "The persisted agent does not retain the validated model and reasoning")
     judge_id, judge = await evals._evaluation_judge_config(
         EvaluationJudgeCreateRequest(model_id=selected.judge_model_id, reasoning=selected.judge_reasoning),
         principal=principal,
@@ -303,8 +315,10 @@ async def evaluate_saved_agent(
             agent_configuration=configuration.model_dump(mode="json"),
         )
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
-        raise HTTPException(503, "The accepted evaluation could not be loaded; refresh to recover it")
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "The accepted evaluation could not be loaded; refresh to recover it"
+        )
     return _result(agent_id, fingerprint, evidence, run)

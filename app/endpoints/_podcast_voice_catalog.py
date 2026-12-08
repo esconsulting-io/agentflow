@@ -6,9 +6,11 @@ from fastapi import HTTPException, Response
 import httpx
 from pydantic import BaseModel
 
+from app.api_errors import ApiError
 from app.endpoints._artifact_podcast_episode import _tool_error_message, _tool_error_status
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts import podcast_audio
+from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -37,9 +39,10 @@ def _builtin_voice(voice_id: str) -> podcast_audio.XAITTSVoice:
     for voice in podcast_audio.XAI_TTS_VOICES:
         if voice.id == voice_id:
             return voice
-    raise HTTPException(
-        status_code=400,
-        detail=f"Voice previews are available only for built-in voices: {', '.join(podcast_audio.XAI_TTS_VOICE_IDS)}.",
+    raise ApiError(
+        400,
+        ErrorCode.BAD_REQUEST,
+        f"Voice previews are available only for built-in voices: {', '.join(podcast_audio.XAI_TTS_VOICE_IDS)}.",
     )
 
 

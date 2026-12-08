@@ -7,6 +7,7 @@ import uuid
 
 from fastapi import HTTPException
 
+from app.api_errors import ApiError
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import JobMetadata, create_job, find_job_by_idempotency_key
@@ -18,6 +19,7 @@ from framework.batch.provider_batches import (
     validate_provider_batch_request,
 )
 from framework.database.errors import ConstraintViolation
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.llm.model_registry import temperature_range_error
@@ -31,9 +33,8 @@ def _require_idempotent_budget_context(
     existing_metadata: dict[str, Any], expected_budget_context: dict[str, Any]
 ) -> None:
     if existing_metadata.get("budget_context", _MISSING_BUDGET_CONTEXT) != expected_budget_context:
-        raise HTTPException(
-            status_code=409,
-            detail="An existing batch job was created under a different runtime budget context.",
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime budget context."
         )
 
 
@@ -47,7 +48,7 @@ async def submit_async_operation(
     tenant = current_user.tenant_name
     user_id = current_user.user_id
     if current_user.runtime_budget_context is None:
-        raise HTTPException(status_code=503, detail="Budget context is unavailable for batch execution.")
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget context is unavailable for batch execution.")
     model_policy_overlay = capture_runtime_model_policy_overlay(current_user)
     runtime_scope_snapshot = RuntimeScopeSnapshot.capture(current_user)
     expected_overlay = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
@@ -65,13 +66,13 @@ async def submit_async_operation(
                 require_json_schema=response_format_type == "json_schema",
             )
         except TenantModelPolicyError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
         request = request.model_copy(update={"model": resolved.model})
     if is_provider_batch_request(request):
         try:
             await validate_provider_batch_request(request, tenant, principal=current_user)
         except (ProviderBatchError, RuntimeError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     if idempotency_key:
         existing = await find_job_by_idempotency_key(
             user_id=user_id,
@@ -81,14 +82,12 @@ async def submit_async_operation(
         if existing:
             existing_metadata = parse_metadata_dict(existing.get("metadata")) or {}
             if existing_metadata.get("model_policy_overlay", object()) != expected_overlay:
-                raise HTTPException(
-                    status_code=409,
-                    detail="An existing batch job was created under a different runtime model policy.",
+                raise ApiError(
+                    409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime model policy."
                 )
             if existing_metadata.get("runtime_scope_snapshot", object()) != expected_scope_snapshot:
-                raise HTTPException(
-                    status_code=409,
-                    detail="An existing batch job was created under a different runtime scope.",
+                raise ApiError(
+                    409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime scope."
                 )
             _require_idempotent_budget_context(
                 existing_metadata,
@@ -138,14 +137,14 @@ async def submit_async_operation(
             if existing:
                 existing_metadata = parse_metadata_dict(existing.get("metadata")) or {}
                 if existing_metadata.get("model_policy_overlay", object()) != expected_overlay:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="An existing batch job was created under a different runtime model policy.",
+                    raise ApiError(
+                        409,
+                        ErrorCode.CONFLICT,
+                        "An existing batch job was created under a different runtime model policy.",
                     ) from exc
                 if existing_metadata.get("runtime_scope_snapshot", object()) != expected_scope_snapshot:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="An existing batch job was created under a different runtime scope.",
+                    raise ApiError(
+                        409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime scope."
                     ) from exc
                 try:
                     _require_idempotent_budget_context(

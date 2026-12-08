@@ -3,14 +3,16 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
+from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, RESOURCE_ACCESS, authorize
 from app.conversation_access import require_conversation_access
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.view_controls import validate_view_registration
 from framework.artifacts.view_models import ViewCredential, ViewReceipt, ViewRegistration
+from framework.error_codes import ErrorCode
 from framework.services.artifact_view_service import acknowledge_view, refresh_viewer, register_viewer
 
 router = APIRouter(prefix="/artifact-views", tags=["artifacts"], dependencies=[Depends(bind_selected_scope_partition)])
@@ -25,7 +27,7 @@ async def register_artifact_viewer(
     try:
         validate_view_registration(body)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Invalid artifact viewer state.") from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Invalid artifact viewer state.") from exc
     return await register_viewer(current_user.tenant_name, current_user.user_id, body)
 
 
@@ -38,9 +40,9 @@ async def respond_to_view_command(
     try:
         accepted = await acknowledge_view(current_user.tenant_name, current_user.user_id, command_id, body)
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     if not accepted:
-        raise HTTPException(status_code=409, detail="View request expired or already answered.")
+        raise ApiError(409, ErrorCode.CONFLICT, "View request expired or already answered.")
     return {"accepted": True}
 
 
@@ -59,11 +61,11 @@ async def refresh_artifact_viewer(
     try:
         validate_view_registration(body.registration)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Invalid artifact viewer state.") from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Invalid artifact viewer state.") from exc
     try:
         refreshed = await refresh_viewer(current_user.tenant_name, current_user.user_id, body, body.registration)
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     if not refreshed:
-        raise HTTPException(status_code=409, detail="Artifact viewer expired.")
+        raise ApiError(409, ErrorCode.CONFLICT, "Artifact viewer expired.")
     return {"refreshed": True}

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from fastapi import HTTPException, status
-
+from app.api_errors import ApiError
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.error_codes import ErrorCode
 
 
 def has_resource_scope_for_machine(
@@ -42,14 +42,11 @@ def require_resource_scope_for_machine(
     inherit broad browser-user admin behavior.
     """
     if getattr(current_user, "token_use", None) == "runtime_session":
-        raise HTTPException(status_code=403, detail="Runtime sessions cannot modify resource definitions.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot modify resource definitions.")
     if has_resource_scope_for_machine(current_user, scope, admin_scopes=admin_scopes):
         return
 
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=f"Missing required resource scope: {scope}",
-    )
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"Missing required resource scope: {scope}")
 
 
 _SKILL_ADMIN_SCOPES = frozenset({"skills:admin", "skills:*"})

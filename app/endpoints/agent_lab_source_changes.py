@@ -3,13 +3,15 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.api_errors import ApiError
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.error_codes import ErrorCode
 from framework.models.agent_lab_source_change import AgentLabSourceChangeReceipt, RetainedSourceConfiguration
 from framework.services.agent_lab_source_changes import (
     SourceChangeConflict,
@@ -56,9 +58,9 @@ async def compare_source_change(agent_id: str, change_id: str, current_user: Cur
     try:
         row: Any = await get_source_change(agent_id, change_id, current_user)
     except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     if row is None:
-        raise HTTPException(404, "Source change not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Source change not found")
     current = await capture_configuration(agent_id, current_user.user_id)
     current_revision = next(agent["revision"] for agent in current.definition["agents"] if agent["id"] == agent_id)
     try:
@@ -73,7 +75,7 @@ async def compare_source_change(agent_id: str, change_id: str, current_user: Cur
             after=RetainedSourceConfiguration.model_validate(row.after_configuration),
         )
     except ValidationError as exc:
-        raise HTTPException(409, "The retained source change is invalid") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "The retained source change is invalid") from exc
 
 
 @router.post("/{agent_id}/lab-source-changes/{change_id}/rollback", response_model=AgentLabSourceChangeReceipt)
@@ -92,8 +94,8 @@ async def rollback_source_change_endpoint(
             principal=principal,
         )
     except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     except (SourceChangeConflict, EvaluationConfigurationConflict) as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ValidationError as exc:
-        raise HTTPException(409, "The retained source change is invalid") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "The retained source change is invalid") from exc

@@ -420,8 +420,7 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
     monkeypatch.setattr(agent_lab, "remove_agent_lab_recommendation_evidence", cleanup)
     monkeypatch.setattr(agent_lab, "enqueue_agent_lab_recommendation", enqueue)
 
-    error_type = HTTPException if winning_status == "completed" else ApiError
-    with pytest.raises(error_type) as failure:
+    with pytest.raises(ApiError) as failure:
         await agent_lab.generate_agent_lab_recommendations(
             agent_lab.AgentLabRecommendationRequest(feedback=AgentLabFeedback(text="Unsubmitted feedback")),
             Request({"type": "http", "headers": []}),
@@ -431,8 +430,10 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
 
     assert failure.value.status_code == 409
     if winning_status == "completed":
-        assert not isinstance(failure.value, ApiError)
-        assert failure.value.detail == "This recommendation changed; reload and try again"
+        assert (failure.value.code, failure.value.message) == (
+            "conflict",
+            "This recommendation changed; reload and try again",
+        )
     else:
         assert isinstance(failure.value, ApiError)
         assert {"code": failure.value.code, "message": failure.value.message, "details": failure.value.details} == {

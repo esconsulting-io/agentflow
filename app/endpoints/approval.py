@@ -11,9 +11,11 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, Security
 from pydantic import BaseModel, Field, field_validator
 
+from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, READ_ONLY, TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
     ApprovalDecisionOutcome,
@@ -216,11 +218,11 @@ async def get_approval_request(
     approval = await approval_manager.get_approval_request(approval_id)
 
     if not approval:
-        raise HTTPException(status_code=404, detail="Approval request not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Approval request not found")
 
     # Check if user can view this approval
     if approval.user_id != current_user.user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to view this approval")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to view this approval")
 
     return approval
 
@@ -263,11 +265,11 @@ async def respond_to_approval(
             modified_arguments=response_data.modified_arguments,
         )
     except ApprovalNotFoundError:
-        raise HTTPException(status_code=404, detail="Approval request not found") from None
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Approval request not found") from None
     except ApprovalPermissionError:
-        raise HTTPException(status_code=403, detail="Not authorized to respond to this approval") from None
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to respond to this approval") from None
     except (ApprovalInvalidStatusError, ApprovalArgumentsLockedError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from None
     except ApprovalOrphanedError:
         outcome = ApprovalDecisionOutcome.REJECTED
 
@@ -341,17 +343,14 @@ async def cancel_approval(
             request_id=approval_id, reason=reason, canceller_id=current_user.user_id
         )
     except ApprovalPermissionError:
-        raise HTTPException(status_code=403, detail="Not authorized to cancel this approval") from None
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to cancel this approval") from None
     except ApprovalOrphanedError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=str(exc),
-        ) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
     if outcome == ApprovalDecisionOutcome.REJECTED:
         if await approval_manager.get_approval_request(approval_id) is None:
-            raise HTTPException(status_code=404, detail="Approval request not found")
-        raise HTTPException(status_code=409, detail="Approval request is unavailable or already processed")
+            raise ApiError(404, ErrorCode.NOT_FOUND, "Approval request not found")
+        raise ApiError(409, ErrorCode.CONFLICT, "Approval request is unavailable or already processed")
 
     if outcome == ApprovalDecisionOutcome.ACCEPTED:
         response.status_code = 202
@@ -395,10 +394,10 @@ async def get_tool_approval_stats(
     try:
         stats = await approval_manager.get_approval_statistics(tool_id)
     except ApprovalStatisticsUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
 
     if not stats:
-        raise HTTPException(status_code=404, detail="No approval statistics found for this tool")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "No approval statistics found for this tool")
 
     return ApprovalStatsResponse(
         tool_id=stats.tool_id,
@@ -437,7 +436,7 @@ async def get_approval_dashboard_summary(current_user: AuthenticatedPrincipal = 
     try:
         summary = await approval_manager.get_dashboard_statistics(current_user.user_id)
     except ApprovalStatisticsUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
     return DashboardSummaryResponse(**asdict(summary))
 
 
@@ -538,5 +537,5 @@ async def get_tool_approval_contracts(
             continue
         contracts.append(ToolApprovalContract(**approval_contract(name, getattr(tool, "approval_config", None))))
     if unknown:
-        raise HTTPException(status_code=400, detail=f"Unknown tools: {sorted(unknown)}")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Unknown tools: {sorted(unknown)}")
     return contracts
