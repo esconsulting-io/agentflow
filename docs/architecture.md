@@ -119,8 +119,70 @@ See `.cursor/rules/00-project-overview.mdc` for the full directory map.
 
 ## 3. Multi-tenancy
 
-AgentFlow is **database-per-tenant** PostgreSQL. There is no tenant
-column inside tenant DBs — the tenant *is* the database.
+AgentFlow is **database-per-tenant** PostgreSQL. The tenant *is* the
+database: the database name equals the tenant name (`validate_tenant_name`,
+`DatabaseEndpoint.url_for`), the database-owner catalog comment is accepted
+only when its `tenant` equals `datname` (`framework/database/tenant_catalog.py`),
+and code that must prove which tenant it is in compares against
+`current_database()` (for example `framework/budget/operator_repair.py`,
+`framework/tools/sandbox/credential_policy.py`). Nothing needs a tenant column
+to find a row.
+
+### Tenant identity stored as data
+
+Some tenant tables still store the tenant name in a column. Each such column is
+either **provenance** or **routing-by-data**. Provenance records who owned a row
+that is reported, reconciled or audited outside this database. Routing-by-data
+repeats the database name so that queries can filter on it; it is debt
+(audit item CQ-036, rulebook DATA-4).
+
+- **Provenance (kept).** Usage ledger and rollups: `llm_usage_events`,
+  `usage_summary_*`, `tenant_month_spend`, `persistence_outbox.usage_tenant_name`.
+  Provider and session evidence: `provider_attempt_evidence`,
+  `runtime_session_snapshots`. Funder accounting: `funder_authorities`,
+  `funder_enrollment_requests`, `budget_funding_provider`,
+  `historical_exposure_holds`, `historical_exposure_exclusions`. Audit:
+  `admin_audit_events`, `budget_change_audit`. These rows are immutable
+  evidence or are reconciled against installation-control records keyed by
+  tenant, so they keep the name they were written under. Writers set the
+  column from the bound tenant (`get_current_tenant()`), which is the database
+  name; there is no database default.
+- **Routing-by-data (debt).** `cached_results.tenant_id`,
+  `scheduled_job_executions.tenant_id`, `slack_oauth_states.tenant_id` and the
+  `tenant_id` key in `batch_jobs.metadata` are being dropped. Also
+  routing-by-data today: `scheduled_jobs.tenant_id`,
+  `client_request_cancellation_fences.tenant_id`,
+  `evaluation_request_receipts.tenant_id`,
+  `slack_user_link_oauth_states.tenant_id` and
+  `principal_display_profiles.tenant_name`. Queries filter these on the
+  current tenant name, so a row whose label differs from the database name
+  cannot be seen.
+- **Not tenant identity.** `tenant_mappings.agentflow_tenant` is a host-owned
+  directory entry. It maps an external provider scope (a Slack team, a Teams
+  tenant) to an AgentFlow tenant, and hosts read and write it through the admin
+  `tenant-mappings` routes. Core never uses it to choose a tenant database or
+  to select rows. `teams_bots.microsoft_tenant_id` is a Microsoft Entra tenant.
+
+New tables do not get a tenant column. A new provenance column needs a stated
+reason: the row is read, reconciled or audited outside this database.
+
+**Restore and rename.** Restoring a tenant database under its own name needs
+nothing. Restoring or cloning it under a different name makes it a different
+tenant, which requires:
+
+1. Enrolling the new database (catalog comment membership, migration heads)
+   through tenant provisioning. The old comment names the old tenant and is
+   rejected.
+2. Running `scripts/audit_tenant_labels.py --tenant <new>`. It is read-only and
+   reports every `tenant`, `tenant_id` or `tenant_name` column whose values
+   differ from the database name.
+3. Relabelling routing-by-data rows to the new name while they still exist. If
+   they are not relabelled, scheduled jobs stop being claimed, batch jobs and
+   cancellation fences no longer match, and display profiles disappear.
+4. Leaving provenance rows unchanged. They record who incurred the usage or made
+   the change, and installation-control billing evidence refers to the old name.
+   Reports for the new tenant start empty, and a new control-database billing
+   scope must be registered before the tenant can dispatch.
 
 The installation-control database is the deliberate exception. It owns the
 installation-global provider catalog, billing scopes, credential versions, immutable rate
