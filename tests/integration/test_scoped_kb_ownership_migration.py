@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.requests import Request
 
 from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
+from framework.database import connection as database_connection
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -207,7 +208,7 @@ async def test_omitted_scope_catalog_and_assignments_exclude_owned_knowledge_bas
                 get_agent_refs_by_kb=agents_by_kb,
             )
             monkeypatch.setattr(kb_catalog, "get_database", AsyncMock(return_value=database))
-            monkeypatch.setattr(kb_authorization, "get_database", AsyncMock(return_value=database))
+            monkeypatch.setattr(database_connection, "get_database", AsyncMock(return_value=database))
             monkeypatch.setattr(knowledge_base_scope_service, "get_database", AsyncMock(return_value=database))
             principal = authenticated_principal_fixture(
                 user_id="reviewer", email="review@example.com", tenant_name="review"

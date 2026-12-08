@@ -13,7 +13,6 @@ from app.endpoints.knowledge_bases.authorization import (
     knowledge_base_owner_scope_path,
 )
 from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers, knowledge_base_catalog_access
-from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.resource_models import ResourceAgentRef
@@ -22,6 +21,7 @@ from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE
 from framework.database.connection import get_database
 from framework.database.session import DbRow
 from framework.knowledge.access_policy import can_write_knowledge_base
+from framework.knowledge.kb_catalog_reads import read_catalog_rows
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status
 from framework.knowledge.scope_policy import (

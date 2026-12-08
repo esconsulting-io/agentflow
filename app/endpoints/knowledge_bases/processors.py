@@ -14,7 +14,6 @@ from fastapi import HTTPException, status
 from pydantic import ValidationError
 
 from app.api_errors import ApiError
-from app.endpoints.knowledge_bases.authorization import knowledge_base_name_exists
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.error_codes import ErrorCode
 from framework.knowledge.chunking import parse_chunking_strategy
@@ -26,6 +25,7 @@ from framework.knowledge.constants import (
     MIN_KB_CRAWL_DEPTH,
 )
 from framework.knowledge.icon_contract import validate_kb_icon
+from framework.knowledge.kb_catalog_reads import knowledge_base_name_exists
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
 from framework.models.enums import AnimationType

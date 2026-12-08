@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import Depends, Query, Request, status
-from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
@@ -28,6 +27,7 @@ from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
+from framework.knowledge.kb_catalog_reads import readable_active_kb_ids
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
 
 
@@ -48,16 +48,7 @@ async def get_multiple_kb_metadata_schema(
     kb_ids = [str(kb_id) for kb_id in request.kb_ids]
     async with get_async_session() as session:
         # The access SQL fragment comes only from the shared authorization builder.
-        # codeql[py/sql-injection]
-        result = await session.execute(
-            text(f"""
-            SELECT k.id::text AS kb_id FROM knowledge_bases k
-            WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
-              AND k.is_active = true AND k.available = true {access.sql}
-        """),  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
-            {**access.params, "kb_ids": kb_ids},
-        )
-        readable = set(result.scalars())
+        readable = await readable_active_kb_ids(session, kb_ids, access_sql=access.sql, access_params=access.params)
     if readable != set(kb_ids):
         # Fail the whole selection without revealing which missing, scoped or denied KB caused it.
         raise ApiError(

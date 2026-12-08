@@ -125,6 +125,7 @@ async def test_authorization_rejects_malformed_ids_before_database_access(monkey
     from unittest.mock import AsyncMock
 
     from app.endpoints.knowledge_bases import authorization
+    from framework.database import connection as database_connection
     from framework.services import knowledge_base_scope_service
     from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -134,7 +135,7 @@ async def test_authorization_rejects_malformed_ids_before_database_access(monkey
         monkeypatch.setattr(knowledge_base_scope_service, "get_database", database)
         authorizer = await runtime_knowledge_base_assignment_authorizer()
     else:
-        monkeypatch.setattr(authorization, "get_database", database)
+        monkeypatch.setattr(database_connection, "get_database", database)
         authorizer = await authorization.knowledge_base_assignment_authorizer(
             None,
             authenticated_principal_fixture(user_id="auth0|kb-authorizer-reader", tenant_name="kb-authorizer-test"),

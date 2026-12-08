@@ -1,7 +1,6 @@
 import asyncio
 
 from fastapi import Depends, Request, status
-import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
@@ -19,10 +18,10 @@ from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.budget.context import budget_context_scope
 from framework.database.connection import get_async_session
-from framework.database.migration_models import KnowledgeBaseModel
 from framework.error_codes import ErrorCode
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
+from framework.knowledge.kb_catalog_reads import readable_kb_records
 from framework.knowledge.kb_lookup import resolve_knowledge_base_record
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
@@ -180,26 +179,23 @@ async def search_multiple_knowledge_bases(
     kb_ids = [str(kb_id) for kb_id in search_request.kb_ids]
     access = await knowledge_base_catalog_access(http_request, current_user)
     async with get_async_session() as session:
-        # The SQL fragment comes only from the shared authorization builder.
-        # codeql[py/sql-injection]
-        statement = sa.select(KnowledgeBaseModel).from_statement(
-            sa.text(f"""
-            SELECT k.* FROM knowledge_bases k
-            WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
-              AND k.is_active = true {access.search_availability_sql} {access.sql}
-            ORDER BY k.id
-            """)  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
+        # The SQL fragments come only from the shared authorization builder.
+        records = await readable_kb_records(
+            session,
+            kb_ids,
+            availability_sql=access.search_availability_sql,
+            access_sql=access.sql,
+            access_params=access.params,
         )
-        records = list((await session.execute(statement, {**access.params, "kb_ids": kb_ids})).scalars())
     if len(records) != len(kb_ids):
         raise _knowledge_bases_unavailable()
     semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
-    async def load(record: KnowledgeBaseModel) -> KnowledgeBase | None:
+    async def load(index: int) -> KnowledgeBase | None:
         async with semaphore:
-            return await resolve_knowledge_base_record(record, include_unavailable=access.is_tenant_admin)
+            return await resolve_knowledge_base_record(records[index], include_unavailable=access.is_tenant_admin)
 
-    loaded = await asyncio.gather(*(load(record) for record in records))
+    loaded = await asyncio.gather(*(load(index) for index in range(len(records))))
     knowledge_bases = [kb for kb in loaded if kb is not None]
     if len(knowledge_bases) != len(records):
         raise _knowledge_bases_unavailable()

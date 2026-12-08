@@ -16,7 +16,6 @@ from typing import Annotated, Any
 import uuid
 
 from fastapi import Path, Request, status
-import sqlalchemy as sa
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
@@ -28,8 +27,6 @@ from app.middleware.auth0_middleware import (
     selected_scope_from_headers,
 )
 from framework.budget.contributed_context import resolve_budget_context
-from framework.database.connection import get_database
-from framework.database.migration_models import KnowledgeBaseModel
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
@@ -295,31 +292,3 @@ async def resolve_history_for_rewrite(
             {"conversation_id": conversation_id},
         )
     return await ConversationService.recent_history_for_rewrite(conversation_id)
-
-
-async def knowledge_base_name_exists(name: str, *, owner_scope: ScopeRef | None) -> bool:
-    """Return whether an active KB already uses ``name`` within ``owner_scope`` (``None``: tenant-wide KBs)."""
-    if owner_scope is None:
-        owner_match = sa.and_(
-            KnowledgeBaseModel.owner_provider.is_(None),
-            KnowledgeBaseModel.owner_scope_type.is_(None),
-            KnowledgeBaseModel.owner_scope_id.is_(None),
-        )
-    else:
-        owner_match = sa.and_(
-            KnowledgeBaseModel.owner_provider == owner_scope.provider,
-            KnowledgeBaseModel.owner_scope_type == owner_scope.scope_type,
-            KnowledgeBaseModel.owner_scope_id == owner_scope.scope_id,
-        )
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        exists = await session.scalar(
-            sa.select(
-                sa.exists().where(
-                    KnowledgeBaseModel.name == name,
-                    KnowledgeBaseModel.is_active.is_(True),
-                    owner_match,
-                )
-            )
-        )
-    return bool(exists)

@@ -21,7 +21,6 @@ from app.endpoints.knowledge_bases.authorization import (
     resolve_knowledge_base_scope,
 )
 from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers
-from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.list_get import knowledge_base_summaries
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
@@ -32,6 +31,7 @@ from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.catalog import list_knowledge_bases
+from framework.knowledge.kb_catalog_reads import read_catalog_rows
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError

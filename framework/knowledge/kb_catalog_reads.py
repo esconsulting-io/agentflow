@@ -1,8 +1,20 @@
-"""Persisted KB source/index facts shared by catalog, detail and attachment views."""
+"""Knowledge-base catalog reads for the KB endpoints: catalog pages, readable selections and name checks.
 
+``access_sql`` arguments are fixed SQL fragments from the endpoints' shared catalog-access builder
+(``app/endpoints/knowledge_bases/catalog_access.py``); every value they reference is bound through ``access_params``.
+"""
+
+from typing import Any
+import uuid
+
+import sqlalchemy as sa
 from sqlalchemy import text
-from sqlalchemy.engine import RowMapping
+from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.database.connection import tenant_session_scope
+from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
+from framework.plugins.contracts import ScopeRef
 
 
 async def read_catalog_rows(
@@ -107,3 +119,108 @@ async def read_catalog_rows(
         params,
     )
     return list(result.mappings().all())
+
+
+async def readable_active_kb_ids(
+    session: AsyncSession, kb_ids: list[str], *, access_sql: str, access_params: dict[str, object]
+) -> set[str]:
+    """The ids among ``kb_ids`` of active, available KBs the access fragment lets the caller read."""
+    # codeql[py/sql-injection]
+    result = await session.execute(
+        text(f"""
+            SELECT k.id::text AS kb_id FROM knowledge_bases k
+            WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
+              AND k.is_active = true AND k.available = true {access_sql}
+        """),  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
+        {**access_params, "kb_ids": kb_ids},
+    )
+    return set(result.scalars())
+
+
+async def readable_kb_records(
+    session: AsyncSession,
+    kb_ids: list[str],
+    *,
+    availability_sql: str,
+    access_sql: str,
+    access_params: dict[str, object],
+) -> list[KnowledgeBaseModel]:
+    """The active KB rows among ``kb_ids`` that the availability and access fragments admit, ordered by id."""
+    # codeql[py/sql-injection]
+    statement = sa.select(KnowledgeBaseModel).from_statement(
+        sa.text(f"""
+        SELECT k.* FROM knowledge_bases k
+        WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
+          AND k.is_active = true {availability_sql} {access_sql}
+        ORDER BY k.id
+        """)  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
+    )
+    return list((await session.execute(statement, {**access_params, "kb_ids": kb_ids})).scalars())
+
+
+async def active_kb_scope_rows(session: AsyncSession, kb_ids: list[str]) -> list[Row[Any]]:
+    """Id, name, availability, visibility, creator and owner-scope columns of the active KBs among ``kb_ids``."""
+    result = await session.execute(
+        sa.select(
+            KnowledgeBaseModel.id,
+            KnowledgeBaseModel.name,
+            KnowledgeBaseModel.available,
+            KnowledgeBaseModel.is_public,
+            KnowledgeBaseModel.created_by_user_id,
+            KnowledgeBaseModel.owner_provider,
+            KnowledgeBaseModel.owner_scope_type,
+            KnowledgeBaseModel.owner_scope_id,
+        ).where(
+            KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in kb_ids]),
+            KnowledgeBaseModel.is_active.is_(True),
+        )
+    )
+    return list(result.all())
+
+
+async def knowledge_base_name_exists(
+    name: str, *, owner_scope: ScopeRef | None, session: AsyncSession | None = None
+) -> bool:
+    """Return whether an active KB already uses ``name`` within ``owner_scope`` (``None``: tenant-wide KBs).
+
+    Joins ``session`` when the caller holds one; otherwise reads through its own tenant session.
+    """
+    if owner_scope is None:
+        owner_match = sa.and_(
+            KnowledgeBaseModel.owner_provider.is_(None),
+            KnowledgeBaseModel.owner_scope_type.is_(None),
+            KnowledgeBaseModel.owner_scope_id.is_(None),
+        )
+    else:
+        owner_match = sa.and_(
+            KnowledgeBaseModel.owner_provider == owner_scope.provider,
+            KnowledgeBaseModel.owner_scope_type == owner_scope.scope_type,
+            KnowledgeBaseModel.owner_scope_id == owner_scope.scope_id,
+        )
+    async with tenant_session_scope(session) as read_session:
+        exists = await read_session.scalar(
+            sa.select(
+                sa.exists().where(
+                    KnowledgeBaseModel.name == name,
+                    KnowledgeBaseModel.is_active.is_(True),
+                    owner_match,
+                )
+            )
+        )
+    return bool(exists)
+
+
+async def get_kb_deletion(session: AsyncSession, deletion_id: uuid.UUID) -> KnowledgeBaseDeletion | None:
+    """The deletion receipt by id, or None."""
+    return await session.get(KnowledgeBaseDeletion, deletion_id)
+
+
+async def count_kb_storage_writes(session: AsyncSession, kb_id: object) -> int:
+    """How many object-store write intents are still recorded for ``kb_id``."""
+    return (
+        await session.execute(
+            sa.select(sa.func.count())
+            .select_from(KnowledgeBaseStorageWrite)
+            .where(KnowledgeBaseStorageWrite.kb_id == kb_id)
+        )
+    ).scalar_one()

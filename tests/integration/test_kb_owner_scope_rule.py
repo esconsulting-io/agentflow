@@ -19,6 +19,7 @@ from starlette.requests import Request
 
 from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
 from framework.context.tool_context import clear_context, set_auth_principal
+from framework.database import connection as database_connection
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.plugins.contracts import ScopeRef
 from framework.services import knowledge_base_scope_service
@@ -165,7 +166,7 @@ async def test_root_owned_kbs_become_tenant_wide_and_every_caller_keeps_its_read
                 async_session_factory=async_sessionmaker(engine), get_agent_refs_by_kb=agents_by_kb
             )
             monkeypatch.setattr(kb_catalog, "get_database", AsyncMock(return_value=database))
-            monkeypatch.setattr(kb_authorization, "get_database", AsyncMock(return_value=database))
+            monkeypatch.setattr(database_connection, "get_database", AsyncMock(return_value=database))
             monkeypatch.setattr(knowledge_base_scope_service, "get_database", AsyncMock(return_value=database))
 
             for caller, path in _CALLERS.items():

@@ -1,10 +1,8 @@
 """Agent-scoped knowledge-base request validation."""
 
 from typing import Any
-import uuid
 
 from fastapi import HTTPException, Request
-import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
 from app.endpoints.knowledge_bases.authorization import resolve_knowledge_base_scope, visible_knowledge_base_ids
@@ -13,10 +11,10 @@ from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_knowledge_base_scope
 from framework.database.connection import get_database
-from framework.database.migration_models import KnowledgeBaseModel
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.catalog import list_knowledge_bases
+from framework.knowledge.kb_catalog_reads import active_kb_scope_rows
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 
@@ -120,22 +118,7 @@ async def resolve_agent_knowledge_base_scope(
     if not denied_kb_ids:
         scope = await resolve_knowledge_base_scope(http_request, current_user)
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(
-                    KnowledgeBaseModel.id,
-                    KnowledgeBaseModel.name,
-                    KnowledgeBaseModel.available,
-                    KnowledgeBaseModel.is_public,
-                    KnowledgeBaseModel.created_by_user_id,
-                    KnowledgeBaseModel.owner_provider,
-                    KnowledgeBaseModel.owner_scope_type,
-                    KnowledgeBaseModel.owner_scope_id,
-                ).where(
-                    KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in requested]),
-                    KnowledgeBaseModel.is_active.is_(True),
-                )
-            )
-            rows = result.all()
+            rows = await active_kb_scope_rows(session, requested)
         reachable = {
             str(row.id): row
             for row in rows
