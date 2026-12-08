@@ -10,7 +10,6 @@ import pytest
 
 from app.endpoints import llm
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import PrincipalRef
@@ -278,7 +277,6 @@ def test_validate_generation_configs_requires_scoped_machine(principal):
 
 
 def test_validate_generation_configs_requires_authentication(monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
 
     response = TestClient(_build_test_app()).post("/internal/llm/config/validate", json={"configs": [{}]})
 
@@ -298,7 +296,6 @@ async def _non_admin_user_principal() -> AuthenticatedPrincipal:
 
 
 def test_resolve_llm_api_key_requires_authentication(monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     client = TestClient(_build_test_app())
 
     response = client.get("/internal/llm/config/resolve-key/openai")

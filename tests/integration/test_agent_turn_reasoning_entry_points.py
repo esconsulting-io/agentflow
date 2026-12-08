@@ -13,8 +13,10 @@ request bodies, the same evidence as ``tests/e2e/agents/test_agent_turn_reasonin
   block) through the chat endpoint.
 
 Environment: the E2E stack's server env (``DATABASE_URL``, ``REDIS_URL``, ``DEV_TENANT_NAME`` of a
-provisioned tenant, ``DEV_AUTH_BYPASS=true``, provider base URLs pointing at the capture proxies)
-plus ``AGENTFLOW_E2E_CAPTURE_DIR``. No other AgentFlow server may run on the same tenant.
+provisioned tenant, provider base URLs pointing at the capture proxies) plus
+``AGENTFLOW_E2E_CAPTURE_DIR``. The test process ignores ``DEV_AUTH_BYPASS`` from the environment, so the
+``client`` fixture turns the bypass on through the ``dev_auth_bypass`` fixture. No other AgentFlow server may
+run on the same tenant.
 """
 
 from __future__ import annotations
@@ -91,8 +93,8 @@ def _efforts(turns: list[dict[str, Any]]) -> set[Any]:
 
 
 @pytest_asyncio.fixture
-async def client() -> AsyncIterator[httpx.AsyncClient]:
-    assert os.environ.get("DEV_AUTH_BYPASS") == "true", "Run against the isolated E2E stack env"
+async def client(dev_auth_bypass) -> AsyncIterator[httpx.AsyncClient]:
+    assert os.environ.get("AGENTFLOW_E2E_CAPTURE_DIR"), "Run against the isolated E2E stack env"
     from app.asgi import app
 
     async with app.router.lifespan_context(app):

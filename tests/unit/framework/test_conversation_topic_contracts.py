@@ -63,10 +63,6 @@ def test_schema_contains_exact_catalog_and_enforces_creation_policy():
 async def test_api_rejects_unauthenticated_reads_and_invalid_settings_without_writing(monkeypatch):
     from unittest.mock import AsyncMock
 
-    from app.middleware import auth0_middleware
-
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
-
     app = FastAPI()
     app.include_router(endpoint.router)
     save = AsyncMock()

@@ -82,9 +82,7 @@ async def test_openapi_documents_batch_output_formats_and_kb_response_shapes(cli
 async def test_artifact_type_read_endpoints_require_auth(client, monkeypatch):
     # Pin DEV_AUTH_BYPASS off so the smoke test enforces the auth contract
     # regardless of the caller's local env.
-    from app.middleware import auth0_middleware
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     resp = await client.get("/api/v1/artifact-types?include_unavailable=true")
     assert resp.status_code == 401
 

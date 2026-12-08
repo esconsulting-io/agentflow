@@ -9,7 +9,6 @@ import pytest
 
 from app.endpoints import llm
 from app.middleware import auth0_middleware
-from config.settings import settings
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
 
 
@@ -27,7 +26,6 @@ def viewer_principal(**changes) -> AuthenticatedPrincipal:
 
 @pytest.fixture
 def viewer_app(monkeypatch):
-    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
     service_factory = MagicMock(side_effect=AssertionError("Forbidden caller reached tenant data"))
     monkeypatch.setattr(llm, "get_tenant_llm_service", service_factory)
     app = FastAPI()
@@ -42,9 +40,8 @@ def test_anonymous_cannot_browse_saved_model_access(viewer_app):
     factory.assert_not_called()
 
 
-def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(viewer_app, monkeypatch):
+def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(dev_auth_bypass, viewer_app, monkeypatch):
     app, factory = viewer_app
-    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setenv("DEV_TENANT_NAME", "viewer-test")
     principal = asyncio.run(auth0_middleware._get_dev_user())
     assert principal.token_scopes == ()

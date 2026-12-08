@@ -28,7 +28,6 @@ def _preflight(regex: str | None, local: bool) -> dict[str, bool]:
         AGENTFLOW_ALLOW_NO_DATABASE="true",
         ENVIRONMENT="development",
         LOCAL_DEVELOPMENT=str(local),
-        DEV_AUTH_BYPASS="false",
     )
     environment.pop("CORS_ALLOWED_ORIGINS", None)
     environment.pop("CORS_ALLOWED_ORIGIN_REGEX", None)

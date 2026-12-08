@@ -116,6 +116,5 @@ jobs:
           REDIS_URL: redis://localhost:6379/0
           BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
           PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
-          DEV_AUTH_BYPASS: "true"
         run: uv run python scripts/mutation_gate.py --require-database --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
 

@@ -365,7 +365,6 @@ def test_environment_name_alone_does_not_enable_local_security_fallbacks(environ
         "from config.settings import local_development_features_enabled; print(local_development_features_enabled())",
         ENVIRONMENT=environment,
         LOCAL_DEVELOPMENT="false",
-        DEV_AUTH_BYPASS="false",
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines()[-1] == "False"

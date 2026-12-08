@@ -197,9 +197,8 @@ async def test_update_settings_rejects_invalid_persisted_result(monkeypatch, inv
     invalidate.assert_not_called()
 
 
-async def test_update_settings_dev_fallback_handles_database_errors(monkeypatch):
+async def test_update_settings_dev_fallback_handles_database_errors(dev_auth_bypass, monkeypatch):
     monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(settings_service_module, "get_database", AsyncMock(side_effect=RuntimeError("db down")))
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
 
@@ -251,7 +250,6 @@ async def test_settings_operations_require_tenant_context(monkeypatch, operation
 
 async def test_get_settings_surfaces_database_errors(monkeypatch):
     monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", False)
     broken_database = type(
         "BrokenDB",
         (),
@@ -263,9 +261,8 @@ async def test_get_settings_surfaces_database_errors(monkeypatch):
         await SettingsService().get_settings("user-1")
 
 
-async def test_get_settings_dev_fallback_retries_database(monkeypatch):
+async def test_get_settings_dev_fallback_retries_database(dev_auth_bypass, monkeypatch):
     monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
     broken_database = type(
         "BrokenDB",
         (),

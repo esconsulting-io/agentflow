@@ -662,7 +662,6 @@ async def test_runtime_exchange_rotation_invalidates_old_token_in_same_session_f
 
 @pytest.mark.protected_behavior("security-0269")
 async def test_runtime_refresh_requires_live_session(configured_runtime, monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     app = _test_app(_FakeEffectiveConfigService())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

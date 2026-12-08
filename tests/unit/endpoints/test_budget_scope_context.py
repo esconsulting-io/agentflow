@@ -502,10 +502,8 @@ async def test_nonadmin_cannot_resolve_selected_budget_scope(monkeypatch) -> Non
 )
 @pytest.mark.parametrize("mapped_tenant", ["tenant-a", "tenant-b", None])
 async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entry, mapped_tenant):
-    from config.settings import settings
     from framework.plugins.principal_adapter import to_plugin_auth_principal
 
-    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
     resolver = _Resolver()
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "fabrikam")

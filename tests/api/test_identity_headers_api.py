@@ -16,8 +16,7 @@ _HEADER_TENANT = "identity_header_selected_tenant"
 
 
 @pytest.fixture(autouse=True)
-def _dev_bypass(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
+def _dev_bypass(dev_auth_bypass, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth0_middleware, "local_development_features_enabled", lambda: True)
     monkeypatch.setenv("DEV_TENANT_NAME", _DEV_TENANT)
     # Goals report enabled only for the header-selected tenant, exposing which tenant the request bound.

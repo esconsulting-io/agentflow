@@ -5,7 +5,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app import asgi
-from app.middleware import auth0_middleware
 from app.middleware.public_routes import public_docs_enabled
 from main import app
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
@@ -19,7 +18,6 @@ def _reset_env_toggle_caches():
 
 
 def test_structured_errors_include_legacy_detail_and_request_id(monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     configure_process_settings(monkeypatch, ENVIRONMENT="development")
 
     response = TestClient(app).get("/api/v1/knowledge-bases", headers={"X-Request-ID": "req-test-123"})
@@ -192,7 +190,9 @@ def test_tenant_storage_policy_failure_maps_to_actionable_503(monkeypatch):
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("failure", ["deferred", "unavailable", "unexpected"])
-def test_chat_registry_failures_release_admission_and_preserve_error_contract(monkeypatch, stream, failure):
+def test_chat_registry_failures_release_admission_and_preserve_error_contract(
+    app_dependency_overrides, monkeypatch, stream, failure
+):
     """Cold lookup errors cross the real registry/chat/HTTP boundary, freeing retries."""
     from app import agent_start_service as execution
     from app.endpoints import shared
@@ -205,8 +205,8 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
     from tests.fixtures.settings import user_settings_fixture
 
     principal = authenticated_principal_fixture(user_id="auth0|retry-test", tenant_name="tenant-a")
-    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: principal)
-    monkeypatch.setitem(app.dependency_overrides, get_current_principal, lambda: principal)
+    app_dependency_overrides[get_current_user] = lambda: principal
+    app_dependency_overrides[get_current_principal] = lambda: principal
     registry = database_registry.DatabaseBackedRegistry()
     monkeypatch.setattr(shared, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(database_registry, "require_resolved_tenant_name", lambda: "tenant-a")

@@ -10,6 +10,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [AF-3/icon-contract](#af_3_icon_contract) | icon outside the UI icon wire contract | block | script |
 | [AF-4/database-test-double](#af_4_database_test_double) | database test double installed at the definition | block | visitor |
 | [AF-5/protected-tests](#af_5_protected_tests) | protected security behavior lost or duplicated | block | script |
+| [AF-6/dev-auth-bypass](#af_6_dev_auth_bypass) | test switches the dev auth bypass | block | visitor |
+| [AF-7/app-dependency-override](#af_7_app_dependency_override) | hand-written override on the shared app | block | visitor |
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
 | [ASYNC-2/cancelled-with-others](#async_2_cancelled_with_others) | cancellation caught with ordinary errors and not re-raised | block | visitor |
@@ -185,6 +187,160 @@ def test_reads(monkeypatch, session):
 - Why: Security regressions hide in test refactors: a deleted or merged test silently drops the behavior it proved. The catalog keeps each behavior owned by one test across renames and moves.
 - Fix: Keep exactly one test marked `@pytest.mark.protected_behavior("<id>")` for every ID in verification/protected_security_tests.json; when a test moves or is renamed, move the marker with it. A new ID goes into the catalog.
 - Good example in the tree: `verification/protected_security_tests.json`
+
+<a id="af_6_dev_auth_bypass"></a>
+
+## AF-6/dev-auth-bypass: test switches the dev auth bypass
+
+- Mode: block
+- Detector: visitor in `rules/af_6_dev_auth_bypass.py`
+- Scope: tests/**; excluding **/__pycache__/**, tests/fixtures/dev_auth_bypass.py
+- Waiver: none
+- Why: With the bypass on, every unauthenticated request is the local developer and the developer is a tenant admin, so a route that forgets its permission check passes every test.
+- Fix: Act as an explicit principal: `client = api_client(principal=admin_principal)` (or `act_as(principal)` for a sync TestClient) from tests/fixtures/api_client.py, with `admin_principal`, `member_principal` or your own `authenticated_principal_fixture(...)`. The bypass is off in tests; delete a line that turns it off. A test of the bypass itself requests the `dev_auth_bypass` fixture (tests/fixtures/dev_auth_bypass.py).
+- Good example in the tree: `tests/fixtures/dev_auth_bypass.py:16`
+
+Violation (`tests/unit/test_example.py`):
+
+```python
+import os
+from unittest.mock import patch
+
+from config.settings import settings
+
+
+def test_admin_route(monkeypatch):
+    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr("config.settings.settings.DEV_AUTH_BYPASS", True)
+    monkeypatch.setenv("DEV_AUTH_BYPASS", "true")
+    os.environ.setdefault("DEV_AUTH_BYPASS", "true")
+    os.environ["DEV_AUTH_BYPASS"] = "true"
+    settings.DEV_AUTH_BYPASS = False
+    with patch.object(settings, "DEV_AUTH_BYPASS", True):
+        pass
+
+
+def test_subprocess_env():
+    environment = dict(os.environ)
+    environment.update(DEV_AUTH_BYPASS="false")
+    return {"DEV_AUTH_BYPASS": "true", **environment}
+```
+
+Compliant (`tests/fixtures/dev_auth_bypass.py`):
+
+```python
+import pytest
+
+
+@pytest.fixture
+def dev_auth_bypass(monkeypatch):
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
+```
+
+Compliant (`tests/unit/test_example.py`):
+
+```python
+import os
+
+from config.settings import settings
+
+
+async def test_admin_route(api_client, admin_principal):
+    client = api_client(principal=admin_principal)
+    response = await client.get("/api/v1/agents")
+    assert response.status_code == 200
+
+
+def test_reads_the_flag():
+    assert settings.DEV_AUTH_BYPASS is False
+    assert os.environ.get("DEV_AUTH_BYPASS") is None
+
+
+async def test_dev_user_is_admin(dev_auth_bypass, api_client):
+    assert settings.DEV_AUTH_BYPASS is True
+```
+
+<a id="af_7_app_dependency_override"></a>
+
+## AF-7/app-dependency-override: hand-written override on the shared app
+
+- Mode: block
+- Detector: visitor in `rules/af_7_app_dependency_override.py`
+- Scope: tests/**; excluding **/__pycache__/**, tests/fixtures/**, **/conftest.py
+- Waiver: none
+- Why: The app is shared by every test in the worker: an override that is not restored authenticates or fakes a dependency for whichever test runs next.
+- Fix: Authenticate with `client = api_client(principal=...)` (or `act_as(principal)` for a sync TestClient); replace any other dependency with `app_dependency_overrides[dep] = fake` (tests/fixtures/api_client.py). Both restore the overrides when the test ends.
+- Good example in the tree: `tests/fixtures/api_client.py:1`
+
+Violation (`tests/api/test_example.py`):
+
+```python
+from app import asgi
+from app.asgi import app
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
+
+
+def test_route(monkeypatch, principal):
+    app.dependency_overrides[get_current_user] = lambda: principal
+    asgi.app.dependency_overrides[get_current_principal] = lambda: principal
+    app.dependency_overrides.update({get_current_user: lambda: principal})
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, principal)
+
+
+def test_global_app_rebound_elsewhere(principal):
+    app.dependency_overrides[get_current_user] = lambda: principal
+```
+
+Compliant (`tests/api/conftest.py`):
+
+```python
+from app.asgi import app
+from app.middleware.auth0_middleware import get_current_user
+
+
+def install(principal):
+    app.dependency_overrides[get_current_user] = lambda: principal
+```
+
+Compliant (`tests/api/test_example.py`):
+
+```python
+from fastapi import FastAPI
+
+from app.middleware.auth0_middleware import get_current_user
+
+
+async def test_route(api_client, admin_principal, app_dependency_overrides):
+    app_dependency_overrides[get_current_user] = lambda: admin_principal
+    client = api_client(principal=admin_principal)
+    assert (await client.get("/api/v1/agents")).status_code == 200
+
+
+def test_local_app(principal):
+    app = FastAPI()
+    app.dependency_overrides[get_current_user] = lambda: principal
+
+
+def _viewer_app():
+    return FastAPI()
+
+
+def test_built_app(principal):
+    from app.asgi import app as _unused  # noqa: F401
+
+    app = _viewer_app()
+    app.dependency_overrides[get_current_user] = lambda: principal
+
+
+def test_client_of_a_built_app(client, principal):
+    client.app.dependency_overrides[get_current_user] = lambda: principal
+
+
+def test_harness_client_app(harness, principal):
+    harness.client.app.dependency_overrides[get_current_user] = lambda: principal
+```
 
 <a id="async_1_async"></a>
 

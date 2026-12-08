@@ -554,14 +554,14 @@ def kb_catalog(monkeypatch):
     kb_registry.clear(global_clear=True)
 
 
-def _set_dependency_override(dep, value) -> None:
+def _set_dependency_override(overrides, dep, value) -> None:
     async def _override():
         # The real auth dependencies bind the principal's tenant for the request; an override skips that.
         if isinstance(value, AuthenticatedPrincipal):
             auth0_middleware._apply_tenant_context(value.tenant_name, invalid_detail="invalid test tenant")
         return value
 
-    app.dependency_overrides[dep] = _override
+    overrides[dep] = _override
 
 
 def _assert_error_detail(response, expected_detail: str) -> None:
@@ -883,6 +883,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
 
 
 async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
+    app_dependency_overrides,
     monkeypatch,
     kb_catalog,
     auth_user: AuthenticatedPrincipal,
@@ -892,31 +893,27 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
         "33333333-3333-3333-3333-333333333333",
     ]
     expected_agents = [[{"id": "agent-Public Agent", "name": "Public Agent"}], []]
-    try:
-        _set_dependency_override(get_current_user, auth_user)
+    _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
 
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get("/api/v1/knowledge-bases")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get("/api/v1/knowledge-bases")
 
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert [item["id"] for item in payload] == expected_ids
-        assert [item["agents"] for item in payload] == expected_agents
-        assert all("defaults" not in item for item in payload)
-        assert payload[0]["enrichment_completed_at"] == "2025-01-03T00:00:00Z"
-        assert all(item["file_count"] > 0 for item in payload)
-        assert all(item["chunk_count"] > 0 for item in payload)
-        assert kb_catalog["load_calls"] == []
-        # The ``agents_map`` lookup runs through ``db.get_agent_refs_by_kb``
-        # rather than inline SQL, so its presence is verified by the
-        # ``payload[*].agents`` assertion above instead of a statement match.
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert [item["id"] for item in payload] == expected_ids
+    assert [item["agents"] for item in payload] == expected_agents
+    assert all("defaults" not in item for item in payload)
+    assert payload[0]["enrichment_completed_at"] == "2025-01-03T00:00:00Z"
+    assert all(item["file_count"] > 0 for item in payload)
+    assert all(item["chunk_count"] > 0 for item in payload)
+    assert kb_catalog["load_calls"] == []
+    # The ``agents_map`` lookup runs through ``db.get_agent_refs_by_kb``
+    # rather than inline SQL, so its presence is verified by the
+    # ``payload[*].agents`` assertion above instead of a statement match.
 
 
 async def test_list_knowledge_bases_requires_authentication(monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -927,6 +924,7 @@ async def test_list_knowledge_bases_requires_authentication(monkeypatch):
 
 
 async def test_list_unavailable_knowledge_bases_requires_tenant_admin(
+    app_dependency_overrides,
     kb_catalog,
     auth_user: AuthenticatedPrincipal,
 ):
@@ -938,36 +936,34 @@ async def test_list_unavailable_knowledge_bases_requires_tenant_admin(
         token_scopes=["agentflow:admin"],
     )
 
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            default_catalog = await ac.get("/api/v1/knowledge-bases")
-            forbidden = await ac.get(
-                "/api/v1/knowledge-bases",
-                params={"include_unavailable": True},
-            )
+    _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        default_catalog = await ac.get("/api/v1/knowledge-bases")
+        forbidden = await ac.get(
+            "/api/v1/knowledge-bases",
+            params={"include_unavailable": True},
+        )
 
-        assert default_catalog.status_code == 200, default_catalog.text
-        assert all(item["id"] != "11111111-1111-1111-1111-111111111111" for item in default_catalog.json())
-        assert forbidden.status_code == 403, forbidden.text
+    assert default_catalog.status_code == 200, default_catalog.text
+    assert all(item["id"] != "11111111-1111-1111-1111-111111111111" for item in default_catalog.json())
+    assert forbidden.status_code == 403, forbidden.text
 
-        _set_dependency_override(get_current_user, admin_user)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            allowed = await ac.get(
-                "/api/v1/knowledge-bases",
-                params={"include_unavailable": True},
-            )
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        allowed = await ac.get(
+            "/api/v1/knowledge-bases",
+            params={"include_unavailable": True},
+        )
 
-        assert allowed.status_code == 200, allowed.text
-        payload = allowed.json()
-        assert len(payload) == 3
-        assert payload[0]["available"] is False
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert allowed.status_code == 200, allowed.text
+    payload = allowed.json()
+    assert len(payload) == 3
+    assert payload[0]["available"] is False
 
 
 async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
+    app_dependency_overrides,
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
@@ -1003,39 +999,37 @@ async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
         token_scopes=["agentflow:admin"],
     )
 
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            forbidden = await ac.patch(f"/api/v1/knowledge-bases/{knowledge_base_id}", json={"available": False})
+    _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        forbidden = await ac.patch(f"/api/v1/knowledge-bases/{knowledge_base_id}", json={"available": False})
 
-        assert forbidden.status_code == 403, forbidden.text
-        assert forbidden.json()["code"] == "permission_denied"
-        authorize_knowledge_base.assert_not_awaited()
-        get_database.assert_not_awaited()
+    assert forbidden.status_code == 403, forbidden.text
+    assert forbidden.json()["code"] == "permission_denied"
+    authorize_knowledge_base.assert_not_awaited()
+    get_database.assert_not_awaited()
 
-        _set_dependency_override(get_current_user, admin_user)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            allowed = await ac.patch(f"/api/v1/knowledge-bases/{knowledge_base_id}", json={"available": False})
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        allowed = await ac.patch(f"/api/v1/knowledge-bases/{knowledge_base_id}", json={"available": False})
 
-        assert allowed.status_code == 200, allowed.text
-        assert allowed.json()["available"] is False
-        assert allowed.json()["editable"] is True
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["available"] is False
+    assert allowed.json()["editable"] is True
 
-        database.set_db_knowledge_base_available.assert_awaited_once_with(knowledge_base_id, False)
-        authorize_knowledge_base.assert_awaited_once_with(
-            knowledge_base_id,
-            admin_user,
-            request=ANY,
-            write=True,
-            management=True,
-        )
-        detail.assert_awaited_once_with(knowledge_base_id, ANY, admin_user)
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    database.set_db_knowledge_base_available.assert_awaited_once_with(knowledge_base_id, False)
+    authorize_knowledge_base.assert_awaited_once_with(
+        knowledge_base_id,
+        admin_user,
+        request=ANY,
+        write=True,
+        management=True,
+    )
+    detail.assert_awaited_once_with(knowledge_base_id, ANY, admin_user)
 
 
 async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_access(
+    app_dependency_overrides,
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
@@ -1048,145 +1042,136 @@ async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_acce
         monkeypatch.setattr(f"app.endpoints.knowledge_bases.{module_name}.get_authorized_kb_from_database", authorize)
     monkeypatch.setattr(authorization, "get_authorized_kb_from_database", authorize)
 
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            responses = [
-                await ac.patch("/api/v1/knowledge-bases/not-a-uuid", json={"available": False}),
-                await ac.get("/api/v1/knowledge-bases/not-a-uuid"),
-                await ac.get("/api/v1/knowledge-bases/not-a-uuid/content"),
-                await ac.get("/api/v1/knowledge-bases/not-a-uuid/chunks/chunk-1"),
-                await ac.get("/api/v1/knowledge-bases/not-a-uuid/files"),
-                await ac.get("/api/v1/knowledge-bases/not-a-uuid/sources"),
-                await ac.post("/api/v1/knowledge-bases/not-a-uuid/search", json={"query": "policy"}),
-            ]
+    _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        responses = [
+            await ac.patch("/api/v1/knowledge-bases/not-a-uuid", json={"available": False}),
+            await ac.get("/api/v1/knowledge-bases/not-a-uuid"),
+            await ac.get("/api/v1/knowledge-bases/not-a-uuid/content"),
+            await ac.get("/api/v1/knowledge-bases/not-a-uuid/chunks/chunk-1"),
+            await ac.get("/api/v1/knowledge-bases/not-a-uuid/files"),
+            await ac.get("/api/v1/knowledge-bases/not-a-uuid/sources"),
+            await ac.post("/api/v1/knowledge-bases/not-a-uuid/search", json={"query": "policy"}),
+        ]
 
-        for response in responses:
-            assert response.status_code == 422, (response.request.url, response.text)
-            assert response.json()["code"] == "request_invalid"
-            assert response.json()["details"]["errors"][0]["loc"] == ["path", "knowledge_base_id"]
-        get_database.assert_not_awaited()
-        authorize.assert_not_awaited()
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    for response in responses:
+        assert response.status_code == 422, (response.request.url, response.text)
+        assert response.json()["code"] == "request_invalid"
+        assert response.json()["details"]["errors"][0]["loc"] == ["path", "knowledge_base_id"]
+    get_database.assert_not_awaited()
+    authorize.assert_not_awaited()
 
 
 async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
+    app_dependency_overrides,
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
     init_authenticated_request = AsyncMock(return_value=({}, FakeChatAgent()))
 
-    try:
-        _set_dependency_override(get_current_principal, auth_user)
-        monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
+    _set_dependency_override(app_dependency_overrides, get_current_principal, auth_user)
+    monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
 
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.post(
-                "/api/v1/agents/test-agent/chat",
-                json={
-                    "message": "Need context",
-                    "conversation_id": "conv-validation",
-                    "message_id": "msg-validation",
-                    "stream": False,
-                    "knowledge_bases": ["kb-1"],
-                    "retrieval_options": {"limit": 3, "reranker_model": "cohere/rerank-v3.5"},
-                },
-            )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            "/api/v1/agents/test-agent/chat",
+            json={
+                "message": "Need context",
+                "conversation_id": "conv-validation",
+                "message_id": "msg-validation",
+                "stream": False,
+                "knowledge_bases": ["kb-1"],
+                "retrieval_options": {"limit": 3, "reranker_model": "cohere/rerank-v3.5"},
+            },
+        )
 
-        assert response.status_code == 422, response.text
-        errors = response.json()["details"]["errors"]
-        assert any(error["loc"] == ["body", "retrieval_options", "reranker_model"] for error in errors)
-        init_authenticated_request.assert_not_awaited()
-    finally:
-        app.dependency_overrides.pop(get_current_principal, None)
+    assert response.status_code == 422, response.text
+    errors = response.json()["details"]["errors"]
+    assert any(error["loc"] == ["body", "retrieval_options", "reranker_model"] for error in errors)
+    init_authenticated_request.assert_not_awaited()
 
 
 async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
+    app_dependency_overrides,
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
-    try:
-        _set_dependency_override(get_current_principal, auth_user)
+    _set_dependency_override(app_dependency_overrides, get_current_principal, auth_user)
 
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.post(
-                "/api/v1/agents/test-agent/chat",
-                json={
-                    "message": "Need denied context",
-                    "conversation_id": "conv-denied-kb",
-                    "message_id": "msg-denied-kb",
-                    "stream": False,
-                    "knowledge_bases": ["denied-kb"],
-                    "retrieval_options": {"search_type": "keyword", "limit": 3},
-                },
-            )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            "/api/v1/agents/test-agent/chat",
+            json={
+                "message": "Need denied context",
+                "conversation_id": "conv-denied-kb",
+                "message_id": "msg-denied-kb",
+                "stream": False,
+                "knowledge_bases": ["denied-kb"],
+                "retrieval_options": {"search_type": "keyword", "limit": 3},
+            },
+        )
 
-        assert response.status_code == 403, response.text
-        _assert_permission_denied(
-            response,
-            "No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb",
-        )
-        patched["resolve_or_create_conversation"].assert_not_awaited()
-        patched["search_knowledge_bases"].assert_not_awaited()
-        assert patched["agent"].run_calls == 0
-        patched["release_lock"].assert_awaited_once_with(
-            "test-tenant",
-            "conv-denied-kb:agent:test-agent",
-            "msg-denied-kb",
-            owner_token=TEST_LOCK_OWNER,
-        )
-    finally:
-        app.dependency_overrides.pop(get_current_principal, None)
+    assert response.status_code == 403, response.text
+    _assert_permission_denied(
+        response,
+        "No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: denied-kb",
+    )
+    patched["resolve_or_create_conversation"].assert_not_awaited()
+    patched["search_knowledge_bases"].assert_not_awaited()
+    assert patched["agent"].run_calls == 0
+    patched["release_lock"].assert_awaited_once_with(
+        "test-tenant",
+        "conv-denied-kb:agent:test-agent",
+        "msg-denied-kb",
+        owner_token=TEST_LOCK_OWNER,
+    )
 
 
 async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
+    app_dependency_overrides,
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
-    try:
-        _set_dependency_override(get_current_principal, auth_user)
+    _set_dependency_override(app_dependency_overrides, get_current_principal, auth_user)
 
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.post(
-                "/api/v1/agents/test-agent/chat",
-                json={
-                    "message": "Need selected context",
-                    "conversation_id": "conv-mixed-kb",
-                    "message_id": "msg-mixed-kb",
-                    "stream": False,
-                    "knowledge_bases": ["allowed-kb", "denied-kb"],
-                },
-            )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            "/api/v1/agents/test-agent/chat",
+            json={
+                "message": "Need selected context",
+                "conversation_id": "conv-mixed-kb",
+                "message_id": "msg-mixed-kb",
+                "stream": False,
+                "knowledge_bases": ["allowed-kb", "denied-kb"],
+            },
+        )
 
-        assert response.status_code == 403, response.text
-        _assert_permission_denied(
-            response,
-            "One or more requested knowledge bases are not assigned to this agent. "
-            "Denied knowledge base IDs: denied-kb",
-        )
-        patched["resolve_or_create_conversation"].assert_not_awaited()
-        patched["search_knowledge_bases"].assert_not_awaited()
-        assert patched["agent"].run_calls == 0
-        patched["release_lock"].assert_awaited_once_with(
-            "test-tenant",
-            "conv-mixed-kb:agent:test-agent",
-            "msg-mixed-kb",
-            owner_token=TEST_LOCK_OWNER,
-        )
-    finally:
-        app.dependency_overrides.pop(get_current_principal, None)
+    assert response.status_code == 403, response.text
+    _assert_permission_denied(
+        response,
+        "One or more requested knowledge bases are not assigned to this agent. Denied knowledge base IDs: denied-kb",
+    )
+    patched["resolve_or_create_conversation"].assert_not_awaited()
+    patched["search_knowledge_bases"].assert_not_awaited()
+    assert patched["agent"].run_calls == 0
+    patched["release_lock"].assert_awaited_once_with(
+        "test-tenant",
+        "conv-mixed-kb:agent:test-agent",
+        "msg-mixed-kb",
+        owner_token=TEST_LOCK_OWNER,
+    )
 
 
 async def test_selected_account_direct_get_hides_sibling_knowledge_base(
+    app_dependency_overrides,
     monkeypatch: pytest.MonkeyPatch,
     kb_catalog,
     admin_user: AuthenticatedPrincipal,
@@ -1217,33 +1202,31 @@ async def test_selected_account_direct_get_hides_sibling_knowledge_base(
         scope_resolver,
     )
 
-    try:
-        _set_dependency_override(get_current_user, admin_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            local_response = await ac.get(
-                f"/api/v1/knowledge-bases/{downtown_kb.id}",
-                headers=_selected_scope_headers(scope_id="account-downtown"),
-            )
-            response = await ac.get(
-                f"/api/v1/knowledge-bases/{airport_kb.id}",
-                headers=_selected_scope_headers(scope_id="account-downtown"),
-            )
-
-        assert local_response.status_code == 200, local_response.text
-        assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
-        _assert_isolation_status_or_record_known_gap(
-            response,
-            operation="direct GET of a sibling KB",
-            marker="ACCOUNT_AIRPORT_YELLOW",
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        local_response = await ac.get(
+            f"/api/v1/knowledge-bases/{downtown_kb.id}",
+            headers=_selected_scope_headers(scope_id="account-downtown"),
         )
-        assert scope_resolver.await_count == 2
-        assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+        response = await ac.get(
+            f"/api/v1/knowledge-bases/{airport_kb.id}",
+            headers=_selected_scope_headers(scope_id="account-downtown"),
+        )
+
+    assert local_response.status_code == 200, local_response.text
+    assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
+    _assert_isolation_status_or_record_known_gap(
+        response,
+        operation="direct GET of a sibling KB",
+        marker="ACCOUNT_AIRPORT_YELLOW",
+    )
+    assert scope_resolver.await_count == 2
+    assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
 
 
 async def test_selected_account_direct_search_hides_sibling_marker(
+    app_dependency_overrides,
     monkeypatch: pytest.MonkeyPatch,
     kb_catalog,
     admin_user: AuthenticatedPrincipal,
@@ -1288,35 +1271,33 @@ async def test_selected_account_direct_search_hides_sibling_marker(
         scope_resolver,
     )
 
-    try:
-        _set_dependency_override(get_current_user, admin_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            local_response = await ac.post(
-                f"/api/v1/knowledge-bases/{downtown_kb.id}/search",
-                headers=_selected_scope_headers(scope_id="account-downtown"),
-                json={"query": "validated parking", "search_type": "keyword"},
-            )
-            response = await ac.post(
-                f"/api/v1/knowledge-bases/{airport_kb.id}/search",
-                headers=_selected_scope_headers(scope_id="account-downtown"),
-                json={"query": "overnight parking", "search_type": "keyword"},
-            )
-
-        assert local_response.status_code == 200, local_response.text
-        assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
-        _assert_isolation_status_or_record_known_gap(
-            response,
-            operation="direct search of a sibling KB",
-            marker="ACCOUNT_AIRPORT_YELLOW",
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        local_response = await ac.post(
+            f"/api/v1/knowledge-bases/{downtown_kb.id}/search",
+            headers=_selected_scope_headers(scope_id="account-downtown"),
+            json={"query": "validated parking", "search_type": "keyword"},
         )
-        assert scope_resolver.await_count == 2
-        assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+        response = await ac.post(
+            f"/api/v1/knowledge-bases/{airport_kb.id}/search",
+            headers=_selected_scope_headers(scope_id="account-downtown"),
+            json={"query": "overnight parking", "search_type": "keyword"},
+        )
+
+    assert local_response.status_code == 200, local_response.text
+    assert "ACCOUNT_DOWNTOWN_RED" in local_response.text
+    _assert_isolation_status_or_record_known_gap(
+        response,
+        operation="direct search of a sibling KB",
+        marker="ACCOUNT_AIRPORT_YELLOW",
+    )
+    assert scope_resolver.await_count == 2
+    assert "ACCOUNT_AIRPORT_YELLOW" not in response.text
 
 
 async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
+    app_dependency_overrides,
     monkeypatch: pytest.MonkeyPatch,
     kb_catalog,
     admin_user: AuthenticatedPrincipal,
@@ -1344,40 +1325,38 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
         scope_resolver,
     )
 
-    try:
-        _set_dependency_override(get_current_user, admin_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            local_response = await ac.delete(
-                f"/api/v1/knowledge-bases/{downtown_kb.id}",
-                headers=_selected_scope_headers(scope_id="account-downtown"),
-            )
-            assert local_response.status_code == 204, local_response.text
-            delete_resources.assert_awaited_once_with(
-                downtown_kb, requested_by_user_id=admin_user.user_id, wait_for_purge=False
-            )
-            invalidate_caches.assert_awaited_once()
-            delete_resources.reset_mock()
-            invalidate_caches.reset_mock()
-            response = await ac.delete(
-                f"/api/v1/knowledge-bases/{airport_kb.id}",
-                headers=_selected_scope_headers(scope_id="account-downtown"),
-            )
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        local_response = await ac.delete(
+            f"/api/v1/knowledge-bases/{downtown_kb.id}",
+            headers=_selected_scope_headers(scope_id="account-downtown"),
+        )
+        assert local_response.status_code == 204, local_response.text
+        delete_resources.assert_awaited_once_with(
+            downtown_kb, requested_by_user_id=admin_user.user_id, wait_for_purge=False
+        )
+        invalidate_caches.assert_awaited_once()
+        delete_resources.reset_mock()
+        invalidate_caches.reset_mock()
+        response = await ac.delete(
+            f"/api/v1/knowledge-bases/{airport_kb.id}",
+            headers=_selected_scope_headers(scope_id="account-downtown"),
+        )
 
-        if response.status_code == 204 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
-            delete_resources.assert_awaited_once_with(airport_kb)
-            invalidate_caches.assert_awaited_once()
-            pytest.xfail("Known hierarchical KB isolation gap: sibling delete returned 204 and ran lifecycle cleanup")
-        assert response.status_code == 404, response.text
-        assert response.json()["code"] == "knowledge_base_not_found"
-        assert scope_resolver.await_count == 2
-        delete_resources.assert_not_awaited()
-        invalidate_caches.assert_not_awaited()
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    if response.status_code == 204 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
+        delete_resources.assert_awaited_once_with(airport_kb)
+        invalidate_caches.assert_awaited_once()
+        pytest.xfail("Known hierarchical KB isolation gap: sibling delete returned 204 and ran lifecycle cleanup")
+    assert response.status_code == 404, response.text
+    assert response.json()["code"] == "knowledge_base_not_found"
+    assert scope_resolver.await_count == 2
+    delete_resources.assert_not_awaited()
+    invalidate_caches.assert_not_awaited()
 
 
 async def test_selected_scope_catalog_matches_real_product_hq_account_binding_inheritance(
+    app_dependency_overrides,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Exercises real binding reduction before asserting the selected-scope catalog."""
@@ -1417,36 +1396,34 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
     requests = [(user["id"], user["path"]) for user in isolation["users"]]
 
     transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            for user_id, path_name in requests:
-                principal = authenticated_principal_fixture(
-                    user_id=canonical_test_user_id(f"auth0|{user_id}"),
-                    email=f"{user_id}@example.com",
-                    tenant_name=isolation["tenant"],
-                    token_scopes=["agentflow:admin"],
-                )
-                _set_dependency_override(get_current_user, principal)
-                leaf = paths[path_name][-1]
-                response = await ac.get(
-                    "/api/v1/knowledge-bases",
-                    headers={
-                        "x-agentflow-scope-provider": leaf.provider,
-                        "x-agentflow-scope-type": leaf.scope_type,
-                        "x-agentflow-scope-id": leaf.scope_id,
-                    },
-                )
-                assert response.status_code == 200, response.text
-                visible_ids = {item["id"] for item in response.json()}
-                expected_ids = set(isolation["expectedVisiblePolicyIds"][path_name])
-                assert visible_ids == expected_ids
-                response_markers = {item["description"] for item in response.json()}
-                assert response_markers == {marker_by_id[kb_id] for kb_id in expected_ids}
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        for user_id, path_name in requests:
+            principal = authenticated_principal_fixture(
+                user_id=canonical_test_user_id(f"auth0|{user_id}"),
+                email=f"{user_id}@example.com",
+                tenant_name=isolation["tenant"],
+                token_scopes=["agentflow:admin"],
+            )
+            _set_dependency_override(app_dependency_overrides, get_current_user, principal)
+            leaf = paths[path_name][-1]
+            response = await ac.get(
+                "/api/v1/knowledge-bases",
+                headers={
+                    "x-agentflow-scope-provider": leaf.provider,
+                    "x-agentflow-scope-type": leaf.scope_type,
+                    "x-agentflow-scope-id": leaf.scope_id,
+                },
+            )
+            assert response.status_code == 200, response.text
+            visible_ids = {item["id"] for item in response.json()}
+            expected_ids = set(isolation["expectedVisiblePolicyIds"][path_name])
+            assert visible_ids == expected_ids
+            response_markers = {item["description"] for item in response.json()}
+            assert response_markers == {marker_by_id[kb_id] for kb_id in expected_ids}
 
 
 async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base(
+    app_dependency_overrides,
     monkeypatch: pytest.MonkeyPatch,
     admin_user: AuthenticatedPrincipal,
 ) -> None:
@@ -1473,25 +1450,21 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
         AsyncMock(return_value=_resolved_downtown_selection()),
     )
 
-    try:
-        _set_dependency_override(get_current_user, admin_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(
-                "/api/v1/knowledge-bases",
-                headers=_selected_scope_headers(scope_id="account-downtown"),
-            )
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get(
+            "/api/v1/knowledge-bases",
+            headers=_selected_scope_headers(scope_id="account-downtown"),
+        )
 
-        assert response.status_code == 200, response.text
-        visible_ids = {item["id"] for item in response.json()}
-        assert visible_ids == {selected_policy["id"]}
-        assert "LEGACY_UNBOUND_BLACK" not in response.text
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 200, response.text
+    visible_ids = {item["id"] for item in response.json()}
+    assert visible_ids == {selected_policy["id"]}
+    assert "LEGACY_UNBOUND_BLACK" not in response.text
 
 
 async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalog):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     kb = kb_catalog["public"]
 
     transport = ASGITransport(app=app)
@@ -1504,7 +1477,7 @@ async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalo
 
 
 async def test_browse_kb_content_returns_chunks_with_frontend_fields(
-    monkeypatch, kb_catalog, auth_user: AuthenticatedPrincipal
+    app_dependency_overrides, monkeypatch, kb_catalog, auth_user: AuthenticatedPrincipal
 ):
     kb = kb_catalog["public"]
     kb._vector_db, _connection = _browse_pgvector_db(
@@ -1532,31 +1505,29 @@ async def test_browse_kb_content_returns_chunks_with_frontend_fields(
         ],
     )
 
-    try:
-        _set_dependency_override(get_current_user, auth_user)
+    _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
 
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 10})
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 10})
 
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert payload["filter"] == {"source_file": None}
-        assert payload["total_chunks"] == 2
-        assert payload["page"] == 1
-        assert payload["page_size"] == 10
-        assert payload["has_next"] is False
-        assert payload["has_previous"] is False
-        assert [chunk["source_file"] for chunk in payload["chunks"]] == ["kb/alpha.txt", "kb/beta.txt"]
-        assert [chunk["chunk_index"] for chunk in payload["chunks"]] == [1, 2]
-        assert payload["chunks"][0]["content"] == "Alpha chunk body"
-        assert payload["chunks"][0]["char_count"] == len("Alpha chunk body")
-        assert payload["chunks"][0]["word_count"] == 3
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["filter"] == {"source_file": None}
+    assert payload["total_chunks"] == 2
+    assert payload["page"] == 1
+    assert payload["page_size"] == 10
+    assert payload["has_next"] is False
+    assert payload["has_previous"] is False
+    assert [chunk["source_file"] for chunk in payload["chunks"]] == ["kb/alpha.txt", "kb/beta.txt"]
+    assert [chunk["chunk_index"] for chunk in payload["chunks"]] == [1, 2]
+    assert payload["chunks"][0]["content"] == "Alpha chunk body"
+    assert payload["chunks"][0]["char_count"] == len("Alpha chunk body")
+    assert payload["chunks"][0]["word_count"] == 3
 
 
 async def test_browse_kb_content_filters_denied_files_before_count_and_pagination(
+    app_dependency_overrides,
     monkeypatch,
     kb_catalog,
     auth_user: AuthenticatedPrincipal,
@@ -1632,23 +1603,20 @@ async def test_browse_kb_content_filters_denied_files_before_count_and_paginatio
         }
     )
 
-    try:
-        _set_dependency_override(get_current_user, scoped_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 2})
+    _set_dependency_override(app_dependency_overrides, get_current_user, scoped_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 2})
 
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert payload["total_chunks"] == 2
-        assert [chunk["id"] for chunk in payload["chunks"]] == ["allowed-1", "allowed-2"]
-        assert payload["has_next"] is False
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["total_chunks"] == 2
+    assert [chunk["id"] for chunk in payload["chunks"]] == ["allowed-1", "allowed-2"]
+    assert payload["has_next"] is False
 
 
 async def test_browse_kb_content_surfaces_database_failure_as_500(
-    monkeypatch, kb_catalog, auth_user: AuthenticatedPrincipal
+    app_dependency_overrides, monkeypatch, kb_catalog, auth_user: AuthenticatedPrincipal
 ):
     """A failing chunk query must return 500, not a 200 empty page that hides the outage."""
     kb = kb_catalog["public"]
@@ -1660,19 +1628,18 @@ async def test_browse_kb_content_surfaces_database_failure_as_500(
     connection.fetchval = _db_down  # type: ignore[method-assign]
     kb._vector_db = vdb
 
-    try:
-        _set_dependency_override(get_current_user, auth_user)
+    _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
 
-        transport = ASGITransport(app=app, raise_app_exceptions=False)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content")
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content")
 
-        assert response.status_code == 500, response.text
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 500, response.text
 
 
-async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, admin_user: AuthenticatedPrincipal):
+async def test_create_from_files_rejects_empty_zip_payload(
+    app_dependency_overrides, monkeypatch, admin_user: AuthenticatedPrincipal
+):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
@@ -1683,28 +1650,27 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, admin_us
         AsyncMock(return_value="openai/text-embedding-3-small"),
     )
 
-    try:
-        _set_dependency_override(get_current_user, admin_user)
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
 
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.post(
-                "/api/v1/knowledge-bases",
-                files=[("files", ("empty.zip", b"", "application/zip"))],
-                data={
-                    "name": "empty-payload-kb",
-                    "description": "empty upload test",
-                    "vector_db_type": "pgvector",
-                },
-            )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            "/api/v1/knowledge-bases",
+            files=[("files", ("empty.zip", b"", "application/zip"))],
+            data={
+                "name": "empty-payload-kb",
+                "description": "empty upload test",
+                "vector_db_type": "pgvector",
+            },
+        )
 
-        assert response.status_code == 400, response.text
-        _assert_error_detail(response, "Archive file is empty")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 400, response.text
+    _assert_error_detail(response, "Archive file is empty")
 
 
-async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, admin_user: AuthenticatedPrincipal):
+async def test_create_from_files_rejects_unsafe_zip_member(
+    app_dependency_overrides, monkeypatch, admin_user: AuthenticatedPrincipal
+):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
@@ -1720,24 +1686,22 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, admin_us
         zip_file.writestr("../evil.txt", "nope")
     zip_payload = zip_buffer.getvalue()
 
-    try:
-        _set_dependency_override(get_current_user, admin_user)
+    _set_dependency_override(app_dependency_overrides, get_current_user, admin_user)
 
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.post(
-                "/api/v1/knowledge-bases",
-                files=[("files", ("bundle.zip", zip_payload, "application/zip"))],
-                data={"name": "unsafe-zip-kb", "description": "zip upload test", "vector_db_type": "pgvector"},
-            )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            "/api/v1/knowledge-bases",
+            files=[("files", ("bundle.zip", zip_payload, "application/zip"))],
+            data={"name": "unsafe-zip-kb", "description": "zip upload test", "vector_db_type": "pgvector"},
+        )
 
-        assert response.status_code == 400, response.text
-        assert "Unsafe zip entry path" in response.json()["detail"]
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 400, response.text
+    assert "Unsafe zip entry path" in response.json()["detail"]
 
 
 async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
+    app_dependency_overrides,
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
@@ -1779,13 +1743,10 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
     detail = AsyncMock(return_value=knowledge_base_detail_fixture(kb.id))
     monkeypatch.setattr(update_endpoints, "knowledge_base_detail", detail)
 
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.patch(f"/api/v1/knowledge-bases/{kb.id}", json={"chunk_size": None})
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.patch(f"/api/v1/knowledge-bases/{kb.id}", json={"chunk_size": None})
 
     assert response.status_code == 200, response.text
     assert kb.chunk_size is None

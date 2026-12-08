@@ -222,8 +222,9 @@ def test_request_goal_continuation_requires_machine_scope() -> None:
     assert policy.check(_machine([MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE]))
 
 
-async def test_request_goal_continuation_allows_local_dev_bypass_principal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("config.settings.settings.DEV_AUTH_BYPASS", True)
+async def test_request_goal_continuation_allows_local_dev_bypass_principal(
+    dev_auth_bypass, monkeypatch: pytest.MonkeyPatch
+) -> None:
     callback_record = _callback_record()
     wake = AsyncMock(return_value=WakeResult(snapshot=callback_record.snapshot, record=callback_record))
     monkeypatch.setattr(goal_continuations, "wake_goal", wake)

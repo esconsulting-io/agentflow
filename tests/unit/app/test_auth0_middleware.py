@@ -1332,19 +1332,17 @@ async def test_rejected_user_credential_cannot_retry_under_machine_trust(monkeyp
 
 @pytest.mark.protected_behavior("security-0190")
 async def test_get_optional_user_returns_none_without_credentials(monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     assert await auth0_middleware.get_optional_user(_request(), None) is None
 
 
 @pytest.mark.protected_behavior("security-0189")
-async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_credentials(monkeypatch):
+async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_credentials(dev_auth_bypass, monkeypatch):
     expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
@@ -1355,7 +1353,7 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
 
 
 @pytest.mark.protected_behavior("security-0188")
-async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(monkeypatch):
+async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(dev_auth_bypass, monkeypatch):
     from framework.llm.service_tier import clear_tenant_service_tier
     from framework.services import tenant_config_service
 
@@ -1364,7 +1362,6 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
     async def _get_tenant_service_tier() -> str | None:
         raise RuntimeError("tenant context unavailable")
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _tenant_name: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
@@ -1379,7 +1376,7 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
 
 
 @pytest.mark.protected_behavior("security-0191")
-async def test_get_optional_user_uses_get_current_user_when_credentials_present(monkeypatch):
+async def test_get_optional_user_uses_get_current_user_when_credentials_present(dev_auth_bypass, monkeypatch):
     expected_user = _principal()
 
     async def fake_get_current_user(
@@ -1388,7 +1385,6 @@ async def test_get_optional_user_uses_get_current_user_when_credentials_present(
     ) -> auth0_middleware.AuthenticatedPrincipal:
         return expected_user
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(auth0_middleware, "get_current_user", fake_get_current_user)
 
     user = await auth0_middleware.get_optional_user(_request(), _credentials())
@@ -1397,14 +1393,15 @@ async def test_get_optional_user_uses_get_current_user_when_credentials_present(
 
 @pytest.mark.protected_behavior("security-0182")
 @pytest.mark.parametrize("headers", [{}, {"X-AgentFlow-Eval-Environment": "generic"}])
-async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_credentials(monkeypatch, headers):
+async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_credentials(
+    dev_auth_bypass, monkeypatch, headers
+):
     expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
@@ -1415,13 +1412,12 @@ async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_cred
 
 
 @pytest.mark.protected_behavior("security-0173")
-async def test_get_current_user_dev_bypass_honors_identity_headers_in_local_dev(monkeypatch):
+async def test_get_current_user_dev_bypass_honors_identity_headers_in_local_dev(dev_auth_bypass, monkeypatch):
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "local_development_features_enabled", lambda: True)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
@@ -1438,8 +1434,7 @@ async def test_get_current_user_dev_bypass_honors_identity_headers_in_local_dev(
 
 @pytest.mark.protected_behavior("security-0174")
 @pytest.mark.parametrize("header_name", ["x-agentflow-tenant", "x-agentflow-user-id", "snc-tenant", "snc-userid"])
-async def test_get_current_user_dev_bypass_rejects_padded_identity_header(monkeypatch, header_name):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
+async def test_get_current_user_dev_bypass_rejects_padded_identity_header(dev_auth_bypass, monkeypatch, header_name):
     monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "local_development_features_enabled", lambda: True)
 
@@ -2386,7 +2381,7 @@ async def test_machine_principal_sets_tenant_service_tier(monkeypatch, _reset_se
 
 
 @pytest.mark.protected_behavior("security-0154")
-async def test_dev_auth_bypass_sets_usage_context_to_human(monkeypatch, _reset_usage_context):
+async def test_dev_auth_bypass_sets_usage_context_to_human(dev_auth_bypass, monkeypatch, _reset_usage_context):
     """Dev-mode bypass is still a human user — not a background "system" task."""
     from framework.observability.usage_context import (
         get_usage_principal_id,
@@ -2395,7 +2390,6 @@ async def test_dev_auth_bypass_sets_usage_context_to_human(monkeypatch, _reset_u
 
     expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(
         auth0_middleware,
         "_get_dev_user",
@@ -2492,14 +2486,13 @@ async def test_machine_principal_binds_tool_context_tenant(monkeypatch):
 
 
 @pytest.mark.protected_behavior("security-0155")
-async def test_dev_bypass_binds_tool_context_tenant(monkeypatch):
+async def test_dev_bypass_binds_tool_context_tenant(dev_auth_bypass, monkeypatch):
     """Dev-bypass routes through ``_apply_tenant_context`` and binds the
     tool-context tenant just like real principals."""
     from framework.context.tool_context import get_tenant_id
 
     expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 

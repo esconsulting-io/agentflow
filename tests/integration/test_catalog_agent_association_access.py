@@ -9,7 +9,6 @@ from sqlalchemy import delete, event, select, text
 
 from app.endpoints import artifact_types, knowledge_bases, skills
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
-from config.settings import settings
 from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import current_auth_principal, set_auth_principal
@@ -42,7 +41,6 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
     processing_tenant, monkeypatch, kind, caller
 ):
     """No protected agent names via resources; full admin/public names survive."""
-    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
     AgentFactory.ensure_implementations_registered()
     db = await get_database()
     prefix = f"association-{uuid4().hex}"

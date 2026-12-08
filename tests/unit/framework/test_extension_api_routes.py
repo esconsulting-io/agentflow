@@ -376,9 +376,7 @@ def test_hello_extension_router_mounts_with_the_host_principal_check(monkeypatch
     from pathlib import Path
 
     from app.extension_api import get_current_principal, get_current_user
-    from app.middleware import auth0_middleware
 
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "examples" / "hello_extension"))
     from hello_extension import api
 

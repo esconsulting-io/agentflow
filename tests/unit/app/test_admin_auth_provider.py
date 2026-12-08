@@ -28,7 +28,6 @@ def configured(monkeypatch):
     provider.authenticate.return_value = principal
     monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "example")
     monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
-    monkeypatch.setattr(auth.settings, "DEV_AUTH_BYPASS", False)
     monkeypatch.setattr(plugin_registry, "get_admin_auth_provider", lambda _name: provider)
     monkeypatch.setattr(auth, "_apply_tenant_service_tier_context", AsyncMock())
     monkeypatch.setattr(auth, "_apply_tenant_context", lambda tenant, **_kwargs: tenant)

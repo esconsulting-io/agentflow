@@ -18,7 +18,6 @@ from app.endpoints.principal_guards import (
     require_tenant_scope_or_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from config.settings import settings as app_settings
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import PrincipalRef, local_dev_principal_ref
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -75,9 +74,8 @@ async def test_user_without_signed_admin_permission_is_rejected():
     assert exc_info.value.status_code == 403
 
 
-async def test_dev_bypass_user_treated_as_admin(monkeypatch):
+async def test_dev_bypass_user_treated_as_admin(dev_auth_bypass, monkeypatch):
     """``DEV_AUTH_BYPASS`` users get admin without a signed token."""
-    monkeypatch.setattr("config.settings.settings.DEV_AUTH_BYPASS", True)
     await require_tenant_admin_principal(
         authenticated_principal_fixture(identity=local_dev_principal_ref(), tenant_name="test-tenant"),
         detail="Tenant admin required.",
@@ -85,8 +83,9 @@ async def test_dev_bypass_user_treated_as_admin(monkeypatch):
 
 
 @pytest.mark.parametrize("dev_bypass", [False, True])
-async def test_foreign_subject_cannot_claim_local_dev_authority(monkeypatch, dev_bypass):
-    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", dev_bypass)
+async def test_foreign_subject_cannot_claim_local_dev_authority(request, dev_bypass):
+    if dev_bypass:
+        request.getfixturevalue("dev_auth_bypass")
     foreign = _principal(auth0_user_id="dev|local-dev-user")
     assert not principal_can_administer_agent_resources(foreign)
     with pytest.raises(HTTPException) as exc_info:
@@ -234,8 +233,7 @@ def test_require_scoped_machine_principal_rejects_user_principal():
     assert exc_info.value.detail == "Machine required."
 
 
-def test_require_scoped_machine_principal_allows_local_dev_bypass(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
+def test_require_scoped_machine_principal_allows_local_dev_bypass(dev_auth_bypass, monkeypatch: pytest.MonkeyPatch):
 
     require_scoped_machine_principal(
         authenticated_principal_fixture(identity=local_dev_principal_ref(), tenant_name="test-tenant"),
@@ -244,8 +242,7 @@ def test_require_scoped_machine_principal_allows_local_dev_bypass(monkeypatch: p
     )
 
 
-def test_require_machine_principal_still_rejects_local_dev_bypass(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
+def test_require_machine_principal_still_rejects_local_dev_bypass(dev_auth_bypass, monkeypatch: pytest.MonkeyPatch):
 
     with pytest.raises(HTTPException) as exc_info:
         require_machine_principal(
@@ -291,8 +288,7 @@ def test_principal_has_scope_accepts_hierarchical_wildcards():
     assert not principal_has_scope(principal, "agentflow:llm-key:resolve")
 
 
-def test_is_dev_bypass_principal_accepts_agentflow_dev_provider(monkeypatch):
-    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
+def test_is_dev_bypass_principal_accepts_agentflow_dev_provider(dev_auth_bypass, monkeypatch):
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("user-alex-001"),
         email="alex.morgan@example.com",
@@ -313,8 +309,7 @@ def test_is_dev_bypass_principal_accepts_agentflow_dev_provider(monkeypatch):
     assert is_dev_bypass_principal(principal)
 
 
-def test_is_dev_bypass_principal_rejects_agentflow_dev_from_foreign_issuer(monkeypatch):
-    monkeypatch.setattr(app_settings, "DEV_AUTH_BYPASS", True)
+def test_is_dev_bypass_principal_rejects_agentflow_dev_from_foreign_issuer(dev_auth_bypass, monkeypatch):
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("user-alex-001"),
         email="alex.morgan@example.com",

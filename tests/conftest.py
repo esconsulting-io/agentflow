@@ -20,8 +20,9 @@ import uuid
 import pytest
 import pytest_asyncio
 
-# ``api_client``, ``act_as``, ``app_dependency_overrides``, ``admin_principal`` and ``member_principal``.
-pytest_plugins = ["tests.fixtures.api_client"]
+# ``api_client``, ``act_as``, ``app_dependency_overrides``, ``admin_principal``, ``member_principal``;
+# ``dev_auth_bypass``.
+pytest_plugins = ["tests.fixtures.api_client", "tests.fixtures.dev_auth_bypass"]
 
 
 @pytest.fixture
@@ -64,15 +65,12 @@ os.environ["CUSTOM_TIKTOKEN_CACHE_DIR"] = _TIKTOKEN_CACHE
 # ``_restore_artifact_defaults`` fixture. ``None`` until configure runs.
 _ARTIFACT_DEFAULTS_BASELINE = None
 
-# Enable the dev-auth bypass for the test process. Admin-gated tests use
-# the ``dev|local-dev-user`` short-circuit in
-# ``require_tenant_admin_principal`` so they don't need a signed Auth0 token.
-# The principal_guards gate makes that short-circuit conditional
-# on this env var being truthy in production. Individual tests covering
-# the production-gated behaviour monkey-patch
-# ``settings.DEV_AUTH_BYPASS`` back to False locally.
+# The dev-auth bypass is off for the test process, whatever the invoking shell sets: with it on, every
+# unauthenticated request is the local developer, a tenant admin, and a route missing its permission check
+# passes. Tests act as explicit principals (tests/fixtures/api_client.py); a test of the bypass itself
+# requests the ``dev_auth_bypass`` fixture (tests/fixtures/dev_auth_bypass.py). AF-6/dev-auth-bypass.
 os.environ.setdefault("LOCAL_DEVELOPMENT", "true")
-os.environ.setdefault("DEV_AUTH_BYPASS", "true")
+os.environ.pop("DEV_AUTH_BYPASS", None)
 
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))

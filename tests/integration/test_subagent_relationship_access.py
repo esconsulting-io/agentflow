@@ -11,7 +11,6 @@ from sqlalchemy import delete, event, select, update
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agents
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
-from config.settings import settings
 from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.configuration_errors import AgentNotAssignableError
@@ -59,7 +58,6 @@ async def relationship_catalog(processing_tenant, monkeypatch):
     AgentFactory.ensure_implementations_registered()
     for id_ in hidden:
         monkeypatch.setitem(AgentFactory._implementations, names[id_], ProtectedRelationshipAgent)
-    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
     registry = DatabaseBackedRegistry()
     monkeypatch.setattr(registry, "ensure_tenant_ready", AsyncMock())
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
