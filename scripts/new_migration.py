@@ -6,7 +6,7 @@ Revision IDs and file names are ``NNNN_<slug>`` (e.g. ``0453_resource_author``).
 auto-increment that format by itself, so this helper:
 - Finds the single Alembic head and numbers the new revision after it
 - Creates it with `alembic revision --rev-id NNNN_<slug> --head <head> -m "<message>"`, so the file name is the
-  revision id (scripts/check_migrations.py enforces both above the watermark)
+  revision id (rule MIG-2/naming in rules/mig_migration_lint.py enforces both above the watermark)
 
 Usage:
   uv run python scripts/new_migration.py "rename artifact types"

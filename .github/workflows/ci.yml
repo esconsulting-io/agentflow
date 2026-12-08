@@ -120,14 +120,10 @@ jobs:
         run: uv run python scripts/gen_settings_docs.py --check
       - name: Dead-code candidates only shrink (ORG-3, vulture)
         run: uv run python scripts/check_dead_code.py
-      - name: Lint migrations above the frozen watermark
-        run: python scripts/check_migrations.py
       - name: Merged migration history matches migrations/versions.lock (MIG-2)
         run: python scripts/check_migration_lock.py
       - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, ratchets)
         run: uv run python scripts/af_rules.py
-      - name: Schema conventions over Base.metadata (DATA-1 to DATA-6; baseline only shrinks)
-        run: uv run python scripts/check_schema_conventions.py
       - name: Every table declares how it stops growing (DATA-7; unbounded tables only shrink)
         run: uv run python scripts/check_table_lifecycle.py
 

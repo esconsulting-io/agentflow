@@ -1,15 +1,13 @@
-"""Schema conventions gate (rulebook DATA-1 to DATA-6): each rule, the shrink-only baseline, and the real schema."""
+"""DATA-1 to DATA-6 (rules/data_schema_conventions.py): each rule names exactly its offending columns."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-import pytest
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-from scripts import check_schema_conventions
+from rules import data_schema_conventions as schema
+from rules.engine.api import Finding, Script
+from rules.engine.repo import Repo
 
 
 def _metadata() -> sa.MetaData:
@@ -54,8 +52,17 @@ def _metadata() -> sa.MetaData:
     return metadata
 
 
-def test_each_rule_names_exactly_the_offending_columns() -> None:
-    found = check_schema_conventions.violations(_metadata())
+def test_each_rule_names_exactly_the_offending_columns(monkeypatch) -> None:
+    repo = Repo()
+    monkeypatch.setitem(schema._METADATA, str(repo.root), _metadata())
+
+    found: dict[str, list[str]] = {}
+    for rule in schema.RULES:
+        assert rule.mode == "ratchet"
+        assert isinstance(rule.detector, Script)
+        findings = list(rule.detector.run(repo))
+        assert all(isinstance(f, Finding) and f.rule == rule.id and not f.path for f in findings)
+        found[rule.id] = [finding.key for finding in findings]
 
     assert found == {
         "DATA-1/closed-vocabulary": ["memories.scope"],
@@ -66,37 +73,3 @@ def test_each_rule_names_exactly_the_offending_columns() -> None:
         "DATA-5/lifecycle-flag": ["memories.is_active"],
         "DATA-6/float-money": ["memories.cost_usd"],
     }
-
-
-def test_baseline_only_shrinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    monkeypatch.setattr(check_schema_conventions, "BASELINE_PATH", tmp_path / "baseline.json")
-    monkeypatch.setattr(check_schema_conventions, "_ROOT", tmp_path)
-    metadata = _metadata()
-    assert check_schema_conventions.main(["--regenerate"], metadata=metadata) == 0
-    assert check_schema_conventions.main([], metadata=metadata) == 0
-
-    # A new column that breaks a rule fails and names the fix.
-    metadata.tables["agents"].append_column(sa.Column("deleted_at", sa.DateTime(timezone=True)))
-    capsys.readouterr()
-    assert check_schema_conventions.main([], metadata=metadata) == 1
-    out = capsys.readouterr().out
-    assert "[DATA-5/lifecycle-flag] 1 column(s)" in out
-    assert "    agents.deleted_at" in out
-
-    # Fixing a baselined column passes, and --update drops it.
-    fixed = _metadata()
-    fixed.tables["memories"].c.touched_at.type = sa.DateTime(timezone=True)
-    assert check_schema_conventions.main([], metadata=fixed) == 0
-    assert "1 fixed" in capsys.readouterr().out
-    assert check_schema_conventions.main(["--update"], metadata=fixed) == 0
-    baseline = json.loads((tmp_path / "baseline.json").read_text())["rules"]
-    assert baseline["DATA-2/naive-timestamp"] == []
-    assert baseline["DATA-6/float-money"] == ["memories.cost_usd"]
-
-
-def test_checked_in_baseline_matches_the_schema() -> None:
-    current = check_schema_conventions.violations(check_schema_conventions.load_metadata())
-    baseline = check_schema_conventions.load_baseline()
-    assert set(baseline) == set(check_schema_conventions.RULES)
-    for rule, names in current.items():
-        assert set(names) <= set(baseline[rule]), f"{rule}: new offenders {sorted(set(names) - set(baseline[rule]))}"

@@ -26,6 +26,13 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
+| [DATA-1/closed-vocabulary](#data_1_closed_vocabulary) | string status/type/kind column without a closed vocabulary | ratchet | script |
+| [DATA-2/naive-timestamp](#data_2_naive_timestamp) | DateTime without a time zone | ratchet | script |
+| [DATA-3/plain-json](#data_3_plain_json) | plain JSON column | ratchet | script |
+| [DATA-4/tenant-identity](#data_4_tenant_identity) | tenant identity column in a tenant database | ratchet | script |
+| [DATA-5/fk-or-exempt](#data_5_fk_or_exempt) | <entity>_id column without a foreign key | ratchet | script |
+| [DATA-5/lifecycle-flag](#data_5_lifecycle_flag) | is_active/is_deleted/deleted_at lifecycle flag | ratchet | script |
+| [DATA-6/float-money](#data_6_float_money) | money stored as Float | ratchet | script |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
 | [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | ratchet | visitor |
@@ -39,6 +46,12 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | ratchet | script |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
 | [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
+| [MIG-2/naming](#mig_2_naming) | revision file name, id and parent | block | script |
+| [MIG-3/downgrade](#mig_3_downgrade) | downgrade() that does nothing | block | visitor |
+| [MIG-4/online-index](#mig_4_online_index) | index on an existing table built without CONCURRENTLY | block | visitor |
+| [MIG-4/timeout](#mig_4_timeout) | lock_timeout/statement_timeout set inside a revision | block | visitor |
+| [MIG-5/imports](#mig_5_imports) | revision imports live application code | block | visitor |
+| [MIG-5/hot-table](#mig_5_hot_table) | single-statement rewrite of a hot table | block | visitor |
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | ratchet | visitor |
@@ -961,6 +974,90 @@ BATCHED = text(
 ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 ```
 
+<a id="data_1_closed_vocabulary"></a>
+
+## DATA-1/closed-vocabulary: string status/type/kind column without a closed vocabulary
+
+- Mode: ratchet
+- Detector: script in `rules/data_schema_conventions.py`
+- Scope: framework/**, migrations/schema_contract.py
+- Waiver: none
+- Why: A free-text state column accepts typos and values no code handles; the database should reject them.
+- Fix: add a CHECK (<column> IN (...)) generated from one Python tuple (_sql_string_values), or info={"open_vocabulary": True} if extensions may add values
+- Good example in the tree: `framework/database/migration_models.py`
+
+<a id="data_2_naive_timestamp"></a>
+
+## DATA-2/naive-timestamp: DateTime without a time zone
+
+- Mode: ratchet
+- Detector: script in `rules/data_schema_conventions.py`
+- Scope: framework/**, migrations/schema_contract.py
+- Waiver: none
+- Why: Naive timestamps are read in whatever zone the session happens to use; timestamptz is unambiguous.
+- Fix: use sa.DateTime(timezone=True) and timezone-aware UTC values
+- Good example in the tree: `framework/database/migration_models.py`
+
+<a id="data_3_plain_json"></a>
+
+## DATA-3/plain-json: plain JSON column
+
+- Mode: ratchet
+- Detector: script in `rules/data_schema_conventions.py`
+- Scope: framework/**, migrations/schema_contract.py
+- Waiver: none
+- Why: Plain JSON cannot be indexed or compared and is re-parsed on every read.
+- Fix: use postgresql.JSONB
+- Good example in the tree: `framework/database/migration_models.py`
+
+<a id="data_4_tenant_identity"></a>
+
+## DATA-4/tenant-identity: tenant identity column in a tenant database
+
+- Mode: ratchet
+- Detector: script in `rules/data_schema_conventions.py`
+- Scope: framework/**, migrations/schema_contract.py
+- Waiver: none
+- Why: Each tenant has its own database, so a tenant column is redundant and invites cross-tenant lookups.
+- Fix: a tenant database is the tenant: drop the column; tenant identity is provenance only, never a lookup key
+- Good example in the tree: `framework/database/migration_models.py`
+
+<a id="data_5_fk_or_exempt"></a>
+
+## DATA-5/fk-or-exempt: <entity>_id column without a foreign key
+
+- Mode: ratchet
+- Detector: script in `rules/data_schema_conventions.py`
+- Scope: framework/**, migrations/schema_contract.py
+- Waiver: none
+- Why: A reference without a foreign key dangles silently when its row is deleted.
+- Fix: add sa.ForeignKey(..., ondelete=...) or info={"fk_exempt": "<why this is not a same-DB reference>"}
+- Good example in the tree: `framework/database/migration_models.py`
+
+<a id="data_5_lifecycle_flag"></a>
+
+## DATA-5/lifecycle-flag: is_active/is_deleted/deleted_at lifecycle flag
+
+- Mode: ratchet
+- Detector: script in `rules/data_schema_conventions.py`
+- Scope: framework/**, migrations/schema_contract.py
+- Waiver: none
+- Why: Several overlapping lifecycle flags drift apart; one archived_at timestamp is the single soft-delete state.
+- Fix: soft delete is archived_at timestamptz; one flag per state
+- Good example in the tree: `framework/database/migration_models.py`
+
+<a id="data_6_float_money"></a>
+
+## DATA-6/float-money: money stored as Float
+
+- Mode: ratchet
+- Detector: script in `rules/data_schema_conventions.py`
+- Scope: framework/**, migrations/schema_contract.py
+- Waiver: none
+- Why: Binary floating point cannot represent cents exactly, so sums of costs drift.
+- Fix: money is exact sa.Numeric(precision, scale), never Float
+- Good example in the tree: `framework/database/migration_models.py`
+
 <a id="err_1_detail_code_dict"></a>
 
 ## ERR-1/detail-code-dict: hand-built error envelope in HTTPException.detail
@@ -1384,6 +1481,323 @@ def render(rows: list["Event"]) -> str:
 - Why: The model metadata is the schema people read and the tests build. If it drifts from the migrations, production runs a schema nobody reviewed.
 - Fix: Add the missing revision with `make db-new-migration` (or change the model to match the migrations), so autogenerate against a database migrated to head reports nothing.
 - Good example in the tree: `migrations/schema_contract.py`
+
+<a id="mig_2_naming"></a>
+
+## MIG-2/naming: revision file name, id and parent
+
+- Mode: block
+- Detector: script in `rules/mig_migration_lint.py`
+- Scope: migrations/versions/*.py
+- Waiver: none
+- Why: One numbered file per revision, named after its id, with one parent keeps history linear: two heads or a reused number strand tenants mid-upgrade. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Create revisions with `make db-new-migration MSG=...` (scripts/new_migration.py): `NNNN_<slug>.py`, stem == revision id, next number after the single head, one string down_revision.
+- Good example in the tree: `migrations/versions/0455_question_set_create_keys.py`
+
+<a id="mig_3_downgrade"></a>
+
+## MIG-3/downgrade: downgrade() that does nothing
+
+- Mode: block
+- Detector: visitor in `rules/mig_migration_lint.py`
+- Scope: migrations/versions/*.py
+- Waiver: `# allow[MIG-3/downgrade:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A silent no-op downgrade reports success while leaving the schema at the newer revision. There is no case to waive: an irreversible revision says so with IrreversibleMigration. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Write the inverse, or `raise IrreversibleMigration("<why>")` from migrations.irreversible. A bare `pass` downgrade strands self-hosters who roll back.
+- Good example in the tree: `migrations/versions/0455_question_set_create_keys.py:28`
+
+Violation (`migrations/versions/0900_widget_flags.py`):
+
+```python
+from alembic import op
+
+revision = "0900_widget_flags"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.drop_column("widgets", "legacy_flag")
+
+
+def downgrade() -> None:
+    pass
+```
+
+Violation (`migrations/versions/0901_widget_flags.py`):
+
+```python
+from alembic import op
+
+revision = "0901_widget_flags"
+down_revision = "0900_previous"
+
+
+def upgrade() -> None:
+    op.drop_column("widgets", "legacy_flag")
+
+
+def downgrade() -> None:
+    raise NotImplementedError("Write the inverse")
+```
+
+Compliant (`migrations/versions/0100_old_revision.py`):
+
+```python
+revision = "0100_old_revision"
+down_revision = "0099_previous"
+
+
+def upgrade() -> None:
+    pass
+
+
+def downgrade() -> None:
+    pass
+```
+
+Compliant (`migrations/versions/0900_widget_flags.py`):
+
+```python
+from alembic import op
+
+from migrations.irreversible import IrreversibleMigration
+
+revision = "0900_widget_flags"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.drop_column("widgets", "legacy_flag")
+
+
+def downgrade() -> None:
+    raise IrreversibleMigration("the dropped flag's values are gone")
+```
+
+<a id="mig_4_online_index"></a>
+
+## MIG-4/online-index: index on an existing table built without CONCURRENTLY
+
+- Mode: block
+- Detector: visitor in `rules/mig_migration_lint.py`
+- Scope: migrations/versions/*.py
+- Waiver: `# allow[MIG-4/online-index:<case>]: <reason>` on the line or the comment line above; allowed cases: `empty-table`: the table was created by an earlier revision of the same unreleased change and holds no rows yet, so a plain build cannot block writers (the detector only sees tables created in this revision). A waiver without an allowed case is debt (a violation).
+- Why: A plain CREATE INDEX holds a SHARE lock that blocks every write to the table for the whole build. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Build indexes on existing tables online: `online_index_v1.create_index_concurrently(name, 'CREATE INDEX CONCURRENTLY ...')`.
+- Good example in the tree: `migrations/online_index_v1.py:28`
+
+Violation (`migrations/versions/0900_widget_index.py`):
+
+```python
+from alembic import op
+
+revision = "0900_widget_index"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.create_index("ix_conversations_flag", "conversations", ["flag"])
+    op.execute("CREATE INDEX ix_conv_raw ON conversations (id)")
+
+
+def downgrade() -> None:
+    op.drop_index("ix_conversations_flag")
+    op.drop_index("ix_conv_raw")
+```
+
+Compliant (`migrations/versions/0900_widget_index.py`):
+
+```python
+from alembic import op
+import sqlalchemy as sa
+
+from migrations import online_index_v1
+
+revision = "0900_widget_index"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.create_table("widgets", sa.Column("id", sa.Integer, primary_key=True))
+    op.create_index("ix_widgets_id", "widgets", ["id"])
+    op.execute("CREATE INDEX ix_widgets_raw ON widgets (id)")
+    op.create_index("ix_conv_flag", "conversations", ["flag"], postgresql_concurrently=True)
+    online_index_v1.create_index_concurrently(
+        "ix_conversations_flag", "CREATE INDEX CONCURRENTLY ix_conversations_flag ON conversations (id)"
+    )
+
+
+def downgrade() -> None:
+    online_index_v1.drop_index_concurrently("ix_conversations_flag")
+    op.drop_table("widgets")
+```
+
+<a id="mig_4_timeout"></a>
+
+## MIG-4/timeout: lock_timeout/statement_timeout set inside a revision
+
+- Mode: block
+- Detector: visitor in `rules/mig_migration_lint.py`
+- Scope: migrations/versions/*.py
+- Waiver: `# allow[MIG-4/timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: The operator owns the lock and statement budget for a deploy; a revision that sets its own overrides it for every tenant. No case to waive. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Remove the SET; migrations/env.py applies the operator's lock and statement timeouts. Online index builds get their lock budget from migrations.online_index_v1.
+- Good example in the tree: `migrations/env.py`
+
+Violation (`migrations/versions/0900_widget_flags.py`):
+
+```python
+from alembic import op
+
+revision = "0900_widget_flags"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
+    op.add_column("widgets", "flag")
+
+
+def downgrade() -> None:
+    op.drop_column("widgets", "flag")
+```
+
+Compliant (`migrations/versions/0900_widget_flags.py`):
+
+```python
+from alembic import op
+
+revision = "0900_widget_flags"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.add_column("widgets", "flag")
+
+
+def downgrade() -> None:
+    op.drop_column("widgets", "flag")
+```
+
+<a id="mig_5_imports"></a>
+
+## MIG-5/imports: revision imports live application code
+
+- Mode: block
+- Detector: visitor in `rules/mig_migration_lint.py`
+- Scope: migrations/versions/*.py
+- Waiver: `# allow[MIG-5/imports:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A revision must replay identically forever; importing live code changes what an old revision does whenever that code changes. No case to waive. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live framework/app/config/tools code.
+- Good example in the tree: `migrations/frozen_0366_kb_vectors_v1.py`
+
+Violation (`migrations/versions/0900_widget_flags.py`):
+
+```python
+from alembic import op
+
+from framework.database import models
+
+revision = "0900_widget_flags"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    from config import settings
+
+    op.add_column(models.Widget.__tablename__, settings.FLAG)
+
+
+def downgrade() -> None:
+    op.drop_column("widgets", "flag")
+```
+
+Compliant (`migrations/versions/0900_widget_flags.py`):
+
+```python
+from alembic import op
+
+from migrations import online_index_v1
+from migrations.irreversible import IrreversibleMigration
+
+revision = "0900_widget_flags"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    online_index_v1.create_index_concurrently("ix_w", "CREATE INDEX CONCURRENTLY ix_w ON widgets (id)")
+    op.add_column("widgets", "flag")
+
+
+def downgrade() -> None:
+    raise IrreversibleMigration("keeps the flag")
+```
+
+<a id="mig_5_hot_table"></a>
+
+## MIG-5/hot-table: single-statement rewrite of a hot table
+
+- Mode: block
+- Detector: visitor in `rules/mig_migration_lint.py`
+- Scope: migrations/versions/*.py
+- Waiver: `# allow[MIG-5/hot-table:<case>]: <reason>` on the line or the comment line above; allowed cases: `bounded-rows`: the WHERE clause selects a fixed, known-small set of rows (a handful of keys, or rows this release just inserted), so the statement cannot hold the DDL transaction's locks for long. A waiver without an allowed case is debt (a violation).
+- Why: conversation_parts, conversations, llm_usage_events, kb_chunks grow without bound per tenant; one UPDATE/DELETE over them inside the DDL transaction locks every row it touches until the whole deploy commits. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Rewrite hot tables with a batched, resumable backfill in its own revision, not one statement inside the DDL transaction.
+- Good example in the tree: `rules/fixtures/mig_lint_hot_table/good/batched_backfill.py`
+
+Violation (`migrations/versions/0900_part_status.py`):
+
+```python
+from alembic import op
+
+revision = "0900_part_status"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    # An uncased waiver (the old pragma names no case) is debt on a blocking rule.
+    op.execute("UPDATE kb_chunks SET x = 1")  # migration-lint: allow MIG-5/hot-table table is empty
+
+
+def downgrade() -> None:
+    op.execute("SELECT 1")
+```
+
+Violation (`migrations/versions/0900_part_status.py`):
+
+```python
+from alembic import op
+
+revision = "0900_part_status"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.execute("UPDATE conversation_parts SET status = 'done'")
+    op.execute("DELETE FROM kb_chunks WHERE embedding IS NULL")
+
+
+def downgrade() -> None:
+    op.execute("SELECT 1")
+```
+
+Compliant (`migrations/versions/0900_part_status.py`):
+
+```python
+from alembic import op
+
+revision = "0900_part_status"
+down_revision = "0899_previous"
+
+
+def upgrade() -> None:
+    op.add_column("conversation_parts", "status")
+    op.execute("UPDATE widgets SET status = 'done'")
+
+
+def downgrade() -> None:
+    op.drop_column("conversation_parts", "status")
+```
 
 <a id="neut_1_customer_names"></a>
 

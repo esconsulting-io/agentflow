@@ -28,16 +28,19 @@ Create a revision with `make db-new-migration MSG="..."`. It numbers the new
 revision after the single head and names the file after the revision id
 (`NNNN_<slug>.py`).
 
-Revisions above `0453` are linted by `scripts/check_migrations.py` (CI lint
-and pre-commit): file name equals the revision id, one string `down_revision`,
+Revisions above `0453` are linted by the MIG-2 to MIG-5 rules in
+`rules/mig_migration_lint.py` (`make rules`, CI and pre-commit): file name equals the revision id, one string `down_revision`,
 a `downgrade()` that inverts the revision or raises
 `IrreversibleMigration(reason)` (`migrations/irreversible.py`), indexes on
 existing tables built with `migrations/online_index_v1.py`, no
 `lock_timeout`/`statement_timeout` settings, no `framework`/`app`/`config`/
 `tools` imports, and no single-statement `UPDATE`/`DELETE` of
 `conversation_parts`, `conversations`, `llm_usage_events` or `kb_chunks`.
-A justified exception carries `# migration-lint: allow <RULE> <reason>` on the
-reported line. `irreversible.py` and `online_index_v1.py` are imported by
+A justified exception names one of the cases the rule declares, on the reported
+line or a comment line above it: `# allow[MIG-4/online-index:empty-table]: <reason>`
+or `# allow[MIG-5/hot-table:bounded-rows]: <reason>` (`make rules-explain ID=MIG-4`
+lists them). The old `# migration-lint: allow <RULE> <reason>` pragma names no
+case, so it now fails. `irreversible.py` and `online_index_v1.py` are imported by
 revisions, so they are append-only: a change ships as a new `_v2` module.
 
 ## Multi-head resolution

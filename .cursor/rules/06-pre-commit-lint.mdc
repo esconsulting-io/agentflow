@@ -57,9 +57,10 @@ through an extension or content package.
 
 ## Schema conventions gate
 
-`python scripts/check_schema_conventions.py` (CI lint and pre-commit, rulebook DATA-1 to DATA-6) checks every column in
-`Base.metadata`. Closed-vocabulary columns (`*status|*type|*kind|*mode|*phase|*role|*scope`) need an `IN (...)` CHECK
+The `DATA-1` to `DATA-6` rules in `rules/data_schema_conventions.py` (`make rules`, CI and pre-commit) check every
+column in `Base.metadata`. Closed-vocabulary columns (`*status|*type|*kind|*mode|*phase|*role|*scope`) need an `IN (...)` CHECK
 or `info={"open_vocabulary": True}`. Timestamps are `timezone=True`, and JSON is `JSONB`. `<entity>_id` columns need
 a `ForeignKey` or `info={"fk_exempt": "<reason>"}`. There are no new `tenant_id`/`tenant_name`, `is_active`,
-`is_deleted` or `deleted_at` columns, and money is never `Float`. `verification/schema_conventions_baseline.json`
-lists today's offenders and only shrinks: run `--update` after fixing one, and `--report` lists them.
+`is_deleted` or `deleted_at` columns, and money is never `Float`. Today's offenders are
+baselined as `table.column` keys in `verification/rules_baseline.json` and only shrink: run `make rules-update` after
+fixing one, and `python scripts/af_rules.py --report --rule DATA-1` lists them.

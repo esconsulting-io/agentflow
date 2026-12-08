@@ -1,3 +1,10 @@
+"""MIG-2 to MIG-5 (rules/mig_migration_lint.py): the whole-tree naming rule, the watermark, waivers, the real tree.
+
+The per-file rules (MIG-3, MIG-4, MIG-5) are also exercised by their fixtures under rules/fixtures/mig_lint_*.
+"""
+
+from __future__ import annotations
+
 from pathlib import Path
 import textwrap
 
@@ -5,7 +12,9 @@ import pytest
 
 from migrations.irreversible import IrreversibleMigration
 from migrations.online_index_v1 import create_index_concurrently, drop_index_concurrently
-from scripts import check_migrations
+from rules import mig_migration_lint as mig
+from rules.engine import core
+from rules.engine.repo import Repo
 
 _GOOD = '''
 """Add widget flags."""
@@ -36,35 +45,36 @@ def downgrade() -> None:
     raise IrreversibleMigration("widgets may hold user data")
 '''
 
-
-def _revision(tmp_path: Path, body: str, name: str = "0454_widget_flags.py") -> Path:
-    path = tmp_path / name
-    path.write_text(textwrap.dedent(body), encoding="utf-8")
-    return path
+RULES = {rule.id: rule for rule in mig.RULES}
 
 
-def _rules(path: Path) -> list[str]:
-    return [finding.rule for finding in check_migrations.lint_file(path)]
+def _tree(tmp_path: Path, revisions: dict[str, str]) -> Repo:
+    versions = tmp_path / mig.VERSIONS
+    versions.mkdir(parents=True)
+    for name, body in revisions.items():
+        (versions / name).write_text(textwrap.dedent(body), encoding="utf-8")
+    return Repo(tmp_path)
+
+
+def _findings(repo: Repo) -> list[tuple[str, int, str]]:
+    found = core.collect(repo, list(RULES.values()))
+    return sorted((finding.path, finding.line, finding.rule) for finding in found)
+
+
+def _rules(tmp_path: Path, body: str, name: str = "0454_widget_flags.py") -> list[str]:
+    return [rule for _, _, rule in _findings(_tree(tmp_path, {name: body}))]
 
 
 def test_a_well_formed_revision_passes(tmp_path: Path) -> None:
-    assert _rules(_revision(tmp_path, _GOOD)) == []
+    assert _rules(tmp_path, _GOOD) == []
 
 
 @pytest.mark.parametrize(
     ("old", "new", "rule"),
     [
         ('revision = "0454_widget_flags"', 'revision = "0454_other"', "MIG-2/naming"),
-        (
-            'down_revision = "0453_resource_author"',
-            'down_revision = ("0453_a", "0453_b")',
-            "MIG-2/naming",
-        ),
-        (
-            '    raise IrreversibleMigration("widgets may hold user data")',
-            "    pass",
-            "MIG-3/downgrade",
-        ),
+        ('down_revision = "0453_resource_author"', 'down_revision = ("0453_a", "0453_b")', "MIG-2/naming"),
+        ('    raise IrreversibleMigration("widgets may hold user data")', "    pass", "MIG-3/downgrade"),
         (
             '    raise IrreversibleMigration("widgets may hold user data")',
             '    raise NotImplementedError("Write the inverse")',
@@ -99,48 +109,56 @@ def test_a_well_formed_revision_passes(tmp_path: Path) -> None:
 )
 def test_each_rule_reports_its_violation(tmp_path: Path, old: str, new: str, rule: str) -> None:
     assert old in _GOOD
-    assert _rules(_revision(tmp_path, _GOOD.replace(old, new))) == [rule]
+    assert _rules(tmp_path, _GOOD.replace(old, new)) == [rule]
 
 
 def test_function_local_imports_of_live_code_are_reported(tmp_path: Path) -> None:
-    body = _GOOD.replace(
-        "def upgrade() -> None:\n",
-        "def upgrade() -> None:\n    from config import settings  # noqa: F401\n",
-    )
-    assert _rules(_revision(tmp_path, body)) == ["MIG-5/imports"]
-
-
-def test_a_pragma_with_a_reason_allows_one_rule_on_its_line(tmp_path: Path) -> None:
-    allowed = (
-        '    op.execute("UPDATE kb_chunks SET x = 1")  # migration-lint: allow MIG-5/hot-table table is empty here'
-    )
-    body = _GOOD.replace('    op.execute("CREATE INDEX ix_widgets_raw ON widgets (id)")', allowed)
-    assert _rules(_revision(tmp_path, body)) == []
-
-    no_reason = allowed.split(" table is empty")[0]
-    body = _GOOD.replace('    op.execute("CREATE INDEX ix_widgets_raw ON widgets (id)")', no_reason)
-    assert _rules(_revision(tmp_path, body)) == ["MIG-5/hot-table"]
+    body = _GOOD.replace("def upgrade() -> None:\n", "def upgrade() -> None:\n    from config import settings\n")
+    assert _rules(tmp_path, body) == ["MIG-5/imports"]
 
 
 def test_file_names_must_be_numbered_slugs(tmp_path: Path) -> None:
     body = _GOOD.replace('revision = "0454_widget_flags"', 'revision = "0454_Widget"')
-    assert "MIG-2/naming" in _rules(_revision(tmp_path, body, name="0454_Widget.py"))
+    assert "MIG-2/naming" in _rules(tmp_path, body, name="0454_Widget.py")
 
 
 def test_history_at_or_below_the_watermark_is_not_linted(tmp_path: Path) -> None:
-    versions = tmp_path / "versions"
-    versions.mkdir()
-    _revision(versions, _GOOD.replace("    raise IrreversibleMigration", "    pass  #"), name="0453_old.py")
-    _revision(versions, _GOOD.replace("0454_widget_flags", "0455_a"), name="0455_a.py")
-    _revision(versions, _GOOD.replace("0454_widget_flags", "0455_b"), name="0455_b.py")
+    repo = _tree(
+        tmp_path,
+        {
+            "0453_old.py": _GOOD.replace("    raise IrreversibleMigration", "    pass  #"),
+            "0455_a.py": _GOOD.replace("0454_widget_flags", "0455_a"),
+            "0455_b.py": _GOOD.replace("0454_widget_flags", "0455_b"),
+        },
+    )
 
-    findings = check_migrations.lint_tree(versions, root=tmp_path)
+    assert _findings(repo) == [("migrations/versions/0455_b.py", 1, "MIG-2/naming")]
 
-    assert [(f.path, f.rule) for f in findings] == [("versions/0455_b.py", "MIG-2/naming")]
+
+def test_a_waiver_must_name_a_declared_case(tmp_path: Path) -> None:
+    statement = '    op.execute("CREATE INDEX ix_widgets_raw ON widgets (id)")'
+    write = '    op.execute("UPDATE kb_chunks SET x = 1 WHERE id = 1")'
+
+    cased = f"{write}  # allow[MIG-5/hot-table:bounded-rows]: one seed row"
+    assert _rules(tmp_path / "cased", _GOOD.replace(statement, cased)) == ["MIG-5/hot-table-allowed"]
+
+    # The legacy pragma cannot name a case: on a blocking rule it is debt, and fails.
+    legacy = f"{write}  # migration-lint: allow MIG-5/hot-table table is empty here"
+    assert _rules(tmp_path / "legacy", _GOOD.replace(statement, legacy)) == ["MIG-5/hot-table"]
 
 
 def test_the_repository_revisions_pass() -> None:
-    assert check_migrations.lint_tree() == []
+    assert core.collect(Repo(), list(RULES.values())) == []
+
+
+def test_no_revision_above_the_watermark_carries_a_legacy_pragma() -> None:
+    repo = Repo()
+    marked = [
+        path
+        for path in repo.files(mig.SCOPE)
+        if mig.above_watermark(path) and "migration-lint:" in repo.source(path).source
+    ]
+    assert marked == []
 
 
 def test_irreversible_migration_requires_a_reason() -> None:
