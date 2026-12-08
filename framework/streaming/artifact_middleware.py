@@ -88,6 +88,7 @@ from framework.services.dataset_service import (
 from framework.streaming.artifact_parsers import (
     INLINE_VISUAL_ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
+    artifact_vocabulary,
     get_all_buffered_tags,
     get_all_unbuffered_tags,
     get_artifact_types,
@@ -142,27 +143,17 @@ def _tag_open_regex(tag_names: set[str] | frozenset[str]) -> re.Pattern:
 # Self-closing tags use a static set (badge, cite) — safe to compile at import.
 SELF_CLOSING_PATTERN = re.compile(r"<(" + "|".join(SELF_CLOSING_TAGS) + rf"){_TAG_REST}/>")
 
-# Only primed tenants have distinct vocabularies. None holds code and extension defaults.
-_tag_open_pattern_cache: dict[str | None, re.Pattern] = {}
-_buffered_tags_cache: dict[str | None, set[str]] = {}
 
-
+# Only primed tenants have distinct vocabularies; None is the code and extension defaults. The vocabulary owner
+# drops these whenever a tenant's overlay changes.
 def _get_buffered_tags() -> set[str]:
-    key = primed_artifact_tenant()
-    cached = _buffered_tags_cache.get(key)
-    if cached is None:
-        cached = get_all_buffered_tags()
-        _buffered_tags_cache[key] = cached
-    return cached
+    return artifact_vocabulary.derived("buffered_tags", primed_artifact_tenant(), get_all_buffered_tags)
 
 
 def _get_tag_open_pattern() -> re.Pattern:
-    key = primed_artifact_tenant()
-    cached = _tag_open_pattern_cache.get(key)
-    if cached is None:
-        cached = _tag_open_regex(_get_buffered_tags())
-        _tag_open_pattern_cache[key] = cached
-    return cached
+    return artifact_vocabulary.derived(
+        "tag_open_pattern", primed_artifact_tenant(), lambda: _tag_open_regex(_get_buffered_tags())
+    )
 
 
 def _unbuffered_opener_pattern() -> re.Pattern:

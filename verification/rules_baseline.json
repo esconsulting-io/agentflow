@@ -98,8 +98,6 @@
       "framework/services/secrets_manager.py": 1,
       "framework/services/settings_service.py": 1,
       "framework/slack/http_dispatcher.py": 2,
-      "framework/streaming/artifact_middleware.py": 2,
-      "framework/streaming/artifact_parsers.py": 4,
       "framework/streaming/capacity.py": 1,
       "framework/streaming/conversation_stream_notifications.py": 1,
       "framework/teams/jobs.py": 1,
@@ -1057,7 +1055,6 @@
       "framework/services/tool_service.py": 10,
       "framework/slack/jobs.py": 1,
       "framework/slack/socket_worker.py": 2,
-      "framework/streaming/artifact_parsers.py": 2,
       "framework/streaming/conversation_stream_notifications.py": 1,
       "framework/tenant_discovery.py": 1,
       "framework/vision/message_formatter.py": 2,
@@ -1304,7 +1301,7 @@
       "framework/services/goal_service.py": 3587,
       "framework/services/response_write_fences.py": 2390,
       "framework/services/tenant_llm_service.py": 3536,
-      "framework/streaming/artifact_middleware.py": 2726,
+      "framework/streaming/artifact_middleware.py": 2717,
       "framework/tools/tool.py": 2670
     },
     "ORG-2/local-string-validator": {

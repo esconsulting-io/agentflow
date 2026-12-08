@@ -37,7 +37,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 tool_context.set_tenant_context('fixture_tenant')
                 load_skill_defaults()
                 next(iter(_DEFAULTS.values())).default_agents.append('fixture-transient')
-                artifact_parsers._default_artifact_types_cache = {'fixture-transient': True}
+                artifact_parsers.artifact_vocabulary.defaults = {'fixture-transient': True}
 
             def test_next_request():
                 from framework.utils import redis_pool
@@ -59,7 +59,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 assert tool_context.get_tenant_id() is None
                 assert _discover_skill_layers.cache_info().currsize == 0
                 assert all('fixture-transient' not in item.default_agents for item in _DEFAULTS.values())
-                assert artifact_parsers._default_artifact_types_cache is None
+                assert artifact_parsers.artifact_vocabulary.defaults is None
                 Path(__file__).with_suffix('.complete').write_text('fresh-client-and-released-lease')
             """
         ),

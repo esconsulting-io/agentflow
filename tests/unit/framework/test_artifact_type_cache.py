@@ -31,15 +31,11 @@ def isolated_cache(monkeypatch) -> Iterator[None]:
     monkeypatch.setattr(artifact_parsers, "resolved_tenant_name", lambda: "t1")
 
     # Reset caches around each test.
-    artifact_parsers._default_artifact_types_cache = None
-    artifact_parsers._tenant_artifact_types_cache.clear()
-    artifact_parsers._tenant_refresh_locks.clear()
+    artifact_parsers.artifact_vocabulary.clear()
 
     yield
 
-    artifact_parsers._default_artifact_types_cache = None
-    artifact_parsers._tenant_artifact_types_cache.clear()
-    artifact_parsers._tenant_refresh_locks.clear()
+    artifact_parsers.artifact_vocabulary.clear()
 
 
 def _set_defaults(monkeypatch, defaults: dict[str, bool]) -> None:
@@ -47,7 +43,7 @@ def _set_defaults(monkeypatch, defaults: dict[str, bool]) -> None:
 
 
 def _set_tenant_types(tenant_id: str, types: dict[str, bool]) -> None:
-    artifact_parsers._tenant_artifact_types_cache[tenant_id] = (types, time.monotonic())
+    artifact_parsers.artifact_vocabulary.tenants[tenant_id] = (types, time.monotonic())
 
 
 async def test_worker_stream_uses_routed_artifact_vocabulary_and_refuses_mislabeled_refresh(monkeypatch):
@@ -177,8 +173,8 @@ async def test_stale_artifact_type_refreshes_all_expire_at_owner_timeout(isolate
         "tenant-a",
         {"custom_report": True},
     )
-    cached_types, _ = artifact_parsers._tenant_artifact_types_cache["tenant-a"]
-    artifact_parsers._tenant_artifact_types_cache["tenant-a"] = (
+    cached_types, _ = artifact_parsers.artifact_vocabulary.tenants["tenant-a"]
+    artifact_parsers.artifact_vocabulary.tenants["tenant-a"] = (
         cached_types,
         time.monotonic() - artifact_parsers.TENANT_ARTIFACT_TYPES_REFRESH_TTL_SECONDS - 1,
     )
@@ -214,3 +210,27 @@ async def test_prime_tenant_artifact_types_best_effort_propagates_cancellation(m
 
     with pytest.raises(asyncio.CancelledError):
         await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")
+
+
+def test_vocabulary_lru_evicts_oldest_tenant_with_its_lock_and_derived_values(monkeypatch):
+    monkeypatch.setattr(artifact_parsers, "MAX_TENANT_CACHE_ENTRIES", 2)
+    vocabulary = artifact_parsers.ArtifactVocabulary()
+    vocabulary.store_tenant("t1", {"a": True})
+    vocabulary.store_tenant("t2", {"b": True})
+    vocabulary.refresh_locks["t1"] = asyncio.Lock()
+    builds: list[str | None] = []
+
+    def build(tenant: str | None):
+        return lambda: builds.append(tenant) or tenant
+
+    assert vocabulary.derived("pattern", "t1", build("t1")) == "t1"
+    assert vocabulary.derived("pattern", "t1", build("t1")) == "t1"  # built once
+    assert vocabulary.derived("pattern", None, build(None)) is None
+    vocabulary.store_tenant("t2", {"b": False})  # refresh: t2 most recent, t1 oldest
+    vocabulary.store_tenant("t3", {"c": True})  # evicts t1
+
+    assert list(vocabulary.tenants) == ["t2", "t3"]
+    assert "t1" not in vocabulary.refresh_locks
+    vocabulary.derived("pattern", "t1", build("t1"))
+    vocabulary.derived("pattern", None, build(None))
+    assert builds == ["t1", None, "t1"]  # t1 rebuilt after eviction; the defaults' value survives
