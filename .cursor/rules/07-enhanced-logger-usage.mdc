@@ -16,6 +16,10 @@ def info(self, msg: str, *, event=None, data=None, agent=None, tool=None, exc_in
 
 There are no `%`-style format args and no stdlib `extra=`. Either one raises `TypeError` at the call site.
 
+`error()` and `critical()` default to `exc_info=True`: inside an `except` block they attach the handled traceback.
+Outside one there is no exception to report, so no `exception` field is emitted (never `NoneType: None`). To report
+an exception after leaving its handler, pass the instance: `logger.error("...", exc_info=exc)`.
+
 ```python
 # WRONG — TypeError: format args are not accepted
 logger.info("Connected to %s (status=%d)", provider, status)

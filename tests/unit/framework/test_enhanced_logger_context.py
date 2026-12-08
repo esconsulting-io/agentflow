@@ -71,3 +71,48 @@ def test_every_level_emits_named_context_and_requested_traceback(method: str) ->
         "call-1",
     )
     assert "RuntimeError: provider unavailable" in record["exception"]
+
+
+@pytest.mark.parametrize("method", ("error", "critical", "exception"))
+def test_traceback_defaults_never_render_nonetype_outside_a_handler(method: str) -> None:
+    """CQ-053: error()/critical()/exception() outside ``except`` used to print ``NoneType: None``."""
+    logger, output = _json_logger(f"test-enhanced-no-handler-{method}")
+
+    getattr(logger, method)("Budget lookup returned nothing")
+
+    record = json.loads(output.getvalue())
+    assert "exception" not in record
+    assert "NoneType" not in output.getvalue()
+
+
+@pytest.mark.parametrize("method", ("error", "critical"))
+def test_error_and_critical_still_attach_the_handled_traceback_by_default(method: str) -> None:
+    logger, output = _json_logger(f"test-enhanced-default-traceback-{method}")
+
+    try:
+        raise RuntimeError("provider unavailable")
+    except RuntimeError:
+        getattr(logger, method)("Provider call failed")
+
+    record = json.loads(output.getvalue())
+    assert "RuntimeError: provider unavailable" in record["exception"]
+
+
+def test_explicit_exception_instance_is_reported_outside_its_handler() -> None:
+    logger, output = _json_logger("test-enhanced-explicit-exception")
+    try:
+        raise ValueError("bad row")
+    except ValueError as exc:
+        captured = exc
+
+    logger.error("Row rejected", exc_info=captured)
+
+    assert "ValueError: bad row" in json.loads(output.getvalue())["exception"]
+
+
+def test_formatter_skips_an_empty_exc_info_tuple_from_a_stdlib_logger() -> None:
+    record = logging.LogRecord("stdlib", logging.ERROR, __file__, 1, "boom", None, (None, None, None))
+
+    rendered = json.loads(EnhancedJSONFormatter().format(record))
+
+    assert "exception" not in rendered

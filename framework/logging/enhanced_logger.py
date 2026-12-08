@@ -8,8 +8,10 @@ from datetime import datetime, timezone
 import json
 import logging
 from queue import Empty, Full, Queue
+import sys
 import threading
-from typing import Any
+from types import TracebackType
+from typing import Any, TypeGuard
 
 import pydantic
 import requests
@@ -67,6 +69,23 @@ call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 def _trace_correlation_fields() -> dict[str, str]:
     correlate = observability_backend().log_correlation
     return correlate() if correlate is not None else {}
+
+
+def _effective_exc_info(exc_info: Any) -> Any:
+    """``exc_info=True`` outside an ``except`` block has no exception to report: stdlib would render
+    ``NoneType: None``. Resolve it against the exception being handled, or drop it."""
+    if exc_info is True:
+        return True if sys.exc_info()[0] is not None else None
+    if isinstance(exc_info, tuple) and (not exc_info or exc_info[0] is None):
+        return None
+    return exc_info
+
+
+def _reportable_exc_info(
+    exc_info: Any,
+) -> TypeGuard[tuple[type[BaseException], BaseException, TracebackType | None]]:
+    """A record's ``exc_info`` is worth rendering only when it carries an exception type."""
+    return isinstance(exc_info, tuple) and bool(exc_info) and exc_info[0] is not None
 
 
 def _redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
@@ -150,7 +169,7 @@ class EnhancedJSONFormatter(logging.Formatter):
         # DataDog log-trace correlation fields
         log_data.update(_trace_correlation_fields())
 
-        if record.exc_info:
+        if _reportable_exc_info(record.exc_info):
             log_data["exception"] = _redact_for_logging(self.formatException(record.exc_info))
 
         try:
@@ -265,7 +284,7 @@ class DatadogHandler(logging.Handler):
         if data:
             entry["data"] = _redact_for_logging(data)
 
-        if record.exc_info:
+        if _reportable_exc_info(record.exc_info):
             entry["error"] = {
                 "kind": str(record.exc_info[0]),
                 "message": _redact_for_logging(str(record.exc_info[1])),
@@ -405,7 +424,7 @@ class EnhancedLogger:
         self.logger.log(
             level,
             safe_message,
-            exc_info=exc_info,
+            exc_info=_effective_exc_info(exc_info),
             extra=extra_context,
             stacklevel=2,
         )
