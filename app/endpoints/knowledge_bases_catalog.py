@@ -12,6 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request, status
 
 from app.api_errors import ApiError
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router
 from app.endpoints.knowledge_bases.api_errors import require_knowledge_base_admin
 from app.endpoints.knowledge_bases.authorization import (
@@ -44,10 +45,6 @@ _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowl
 async def _authorize_assignment_read(current_user: AuthenticatedPrincipal, include_unavailable: bool) -> None:
     if include_unavailable:
         await require_knowledge_base_admin(current_user, _AGENT_KB_ADMIN_DETAIL)
-
-
-async def _authorize_assignment_write(current_user: AuthenticatedPrincipal) -> None:
-    await require_knowledge_base_admin(current_user, _AGENT_KB_ADMIN_DETAIL)
 
 
 async def _summaries(
@@ -163,7 +160,7 @@ router.include_router(
             id_type=UUID,
             response_model=KnowledgeBaseSummary,
             authorize_read=_authorize_assignment_read,
-            authorize_write=_authorize_assignment_write,
+            write_policy=authorize(TENANT_ADMIN, detail=_AGENT_KB_ADMIN_DETAIL),
             list_assigned=_list_agent_knowledge_bases,
             assign=_assign_knowledge_base,
             unassign=_unassign_knowledge_base,

@@ -7,7 +7,8 @@
   with per-assignment configuration declares an ``assign_body`` model, and the optional body sets that configuration;
 - ``DELETE /agents/{agent_id}/<segment>/{<type>_id}``: unassign (idempotent, 204 even when not assigned).
 
-Every route authorizes before it loads the agent, then hands the loaded agent to the type's callables.
+Every route authorizes before it loads the agent, then hands the loaded agent to the type's callables. The write
+routes declare the type's ``write_policy`` (an ``app.authorization.authorize`` dependency) as their gate.
 
 This module does not use postponed annotations: FastAPI resolves the route parameter annotations built inside
 ``agent_assignment_router`` from the function's globals, so they must stay concrete objects.
@@ -71,7 +72,8 @@ class AgentAssignmentSpec(Generic[SummaryT, IdT]):
 
     ``segment`` is the path segment (``"skills"``), ``id_param`` the resource path parameter (``"skill_id"``), and
     ``id_type`` the path parameter's type (``UUID`` for row ids, an exact slug type for code-defined resources).
-    ``authorize_read`` receives whether unavailable resources were requested. The type callables receive the
+    ``authorize_read`` receives whether unavailable resources were requested. ``write_policy`` is the
+    ``authorize(<policy>, ...)`` dependency gating the PUT and DELETE routes. The type callables receive the
     already-authorized, loaded agent; ``list_assigned`` also receives the read session the agent was loaded in, so a
     listing is one consistent read on one connection.
 
@@ -89,7 +91,7 @@ class AgentAssignmentSpec(Generic[SummaryT, IdT]):
     id_type: Any
     response_model: type[SummaryT]
     authorize_read: Callable[[AuthenticatedPrincipal, bool], Awaitable[None]]
-    authorize_write: Callable[[AuthenticatedPrincipal], Awaitable[None]]
+    write_policy: Any
     list_assigned: Callable[..., Awaitable[list[SummaryT]]]
     assign: Callable[..., Awaitable[SummaryT]]
     unassign: Callable[..., Awaitable[None]]
@@ -160,6 +162,7 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
         response_model=spec.response_model,
         response_model_exclude_unset=True,
         responses=api_error_responses(403, 404, 409, *((422,) if spec.assign_body is not None else ())),
+        dependencies=[spec.write_policy],
     )
     if spec.assign_body is None:
 
@@ -170,7 +173,6 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
             resource_id: ResourceId,  # pyright: ignore[reportInvalidTypeForm]
             current_user: CurrentUser,
         ) -> Any:
-            await spec.authorize_write(current_user)
             agent = await load_assignment_agent(agent_id, current_user)
             return await spec.assign(agent, resource_id, current_user, **request_kwargs(request))
 
@@ -185,7 +187,6 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
             current_user: CurrentUser,
             body: AssignBody = None,  # pyright: ignore[reportInvalidTypeForm]
         ) -> Any:
-            await spec.authorize_write(current_user)
             agent = await load_assignment_agent(agent_id, current_user)
             return await spec.assign(agent, resource_id, current_user, body, **request_kwargs(request))
 
@@ -196,6 +197,7 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
         status_code=status.HTTP_204_NO_CONTENT,
         response_class=Response,
         responses=api_error_responses(403, 404, 409),
+        dependencies=[spec.write_policy],
     )
     async def unassign(
         request: Request,
@@ -203,7 +205,6 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
         resource_id: ResourceId,  # pyright: ignore[reportInvalidTypeForm]
         current_user: CurrentUser,
     ) -> Response:
-        await spec.authorize_write(current_user)
         agent = await load_assignment_agent(agent_id, current_user)
         await spec.unassign(agent, resource_id, current_user, **request_kwargs(request))
         return Response(status_code=status.HTTP_204_NO_CONTENT)

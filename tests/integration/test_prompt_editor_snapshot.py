@@ -9,6 +9,7 @@ from sqlalchemy import event, text, update
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import prompts
 from app.endpoints.shared import AgentPromptBlocksUpdateRequest
+from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
@@ -236,7 +237,7 @@ async def test_editor_applies_verified_selected_scope_before_projecting_blocks(
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(prompts.router, prefix="/api/v1")
-    app.dependency_overrides[prompts._require_prompt_admin] = lambda: principal
+    app.dependency_overrides[get_current_user] = lambda: principal
     route = f"/api/v1/agents/{ids[1] if subagent else ids[0]}/prompt-blocks"
     headers = {
         "x-agentflow-scope-provider": "test",
@@ -354,7 +355,7 @@ async def test_prompt_composition_publish_rolls_back_config_definition_history_a
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(prompts.router, prefix="/api/v1")
-    app.dependency_overrides[prompts.get_current_user] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     path = f"/api/v1/agents/{agent_id}/prompt-blocks"
 
     def reject_audit(_connection, _cursor, sql, *_args):

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, ValidationError, field_validator
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import authorize, resource_writer
 from app.endpoints import tools
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.error_codes import ErrorCode
@@ -56,13 +57,19 @@ async def get_tool_draft_preview(draft_id: str, current_user: CurrentUser) -> To
     "/tools/drafts/{draft_id}/preview",
     response_model=ToolDraftPreviewReceipt,
     responses=api_error_responses(403, 409, 422, 503),
+    dependencies=[
+        authorize(
+            resource_writer("tools:write", "tools:admin", "tools:*"),
+            detail=tools._TOOL_ADMIN_MESSAGE,
+            principal=Depends(get_current_principal),
+        )
+    ],
 )
 async def preview_tool_draft(
     draft_id: str,
     request: ToolDraftPreviewRequest,
     current_user: CurrentUser,
 ) -> ToolDraftPreviewReceipt:
-    await tools._require_tool_write(current_user)
     try:
         saved = await require_catalog_draft(draft_id, "tool", current_user.user_id)
         draft = ToolDraftContent.model_validate(saved.content)

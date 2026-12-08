@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
+from app.authorization import authorize, resource_writer
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
@@ -113,23 +114,32 @@ class ToolkitUninstallResponse(BaseModel):
     removed_tools: list[str]
 
 
-async def _require_toolkit_admin(current_user: AuthenticatedPrincipal) -> None:
+_TOOLKIT_ADMIN_MESSAGE = "Tenant admin permission required for customer toolkit changes."
+# Route gate for toolkit writes: an agent-resource admin; a machine token also needs tools:write.
+_TOOLKIT_WRITE_GATE = authorize(resource_writer("tools:write", "tools:admin", "tools:*"), detail=_TOOLKIT_ADMIN_MESSAGE)
+
+
+def _require_customer_toolkits_enabled() -> None:
     if not customer_toolkits_enabled():
         raise HTTPException(status_code=403, detail="Customer toolkits are disabled for this deployment.")
+
+
+async def _require_toolkit_admin(current_user: AuthenticatedPrincipal) -> None:
+    _require_customer_toolkits_enabled()
     await require_tenant_admin_principal(
         current_user,
-        detail="Tenant admin permission required for customer toolkit changes.",
+        detail=_TOOLKIT_ADMIN_MESSAGE,
     )
     require_tool_scope_for_machine(current_user, "tools:write")
 
 
-@router.post("/validate", response_model=ToolkitValidateResponse)
+@router.post("/validate", response_model=ToolkitValidateResponse, dependencies=[_TOOLKIT_WRITE_GATE])
 async def validate_toolkit(
     request: ToolkitValidateRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Validate a customer toolkit JavaScript module without importing tools."""
-    await _require_toolkit_admin(current_user)
+    _require_customer_toolkits_enabled()
     try:
         preview = preview_customer_toolkit_source(
             request.source,
@@ -141,13 +151,13 @@ async def validate_toolkit(
     return preview
 
 
-@router.post("/import", response_model=ToolkitImportResponse)
+@router.post("/import", response_model=ToolkitImportResponse, dependencies=[_TOOLKIT_WRITE_GATE])
 async def import_toolkit(
     request: ToolkitImportRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Import a customer toolkit JavaScript module into the current tenant."""
-    await _require_toolkit_admin(current_user)
+    _require_customer_toolkits_enabled()
     try:
         result = await import_customer_toolkit(
             principal=current_user,
@@ -196,13 +206,13 @@ async def export_toolkit(
     return ToolkitExportResponse(**payload)
 
 
-@router.delete("/{module_name}", response_model=ToolkitUninstallResponse)
+@router.delete("/{module_name}", response_model=ToolkitUninstallResponse, dependencies=[_TOOLKIT_WRITE_GATE])
 async def uninstall_toolkit(
     module_name: str,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ToolkitUninstallResponse:
     """Remove all tools imported from a customer toolkit module."""
-    await _require_toolkit_admin(current_user)
+    _require_customer_toolkits_enabled()
     try:
         result = await uninstall_customer_toolkit(module_name, principal=current_user)
     except CustomerToolkitError as exc:

@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import Depends, Query, Request, status
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.catalog_access import (
@@ -38,6 +39,7 @@ from framework.knowledge.vectordb.reads import sample_chunk_metadata
     summary="Describe sampled metadata across selected knowledge bases",
     description="Read up to 100 chunks per KB, across at most 25 readable active KBs. Not an exhaustive schema.",
     responses=api_error_responses(403, 404),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def get_multiple_kb_metadata_schema(
     http_request: Request,

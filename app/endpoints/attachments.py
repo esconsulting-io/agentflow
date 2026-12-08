@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.agent_catalog import get_active_agent_catalog_entry
 from app.api_errors import ApiError
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.conversation_access import require_attachment_upload_access, require_conversation_access
 from app.endpoints.attachment_access import (
     attachment_deletable_by,
@@ -281,7 +282,7 @@ async def _write_upload_to_temp(file: UploadFile, original_filename: str) -> tup
     return temp_dir, file_path
 
 
-@router.post("/{agent_id}/attachments", response_model=AttachmentResponse)
+@router.post("/{agent_id}/attachments", response_model=AttachmentResponse, dependencies=[authorize(RESOURCE_ACCESS)])
 async def upload_attachment(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., alias="agent_id", description="The agent id"),
@@ -471,7 +472,9 @@ async def get_attachment_details(
     return await _attachment_details(file_id, current_user.tenant_name, metadata)
 
 
-@router.delete("/{agent_id}/attachments/{file_id}", response_model=MessageResponse)
+@router.delete(
+    "/{agent_id}/attachments/{file_id}", response_model=MessageResponse, dependencies=[authorize(RESOURCE_ACCESS)]
+)
 async def delete_attachment_endpoint(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., alias="agent_id", description="The agent id"),
@@ -577,7 +580,7 @@ def _allowed_upload_sources() -> frozenset[str]:
 
 
 # Universal attachment upload (no agent requirement)
-@universal_router.post("", response_model=AttachmentResponse)
+@universal_router.post("", response_model=AttachmentResponse, dependencies=[authorize(RESOURCE_ACCESS)])
 async def upload_universal_attachment(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     conversation_id: str | None = Form(None, description="Conversation ID for the attachment"),
@@ -808,7 +811,7 @@ async def get_universal_attachment_excerpt(
 
 
 # Universal attachment deletion (no agent requirement)
-@universal_router.delete("/{file_id}", response_model=MessageResponse)
+@universal_router.delete("/{file_id}", response_model=MessageResponse, dependencies=[authorize(RESOURCE_ACCESS)])
 async def delete_universal_attachment(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),

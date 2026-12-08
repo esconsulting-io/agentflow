@@ -122,20 +122,6 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-async def require_tenant_scope_or_admin_principal(
-    current_principal: AuthenticatedPrincipal,
-    *,
-    required_scope: str,
-    detail: str,
-) -> None:
-    """Require a verified user or machine principal with a narrow scope or tenant-admin authority."""
-    if current_principal.principal_kind not in {"human", "service"}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-    if principal_has_scope(current_principal, required_scope):
-        return
-    await require_tenant_admin_principal(current_principal, detail=detail)
-
-
 async def is_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> bool:
     """Return true for user or machine principals with tenant-admin scope."""
     try:

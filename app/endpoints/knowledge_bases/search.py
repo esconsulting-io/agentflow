@@ -3,6 +3,7 @@ import asyncio
 from fastapi import Depends, Request, status
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
@@ -97,6 +98,7 @@ def _knowledge_bases_unavailable() -> ApiError:
         },
         **api_error_responses(403, 404, 422, 500, 504),
     },
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def search_knowledge_base(
     http_request: Request,
@@ -164,6 +166,7 @@ async def search_knowledge_base(
     summary="Search Multiple Knowledge Bases",
     description="Search across multiple knowledge bases and return a single ranked result set",
     responses=api_error_responses(403, 404, 422, 500, 504),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def search_multiple_knowledge_bases(
     http_request: Request,

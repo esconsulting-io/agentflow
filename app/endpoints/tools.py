@@ -35,6 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import AGENT_RESOURCE_ADMIN, authorize, resource_writer
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import (
@@ -141,6 +142,8 @@ logger = get_logger()
 router = APIRouter(tags=["tools"])
 
 _TOOL_ADMIN_MESSAGE = "Tenant admin permission required to access tool configuration."
+# Route gate for tool definition writes: an agent-resource admin; a machine token also needs tools:write.
+_TOOL_WRITE_GATE = authorize(resource_writer("tools:write", "tools:admin", "tools:*"), detail=_TOOL_ADMIN_MESSAGE)
 _CUSTOM_API_CREATED_VIA = "custom_api_integration"
 _IGNORED_ICON_TYPE_DESCRIPTION = "Accepted and ignored; it has no effect."
 
@@ -1134,10 +1137,10 @@ async def list_catalog_tools(
     summary="Check a custom tool draft without saving it",
     response_model=ToolValidation,
     responses=api_error_responses(403),
+    dependencies=[_TOOL_WRITE_GATE],
 )
 async def validate_tool_draft(draft: dict[str, JsonValue], current_user: CurrentUser) -> ToolValidation:
     """Validate a ``POST /tools`` body and its code's export and schema; invalid drafts return ``valid=false``."""
-    await _require_tool_write(current_user)
     try:
         request = ToolCreateRequest.model_validate(draft)
     except ValidationError as exc:
@@ -1267,6 +1270,7 @@ async def export_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDoc
     status_code=status.HTTP_201_CREATED,
     response_model=ToolDetail,
     responses=api_error_responses(403, 404, 409, 422, 503),
+    dependencies=[_TOOL_WRITE_GATE],
 )
 async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> ToolDetail:
     return await _create_tool(request, current_user)
@@ -1284,9 +1288,9 @@ class ToolFromDraftRequest(BaseModel):
     response_model=ToolDetail,
     status_code=201,
     responses=api_error_responses(403, 404, 409, 422, 503),
+    dependencies=[_TOOL_WRITE_GATE],
 )
 async def create_tool_from_draft(request: ToolFromDraftRequest, current_user: CurrentUser) -> ToolDetail:
-    await _require_tool_write(current_user)
     try:
         draft = await require_catalog_draft(request.draft_id, "tool", current_user.user_id)
         saved_id = await assign_saved_catalog_draft(
@@ -1324,7 +1328,6 @@ async def _create_tool(
     draft_content: dict[str, Any] | None = None,
 ) -> ToolDetail:
     """Create a custom tool and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
-    await _require_tool_write(current_user)
     if not is_tool_exposed_in_catalog(request.name):
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.TOOL_NAME_TAKEN, f"Tool name '{request.name}' is reserved.")
     runtime_fields = await asyncio.to_thread(resolve_deno_runtime, **_deno_runtime_arguments(request))
@@ -1456,6 +1459,7 @@ async def _missing_agent_ids(session: AsyncSession, agent_ids: list[str]) -> lis
     summary="Update a tool",
     response_model=ToolDetail,
     responses=api_error_responses(403, 404, 409, 422, 503),
+    dependencies=[authorize(AGENT_RESOURCE_ADMIN, detail=_TOOL_ADMIN_MESSAGE)],
 )
 async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDetail:
     """Atomically update workspace availability, approval and argument settings, and authored custom definitions."""
@@ -1622,10 +1626,10 @@ def _revision_conflict(current_revision: int) -> ApiError:
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
+    dependencies=[_TOOL_WRITE_GATE],
 )
 async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Response:
     """Tenant admins can delete unassigned custom tools."""
-    await _require_tool_write(current_user)
     tool = await _require_tool(tool_id)
     if not _is_editable_kind(tool):
         raise ApiError(
@@ -1832,7 +1836,7 @@ router.include_router(
             id_type=UUID,
             response_model=AgentToolSummary,
             authorize_read=_authorize_assignment_read,
-            authorize_write=_require_tool_write,
+            write_policy=_TOOL_WRITE_GATE,
             list_assigned=_list_agent_tools,
             assign=_assign_tool,
             unassign=_unassign_tool,

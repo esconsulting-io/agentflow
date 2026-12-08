@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.connections.key_provider import ConnectionSecretDecryptionError
@@ -106,6 +107,7 @@ def _empty_custom_api_catalog(monkeypatch):
 
 def _build_test_app() -> FastAPI:
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(integrations.router, prefix="/api/v1")
     return app
 
@@ -1661,7 +1663,10 @@ def test_test_managed_oauth_uses_only_declared_requester_probe(monkeypatch, mode
         app.dependency_overrides[integrations.get_current_principal] = _non_admin_user_principal
         denied = client.post(f"/api/v1/integrations/{provider}/test")
         assert denied.status_code == 403
-        assert denied.json() == {"detail": "This endpoint requires a tenant admin principal."}
+        assert (denied.json()["code"], denied.json()["message"]) == (
+            "permission_denied",
+            "This endpoint requires a tenant admin principal.",
+        )
         assert len(observed) == 2
     if mode != "declared_managed":
         assert observed == []

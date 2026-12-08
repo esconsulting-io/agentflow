@@ -29,13 +29,13 @@ def _principal(
     )
 
 
-async def _apply_route_policies(endpoint, principal) -> None:
+async def _apply_route_policies(endpoint, principal, router=brand_profile.router) -> None:
     """Run the registry policy gates FastAPI runs before ``endpoint`` (direct calls skip route dependencies)."""
     from fastapi.routing import APIRoute
 
     from app.authorization import POLICY_MARKER
 
-    route = next(r for r in brand_profile.router.routes if isinstance(r, APIRoute) and r.endpoint is endpoint)
+    route = next(r for r in router.routes if isinstance(r, APIRoute) and r.endpoint is endpoint)
     gates = [d.call for d in route.dependant.dependencies if getattr(d.call, POLICY_MARKER, None) is not None]
     assert gates, f"{endpoint.__name__} declares no registry policy"
     for gate in gates:
@@ -66,6 +66,7 @@ async def _invoke_branding_mutation(
         return await brand_profile.reset_brand_profile_endpoint(current_user=principal)
     if case == "brand-assets":
         monkeypatch.setattr(tenant_settings, "update_brand_assets", mutation)
+        await _apply_route_policies(tenant_settings.put_tenant_brand_assets, principal, tenant_settings.router)
         return await tenant_settings.put_tenant_brand_assets(
             tenant_settings.TenantBrandAssets(logo_url="https://example.com/logo.png"),
             current_user=principal,

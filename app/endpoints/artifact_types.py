@@ -1075,7 +1075,10 @@ router.include_router(
             id_type=UUID,
             response_model=ArtifactTypeSummary,
             authorize_read=allow_assignment_read,
-            authorize_write=_require_artifact_type_write,
+            write_policy=authorize(
+                resource_writer("artifacts:write", "artifacts:admin", "artifacts:*"),
+                detail=_ARTIFACT_TYPE_ADMIN_MESSAGE,
+            ),
             list_assigned=_list_agent_artifact_types,
             assign=_assign_artifact_type,
             unassign=_unassign_artifact_type,

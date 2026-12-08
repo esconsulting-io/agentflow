@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api_errors import ApiError
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.agent_assignment_routes import AgentIdPath
 from app.endpoints.mcp_server_contracts import _load_server
 from app.endpoints.mcp_server_provisioning import _discover, _import_mcp_discovery, _stored_catalog_discovery
@@ -53,7 +54,11 @@ class IntegrationAddResponse(BaseModel):
     completion_status: str | None = None
 
 
-@router.post("/agents/{agent_id}/integrations/{entry_id}:add", response_model=IntegrationAddResponse)
+@router.post(
+    "/agents/{agent_id}/integrations/{entry_id}:add",
+    response_model=IntegrationAddResponse,
+    dependencies=[authorize(RESOURCE_ACCESS)],
+)
 async def add_integration_to_agent(
     agent_id: AgentIdPath,
     entry_id: Annotated[str, Path(min_length=3, max_length=200)],
@@ -182,7 +187,11 @@ async def _prepare_server_catalog(
     await _import_mcp_discovery(server=server, actor_user_id=principal.user_id)
 
 
-@router.post("/agents/{agent_id}/mcp-servers/{server_id}:add", response_model=IntegrationAddResponse)
+@router.post(
+    "/agents/{agent_id}/mcp-servers/{server_id}:add",
+    response_model=IntegrationAddResponse,
+    dependencies=[authorize(RESOURCE_ACCESS)],
+)
 async def add_installed_mcp_server_to_agent(
     agent_id: AgentIdPath,
     server_id: UUID,

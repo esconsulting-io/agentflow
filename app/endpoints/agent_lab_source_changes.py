@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.api_errors import ApiError
+from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
@@ -78,12 +79,27 @@ async def compare_source_change(agent_id: str, change_id: str, current_user: Cur
         raise ApiError(409, ErrorCode.CONFLICT, "The retained source change is invalid") from exc
 
 
-@router.post("/{agent_id}/lab-source-changes/{change_id}/rollback", response_model=AgentLabSourceChangeReceipt)
+@router.post(
+    "/{agent_id}/lab-source-changes/{change_id}/rollback",
+    response_model=AgentLabSourceChangeReceipt,
+    dependencies=[
+        authorize(
+            HUMAN_USER,
+            detail="Source changes require an explicit user review",
+            principal=Depends(get_current_principal),
+        ),
+        authorize(
+            TENANT_ADMIN,
+            detail="Tenant admin permission required to review source changes",
+            principal=Depends(get_current_principal),
+        ),
+    ],
+)
 async def rollback_source_change_endpoint(
     agent_id: str, change_id: str, body: RollbackSourceChangeRequest, request: Request, current_user: CurrentUser
 ) -> AgentLabSourceChangeReceipt:
     principal = await get_execution_principal(request, current_user)
-    await _require(agent_id, principal)
+    await load_assignment_agent(agent_id, principal)
     try:
         return await rollback_source_change(
             agent_id=agent_id,

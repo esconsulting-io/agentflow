@@ -118,7 +118,6 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
             status="completed",
         ),
     ]
-    monkeypatch.setattr(improvements, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(
         improvements.evals,
         "require_tenant_evaluation_run",
@@ -574,7 +573,6 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         ),
     ]
     original = SimpleNamespace(question_set_ids=["deleted-set"], questions=original_questions, source_evaluation=None)
-    monkeypatch.setattr(improvements, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(improvements.lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
     monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(

@@ -742,11 +742,15 @@ class TestPromptConfigIsolation:
         read/write paths these tests exist to exercise.
         """
 
-        async def _allow(_principal, *, detail):
-            del detail
-            return True
+        from framework.identity.authorization import TENANT_ADMIN_SCOPE
+        import tests.security.conftest as security_conftest
 
-        monkeypatch.setattr("app.endpoints.prompts.is_tenant_admin_principal", _allow)
+        build = security_conftest.authenticated_principal_fixture
+
+        def _admin_principal(**kwargs):
+            return build(**kwargs, token_scopes=(TENANT_ADMIN_SCOPE,))
+
+        monkeypatch.setattr(security_conftest, "authenticated_principal_fixture", _admin_principal)
 
     @pytest.mark.protected_behavior("security-0117")
     async def test_cross_tenant_get_returns_tenant_b_snapshot_not_tenant_a_override(

@@ -87,13 +87,11 @@ async def test_require_toolkit_admin_rejects_when_feature_disabled(monkeypatch: 
 
 
 async def test_validate_toolkit_maps_source_errors_to_422(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_require_toolkit_admin(_current_user):
-        return None
-
     def fake_preview(_source, *, module_name, filename):
         raise CustomerToolkitError("bad source")
 
-    monkeypatch.setattr(module, "_require_toolkit_admin", fake_require_toolkit_admin)
+    # The admin gate is a route dependency; a direct handler call only meets the deployment feature flag.
+    monkeypatch.setattr(module, "_require_customer_toolkits_enabled", lambda: None)
     monkeypatch.setattr(module, "preview_customer_toolkit_source", fake_preview)
 
     with pytest.raises(Exception) as exc_info:
@@ -108,9 +106,6 @@ async def test_validate_toolkit_maps_source_errors_to_422(monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize("assign_to_agent", [True, False])
 async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPatch, assign_to_agent: bool) -> None:
-    async def fake_require_toolkit_admin(_current_user):
-        return None
-
     async def fake_import(**_kwargs):
         assert _kwargs["assign_to_agent"] is assign_to_agent
         return CustomerToolkitImportResult(
@@ -140,7 +135,8 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
             assert agent_id is None
             invalidated["registry"] = True
 
-    monkeypatch.setattr(module, "_require_toolkit_admin", fake_require_toolkit_admin)
+    # The admin gate is a route dependency; a direct handler call only meets the deployment feature flag.
+    monkeypatch.setattr(module, "_require_customer_toolkits_enabled", lambda: None)
     monkeypatch.setattr(module, "import_customer_toolkit", fake_import)
     monkeypatch.setattr(shared_module, "tool_registry", FakeToolRegistry())
     monkeypatch.setattr(shared_module, "get_agent_registry", lambda: FakeRegistry())
@@ -162,9 +158,6 @@ async def test_import_toolkit_survives_invalidation_failures(monkeypatch: pytest
     """A committed import must not surface a 500 because a post-commit cache
     invalidation failed — the client would retry an already-succeeded import."""
 
-    async def fake_require_toolkit_admin(_current_user):
-        return None
-
     async def fake_import(**_kwargs):
         return CustomerToolkitImportResult(
             module_name="acme-tools",
@@ -181,7 +174,8 @@ async def test_import_toolkit_survives_invalidation_failures(monkeypatch: pytest
     def unavailable_agent_registry():
         raise RuntimeError("agent registry unavailable")
 
-    monkeypatch.setattr(module, "_require_toolkit_admin", fake_require_toolkit_admin)
+    # The admin gate is a route dependency; a direct handler call only meets the deployment feature flag.
+    monkeypatch.setattr(module, "_require_customer_toolkits_enabled", lambda: None)
     monkeypatch.setattr(module, "import_customer_toolkit", fake_import)
     monkeypatch.setattr(shared_module, "tool_registry", FailingToolRegistry())
     monkeypatch.setattr(shared_module, "get_agent_registry", unavailable_agent_registry)

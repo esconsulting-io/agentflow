@@ -410,7 +410,6 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
 
 async def test_tool_save_rejects_missing_and_unconfigured_integration_references(monkeypatch):
     """A bad reference cannot create a tool or replace a previously valid one."""
-    from unittest.mock import AsyncMock
 
     from app.endpoints import tools as tool_routes
     from framework.integrations import custom_api_references
@@ -452,7 +451,6 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
             "function_code": f"export function {name}() {{ return {{ok:true}}; }}",
             "export_name": name,
         }
-        monkeypatch.setattr(tool_routes, "_require_tool_write", AsyncMock())
 
         async def preview(reference):
             return await tool_routes.validate_tool_draft(

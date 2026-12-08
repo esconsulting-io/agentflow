@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router, allow_assignment_read
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
@@ -519,7 +520,7 @@ router.include_router(
             id_type=GuardrailId,
             response_model=AgentGuardrail,
             authorize_read=allow_assignment_read,
-            authorize_write=_require_guardrail_admin,
+            write_policy=authorize(TENANT_ADMIN, detail=_GUARDRAIL_ADMIN_MESSAGE),
             list_assigned=_list_agent_guardrails,
             assign=_assign_guardrail,
             unassign=_unassign_guardrail,

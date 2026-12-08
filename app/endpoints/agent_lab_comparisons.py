@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Request
 
 from app import agent_lab_sessions
 from app.api_errors import ApiError
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints import agent_lab
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -75,7 +76,11 @@ async def comparison_input(session_id: str, message_id: str, current_user: Authe
     return evidence
 
 
-@router.post("/sessions/{session_id}/messages/{message_id}/comparisons", response_model=AgentLabComparisonReceipt)
+@router.post(
+    "/sessions/{session_id}/messages/{message_id}/comparisons",
+    response_model=AgentLabComparisonReceipt,
+    dependencies=[authorize(RESOURCE_ACCESS)],
+)
 async def create_comparison(
     request: AgentLabComparisonRequest,
     http_request: Request,

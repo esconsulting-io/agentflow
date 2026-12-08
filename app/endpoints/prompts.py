@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import AgentIdPath
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.chat_preparation import (
@@ -31,7 +32,6 @@ from app.endpoints.knowledge_base_scope import (
     resolve_requested_agent_knowledge_base_scope,
 )
 from app.endpoints.knowledge_bases.authorization import visible_knowledge_base_ids
-from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.prompt_block_scope import (
     bind_prompt_block_scope,
     prompt_block_scope_invalid,
@@ -56,7 +56,7 @@ from app.endpoints.shared import (
     logger,
     prompt_block_payloads_for_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, security
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.new_agent_template import new_agent_prompt_catalog
@@ -166,17 +166,9 @@ _PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
 _ADMIN_MESSAGE = "Tenant admin permission required."
 
 
-async def _require_prompt_admin(
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
-) -> AuthenticatedPrincipal:
-    if not await is_tenant_admin_principal(current_user, detail=_ADMIN_MESSAGE):
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ADMIN_MESSAGE)
-    return current_user
-
-
 async def _require_scoped_prompt_admin(
     request: Request,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_prompt_admin)],
+    current_user: Annotated[AuthenticatedPrincipal, authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)],
 ) -> AuthenticatedPrincipal:
     return await bind_prompt_block_scope(request, current_user)
 

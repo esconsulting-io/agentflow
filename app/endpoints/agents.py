@@ -985,7 +985,7 @@ router.include_router(
             id_type=AgentId,
             response_model=AgentSummary,
             authorize_read=_require_assignment_reader,
-            authorize_write=_require_admin,
+            write_policy=authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE),
             list_assigned=_list_sub_agents,
             assign=_assign_sub_agent,
             unassign=_unassign_sub_agent,

@@ -10,9 +10,9 @@ from starlette.requests import Request
 
 from app import agent_lab_sessions
 from app.api_errors import ApiError
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
@@ -186,9 +186,15 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
 async def improve_evaluation_in_lab(
     run_id: str,
     attempt_id: str,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            TENANT_ADMIN,
+            detail="Tenant admin permission required to improve in Lab",
+            principal=Depends(get_current_principal),
+        ),
+    ],
 ) -> lab.AgentLabSession:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required to improve in Lab")
     run = await evals.require_tenant_evaluation_run(run_id, current_user)
     if run.agent_configuration is not None and run.agent_configuration.get("skill_preview") is not None:
         raise ApiError(409, ErrorCode.CONFLICT, "Save the skill from its draft before improving this agent in Lab")
@@ -328,11 +334,15 @@ async def evaluate_lab_configurations(
     request: LabEvaluationRequest,
     http_request: Request,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            TENANT_ADMIN,
+            detail="Tenant admin permission required to evaluate Lab configurations",
+            principal=Depends(get_current_principal),
+        ),
+    ],
 ) -> evals.EvaluationRunResponse:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to evaluate Lab configurations"
-    )
     principal = await get_execution_principal(http_request, current_user)
     conversation = await lab._require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)

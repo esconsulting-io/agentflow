@@ -13,11 +13,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from app.endpoints.principal_guards import (
-    BRANDING_WRITE_SCOPE,
-    require_tenant_admin_principal,
-    require_tenant_scope_or_admin_principal,
-)
+from app.authorization import TENANT_ADMIN, authorize, scope_or_tenant_admin
+from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.database.connection import get_current_tenant
 from framework.integrations.web_search import (
@@ -141,14 +138,12 @@ async def get_tenant_brand_assets() -> TenantBrandAssetsResponse:
 )
 async def put_tenant_brand_assets(
     request: TenantBrandAssets,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> TenantBrandAssetsResponse:
-    await require_tenant_scope_or_admin_principal(
-        current_user,
-        required_scope=BRANDING_WRITE_SCOPE,
+    current_user: AuthenticatedPrincipal = authorize(
+        scope_or_tenant_admin(BRANDING_WRITE_SCOPE),
         detail="Tenant admin permission required for brand-asset changes.",
-    )
-
+        principal=Depends(get_current_principal),
+    ),
+) -> TenantBrandAssetsResponse:
     fields = request.model_dump(exclude_unset=True)
 
     try:
@@ -176,11 +171,10 @@ async def get_tenant_service_tier_setting() -> TenantServiceTierResponse:
 )
 async def put_tenant_service_tier_setting(
     request: TenantServiceTierUpdate,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = authorize(
+        TENANT_ADMIN, detail="Tenant admin permission required for service-tier changes."
+    ),
 ) -> TenantServiceTierResponse:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for service-tier changes."
-    )
     stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.user_id)
     bind_tenant_service_tier(stored)
     return TenantServiceTierResponse(service_tier=stored)
@@ -203,10 +197,9 @@ async def get_tenant_web_search_provider_setting() -> TenantWebSearchProviderRes
 )
 async def put_tenant_web_search_provider_setting(
     request: TenantWebSearchProviderUpdate,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = authorize(
+        TENANT_ADMIN, detail="Tenant admin permission required for web search provider changes."
+    ),
 ) -> TenantWebSearchProviderResponse:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for web search provider changes."
-    )
     stored = await set_tenant_web_search_provider(request.web_search_provider, updated_by=current_user.user_id)
     return await _web_search_provider_response(stored)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import HTTPException
 import pytest
 
+from app.authorization import scope_or_tenant_admin
 from app.endpoints.principal_guards import (
     AGENT_IDENTITY_WRITE_SCOPE,
     BRANDING_WRITE_SCOPE,
@@ -15,7 +16,6 @@ from app.endpoints.principal_guards import (
     require_machine_principal,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
-    require_tenant_scope_or_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.identity.authorization import principal_can_administer_agent_resources
@@ -137,56 +137,27 @@ async def test_machine_with_namespace_wildcard_accepted():
 
 
 @pytest.mark.parametrize("principal_type", ["user", "machine"])
-async def test_tenant_setting_guard_accepts_narrow_scoped_user_and_machine(principal_type: str):
-    await require_tenant_scope_or_admin_principal(
-        _principal(
-            principal_type=principal_type,
-            scopes=[BRANDING_WRITE_SCOPE],
-        ),
-        required_scope=BRANDING_WRITE_SCOPE,
-        detail="Branding permission required.",
-    )
+def test_tenant_setting_policy_accepts_narrow_scoped_user_and_machine(principal_type: str):
+    policy = scope_or_tenant_admin(BRANDING_WRITE_SCOPE)
+    assert policy.check(_principal(principal_type=principal_type, scopes=[BRANDING_WRITE_SCOPE]))
 
 
-async def test_tenant_setting_guard_preserves_signed_admin_scope_fallback():
-    await require_tenant_scope_or_admin_principal(
-        _principal(scopes=["agentflow:admin"]),
-        required_scope=AGENT_IDENTITY_WRITE_SCOPE,
-        detail="Agent identity permission required.",
-    )
+def test_tenant_setting_policy_preserves_signed_admin_scope_fallback():
+    assert scope_or_tenant_admin(AGENT_IDENTITY_WRITE_SCOPE).check(_principal(scopes=["agentflow:admin"]))
 
 
 @pytest.mark.parametrize("scope", ["agentflow:branding:*", "agentflow:*"])
-async def test_tenant_setting_guard_inherits_hierarchical_wildcards(scope: str):
-    await require_tenant_scope_or_admin_principal(
-        _principal(principal_type="machine", scopes=[scope]),
-        required_scope=BRANDING_WRITE_SCOPE,
-        detail="Branding permission required.",
-    )
+def test_tenant_setting_policy_inherits_hierarchical_wildcards(scope: str):
+    assert scope_or_tenant_admin(BRANDING_WRITE_SCOPE).check(_principal(principal_type="machine", scopes=[scope]))
 
 
-async def test_tenant_setting_guard_rejects_ordinary_user():
-    with pytest.raises(HTTPException) as exc_info:
-        await require_tenant_scope_or_admin_principal(
-            _principal(scopes=["agentflow:conversations"]),
-            required_scope=BRANDING_WRITE_SCOPE,
-            detail="Branding permission required.",
-        )
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Branding permission required."
+def test_tenant_setting_policy_rejects_ordinary_user():
+    assert not scope_or_tenant_admin(BRANDING_WRITE_SCOPE).check(_principal(scopes=["agentflow:conversations"]))
 
 
-async def test_tenant_setting_guard_rejects_unknown_principal_even_with_wildcard():
-    with pytest.raises(HTTPException) as exc_info:
-        await require_tenant_scope_or_admin_principal(
-            _system_principal().model_copy(update={"token_scopes": ("agentflow:*",)}),
-            required_scope=BRANDING_WRITE_SCOPE,
-            detail="Branding permission required.",
-        )
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Branding permission required."
+def test_tenant_setting_policy_rejects_unknown_principal_even_with_wildcard():
+    principal = _system_principal().model_copy(update={"token_scopes": ("agentflow:*",)})
+    assert not scope_or_tenant_admin(BRANDING_WRITE_SCOPE).check(principal)
 
 
 # ---------------------------------------------------------------------------

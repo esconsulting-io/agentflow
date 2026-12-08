@@ -27,6 +27,7 @@ from starlette.requests import Request as StarletteRequest
 
 from app.agent_start_service import execute_agent_chat
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import HUMAN_USER, authorize
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
 from app.endpoints.detached_stream import agent_turn_http_response
@@ -220,6 +221,13 @@ from framework.streaming.conversation_stream_notifications import (
 from framework.utils.async_tasks import queue_items
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
+# User-only route gates (rulebook SEC-2), each keeping the message the route refused machines with.
+_user_only = partial(authorize, HUMAN_USER, principal=Depends(get_current_principal))
+_REQUEST_RECOVERY_USER = _user_only(detail="Evaluation request recovery requires a user principal.")
+_JUDGE_REVIEW_USER = _user_only(detail="Judge reviews require a user principal.")
+_QUESTION_SET_USER = _user_only(detail="Evaluation question sets require a user principal.")
+_RUN_USER = _user_only(detail="Evaluation runs require a user principal.")
+_CHAT_USER = _user_only(detail="Evaluation chat requires a user principal.")
 logger = get_logger()
 
 _EVALUATION_ADMISSION_MAX_ATTEMPTS = 3
@@ -1027,7 +1035,7 @@ async def _evaluation_request_lookup(
 @router.post("/requests/{idempotency_key}/cancel", response_model=EvaluationRequestLookup)
 async def cancel_evaluation_request(
     idempotency_key: Annotated[str, Path(min_length=1, max_length=128)],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[AuthenticatedPrincipal, _REQUEST_RECOVERY_USER],
 ) -> EvaluationRequestLookup:
     # Recheck current access before recording intent for an already accepted private run.
     await _evaluation_request_lookup(idempotency_key, current_user)
@@ -1073,9 +1081,8 @@ async def review_judge_attempt(
     run_id: str,
     attempt_id: str,
     body: JudgeReviewInput,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _JUDGE_REVIEW_USER,
 ) -> JudgeReview:
-    require_user_principal(current_user, detail="Judge reviews require a user principal.")
     await _require_private_preview_access(run_id, current_user)
     try:
         return await record_judge_review(run_id, attempt_id, current_user.user_id, body)
@@ -1089,7 +1096,6 @@ async def _require_question_set_editor(
     question_set_id: str, current_user: AuthenticatedPrincipal
 ) -> EvaluationQuestionSet:
     """Allow a question set's creator or a tenant admin to edit or delete it; every user may read it."""
-    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
@@ -2070,7 +2076,7 @@ async def process_evaluation_run_job(
 )
 async def create_evaluation_question_set(
     request: EvaluationQuestionSetRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
     idempotency_key: Annotated[
         str | None,
         Header(
@@ -2081,7 +2087,6 @@ async def create_evaluation_question_set(
         ),
     ] = None,
 ) -> EvaluationQuestionSetResponse:
-    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
     if idempotency_key is not None and idempotency_key != idempotency_key.strip():
         raise ApiError(400, ErrorCode.INVALID_IDEMPOTENCY_KEY, _IDEMPOTENCY_KEY_PADDED)
     input_data = question_set_input(request)
@@ -2212,7 +2217,7 @@ async def get_evaluation_question_set(
 async def replace_evaluation_question_set(
     request: EvaluationQuestionSetReplaceRequest,
     question_set_id: Annotated[str, Path(min_length=1, max_length=255)],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
 ) -> EvaluationQuestionSetResponse:
     await _require_question_set_editor(question_set_id, current_user)
     await validate_question_tool_mocks(request.questions)
@@ -2234,7 +2239,7 @@ async def save_evaluation_question_set_item(
     request: EvaluationQuestionSetItemRequest,
     question_set_id: Annotated[str, Path(min_length=1, max_length=255)],
     item_id: Annotated[str, Path(pattern=r"^question_set_item_(?:[0-9a-f]{24}|[0-9a-f]{32})$")],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
 ) -> EvaluationQuestionSetResponse:
     current = await _require_question_set_editor(question_set_id, current_user)
     if request.source is not None:
@@ -2280,7 +2285,7 @@ async def save_evaluation_question_set_item(
 @router.delete("/question-sets/{question_set_id}", status_code=204)
 async def delete_evaluation_question_set(
     question_set_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _QUESTION_SET_USER,
 ) -> Response:
     await _require_question_set_editor(question_set_id, current_user)
     deleted = await EvaluationRunService.delete_question_set(question_set_id=question_set_id)
@@ -2406,10 +2411,9 @@ async def create_evaluation_run(
     request: EvaluationRunCreateRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
     """Queue every question against the selected agent with each model override."""
-    require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2463,10 +2467,9 @@ async def create_evaluation_run(
 async def preflight_evaluation_run(
     request: EvaluationRunCreateRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunPreflightResponse:
     """Show the planned slots and enforced budget headroom before anything is queued."""
-    require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     current_user = await get_execution_principal(http_request, current_user)
     _judge_agent_id, judge = await _evaluation_judge_config(request.judge, principal=current_user)
     await _require_runnable_evaluation_models(
@@ -2573,7 +2576,7 @@ async def get_evaluation_run(
 @router.post("/runs/{run_id}/cancel", response_model=EvaluationRunResponse)
 async def cancel_evaluation_run(
     run_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
     """Stop a queued or running run and keep everything it has already produced.
 
@@ -2607,7 +2610,7 @@ async def preflight_evaluation_rerun_failed(
     request: EvaluationRerunFailedRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     run_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationBulkActionPreflightResponse:
     """Count the slots a rerun-failed would rerun now and show the headroom they would be admitted in."""
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
@@ -2624,7 +2627,7 @@ async def rerun_failed_evaluation_attempts(
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
     run_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationBulkActionResponse:
     """Queue a new attempt and judge for every current execution failure or answer judged wrong.
 
@@ -2667,7 +2670,7 @@ async def preflight_evaluation_rejudge(
     request: EvaluationRejudgeRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     run_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationBulkActionPreflightResponse:
     """Count the attempts a re-judge would judge again now and show the headroom they would be admitted in."""
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
@@ -2683,7 +2686,7 @@ async def rejudge_evaluation_attempts(
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
     run_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationBulkActionResponse:
     """Queue, as one job, a new judge attempt for every completed latest attempt, or only those with a verdict.
 
@@ -2731,7 +2734,7 @@ async def rerun_evaluation_candidate_attempt(
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
     run_id: str = Path(..., min_length=1),
     attempt_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
@@ -2762,7 +2765,7 @@ async def rerun_evaluation_question(
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
     run_id: str = Path(..., min_length=1),
     question_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
@@ -2797,7 +2800,7 @@ async def rerun_evaluation_judge_attempt(
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
     run_id: str = Path(..., min_length=1),
     judge_attempt_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
@@ -2848,14 +2851,10 @@ async def chat_with_agent_for_eval(
     request: BaseAgentRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     agent_id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _CHAT_USER,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Run one user-authorized evaluation turn through the ordinary chat executor."""
-    require_user_principal(
-        current_user,
-        detail="Evaluation chat requires a user principal.",
-    )
     current_user = await get_execution_principal(http_request, current_user)
     return await execute_agent_chat(
         delivery=agent_turn_http_response,

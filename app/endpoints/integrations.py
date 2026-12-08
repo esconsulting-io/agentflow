@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
 from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
@@ -79,6 +80,9 @@ from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
+_TENANT_ADMIN_GATE = authorize(
+    TENANT_ADMIN, detail="This endpoint requires a tenant admin principal.", principal=Depends(get_current_principal)
+)
 logger = get_logger()
 
 IntegrationSource = Literal["tenant", "platform", "default", "managed_secret", "shared", "none"]
@@ -783,13 +787,12 @@ async def list_integrations(
     )
 
 
-@router.post("", response_model=IntegrationResponse, status_code=201)
+@router.post("", response_model=IntegrationResponse, status_code=201, dependencies=[_TENANT_ADMIN_GATE])
 async def create_custom_api_integration(
     payload: CustomApiIntegrationCreateRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationResponse:
     """Create a tenant API definition and project its reviewed operations into tools."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         record = await get_custom_api_integration_service().create_integration(
             tenant_id=current_user.tenant_name,
@@ -853,14 +856,13 @@ async def get_integration(
     )
 
 
-@router.put("/{integration_id}", response_model=IntegrationResponse)
+@router.put("/{integration_id}", response_model=IntegrationResponse, dependencies=[_TENANT_ADMIN_GATE])
 async def save_integration(
     request: Request,
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationResponse:
     """Replace an integration's credentials (full set of required fields)."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         payload = await request.json()
     except ValueError as exc:
@@ -990,7 +992,7 @@ async def _unsaved_test_credentials(request: Request, integration_id: str) -> di
     return credentials
 
 
-@router.post("/{integration_id}/test", response_model=IntegrationTestResponse)
+@router.post("/{integration_id}/test", response_model=IntegrationTestResponse, dependencies=[_TENANT_ADMIN_GATE])
 async def test_integration(
     request: Request,
     integration_id: Annotated[str, Path(min_length=1, max_length=64)],
@@ -1010,7 +1012,6 @@ async def test_integration(
     for an external-key integration: supplied fields replace their resolved
     values, the rest resolve as above, and nothing is persisted.
     """
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     set_resolved_request_tool_context(
         current_user=current_user,
         credentials=authorization,
@@ -1140,13 +1141,13 @@ async def _probe_credentials(
     responses={
         503: {"description": "Audit unavailable or install outcome unconfirmed; inspect detail before retrying."}
     },
+    dependencies=[_TENANT_ADMIN_GATE],
 )
 async def install_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationInstallResponse:
     """Install a native manifest-backed integration by converging existing code capabilities."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     spec = _require_known_integration(integration_id)
     if spec.uses_external_api_keys:
         raise HTTPException(
@@ -1224,14 +1225,13 @@ async def install_integration(
     )
 
 
-@router.patch("/{integration_id}", response_model=IntegrationResponse)
+@router.patch("/{integration_id}", response_model=IntegrationResponse, dependencies=[_TENANT_ADMIN_GATE])
 async def update_custom_api_integration(
     payload: CustomApiIntegrationUpdateRequest,
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationResponse:
     """Update mutable custom API metadata with optimistic concurrency."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     if integration_id in INTEGRATION_SPECS:
         raise HTTPException(status_code=400, detail="First-party integration definitions are code-managed.")
     if not _is_custom_integration_id(integration_id):
@@ -1259,14 +1259,13 @@ async def update_custom_api_integration(
     return _custom_integration_response(record)
 
 
-@router.put("/{integration_id}/operations", response_model=IntegrationResponse)
+@router.put("/{integration_id}/operations", response_model=IntegrationResponse, dependencies=[_TENANT_ADMIN_GATE])
 async def replace_custom_api_operations(
     payload: CustomApiOperationsReplaceRequest,
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationResponse:
     """Atomically replace reviewed operations while preserving stable tool rows."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     if integration_id in INTEGRATION_SPECS:
         raise HTTPException(status_code=400, detail="First-party integration operations are code-managed.")
     if not _is_custom_integration_id(integration_id):
@@ -1291,13 +1290,12 @@ async def replace_custom_api_operations(
     return _custom_integration_response(record)
 
 
-@router.delete("/{integration_id}", response_model=SuccessResponse)
+@router.delete("/{integration_id}", response_model=SuccessResponse, dependencies=[_TENANT_ADMIN_GATE])
 async def delete_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> SuccessResponse:
     """Delete the workspace's own key for an integration; the platform key, if offered, becomes the default."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
             raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")

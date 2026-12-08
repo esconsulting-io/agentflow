@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, ConfigDict
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import HUMAN_MEMBER, authorize
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -27,6 +28,9 @@ router = APIRouter(tags=["integrations"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 RequestId = Annotated[str, Path(pattern=r"^ia_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 EntryId = Annotated[str, Path(min_length=3, max_length=128)]
+_MEMBER_ACTION_GATE = authorize(
+    HUMAN_MEMBER, detail="Integration actions require a signed-in member", code=ErrorCode.INTEGRATION_ACTION_FORBIDDEN
+)
 
 
 class EmptyAction(BaseModel):
@@ -49,6 +53,7 @@ class StopResponse(BaseModel):
     "/integration-actions/{request_id}/entries/{entry_id}/complete",
     response_model=CompletionResponse,
     responses=api_error_responses(403, 404, 409),
+    dependencies=[_MEMBER_ACTION_GATE],
 )
 async def complete_action(
     request_id: RequestId, entry_id: EntryId, body: EmptyAction, current_user: CurrentUser
@@ -70,7 +75,10 @@ async def complete_action(
 
 
 @router.post(
-    "/integration-actions/{request_id}/stop", response_model=StopResponse, responses=api_error_responses(403, 404, 409)
+    "/integration-actions/{request_id}/stop",
+    response_model=StopResponse,
+    responses=api_error_responses(403, 404, 409),
+    dependencies=[_MEMBER_ACTION_GATE],
 )
 async def stop_action(request_id: RequestId, body: EmptyAction, current_user: CurrentUser) -> StopResponse:
     del body
@@ -91,6 +99,7 @@ async def stop_action(request_id: RequestId, body: EmptyAction, current_user: Cu
     "/integration-actions/{request_id}/entries/{entry_id}/actions/retry",
     response_model=CompletionResponse,
     responses=api_error_responses(403, 404, 409, 503),
+    dependencies=[_MEMBER_ACTION_GATE],
 )
 async def retry_card_action(
     request_id: RequestId, entry_id: EntryId, body: EmptyAction, current_user: CurrentUser
@@ -126,6 +135,9 @@ async def retry_card_action(
     "/agents/{agent_id}/integrations/{entry_id}:retry",
     response_model=dict[str, object],
     responses=api_error_responses(403, 404, 409, 503),
+    dependencies=[
+        authorize(HUMAN_MEMBER, detail="This agent is not available", code=ErrorCode.INTEGRATION_ACTION_FORBIDDEN)
+    ],
 )
 async def retry_attention_action(
     agent_id: str, entry_id: EntryId, body: EmptyAction, current_user: CurrentUser

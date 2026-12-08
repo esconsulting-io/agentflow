@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import authorize, resource_writer
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
 from app.endpoints.catalog_scope import (
     cached_catalog_scope_selection,
@@ -1050,7 +1051,9 @@ router.include_router(
             id_type=UUID,
             response_model=SkillSummary,
             authorize_read=_authorize_assignment_read,
-            authorize_write=_require_skill_write,
+            write_policy=authorize(
+                resource_writer("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ADMIN_MESSAGE
+            ),
             list_assigned=_list_agent_skills,
             assign=_assign_skill,
             unassign=_unassign_skill,

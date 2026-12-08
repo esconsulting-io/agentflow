@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Body, Depends, Path, Response
 from pydantic import BaseModel
 
+from app.authorization import RESOURCE_ACCESS, AuthorizationPolicy, authorize
 from app.endpoints import (
     _artifact_podcast_episode as _podcast,
     _podcast_voice_catalog as _voice_catalog,
@@ -27,6 +28,8 @@ class ArtifactActionRoute:
     endpoint: Callable
     response_model: type[BaseModel]
     summary: str
+    # The registry policy the route declares (rulebook SEC-2); delegated when the action checks artifact access.
+    policy: AuthorizationPolicy
 
 
 async def regenerate_podcast_episode_audio_from_artifact(
@@ -68,6 +71,7 @@ ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
         endpoint=regenerate_podcast_episode_audio_from_artifact,
         response_model=_podcast.RegeneratePodcastEpisodeAudioResponse,
         summary="Regenerate podcast episode audio from an artifact transcript.",
+        policy=RESOURCE_ACCESS,
     ),
 )
 
@@ -83,6 +87,7 @@ def register_artifact_action_routes(router: APIRouter) -> None:
                 route.endpoint is not existing.endpoint
                 or route.response_model is not existing.response_model
                 or route.summary != existing.summary
+                or route.policy is not existing.policy
             ):
                 raise RuntimeError(f"Conflicting artifact action routes for {route.method} {route.path}")
             continue
@@ -93,6 +98,7 @@ def register_artifact_action_routes(router: APIRouter) -> None:
             methods=[route.method],
             response_model=route.response_model,
             summary=route.summary,
+            dependencies=[authorize(route.policy)],
         )
     router.add_api_route(
         "/podcast-episode/voices",

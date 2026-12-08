@@ -7,6 +7,7 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import tools
 from framework.tools.sandbox.deno_argv import deno_executable_ready
+from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.process_settings import configure_process_settings
 
 _VALID = {"valid": True, "errors": [], "sandbox_unavailable": False, "message": None}
@@ -17,8 +18,10 @@ def client(monkeypatch):
     app = FastAPI()
     app.include_router(tools.router)
     app.add_exception_handler(ApiError, api_error_handler)
-    app.dependency_overrides[tools.get_current_user] = lambda: object()
-    monkeypatch.setattr(tools, "_require_tool_write", AsyncMock())
+    admin = authenticated_principal_fixture(
+        user_id="tool-admin", tenant_name="tenant-a", token_scopes=("agentflow:admin",)
+    )
+    app.dependency_overrides[tools.get_current_user] = lambda: admin
     # Validation must never cross into registration or persistence.
     monkeypatch.setattr(tools.ToolService, "create_tool", AsyncMock(side_effect=AssertionError("registered")))
     with TestClient(app) as client:
@@ -172,8 +175,9 @@ def test_validation_accepts_runtime_import_alias_and_local_bindings_without_exec
     assert len(permissions["fingerprint"]) == 64
 
 
-def test_validation_requires_tool_write_permission(client, monkeypatch):
-    monkeypatch.setattr(tools, "_require_tool_write", AsyncMock(side_effect=tools._permission_denied()))
+def test_validation_requires_tool_write_permission(client):
+    member = authenticated_principal_fixture(user_id="tool-member", tenant_name="tenant-a")
+    client.app.dependency_overrides[tools.get_current_user] = lambda: member
     response = client.post("/tools/validate", json=payload())
     assert response.status_code == 403
     assert response.json() == {

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints import agents
 from app.endpoints.catalog_scope import bind_catalog_scope
 from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
@@ -361,12 +362,15 @@ async def export_agent(
 
 
 @router.post(
-    "/import", status_code=201, response_model=agents.AgentDetail, responses=api_error_responses(403, 409, 422, 503)
+    "/import",
+    status_code=201,
+    response_model=agents.AgentDetail,
+    responses=api_error_responses(403, 409, 422, 503),
+    dependencies=[authorize(TENANT_ADMIN, detail=agents._ADMIN_MESSAGE)],
 )
 async def import_agent(
     request: ImportAgentRequest, http_request: Request, current_user: agents.CurrentUser
 ) -> agents.AgentDetail:
-    await agents._require_admin(current_user)
     configuration = request.document.configuration.model_dump()
     if _contains_secret(request.document.model_dump()):
         raise ApiError(422, ErrorCode.AGENT_IMPORT_INVALID, "Portable agent settings cannot contain sensitive values.")

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints import agents
 from framework.database.agent_definition_history import (
     AGENT_DEFINITION_FIELDS,
@@ -155,6 +156,7 @@ async def compare_agent_version(
     "/{agent_id}/versions/{revision}/restore",
     response_model=agents.AgentDetail,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(TENANT_ADMIN, detail=agents._ADMIN_MESSAGE)],
 )
 async def restore_agent_version(
     agent_id: agents.AgentIdPath,
@@ -162,7 +164,6 @@ async def restore_agent_version(
     request: RestoreAgentVersionRequest,
     current_user: agents.CurrentUser,
 ) -> agents.AgentDetail:
-    await agents._require_admin(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
         await use_repeatable_read(session)

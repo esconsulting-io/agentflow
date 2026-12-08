@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import local_development_features_enabled, settings
@@ -409,6 +410,7 @@ async def get_connection_availability(
     status_code=status.HTTP_201_CREATED,
     summary="Start connecting one of the signed-in member's provider accounts",
     responses=api_error_responses(403, 422, 503),
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def start_connection_oauth_flow(body: ConnectionOauthFlowStart, current_user: CurrentUser) -> ConnectionOauthFlow:
     owner_user_id = _require_member(current_user)
@@ -488,6 +490,7 @@ async def connection_oauth_callback(
     response_model=ConnectionSummary,
     summary="Complete the signed-in member's connection with the provider's authorization code",
     responses=api_error_responses(403, 422, 503),
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def complete_connection_oauth_flow(
     flow_id: Annotated[str, Path(description="The flow id returned when the flow started")],
@@ -521,6 +524,7 @@ async def complete_connection_oauth_flow(
     response_model=ConnectionDisconnect,
     summary="Disconnect one of the signed-in member's accounts and revoke its grant at the provider",
     responses=api_error_responses(403, 404, 503),
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def delete_connection(
     connection_id: Annotated[UUID, Path(description="The connection to disconnect")],

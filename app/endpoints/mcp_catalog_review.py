@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import authorize, resource_writer
 from app.endpoints.mcp_server_contracts import _require_mcp_admin
 from app.endpoints.mcp_server_provisioning import _invalidate_mcp_catalog_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -47,9 +48,14 @@ async def list_reviews(server_id: UUID, current_user: CurrentUser) -> list[Catal
     "/mcp-servers/{server_id}/catalog-reviews/{tool_id}/approve",
     status_code=204,
     responses=api_error_responses(403, 409),
+    dependencies=[
+        authorize(
+            resource_writer("tools:write", "tools:admin", "tools:*"),
+            detail="Tenant admin permission required for MCP server changes.",
+        )
+    ],
 )
 async def approve_review(server_id: UUID, tool_id: UUID, body: CatalogApproval, current_user: CurrentUser) -> Response:
-    await _require_mcp_admin(current_user)
     try:
         await McpService.approve_catalog_tool(
             str(server_id), str(tool_id), expected_digest=body.expected_digest, audit_principal=current_user

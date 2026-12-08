@@ -28,6 +28,7 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentIdPath,
@@ -849,7 +850,7 @@ router.include_router(
             id_type=MentionTypeId,
             response_model=MentionTypeSummary,
             authorize_read=allow_assignment_read,
-            authorize_write=_require_mention_type_admin,
+            write_policy=authorize(TENANT_ADMIN, detail=_MENTION_TYPE_ADMIN_MESSAGE),
             list_assigned=_list_agent_mention_types,
             assign=_assign_mention_type,
             unassign=_unassign_mention_type,
