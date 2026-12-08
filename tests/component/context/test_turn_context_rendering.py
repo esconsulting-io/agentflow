@@ -157,7 +157,7 @@ def _kb_results() -> dict[str, Any]:
         Document(
             id="chunk-a",
             content="Vacation policy: 20 days <PTO>.",
-            metadata={**handbook, "chunk_number": 3, "rrf_score": 0.9, "file_name": "policy.pdf"},
+            metadata={**handbook, "chunk_index": 3, "chunk_number": 99, "rrf_score": 0.9, "file_name": "policy.pdf"},
         ),
         Document(
             id="chunk-b",
@@ -167,7 +167,7 @@ def _kb_results() -> dict[str, Any]:
         Document(
             id="chunk-c",
             content="Holidays follow the regional calendar.",
-            metadata={**handbook, "chunk_number": 4, "rrf_score": 0.4},
+            metadata={**handbook, "chunk_index": 4, "chunk_number": 99, "rrf_score": 0.4},
         ),
     ]
     results = _format_search_results(documents, knowledge_bases)

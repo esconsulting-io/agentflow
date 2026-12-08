@@ -25,6 +25,7 @@ from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 
@@ -95,22 +96,22 @@ async def resolve_knowledge_base_record(
                 await _evict_cached(cached)
             return None
 
-        if cached is not None:
-            try:
+        try:
+            if cached is not None:
                 await kb_registry.replace(cached, kb)
-            except Exception:  # noqa: BLE001 — close an unpublished replacement before propagating its failure
-                await _close_kb(kb)
-                raise
+            else:
+                await kb_registry.register(kb)
+        except (asyncio.CancelledError, Exception):
+            await _close_kb(kb)
+            raise
+        if cached is not None:
             await _close_kb(cached)
-            return kb
-
-        await kb_registry.register(kb)
         return kb
 
 
 async def _close_kb(kb: KnowledgeBase) -> None:
     try:
-        await kb.close()
+        await await_cancellation_safe(kb.close())
     except Exception as e:  # noqa: BLE001 — cleanup must not mask lookup fallback/replacement
         logger.warning(f"Failed to close KB {kb.id} ({kb.name}): {e}")
 

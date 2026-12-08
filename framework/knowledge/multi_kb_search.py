@@ -29,6 +29,7 @@ from framework.knowledge.document_source import (
     document_viewer_is_addressable,
 )
 from framework.knowledge.exceptions import SearchError
+from framework.knowledge.internals.concurrency import semaphore_gather
 from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.context_expansion import expand_final_results
@@ -170,19 +171,24 @@ async def _rerank(
 
     Candidates of KBs sharing a reranker model are reranked together; candidates of a KB without a reranker keep
     their place. A reranker returns at most ``max(limit, reranker_top_n)`` documents (all of them when
-    ``keep_all``), so the positions of the candidates it drops are removed.
+    ``keep_all``), so the positions of the candidates it drops are removed. Model groups run with bounded
+    concurrency; started calls settle before a provider failure or caller cancellation leaves the search.
     """
     positions_by_model: dict[str, list[int]] = {}
     for position, doc in enumerate(candidates):
         model = kb_by_id[doc.metadata["kb_id"]].reranker_model
         if model:
             positions_by_model.setdefault(model, []).append(position)
-    slots: list[Document | None] = list(candidates)
-    for positions in positions_by_model.values():
+
+    async def rerank_group(positions: list[int]) -> list[Document]:
         group_kbs = {kb_by_id[candidates[position].metadata["kb_id"]] for position in positions}
         reranker = cast(Reranker, next(iter(group_kbs)).reranker)
         top_n = len(positions) if keep_all else max(limit, *(kb.reranker_top_n for kb in group_kbs))
-        reranked = await reranker.rerank(query, [candidates[position] for position in positions], top_n=top_n)
+        return await reranker.rerank(query, [candidates[position] for position in positions], top_n=top_n)
+
+    reranked_groups = await semaphore_gather(*(rerank_group(positions) for positions in positions_by_model.values()))
+    slots: list[Document | None] = list(candidates)
+    for positions, reranked in zip(positions_by_model.values(), reranked_groups, strict=True):
         for index, position in enumerate(positions):
             slots[position] = reranked[index] if index < len(reranked) else None
     return [doc for doc in slots if doc is not None]
@@ -580,9 +586,7 @@ def _format_search_results(
         content = getattr(doc, "content", "")
         source_file = metadata.get("source_file") or metadata.get("filename") or "unknown"
         score = metadata.get("rrf_score", metadata.get("score", 0.0))
-        stored_chunk_index = metadata.get("chunk_number")
-        if stored_chunk_index is None:
-            stored_chunk_index = metadata.get("chunk_index")
+        stored_chunk_index = metadata.get("chunk_index")
         # The loop index is only a presentation fallback. It is not a stored
         # chunk identity and must never be embedded in a citation locator.
         canonical_chunk_index = explicit_chunk_index(stored_chunk_index)

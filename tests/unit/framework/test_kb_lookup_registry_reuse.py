@@ -380,13 +380,24 @@ async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
 
 
 @pytest.mark.parametrize("source_paths", [["https://example.com/docs"], []])
-async def test_registration_connects_persisted_kbs_without_loading_sources(source_paths: list[str]) -> None:
+@pytest.mark.parametrize("index_state", ["empty", "current", "stale"])
+async def test_registration_connects_persisted_kbs_without_loading_sources(
+    source_paths: list[str], index_state
+) -> None:
     """Registration opens PGVector without crawling or downloading sources."""
     kb = make_knowledge_base(name="KB One", description="d", source_paths=source_paths, tenant="tenant-a")
     kb._id = "kb-1"
     kb._db_backed = True
     kb._embedder = SimpleNamespace(initialize=AsyncMock())
-    vector_db = SimpleNamespace(document_count=AsyncMock(return_value=0))
+    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+
+    vector_db = SimpleNamespace(
+        document_count=AsyncMock(return_value=0 if index_state == "empty" else 12),
+        cache_fingerprints=AsyncMock(
+            return_value={"obsolete" if index_state == "stale" else build_kb_cache_fingerprint(kb)}
+        ),
+        source_inventory_is_complete=AsyncMock(return_value=True),
+    )
     kb._create_vector_db = MagicMock(return_value=vector_db)  # type: ignore[method-assign]
     kb.build_or_load = AsyncMock()  # type: ignore[method-assign]
 
@@ -394,7 +405,82 @@ async def test_registration_connects_persisted_kbs_without_loading_sources(sourc
 
     assert kb._initialized is True
     assert kb.vector_db is vector_db
+    assert kb._index_stale is (index_state == "stale")
+    vector_db.document_count.assert_awaited_once()
     kb.build_or_load.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["cold-load", "stale-refresh"])
+@pytest.mark.parametrize("cancel", [False, True], ids=["initialization-failure", "caller-cancellation"])
+async def test_failed_runtime_publication_closes_unpublished_resources(monkeypatch, replace, cancel):
+    updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
+    stale = _real_kb("kb-1", "KB One", updated_at)
+    stale._initialized = True
+    stale.close = AsyncMock()
+    if replace:
+        await kb_registry.register(stale, auto_initialize=False)
+    record = _record("kb-1", "KB One", updated_at + timedelta(minutes=5))
+    fresh = _real_kb("kb-1", "KB One", record.updated_at)
+    started = asyncio.Event()
+
+    async def initialize():
+        started.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise ValueError("index validation failed")
+
+    fresh.initialize = initialize
+    fresh.close = AsyncMock()
+    monkeypatch.setattr(KnowledgeBase, "load_from_database", AsyncMock(return_value=fresh))
+    task = asyncio.create_task(kb_lookup.resolve_knowledge_base_record(record))
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            if cancel:
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError if cancel else ValueError):
+                await task
+        fresh.close.assert_awaited_once()
+        stale.close.assert_not_awaited()
+        assert kb_registry.get_by_id("kb-1") is (stale if replace else None)
+        assert kb_lookup._load_gates == {}
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_cancelled_refresh_finishes_closing_the_replaced_instance(monkeypatch):
+    updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
+    stale = _real_kb("kb-1", "KB One", updated_at)
+    stale._initialized = True
+    await kb_registry.register(stale, auto_initialize=False)
+    record = _record("kb-1", "KB One", updated_at + timedelta(minutes=5))
+    fresh = _real_kb("kb-1", "KB One", record.updated_at)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def close():
+        started.set()
+        await release.wait()
+        closed.set()
+
+    stale.close = close
+    monkeypatch.setattr(KnowledgeBase, "load_from_database", AsyncMock(return_value=fresh))
+    task = asyncio.create_task(kb_lookup.resolve_knowledge_base_record(record))
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            task.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert closed.is_set()
+        assert kb_registry.get_by_id("kb-1") is fresh
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_stale_refresh_failure_refuses_to_serve_obsolete_configuration(monkeypatch, _mock_embedding_io):

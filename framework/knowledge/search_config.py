@@ -145,11 +145,13 @@ def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
     validated = config.copy()
     global_config = _load_search_config()
 
-    # Resolve None → YAML default, then clamp to valid range
+    # Resolve omission before validating the configured or supplied threshold.
     threshold = validated.get("similarity_threshold")
     if threshold is None:
         threshold = global_config.global_defaults.get("similarity_threshold", 0.45)
-    validated["similarity_threshold"] = max(0.0, min(1.0, float(threshold)))
+    if type(threshold) not in (int, float) or not 0.0 <= threshold <= 1.0:
+        raise ValueError("similarity_threshold must be a finite number between 0.0 and 1.0")
+    validated["similarity_threshold"] = threshold
 
     top_k = validated.get("top_k")
     if top_k is None:

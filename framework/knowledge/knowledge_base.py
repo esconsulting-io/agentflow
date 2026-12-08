@@ -415,9 +415,9 @@ class KnowledgeBase:
         self._embedder = None
         self.persisted_cache_fingerprint = written.config["cache_fingerprint"]
 
-    async def _is_cache_valid(self) -> bool:
+    async def _is_cache_valid(self, *, document_count: int | None = None) -> bool:
         """Check if KB already has data (no need to rebuild)."""
-        count = await self.vector_db.document_count()
+        count = await self.vector_db.document_count() if document_count is None else document_count
         if count <= 0:
             return False
 
@@ -631,7 +631,7 @@ class KnowledgeBase:
             # The stored chunks' fingerprints are compared with the current settings.
             self._vector_db = self._create_vector_db()
             count = await self.vector_db.document_count()
-            if count > 0 and not await self._is_cache_valid():
+            if count > 0 and not await self._is_cache_valid(document_count=count):
                 # A stale index cannot be served; searches fail closed until reindex.
                 self._index_stale = True
 

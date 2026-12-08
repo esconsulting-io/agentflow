@@ -1,5 +1,27 @@
 # Retrieval defaults and ranking evidence
 
+## Runtime latency and lifecycle regressions
+
+`tests/component/knowledge/test_multi_kb_reranking.py` exercises the shared search path with controlled ranking
+and provider boundaries. Independent reranker models must overlap within the configured concurrency bound;
+KBs sharing a model use one call, each group retains its fused positions, and unreranked evidence retains its
+position. A provider failure settles started calls before surfacing; caller cancellation cancels and drains
+them. These synchronization checks prove concurrency and ownership, not a measured provider latency improvement.
+
+`tests/unit/framework/test_kb_lookup_registry_reuse.py` checks cold and stale runtime publication. Failed or
+cancelled initialization closes the unpublished instance while preserving any registered predecessor. After
+successful replacement, cancellation must finish closing the predecessor. Initialization reads the chunk count
+once while still distinguishing empty, current and stale indexes, without loading or rebuilding sources.
+
+`tests/component/context/test_turn_context_rendering.py` renders search results into the model's actual turn
+context. Conflicting `chunk_number` metadata must not override the stored `chunk_index` in evidence citations.
+
+`tests/unit/knowledge/test_search_models.py` rejects non-finite, out-of-range and coerced similarity thresholds
+at the shared search-parameter boundary. Invalid explicit values must not bypass the semantic relevance gate
+or suppress every semantic candidate.
+
+## Field-vector defaults
+
 When constructing KB settings without `default_field_alphas`, indexed `description`
 receives weight `0.05`; indexed `context` receives `0.2` when a contextual model is
 configured. This centralized policy replaces the creation-only description default.
