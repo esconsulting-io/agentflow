@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, is_user_visible_part
 from framework.database.migration_models import ConversationPart
+from framework.json_types import JsonObject
 from framework.services.system_events import SystemEventKind, build_system_event
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -22,8 +23,8 @@ class _PartWriter(Protocol):
 
 def checkpoint_source_inputs_unverifiable(
     *,
-    checkpoint: dict[str, Any],
-    summary_material: dict[str, Any],
+    checkpoint: JsonObject,
+    summary_material: JsonObject,
     compacted_count: int,
     parent_call_id: str | None,
     root_call_id: str | None,
@@ -43,10 +44,10 @@ def is_message_list(value: Any) -> bool:
 
 
 def match_summary_source_messages(
-    source_messages: list[dict[str, Any]],
-    expanded_prefix: list[dict[str, Any]],
-    canonical: Callable[[dict[str, Any]], str],
-) -> list[dict[str, Any]] | None:
+    source_messages: list[JsonObject],
+    expanded_prefix: list[JsonObject],
+    canonical: Callable[[JsonObject], str],
+) -> list[JsonObject] | None:
     """Find each summarizer input message, in order, in the expanded stored prefix; ``None`` when one is missing."""
     candidates: list[dict[str, Any]] = []
     cursor = 0
@@ -66,14 +67,14 @@ def match_summary_source_messages(
 def compaction_events(
     *,
     conversation_id: str,
-    checkpoint: dict[str, Any],
+    checkpoint: JsonObject,
     covered_until_seq: int,
     prior_covered_seq: int,
     compacted_count: int,
     parent_call_id: str | None,
     root_call_id: str | None,
     trigger_reason: str | None,
-) -> list[dict[str, Any]]:
+) -> list[JsonObject]:
     """The hidden context event and the visible compaction notice a checkpoint write records."""
     events: list[dict[str, Any]] = []
     if covered_until_seq > prior_covered_seq:
@@ -130,7 +131,7 @@ async def write_compaction_events(
     session: AsyncSession,
     *,
     conversation_id: str,
-    events: list[dict[str, Any]],
+    events: list[JsonObject],
     system_event_part_data: Callable[..., Any],
 ) -> None:
     """Refresh compaction events that already exist and insert the rest in one reserved seq block."""

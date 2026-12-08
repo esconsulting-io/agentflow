@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._mixin_contract import SessionHost
+from framework.database._mixin_contract import GrantsHost
 from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
@@ -147,7 +147,7 @@ _RECONCILE_MANAGED_GRANTS_SQL = """
                         """
 
 
-class _GrantsMixin(SessionHost):
+class _GrantsMixin(GrantsHost):
     @staticmethod
     def _levels_satisfying(required_access_level: str) -> list[str]:
         if required_access_level not in CONVERSATION_GRANT_ACCESS_ORDER:

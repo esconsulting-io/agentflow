@@ -1098,7 +1098,7 @@ async def get_prompt_block_impact(
         id=block_name,
         revision=row.revision if row is not None else 1,
         owner_scope=row.owner_scope if row is not None else None,
-        agents=agents,
+        agents=[PromptBlockImpactAgent.model_validate(agent) for agent in agents],
         can_delete=row is not None and prompt_block_registry.get_block(block_name) is None and not agents,
         can_manage=True,
     )

@@ -1,6 +1,6 @@
 """Canonical reads for active parent/sub-agent execution relationships."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -83,7 +83,7 @@ async def get_active_sub_agent_relationships(
 
 
 def sub_agent_relationships_from_rows(
-    parent_ids: Collection[str], rows: list[Any]
+    parent_ids: Collection[str], rows: Sequence[Any]
 ) -> dict[str, tuple[ActiveSubAgentRelationship, ...]]:
     relationships: dict[str, list[ActiveSubAgentRelationship]] = {parent_id: [] for parent_id in parent_ids}
     for row in rows:

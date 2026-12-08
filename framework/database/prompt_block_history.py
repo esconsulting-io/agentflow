@@ -1,18 +1,36 @@
 """Stored prompt definitions, independent of current assignments, availability, and owner identity."""
 
+from datetime import datetime
 import hashlib
 import json
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.base import DefinitionDocumentData
 from framework.database.migration_models import PromptBlockDefinitionVersion
+from framework.json_types import JsonObject
 
 PROMPT_DEFINITION_FIELDS = ("description", "message", "type", "mode", "scope", "tags", "order", "ttl", "body")
 
 
-def prompt_definition_document(name: str, definition: dict[str, Any]) -> dict[str, Any]:
+class PromptBlockVersionValues(TypedDict):
+    """Insert values for the revision a prompt-block write supersedes."""
+
+    prompt_block_id: str
+    revision: int
+    document: DefinitionDocumentData
+    superseded_by_user_id: str | None
+
+
+class PriorPromptBlockVersionValues(PromptBlockVersionValues):
+    """Insert values for the already-superseded revision kept in ``previous``."""
+
+    superseded_at: datetime | None
+
+
+def prompt_definition_document(name: str, definition: JsonObject) -> DefinitionDocumentData:
     source = {"name": name, **{key: definition[key] for key in PROMPT_DEFINITION_FIELDS if key in definition}}
     return {
         "definition": source,
@@ -22,18 +40,20 @@ def prompt_definition_document(name: str, definition: dict[str, Any]) -> dict[st
     }
 
 
-def capture_prompt_block_history(row: Any, actor_user_id: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def capture_prompt_block_history(
+    row: Any, actor_user_id: str | None
+) -> tuple[PromptBlockVersionValues, PriorPromptBlockVersionValues | None]:
     values = {
         key: getattr(row, {"type": "block_type", "order": "order_index"}.get(key, key))
         for key in PROMPT_DEFINITION_FIELDS
     }
-    current = {
+    current: PromptBlockVersionValues = {
         "prompt_block_id": row.id,
         "revision": row.revision,
         "document": prompt_definition_document(row.name, values),
         "superseded_by_user_id": actor_user_id,
     }
-    previous = None
+    previous: PriorPromptBlockVersionValues | None = None
     if row.revision > 1 and isinstance(row.previous, dict):
         previous = {
             "prompt_block_id": row.id,
@@ -46,7 +66,7 @@ def capture_prompt_block_history(row: Any, actor_user_id: str | None) -> tuple[d
 
 
 async def persist_prompt_block_history(
-    session: AsyncSession, captures: list[tuple[dict[str, Any], dict[str, Any] | None]]
+    session: AsyncSession, captures: list[tuple[PromptBlockVersionValues, PriorPromptBlockVersionValues | None]]
 ) -> None:
     if not captures:
         return

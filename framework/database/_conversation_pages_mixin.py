@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
+from framework.database._mixin_contract import ConversationPagesHost
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.migration_models import (
     Conversation,
@@ -81,7 +82,7 @@ def conversation_summary_columns() -> tuple[sa.ColumnElement, sa.ColumnElement, 
     )
 
 
-class _ConversationPagesMixin:
+class _ConversationPagesMixin(ConversationPagesHost):
     def conversation_page_statement(
         self,
         *,

@@ -13,14 +13,14 @@ Progressive disclosure for the LLM:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 import uuid
 
 from pydantic import JsonValue
-from sqlalchemy import text as sa_text
+from sqlalchemy import RowMapping, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.plugins.contracts import ScopeRef
@@ -207,7 +207,7 @@ def _skill_select_list(*, include_body: bool, include_frontmatter: bool) -> str:
     )
 
 
-def _row_to_skill(mapping: Mapping[str, Any], *, owner_scope: ScopeRef | None) -> Skill:
+def _row_to_skill(mapping: RowMapping, *, owner_scope: ScopeRef | None) -> Skill:
     return Skill(
         id=str(mapping["id"]),
         name=mapping["name"],

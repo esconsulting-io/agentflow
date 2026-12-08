@@ -1,10 +1,11 @@
 """Deep-copy recursive merge for generic JSON documents; explicit replacement values win."""
 
 import copy
-from typing import Any
+
+from framework.json_types import JsonObject
 
 
-def merge_json_objects(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+def merge_json_objects(base: JsonObject, override: JsonObject) -> JsonObject:
     """Deep-merge JSON object config; later scoped overrides win."""
 
     merged = copy.deepcopy(base)

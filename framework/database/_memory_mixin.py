@@ -23,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
+from framework.database._mixin_contract import SessionHost
 from framework.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL
 from framework.database.base import (
     SHORTHAND_MEMORY_PREFIX,
@@ -302,7 +303,7 @@ class _ShorthandWrite:
     content: str
 
 
-class _MemoryMixin:
+class _MemoryMixin(SessionHost):
     async def get_memory(
         self,
         owner_user_id: str,

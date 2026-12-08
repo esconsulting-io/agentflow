@@ -8,6 +8,7 @@ from sqlalchemy import and_, desc, exists, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database._mixin_contract import ConversationSearchHost
 from framework.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL, _validate_optional_scope_filter
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -76,7 +77,7 @@ def _fts_scope_sql(conversation_id: str | None) -> tuple[str, str, str, str, str
     return part_scope_sql, "doc.vector", document_join_sql, "", "all_terms DESC, score DESC, cp.seq ASC"
 
 
-class _ConversationSearchMixin:
+class _ConversationSearchMixin(ConversationSearchHost):
     async def search_conversations(
         self,
         query: str,

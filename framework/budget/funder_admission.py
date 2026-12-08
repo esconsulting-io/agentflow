@@ -8,6 +8,7 @@ from typing import Any
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 
 from config import settings as config
 from framework.billing.attempt_evidence import claim_prepared_attempt_in_session, transition_attempt_in_session
@@ -167,7 +168,7 @@ async def admit_prepared_attempt(
         await _admit_prepared_attempt(sessions, authority, attempt, fence)
     except AuthorityConflict:
         raise
-    except sa.exc.DBAPIError:
+    except DBAPIError:
         # The failed admission transaction has rolled back. This invocation
         # never returned dispatch permission; retain a no-spend outcome rather
         # than leaving its prepared attempt stranded after a lock timeout.

@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 @asynccontextmanager
-async def session_scope(db: Any, session: Any | None) -> AsyncIterator[Any]:
+async def session_scope(db: Any, session: AsyncSession | None) -> AsyncIterator[AsyncSession]:
     """Yield a caller-provided session, or open and own one from ``db`` for the call's lifetime.
 
     Lets a batched read reuse one connection instead of opening a session per query.

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from framework.database._conversation_pages_mixin import conversation_summary_columns
+from framework.database._mixin_contract import ConversationTimelineHost
 from framework.database.base import (
     ConversationData,
     ConversationMarkerData,
@@ -54,7 +55,7 @@ class ConversationTimelineData:
     runs: list[ConversationRunData]
 
 
-class _ConversationTimelineMixin:
+class _ConversationTimelineMixin(ConversationTimelineHost):
     async def get_conversation_timeline_data(
         self,
         conversation_id: str,
@@ -114,11 +115,12 @@ class _ConversationTimelineMixin:
                 .mappings()
                 .all()
             )
-            parts = (
+            part_rows = (
                 await session.execute(
                     self._conversation_parts_query(conversation_id).with_only_columns(*_TIMELINE_PART_COLUMNS)
                 )
             ).all()
+            parts = [ConversationPartData.model_validate(row._mapping) for row in part_rows]
             markers = (
                 (
                     await session.execute(
@@ -149,10 +151,7 @@ class _ConversationTimelineMixin:
             ),
             metrics=[TimelineMetric.model_validate(row) for row in metrics],
             attachments=[TimelineAttachment.model_validate(row) for row in attachments],
-            parts=self._decode_trace_phase_payload_rows(
-                [ConversationPartData.model_validate(row._mapping) for row in parts],
-                phase_payloads,
-            ),
+            parts=self._decode_trace_phase_payload_rows(parts, phase_payloads),
             markers=[self._conversation_marker_to_data(row) for row in markers],
             runs=[self._conversation_run_to_data(row) for row in runs],
         )

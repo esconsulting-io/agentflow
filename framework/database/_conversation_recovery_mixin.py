@@ -12,6 +12,27 @@ from framework.database.migration_models import ConversationRun, ExecutionMetric
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLDatabase
 
+# Committed root-wake intents not yet run: they keep a conversation stream live
+# between a child's completion or message and its parent's turn.
+PENDING_ROOT_WAKE_SQL = """
+    EXISTS (
+        SELECT 1 FROM persistence_outbox
+        WHERE handler IN ('trigger_background_follow_up', 'trigger_child_message_wake')
+          AND payload->>'conversation_id' = :conversation_id
+          AND next_retry_at < 'infinity'::timestamptz
+    ) OR EXISTS (
+        SELECT 1 FROM batch_jobs
+        WHERE metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')
+          AND status IN ('queued', 'processing')
+          AND metadata->'config'->>'conversation_id' = :conversation_id
+    ) OR EXISTS (
+        SELECT 1 FROM batch_jobs
+        WHERE metadata->>'operation' = 'agent_message_wake'
+          AND status IN ('queued', 'processing')
+          AND metadata->'config'->>'conversation_id' = :conversation_id
+    )
+"""
+
 # A later commit can have a lower XID than a commit already observed. Include both
 # the indexed new-XID range and each transaction active at the preceding snapshot.
 # pg_current_xact_id() in the trigger records the top-level, full-width XID even

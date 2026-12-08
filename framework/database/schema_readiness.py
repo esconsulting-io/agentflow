@@ -1,9 +1,11 @@
 """Migration evidence for single databases and installations with a tenant fleet."""
 
+from collections.abc import Mapping
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import dialect
+from sqlalchemy.exc import ProgrammingError
 
 from config import environment as envvars
 from config.settings import production_like_environment
@@ -34,7 +36,7 @@ def lineage_query(plan: MigrationPlan) -> str:
     )
 
 
-def current_lineages(plan: MigrationPlan, applied: dict[str, Any]) -> bool:
+def current_lineages(plan: MigrationPlan, applied: Mapping[str, object]) -> bool:
     for target in plan.targets:
         head = applied.get(target.target_id)
         if not isinstance(head, str) or not head or (head != target.head and head in target.known_revisions):
@@ -91,7 +93,7 @@ async def require_tenant_schema(database: Any) -> None:
         async with database.async_session_factory() as session:
             if await database_migrations_current(session, build_migration_plan()):
                 return
-    except sa.exc.ProgrammingError as exc:
+    except ProgrammingError as exc:
         if getattr(exc.orig, "sqlstate", None) not in {"42P01", "3F000"}:
             raise
         raise TenantSchemaNotReady("Tenant migration lineage is missing") from exc

@@ -6,6 +6,7 @@ import uuid
 
 import sqlalchemy as sa
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_MAX_TURNS
@@ -726,7 +727,7 @@ class AgentConfigurationService:
             await db.create_agent_in_session(session, agent_config)
             try:
                 await session.flush()
-            except sa.exc.IntegrityError as exc:
+            except IntegrityError as exc:
                 if constraint_name(exc) != "uq_agents_name_ci":
                     raise
                 raise AgentConfigurationConflict(f"Agent name '{name}' is already in use") from exc

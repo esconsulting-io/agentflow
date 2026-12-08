@@ -57,7 +57,7 @@ from framework.goals.models import (
     GOAL_OPEN_STATUS_VALUES,
     GOAL_STATUS_VALUES,
 )
-from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE
+from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 Base = declarative_base()
 declare_sql_managed_tables(Base.metadata)
@@ -318,7 +318,7 @@ class Agent(Base):
         ),
     )
     additional_context: Mapped[Any | None] = mapped_column(JSON)
-    retrieval_mode: Mapped[str] = mapped_column(
+    retrieval_mode: Mapped[RetrievalMode] = mapped_column(
         String(16),
         nullable=False,
         server_default=DEFAULT_RETRIEVAL_MODE,

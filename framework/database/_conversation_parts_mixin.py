@@ -4,18 +4,19 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from inspect import isawaitable
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import Select, String, and_, any_, bindparam, case, func, or_, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.engine import RowMapping
+from sqlalchemy.engine import CursorResult, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
-from framework.database._conversation_recovery_mixin import RECOVERY_CHANGE_IDS_SQL
+from framework.database._conversation_recovery_mixin import PENDING_ROOT_WAKE_SQL, RECOVERY_CHANGE_IDS_SQL
 from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
+from framework.database._mixin_contract import ConversationPartsHost
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -78,29 +79,7 @@ async def _fence_root_turn(session: AsyncSession, conversation_id: str) -> None:
     await fence_current_root_turn(session, conversation_id)
 
 
-# Committed root-wake intents not yet run: they keep a conversation stream live
-# between a child's completion or message and its parent's turn.
-PENDING_ROOT_WAKE_SQL = """
-    EXISTS (
-        SELECT 1 FROM persistence_outbox
-        WHERE handler IN ('trigger_background_follow_up', 'trigger_child_message_wake')
-          AND payload->>'conversation_id' = :conversation_id
-          AND next_retry_at < 'infinity'::timestamptz
-    ) OR EXISTS (
-        SELECT 1 FROM batch_jobs
-        WHERE metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')
-          AND status IN ('queued', 'processing')
-          AND metadata->'config'->>'conversation_id' = :conversation_id
-    ) OR EXISTS (
-        SELECT 1 FROM batch_jobs
-        WHERE metadata->>'operation' = 'agent_message_wake'
-          AND status IN ('queued', 'processing')
-          AND metadata->'config'->>'conversation_id' = :conversation_id
-    )
-"""
-
-
-class _ConversationPartsMixin:
+class _ConversationPartsMixin(ConversationPartsHost):
     if TYPE_CHECKING:
         _FIELD_TO_COLUMN: dict[str, str]
 
@@ -2192,7 +2171,7 @@ class _ConversationPartsMixin:
                         "conversation_id": conversation_id,
                     },
                 )
-                replaced = (result.rowcount or 0) > 0
+                replaced = (cast(CursorResult[Any], result).rowcount or 0) > 0  # stubs type DML execute() as Result
                 if replaced:
                     await session.execute(
                         text(

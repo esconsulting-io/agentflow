@@ -5,6 +5,7 @@ These listeners observe driver attempts and successful opens without wrapping
 or replacing the driver. No connection strings, SQL, or exception text is emitted.
 """
 
+from collections.abc import Mapping
 import hashlib
 import time
 from typing import Any
@@ -23,7 +24,9 @@ _OPENED_AT = "agentflow_opened_at"
 _USES = "agentflow_socket_uses"
 
 
-def install_connection_metrics(engine: Engine, *, pool_settings: dict[str, Any] | None = None) -> str:
+def install_connection_metrics(
+    engine: Engine, *, pool_settings: Mapping[str, str | int | float | bool | None] | None = None
+) -> str:
     """Install once on a newly created engine, before its first connection."""
 
     from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: database.connection composes PostgreSQLDatabase, which imports this module
@@ -32,7 +35,7 @@ def install_connection_metrics(engine: Engine, *, pool_settings: dict[str, Any] 
 
     pool_id = uuid4().hex
     tenant = get_current_tenant()
-    tags = {"db.pool.id": pool_id}
+    tags: dict[str, str | int | float | bool | None] = {"db.pool.id": pool_id}
     if tenant is not None:
         tags["db.pool.tenant_scope_hash"] = hashlib.blake2b(tenant.encode(), digest_size=16).hexdigest()
     tags.update({f"db.pool.{key}": value for key, value in (pool_settings or {}).items()})

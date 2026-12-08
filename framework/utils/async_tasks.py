@@ -104,7 +104,7 @@ def fire_and_forget(
         exc = t.exception()
         if exc is None:
             return
-        if on_error is not None:
+        if on_error is not None and isinstance(exc, Exception):
             try:
                 on_error(exc)
             except (RuntimeError, ValueError, TypeError, OSError):

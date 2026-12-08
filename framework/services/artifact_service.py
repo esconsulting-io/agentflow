@@ -15,6 +15,7 @@ from typing import Any, Sequence
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError, TimeoutError as SQLAlchemyTimeoutError
 
 from framework.artifacts import Artifact, derive_status, get_artifact, plans
 from framework.artifacts.assets import validate_a2mdx_assets
@@ -1059,7 +1060,7 @@ class ArtifactService:
                 await ArtifactService.update_artifact_state(
                     artifact_id, terminal_artifact_state(artifact.artifact_type, "error")
                 )
-            except (OSError, sa.exc.DBAPIError, sa.exc.TimeoutError):
+            except (OSError, DBAPIError, SQLAlchemyTimeoutError):
                 logger.warning(f"Failed to supersede rejected-draft artifact {artifact_id}", exc_info=True)
 
     @staticmethod
@@ -1653,11 +1654,7 @@ class ArtifactService:
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             },
             {"status": ApprovalStatus.PENDING.value},
-            **(
-                {"required_approval_dispatch_job_id": required_dispatch_job_id}
-                if required_dispatch_job_id is not None
-                else {}
-            ),
+            required_approval_dispatch_job_id=required_dispatch_job_id,
             review_marker_projection=ApprovalArtifactPersistenceProjection(
                 artifact_type=APPROVAL_ARTIFACT_TYPE,
             ),

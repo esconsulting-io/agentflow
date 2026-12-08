@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 import json
-from typing import Any, Literal
+from typing import Any, Literal, cast
 import uuid
 
 from pydantic import JsonValue
 from sqlalchemy import text
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +17,7 @@ from framework.artifacts.history import (
     ArtifactTypeRevisionConflict,
     archive_artifact_definition,
 )
+from framework.database._mixin_contract import ContentCatalogHost
 from framework.database.errors import AgentsNotFoundError
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.guardrails.definition import GuardrailDefinition
@@ -256,7 +258,7 @@ def _guardrail_catalog_row(definition: GuardrailDefinition, default_model: str |
     }
 
 
-class _ContentCatalogMixin:
+class _ContentCatalogMixin(ContentCatalogHost):
     @staticmethod
     async def _lock_catalog_resource_agents_in_session(
         session: AsyncSession, resource_type: Literal["skill", "artifact"], resource_id: str
@@ -769,7 +771,7 @@ class _ContentCatalogMixin:
                 await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 if owns_session:
                     await session.commit()
-                return result.rowcount > 0
+                return cast(CursorResult[Any], result).rowcount > 0  # stubs type DML execute() as Result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete skill {skill_id!r}")
             raise
@@ -1102,7 +1104,7 @@ class _ContentCatalogMixin:
             ),
             {"slug": slug, "archived_by": archived_by},
         )
-        return result.rowcount
+        return cast(CursorResult[Any], result).rowcount  # stubs type DML execute() as Result
 
     async def get_db_artifact(
         self,

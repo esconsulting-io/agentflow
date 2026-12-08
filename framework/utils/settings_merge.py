@@ -2,10 +2,12 @@
 
 from typing import Any
 
+from framework.json_types import JsonObject
+
 _SETTINGS_MISSING: object = object()
 
 
-def merge_settings_objects(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+def merge_settings_objects(base: JsonObject, override: JsonObject) -> JsonObject:
     result: dict[str, Any] = {}
     for key, base_value in base.items():
         override_value = override.get(key, _SETTINGS_MISSING)

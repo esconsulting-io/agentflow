@@ -12,7 +12,7 @@ each tenant gets their own PostgreSQL database. This means:
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime, timezone
 import json
@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast as typing_cast
 import uuid
 
 from sqlalchemy import (
+    CursorResult,
     Integer,
     Select,
     and_,
@@ -101,12 +102,14 @@ from framework.database.base import (
     ConversationHistoryCursor,
     ConversationInboxCountsData,
     ConversationMarkerData,
+    ConversationMetricsSummaryData,
     ConversationRunData,
     DatabaseConfig,
     ExecutionMetricData,
     GoalBackgroundTurnCountsData,
     PromptBlockData,
     PromptBlockReferenced,
+    PromptBlockUsageData,
     PromptConfigData,
     PromptRevisionConflict,
     UserSettingsData,
@@ -146,6 +149,7 @@ from framework.goals.conversation_markers import (
     ATTENTION_REMINDERS_METADATA_KEY,
     GOAL_MARKER_SOURCE_TYPE,
 )
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
@@ -321,7 +325,7 @@ class PostgreSQLDatabase(
     def _apply_updates(
         self,
         db_obj: Any,
-        updates: dict[str, Any],
+        updates: Mapping[str, object],
         *,
         skip_keys: set[str] | None = None,
         skip_none: bool = False,
@@ -812,7 +816,7 @@ class PostgreSQLDatabase(
             )
             raise
 
-    async def update_conversation(self, conversation_id: str, updates: dict[str, Any]) -> ConversationData | None:
+    async def update_conversation(self, conversation_id: str, updates: Mapping[str, object]) -> ConversationData | None:
         """Update a conversation."""
         try:
             async with self.async_session_factory() as session:
@@ -852,7 +856,7 @@ class PostgreSQLDatabase(
             raise
 
     async def merge_conversation_metadata(
-        self, conversation_id: str, metadata_delta: dict[str, Any], *, preserve_existing: bool = False
+        self, conversation_id: str, metadata_delta: JsonObject, *, preserve_existing: bool = False
     ) -> None:
         """Atomically merge metadata_delta into a conversation's metadata using JSONB ||.
 
@@ -883,7 +887,7 @@ class PostgreSQLDatabase(
                     },
                 )
                 await session.commit()
-                if (result.rowcount or 0) > 0:
+                if (typing_cast(CursorResult[Any], result).rowcount or 0) > 0:  # stubs type DML execute() as Result
                     await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to merge conversation metadata for {conversation_id}")
@@ -892,8 +896,8 @@ class PostgreSQLDatabase(
     async def update_agent_lab_auto_if_current(
         self,
         conversation_id: str,
-        expected_auto: dict[str, Any],
-        next_auto: dict[str, Any],
+        expected_auto: JsonObject,
+        next_auto: JsonObject,
     ) -> ConversationData | None:
         """Replace one Lab auto state only if no concurrent request changed it."""
         try:
@@ -924,7 +928,7 @@ class PostgreSQLDatabase(
                         "updated_at": utc_now_naive(),
                     },
                 )
-                updated = (result.rowcount or 0) > 0
+                updated = (typing_cast(CursorResult[Any], result).rowcount or 0) > 0  # stubs: DML is Result
                 await session.commit()
             if not updated:
                 return None
@@ -943,11 +947,11 @@ class PostgreSQLDatabase(
         child_id: str,
         child_title: str,
         child_origin_id: str,
-        child_metadata: dict[str, Any],
-        session_metadata: dict[str, Any],
-        expected_agent_lab_metadata: dict[str, Any],
+        child_metadata: JsonObject,
+        session_metadata: JsonObject,
+        expected_agent_lab_metadata: JsonObject,
         message_id: str,
-        message_responses: list[dict[str, Any]],
+        message_responses: list[JsonObject],
         lane_dispatch: JobMetadata | None = None,
         request_claims: list[RequestLaneClaim] | None = None,
     ) -> tuple[ConversationData, ConversationData] | None:
@@ -1095,7 +1099,7 @@ class PostgreSQLDatabase(
     async def compare_and_set_memory_checkpoint(
         self,
         conversation_id: str,
-        checkpoint: dict[str, Any],
+        checkpoint: JsonObject,
         expected_updated_at: str | None,
     ) -> bool:
         """
@@ -1163,12 +1167,12 @@ class PostgreSQLDatabase(
         self,
         *,
         conversation_id: str,
-        checkpoint: dict[str, Any],
-        expected_checkpoint: dict[str, Any] | None,
-        issuer: dict[str, Any],
+        checkpoint: JsonObject,
+        expected_checkpoint: JsonObject | None,
+        issuer: JsonObject,
         scope_partition_key: str | None,
-        covered_prefix: list[dict[str, Any]],
-        summary_material: dict[str, Any],
+        covered_prefix: list[JsonObject],
+        summary_material: JsonObject,
         compacted_count: int,
         parent_call_id: str | None,
         root_call_id: str | None,
@@ -1364,7 +1368,7 @@ class PostgreSQLDatabase(
         self,
         conversation_id: str,
         scope_key: str,
-        checkpoint: dict[str, Any],
+        checkpoint: JsonObject,
         expected_updated_at: str | None,
     ) -> bool:
         """
@@ -1542,7 +1546,7 @@ class PostgreSQLDatabase(
         agent_id: str | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
-        metadata_contains: dict[str, Any] | None = None,
+        metadata_contains: JsonObject | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -1603,7 +1607,7 @@ class PostgreSQLDatabase(
         agent_id: str | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
-        metadata_contains: dict[str, Any] | None = None,
+        metadata_contains: JsonObject | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -2016,7 +2020,7 @@ class PostgreSQLDatabase(
         run_id: str,
         *,
         status: str,
-        error_info: dict[str, Any] | None,
+        error_info: JsonObject | None,
         consume_receipt_seqs: frozenset[int] = frozenset(),
     ) -> ConversationRunData | None:
         """Apply the first terminal outcome and reject every delayed finalizer.
@@ -2090,7 +2094,7 @@ class PostgreSQLDatabase(
         expected_status: str,
         expected_updated_at: datetime,
         stale_before: datetime,
-        error_info: dict[str, Any],
+        error_info: JsonObject,
     ) -> ConversationRunData | None:
         """Fail an in-flight run that no live root-turn owner can still settle.
 
@@ -2166,7 +2170,7 @@ class PostgreSQLDatabase(
         self,
         *,
         stale_before: datetime,
-        error_info: dict[str, Any],
+        error_info: JsonObject,
         limit: int,
     ) -> list[str]:
         """Fail every orphaned in-flight run whose last liveness stamp predates *stale_before*.
@@ -2229,8 +2233,8 @@ class PostgreSQLDatabase(
         *,
         evaluation_key: str,
         expected_status: str,
-        evaluation_updates: dict[str, Any],
-        expected_record: dict[str, Any] | None = None,
+        evaluation_updates: Mapping[str, object],
+        expected_record: Mapping[str, object] | None = None,
         session: AsyncSession | None = None,
     ) -> ConversationRunData | None:
         """Merge ``evaluation_updates`` into ``guardrails.evaluations[evaluation_key]`` when its status matches.
@@ -2287,7 +2291,7 @@ class PostgreSQLDatabase(
         self,
         run_id: str,
         evaluation_key: str,
-        payload: dict[str, Any],
+        payload: JsonObject,
     ) -> None:
         """Atomically record one keyed guardrail outcome."""
         try:
@@ -2571,7 +2575,7 @@ class PostgreSQLDatabase(
     async def update_conversation_marker(
         self,
         marker_id: str,
-        updates: dict[str, Any],
+        updates: Mapping[str, object],
     ) -> ConversationMarkerData | None:
         """Update a conversation marker."""
         try:
@@ -2828,9 +2832,9 @@ class PostgreSQLDatabase(
         session: AsyncSession,
         artifact_id: str,
         artifact_type: str,
-        review_marker_projection_factory: Callable[[dict[str, Any]], ArtifactReviewMarkerProjection] | None,
+        review_marker_projection_factory: Callable[[JsonObject], ArtifactReviewMarkerProjection] | None,
         **artifact_updates: Any,
-    ) -> tuple[dict[str, Any] | None, set[str]]:
+    ) -> tuple[JsonObject | None, set[str]]:
         """Update the catalog and review markers; caller commits before notifying returned conversations."""
         changed_conversations: set[str] = set()
         row = await self._update_db_artifact_in_session(
@@ -2862,13 +2866,9 @@ class PostgreSQLDatabase(
         self,
         artifact_id: str,
         artifact_type: str,
-        review_marker_projection_factory: Callable[
-            [dict[str, Any]],
-            ArtifactReviewMarkerProjection,
-        ]
-        | None,
+        review_marker_projection_factory: Callable[[JsonObject], ArtifactReviewMarkerProjection] | None,
         **artifact_updates: Any,
-    ) -> dict[str, Any] | None:
+    ) -> JsonObject | None:
         """Update an artifact type and its affected markers atomically.
 
         Callers must explicitly pass the marker factory when review metadata
@@ -3169,7 +3169,7 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to get conversation metrics for {conversation_id}")
             raise
 
-    async def get_metrics_summary(self, conversation_id: str) -> dict[str, Any]:
+    async def get_metrics_summary(self, conversation_id: str) -> ConversationMetricsSummaryData:
         """Get aggregated metrics summary for a conversation."""
         try:
             async with self.async_session_factory() as session:
@@ -3184,12 +3184,8 @@ class PostgreSQLDatabase(
                     func.sum(cast(ExecutionMetric.success, Integer)).label("successful_executions"),
                 ).where(ExecutionMetric.conversation_id == conversation_id)
 
-                result = await session.execute(stmt)
-                row = result.first()
-
-                if not row:
-                    return {}
-
+                # An aggregate without GROUP BY always returns exactly one row.
+                row = (await session.execute(stmt)).one()
                 return {
                     "total_tokens": row.total_tokens or 0,
                     "input_tokens": row.input_tokens or 0,
@@ -3263,7 +3259,7 @@ class PostgreSQLDatabase(
         result = await session.execute(select(Attachment).where(Attachment.id.in_(attachment_ids)))
         return [self._attachment_to_data(row) for row in result.scalars().all()]
 
-    async def update_attachment_metadata(self, attachment_id: str, metadata: dict[str, Any]) -> bool:
+    async def update_attachment_metadata(self, attachment_id: str, metadata: JsonObject) -> bool:
         """Replace attachment metadata while preserving the durable original row."""
         try:
             async with self.async_session_factory() as session:
@@ -3282,7 +3278,7 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to update attachment {attachment_id} metadata")
             raise
 
-    async def merge_attachment_metadata(self, attachment_id: str, patch: dict[str, Any]) -> bool:
+    async def merge_attachment_metadata(self, attachment_id: str, patch: JsonObject) -> bool:
         """Set the keys of ``patch`` in an attachment's metadata in one UPDATE, keeping every other key."""
         try:
             async with self.async_session_factory() as session:
@@ -3297,7 +3293,7 @@ class PostgreSQLDatabase(
                     {"patch": json.dumps(patch), "attachment_id": attachment_id},
                 )
                 await session.commit()
-                return (result.rowcount or 0) > 0
+                return (typing_cast(CursorResult[Any], result).rowcount or 0) > 0  # stubs type DML execute() as Result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to merge attachment {attachment_id} metadata")
             raise
@@ -3736,7 +3732,7 @@ class PostgreSQLDatabase(
                 .values(state="resolved", resolved_at=now, updated_at=now)
                 .execution_options(synchronize_session=False)
             )
-            return result.rowcount
+            return typing_cast(CursorResult[Any], result).rowcount  # stubs type DML execute() as Result
 
     async def create_artifact(
         self,
@@ -3775,7 +3771,7 @@ class PostgreSQLDatabase(
     async def create_artifact_with_system_events(
         self,
         artifact: ArtifactData,
-        system_events: Sequence[dict[str, Any]],
+        system_events: Sequence[JsonObject],
         *,
         review_marker_projection: ArtifactPersistenceProjection,
     ) -> ArtifactData:
@@ -4028,7 +4024,7 @@ class PostgreSQLDatabase(
     async def update_artifact_state(
         self,
         artifact_id: str,
-        state: dict[str, Any],
+        state: JsonObject,
         *,
         review_marker_projection: ArtifactPersistenceProjection,
     ) -> ArtifactData | None:
@@ -4048,13 +4044,13 @@ class PostgreSQLDatabase(
     async def update_artifact_state_if_matches(
         self,
         artifact_id: str,
-        state: dict[str, Any],
-        expected_state: dict[str, Any],
+        state: JsonObject,
+        expected_state: JsonObject,
         *,
-        expected_content: dict[str, Any] | None = None,
+        expected_content: JsonObject | None = None,
         required_approval_dispatch_job_id: str | None = None,
         review_marker_projection: ArtifactPersistenceProjection,
-    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+    ) -> tuple[ArtifactData | None, JsonObject, bool]:
         """Update artifact state under lock only if expected current state values still match."""
         try:
             async with self.async_session_factory() as session:
@@ -4186,16 +4182,16 @@ class PostgreSQLDatabase(
     async def update_artifact_state_and_system_events(
         self,
         artifact_id: str,
-        state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
+        state: JsonObject,
+        system_events: Sequence[JsonObject] = (),
         *,
         system_event_builder: Callable[
-            [ArtifactData, dict[str, Any]],
-            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+            [ArtifactData, JsonObject],
+            Awaitable[Sequence[JsonObject]] | Sequence[JsonObject],
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
-    ) -> tuple[ArtifactData | None, dict[str, Any]]:
+    ) -> tuple[ArtifactData | None, JsonObject]:
         """Update artifact state and upsert deterministic system-event parts atomically."""
         try:
             async with self.async_session_factory() as session:
@@ -4259,18 +4255,18 @@ class PostgreSQLDatabase(
     async def update_artifact_state_and_system_events_if_matches(
         self,
         artifact_id: str,
-        state: dict[str, Any],
-        expected_state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
+        state: JsonObject,
+        expected_state: JsonObject,
+        system_events: Sequence[JsonObject] = (),
         *,
-        expected_content: dict[str, Any] | None = None,
+        expected_content: JsonObject | None = None,
         system_event_builder: Callable[
-            [ArtifactData, dict[str, Any]],
-            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+            [ArtifactData, JsonObject],
+            Awaitable[Sequence[JsonObject]] | Sequence[JsonObject],
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
-    ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
+    ) -> tuple[ArtifactData | None, JsonObject, bool]:
         """Update artifact state and upsert deterministic system-event parts atomically if state matches."""
         try:
             async with self.async_session_factory() as session:
@@ -4349,11 +4345,11 @@ class PostgreSQLDatabase(
     async def update_artifact_content(
         self,
         artifact_id: str,
-        content: dict[str, Any],
+        content: JsonObject,
         updated_by_part_id: str,
         expected_version: int | None = None,
         merge_content: bool = False,
-        merge_content_base: dict[str, Any] | None = None,
+        merge_content_base: JsonObject | None = None,
         bump_conversation_activity: bool = True,
         *,
         review_marker_projection: ArtifactReviewMarkerProjection,
@@ -4409,16 +4405,16 @@ class PostgreSQLDatabase(
     async def update_artifact_content_with_system_events(
         self,
         artifact_id: str,
-        content: dict[str, Any],
+        content: JsonObject,
         updated_by_part_id: str,
-        system_events: Sequence[dict[str, Any]] = (),
+        system_events: Sequence[JsonObject] = (),
         expected_version: int | None = None,
         preserve_content_keys: Sequence[str] = (),
         *,
         expected_updated_at: str | None = None,
         system_event_builder: Callable[
-            [ArtifactData, dict[str, Any]],
-            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+            [ArtifactData, JsonObject],
+            Awaitable[Sequence[JsonObject]] | Sequence[JsonObject],
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
@@ -4505,16 +4501,16 @@ class PostgreSQLDatabase(
     async def update_artifact_content_state_with_system_events(
         self,
         artifact_id: str,
-        content: dict[str, Any],
-        state: dict[str, Any],
+        content: JsonObject,
+        state: JsonObject,
         updated_by_part_id: str,
-        system_events: Sequence[dict[str, Any]] = (),
+        system_events: Sequence[JsonObject] = (),
         *,
         expected_content_hash: str | None = None,
-        content_transformer: Callable[[ArtifactData], dict[str, Any]] | None = None,
+        content_transformer: Callable[[ArtifactData], JsonObject] | None = None,
         system_event_builder: Callable[
             [ArtifactData],
-            Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
+            Awaitable[Sequence[JsonObject]] | Sequence[JsonObject],
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
@@ -4625,7 +4621,7 @@ class PostgreSQLDatabase(
                             "base_hash": expected_content_hash,
                         },
                     )
-                    if typing_cast(Any, rebased).rowcount != 1:
+                    if typing_cast(CursorResult[Any], rebased).rowcount != 1:  # stubs type DML execute() as Result
                         raise ArtifactContentConflict(
                             f"Draft revision {published_draft_revision_id!r} was published concurrently"
                         )
@@ -4704,7 +4700,7 @@ class PostgreSQLDatabase(
         *,
         owner_call_id: str,
         selected_draft: ArtifactData,
-        system_event_builder: Callable[[ArtifactData], Awaitable[Sequence[dict[str, Any]]]],
+        system_event_builder: Callable[[ArtifactData], Awaitable[Sequence[JsonObject]]],
         review_marker_projection: ArtifactPersistenceProjection,
     ) -> ArtifactData:
         """Make a root-presentable new-artifact draft visible, writing the replay context it withheld."""
@@ -4904,13 +4900,13 @@ class PostgreSQLDatabase(
         self,
         *,
         conversation_id: str,
-        system_event: dict[str, Any],
+        system_event: JsonObject,
         artifact_id: str,
         action_name: str,
         event_limit: int,
         review_marker_projection: ArtifactReviewMarkerProjection,
         expected_updated_at: str | None = None,
-        outbox_intent: tuple[str, dict[str, Any]] | None = None,
+        outbox_intent: tuple[str, JsonObject] | None = None,
     ) -> bool:
         """Persist an artifact action against the catalog policy loaded by its caller."""
         from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -5031,9 +5027,9 @@ class PostgreSQLDatabase(
     async def upsert_user_settings(
         self,
         user_id: str,
-        settings: dict[str, Any],
+        settings: JsonObject,
         *,
-        validate_merged: Callable[[Any], dict[str, Any]],
+        validate_merged: Callable[[object], JsonObject],
     ) -> UserSettingsData:
         """Create or atomically deep-merge user settings.
 
@@ -5069,7 +5065,7 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to upsert user settings for {user_id}")
             raise
 
-    async def replace_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
+    async def replace_user_settings(self, user_id: str, settings: JsonObject) -> UserSettingsData:
         """Create or atomically replace a user's settings document."""
         try:
             async with self.async_session_factory() as session:
@@ -5606,7 +5602,7 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         authorize: Callable[[PromptBlockData | None], None],
-    ) -> tuple[PromptBlockData | None, list[dict[str, Any]]]:
+    ) -> tuple[PromptBlockData | None, list[PromptBlockUsageData]]:
         """Authorize the definition, then enumerate references with one checkout."""
         async with self.async_session_factory() as session:
             result = await session.execute(
@@ -5623,7 +5619,7 @@ class PostgreSQLDatabase(
 
     async def _prompt_block_usage_rows(
         self, session: AsyncSession, name: str, *, owner_agent_id: str | None
-    ) -> list[dict[str, Any]]:
+    ) -> list[PromptBlockUsageData]:
         shadow = exists().where(
             PromptBlock.name == name,
             PromptBlock.owner_agent_id == PromptConfig.agent_id,
@@ -5771,7 +5767,7 @@ class PostgreSQLDatabase(
     async def update_prompt_block(
         self,
         name: str,
-        updates: dict[str, Any],
+        updates: Mapping[str, object],
         *,
         owner_agent_id: str | None = None,
         expected_revision: int | None,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from datetime import datetime
 from typing import Any, cast as typing_cast
 
@@ -11,7 +12,7 @@ from framework.utils.datetime_utils import utc_now_naive
 
 
 def stamp_completion_timing(
-    request_values: dict[str, Any], response_values: dict[str, Any], started_at: Any
+    request_values: MutableMapping[str, object], response_values: MutableMapping[str, object], started_at: object
 ) -> datetime:
     """Give both rows the same ``completed_at`` and ``duration_ms``; returns the completion time."""
     completed_at = response_values.get("completed_at") or request_values.get("completed_at")

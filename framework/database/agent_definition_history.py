@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.base import DefinitionDocumentData
 from framework.database.migration_models import AgentDefinitionVersion
 
 AGENT_DEFINITION_FIELDS = (
@@ -34,7 +35,7 @@ class AgentDefinitionRevisionConflict(Exception):
         super().__init__("Agent definition revision changed")
 
 
-def agent_definition_document(row: Any) -> dict[str, Any]:
+def agent_definition_document(row: Any) -> DefinitionDocumentData:
     metadata = row.extra_metadata or {}
     definition = {
         **{key: getattr(row, key) for key in AGENT_DEFINITION_FIELDS},
@@ -49,7 +50,7 @@ def agent_definition_document(row: Any) -> dict[str, Any]:
 
 
 def retain_agent_definition_change(
-    session: AsyncSession, row: Any, before: dict[str, Any], actor_user_id: str | None
+    session: AsyncSession, row: Any, before: DefinitionDocumentData, actor_user_id: str | None
 ) -> None:
     if row.is_system_agent or before == agent_definition_document(row):
         return

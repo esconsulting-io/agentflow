@@ -14,7 +14,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from config import environment as envvars
 from framework.conversation_scope import ConversationCreationScope
+from framework.json_types import JsonObject
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
+
+
+class AsyncpgPgbouncerConnectArgs(TypedDict, total=False):
+    """``asyncpg.connect`` keyword arguments pgbouncer transaction pooling requires."""
+
+    statement_cache_size: int
+
 
 # asyncpg connect_args required behind pgbouncer in transaction pool mode:
 # pgbouncer rebinds the server connection between transactions, so asyncpg's
@@ -24,7 +32,7 @@ from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TY
 # Keep this constant importable for existing callers. Use
 # asyncpg_pgbouncer_connect_args(...) when the caller needs to decide whether
 # the deployment is actually behind pgbouncer.
-ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
+ASYNCPG_PGBOUNCER_CONNECT_ARGS: AsyncpgPgbouncerConnectArgs = {"statement_cache_size": 0}
 _DB_PGBOUNCER_MODE: bool | None = None
 
 
@@ -81,10 +89,10 @@ def db_pgbouncer_mode_enabled() -> bool:
     return _DB_PGBOUNCER_MODE
 
 
-def asyncpg_pgbouncer_connect_args(enabled: bool) -> dict[str, int]:
+def asyncpg_pgbouncer_connect_args(enabled: bool) -> AsyncpgPgbouncerConnectArgs:
     """Return asyncpg connect args required only for pgbouncer mode."""
     if enabled:
-        return dict(ASYNCPG_PGBOUNCER_CONNECT_ARGS)
+        return ASYNCPG_PGBOUNCER_CONNECT_ARGS.copy()
     return {}
 
 
@@ -112,6 +120,32 @@ class ConversationInboxCountsData(TypedDict):
     needs_approval: int
     needs_reply: int
     needs_review: int
+
+
+class ConversationMetricsSummaryData(TypedDict):
+    total_tokens: int
+    input_tokens: int
+    output_tokens: int
+    total_cost: float
+    llm_calls: int
+    total_executions: int
+    successful_executions: int
+    success_rate: float
+
+
+class PromptBlockUsageData(TypedDict):
+    """An agent whose prompt composition selects a block, and whether it holds an agent-owned override."""
+
+    id: str
+    name: str
+    has_override: bool
+
+
+class DefinitionDocumentData(TypedDict):
+    """A retained agent or prompt definition and the SHA-256 of its canonical JSON."""
+
+    definition: JsonObject
+    sha256: str
 
 
 SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
@@ -246,7 +280,7 @@ class AttachmentLinkingError(ValueError):
         super().__init__("One or more attachments could not be linked to the message.")
 
 
-def json_object_arg(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
+def json_object_arg(value: JsonObject | None, field_name: str) -> JsonObject:
     """Return the JSON-object value for an optional service argument."""
     if value is None:
         return {}
@@ -694,7 +728,7 @@ def is_user_visible_part(
     part_type: str | None,
     *,
     parent_call_id: str | None,
-    extra_metadata: dict[str, Any] | None,
+    extra_metadata: JsonObject | None,
 ) -> bool:
     """Whether a conversation part should bump ``conversations.last_message_at``.
 

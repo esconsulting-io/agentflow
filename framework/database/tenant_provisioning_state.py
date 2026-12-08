@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import hashlib
-from typing import Any
 
 import psycopg
 
@@ -15,6 +14,7 @@ from framework.database.tenant_catalog import (
     comment_statement,
     read_catalog,
 )
+from framework.json_types import JsonObject
 
 PHASES = frozenset({"queued", "storage", "migrations", "model_defaults", "bootstrap", "registration", "complete"})
 
@@ -23,7 +23,7 @@ class ProvisioningBusy(RuntimeError):
     """Another operator or worker owns this tenant lifecycle operation."""
 
 
-def read_receipt(catalog: TenantCatalog | None) -> dict[str, Any] | None:
+def read_receipt(catalog: TenantCatalog | None) -> JsonObject | None:
     receipt = catalog.provisioning if catalog is not None else None
     if receipt is None:
         return None
@@ -39,7 +39,7 @@ def read_receipt(catalog: TenantCatalog | None) -> dict[str, Any] | None:
     return receipt
 
 
-async def write_receipt(connection: psycopg.AsyncConnection, tenant: str, receipt: dict[str, Any]) -> None:
+async def write_receipt(connection: psycopg.AsyncConnection, tenant: str, receipt: JsonObject) -> None:
     """Serialize catalog updates independently of the lifecycle lock, including registration on another connection."""
     async with connection.transaction():
         await connection.execute("SELECT pg_advisory_xact_lock(%s)", (catalog_lock_key(tenant),))

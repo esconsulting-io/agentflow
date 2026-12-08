@@ -132,12 +132,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"AsyncSession | None\" cannot be assigned to parameter \"session\" of type \"AsyncSession\" in function \"lock_catalog_resource_assignments\"\n\u00a0\u00a0Type \"AsyncSession | None\" is not assignable to type \"AsyncSession\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"AsyncSession\"",
-    "path": "framework/services/agent_resource_tool_requirements.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"Awaitable[None]\" cannot be assigned to parameter \"coro\" of type \"Coroutine[Any, Any, Any]\" in function \"fire_and_forget\"\n\u00a0\u00a0\"Awaitable[None]\" is not assignable to \"Coroutine[Any, Any, Any]\"",
     "path": "framework/services/outbox_service.py",
     "rule": "reportArgumentType",
@@ -152,12 +146,6 @@
   {
     "message": "Argument of type \"BaseException | StreamIdleTimeout | ResponsesPreOutputEOFError\" cannot be assigned to parameter \"exc\" of type \"Exception\" in function \"sdk_refuses_retry\"\n\u00a0\u00a0Type \"BaseException | StreamIdleTimeout | ResponsesPreOutputEOFError\" is not assignable to type \"Exception\"\n\u00a0\u00a0\u00a0\u00a0\"BaseException\" is not assignable to \"Exception\"",
     "path": "framework/agents/agent.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"BaseException\" cannot be assigned to parameter of type \"Exception\"\n\u00a0\u00a0\"BaseException\" is not assignable to \"Exception\"",
-    "path": "framework/utils/async_tasks.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -576,32 +564,8 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"int\" cannot be assigned to parameter \"connection_class\" of type \"type[Connection]\" in function \"connect\"\n\u00a0\u00a0Type \"int\" is not assignable to type \"type[Connection]\"",
-    "path": "framework/database/tenant_provisioning.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"int\" cannot be assigned to parameter \"connection_class\" of type \"type[Connection]\"\n\u00a0\u00a0Type \"int\" is not assignable to type \"type[Connection]\"",
-    "path": "framework/database/tenant_provisioning.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"int\" cannot be assigned to parameter \"key\" of type \"bytes\" in function \"__getitem__\"\n\u00a0\u00a0\"int\" is not assignable to \"bytes\"",
     "path": "framework/services/evaluation_run_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"int\" cannot be assigned to parameter \"record_class\" of type \"type[Record]\" in function \"connect\"\n\u00a0\u00a0Type \"int\" is not assignable to type \"type[Record]\"",
-    "path": "framework/database/tenant_provisioning.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"int\" cannot be assigned to parameter \"record_class\" of type \"type[Record]\"\n\u00a0\u00a0Type \"int\" is not assignable to type \"type[Record]\"",
-    "path": "framework/database/tenant_provisioning.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -656,12 +620,6 @@
   {
     "message": "Argument of type \"list[dict[str, Any]] | list[EvaluationToolMock]\" cannot be assigned to parameter \"tool_mocks\" of type \"list[EvaluationToolMock]\" in function \"__init__\"\n\u00a0\u00a0Type \"list[dict[str, Any]] | list[EvaluationToolMock]\" is not assignable to type \"list[EvaluationToolMock]\"\n\u00a0\u00a0\u00a0\u00a0\"list[dict[str, Any]]\" is not assignable to \"list[EvaluationToolMock]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Type parameter \"_T@list\" is invariant, but \"dict[str, Any]\" is not the same as \"EvaluationToolMock\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Consider switching from \"list\" to \"Sequence\" which is covariant",
     "path": "app/endpoints/agent_lab.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"list[dict[str, Any]]\" cannot be assigned to parameter \"agents\" of type \"list[PromptBlockImpactAgent]\" in function \"__init__\"\n\u00a0\u00a0\"list[dict[str, Any]]\" is not assignable to \"list[PromptBlockImpactAgent]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_T@list\" is invariant, but \"dict[str, Any]\" is not the same as \"PromptBlockImpactAgent\"\n\u00a0\u00a0\u00a0\u00a0Consider switching from \"list\" to \"Sequence\" which is covariant",
-    "path": "app/endpoints/prompt_blocks.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1146,12 +1104,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str\" cannot be assigned to parameter \"expected_content\" of type \"dict[str, Any] | None\" in function \"update_artifact_state_if_matches\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"dict[str, Any] | None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"dict[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"None\"",
-    "path": "framework/services/artifact_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str\" cannot be assigned to parameter \"grantee_type\" of type \"ConversationGrantGranteeType\" in function \"__init__\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"ConversationGrantGranteeType\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['user']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tenant']\"",
     "path": "framework/services/conversation_service.py",
     "rule": "reportArgumentType",
@@ -1202,12 +1154,6 @@
   {
     "message": "Argument of type \"str\" cannot be assigned to parameter \"retrieval_mode\" of type \"RetrievalMode | None\" in function \"__init__\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"RetrievalMode | None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['automatic']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tool_calls']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['both']\"",
     "path": "app/endpoints/chat_preparation.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str\" cannot be assigned to parameter \"retrieval_mode\" of type \"RetrievalMode\" in function \"__init__\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"RetrievalMode\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['automatic']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tool_calls']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['both']\"",
-    "path": "framework/database/agent_mapping.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1344,144 +1290,6 @@
     "count": 1
   },
   {
-    "message": "Cannot access attribute \"_agent_to_data\" for class \"_AgentCatalogMixin*\"\n\u00a0\u00a0Attribute \"_agent_to_data\" is unknown",
-    "path": "framework/database/_agent_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 7
-  },
-  {
-    "message": "Cannot access attribute \"_apply_updates\" for class \"_AgentCatalogMixin*\"\n\u00a0\u00a0Attribute \"_apply_updates\" is unknown",
-    "path": "framework/database/_agent_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_access_levels\" for class \"_ConversationSearchMixin*\"\n\u00a0\u00a0Attribute \"_conversation_access_levels\" is unknown",
-    "path": "framework/database/_conversation_search_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_attachments_query\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_attachments_query\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_grant_exists\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_grant_exists\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_list_filters\" for class \"_ConversationSearchMixin*\"\n\u00a0\u00a0Attribute \"_conversation_list_filters\" is unknown",
-    "path": "framework/database/_conversation_search_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_marker_to_data\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_marker_to_data\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_markers_query\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_markers_query\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_metrics_query\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_metrics_query\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_page_summaries\" for class \"_ConversationSearchMixin*\"\n\u00a0\u00a0Attribute \"_conversation_page_summaries\" is unknown",
-    "path": "framework/database/_conversation_search_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_parts_query\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_parts_query\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_run_to_data\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_run_to_data\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_runs_query\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_runs_query\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_to_data\" for class \"_ConversationSearchMixin*\"\n\u00a0\u00a0Attribute \"_conversation_to_data\" is unknown",
-    "path": "framework/database/_conversation_search_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
-  },
-  {
-    "message": "Cannot access attribute \"_conversation_to_data\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_conversation_to_data\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_decode_trace_phase_payload_rows\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_decode_trace_phase_payload_rows\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_get_trace_phase_payload_rows\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"_get_trace_phase_payload_rows\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"_upsert_system_event_parts\" for class \"_ConversationPartsMixin*\"\n\u00a0\u00a0Attribute \"_upsert_system_event_parts\" is unknown",
-    "path": "framework/database/_conversation_parts_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"assign_artifact\" for class \"_ContentCatalogMixin*\"\n\u00a0\u00a0Attribute \"assign_artifact\" is unknown",
-    "path": "framework/database/_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"assign_skill_to_agents\" for class \"_ContentCatalogMixin*\"\n\u00a0\u00a0Attribute \"assign_skill_to_agents\" is unknown",
-    "path": "framework/database/_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"async_session_factory\" for class \"_AgentCatalogMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",
-    "path": "framework/database/_agent_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"async_session_factory\" for class \"_ConversationPartsMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",
-    "path": "framework/database/_conversation_parts_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 31
-  },
-  {
-    "message": "Cannot access attribute \"async_session_factory\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",
-    "path": "framework/database/_conversation_timeline_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
     "message": "Cannot access attribute \"error\" for class \"object*\"\n\u00a0\u00a0Attribute \"error\" is unknown",
     "path": "framework/tools/tool.py",
     "rule": "reportAttributeAccessIssue",
@@ -1514,12 +1322,6 @@
   {
     "message": "Cannot access attribute \"id\" for class \"Executable\"\n\u00a0\u00a0Attribute \"id\" is unknown",
     "path": "framework/tools/tool_manager.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"lock_active_agents_in_session\" for class \"_AgentCatalogMixin*\"\n\u00a0\u00a0Attribute \"lock_active_agents_in_session\" is unknown",
-    "path": "framework/database/_agent_catalog_mixin.py",
     "rule": "reportAttributeAccessIssue",
     "count": 1
   },
@@ -1582,24 +1384,6 @@
     "path": "framework/connections/store.py",
     "rule": "reportAttributeAccessIssue",
     "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/database/_agent_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/database/_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/database/postgresql.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 4
   },
   {
     "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
@@ -1794,12 +1578,6 @@
     "count": 1
   },
   {
-    "message": "\"add\" is not a known attribute of \"None\"",
-    "path": "framework/database/postgresql.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 4
-  },
-  {
     "message": "\"additional_data\" is not a known attribute of \"None\"",
     "path": "framework/agents/trace_phases.py",
     "rule": "reportOptionalMemberAccess",
@@ -1860,36 +1638,6 @@
     "count": 3
   },
   {
-    "message": "\"commit\" is not a known attribute of \"None\"",
-    "path": "framework/database/_agent_catalog_mixin.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 3
-  },
-  {
-    "message": "\"commit\" is not a known attribute of \"None\"",
-    "path": "framework/database/_catalog_mixin.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 4
-  },
-  {
-    "message": "\"commit\" is not a known attribute of \"None\"",
-    "path": "framework/database/postgresql.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 3
-  },
-  {
-    "message": "\"commit\" is not a known attribute of \"None\"",
-    "path": "framework/services/agent_resource_tool_requirements.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"commit\" is not a known attribute of \"None\"",
-    "path": "framework/services/tool_service.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 2
-  },
-  {
     "message": "\"consumed_at\" is not a known attribute of \"None\"",
     "path": "framework/services/slack_integration_service.py",
     "rule": "reportOptionalMemberAccess",
@@ -1930,66 +1678,6 @@
     "path": "app/endpoints/agent_lab.py",
     "rule": "reportOptionalMemberAccess",
     "count": 1
-  },
-  {
-    "message": "\"exc\" is not a known attribute of module \"sqlalchemy\"",
-    "path": "framework/agents/configuration_service.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "\"exc\" is not a known attribute of module \"sqlalchemy\"",
-    "path": "framework/budget/funder_admission.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "\"exc\" is not a known attribute of module \"sqlalchemy\"",
-    "path": "framework/database/schema_readiness.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "\"exc\" is not a known attribute of module \"sqlalchemy\"",
-    "path": "framework/services/artifact_service.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
-  },
-  {
-    "message": "\"execute\" is not a known attribute of \"None\"",
-    "path": "framework/database/_agent_catalog_mixin.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 3
-  },
-  {
-    "message": "\"execute\" is not a known attribute of \"None\"",
-    "path": "framework/database/_catalog_mixin.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 12
-  },
-  {
-    "message": "\"execute\" is not a known attribute of \"None\"",
-    "path": "framework/database/_conversation_parts_mixin.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"execute\" is not a known attribute of \"None\"",
-    "path": "framework/database/postgresql.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 2
-  },
-  {
-    "message": "\"execute\" is not a known attribute of \"None\"",
-    "path": "framework/services/tool_service.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 3
-  },
-  {
-    "message": "\"flush\" is not a known attribute of \"None\"",
-    "path": "framework/database/postgresql.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 3
   },
   {
     "message": "\"get\" is not a known attribute of \"None\"",
@@ -2112,20 +1800,8 @@
     "count": 1
   },
   {
-    "message": "\"rollback\" is not a known attribute of \"None\"",
-    "path": "framework/database/_catalog_mixin.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
     "message": "\"root_call_id\" is not a known attribute of \"None\"",
     "path": "framework/services/response_write_fences.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"scalar\" is not a known attribute of \"None\"",
-    "path": "framework/database/_agent_catalog_mixin.py",
     "rule": "reportOptionalMemberAccess",
     "count": 1
   },

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_MAX_TURNS
 from framework.agents.configuration_errors import AgentConfigurationConflict
+from framework.database._mixin_contract import AgentCatalogHost
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.agent_definition_history import (
     AgentDefinitionRevisionConflict,
@@ -79,7 +80,7 @@ def _assignment_identifiers(table: str, resource_column: str) -> tuple[str, str]
     return table, resource_column
 
 
-class _AgentCatalogMixin:
+class _AgentCatalogMixin(AgentCatalogHost):
     @staticmethod
     async def lock_agent_model_policy_in_session(session: AsyncSession) -> None:
         """Take the policy lock before any agent/resource locks in a selection write."""
@@ -1310,7 +1311,7 @@ class _AgentCatalogMixin:
                 "assigned_by": assigned_by,
             },
         )
-        return result.rowcount > 0
+        return cast(CursorResult[Any], result).rowcount > 0  # stubs type DML execute() as Result
 
     async def unassign_guardrail(
         self, agent_id: str, guardrail_slug: str, *, session: AsyncSession | None = None
@@ -1553,7 +1554,7 @@ class _AgentCatalogMixin:
                 await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
                 if owns_session:
                     await session.commit()
-                return result.rowcount > 0
+                return cast(CursorResult[Any], result).rowcount > 0  # stubs type DML execute() as Result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}")
             raise
