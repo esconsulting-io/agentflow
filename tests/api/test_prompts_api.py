@@ -159,8 +159,7 @@ class InMemorySettingsService:
     async def update_settings(self, user_id: str, payload: dict[str, Any]) -> None:
         current = await self.get_settings(user_id)
         self.update_calls.append((user_id, payload))
-        for key, value in payload.items():
-            current[key] = deepcopy(value)
+        current.update(merge_settings_objects(current, payload))
 
 
 class InMemoryPromptConfigService:

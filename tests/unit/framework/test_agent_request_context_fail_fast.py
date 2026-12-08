@@ -3,6 +3,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
+from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptContext
 
 
@@ -41,3 +42,56 @@ async def test_prepare_run_binds_tools_before_propagating_request_context_failur
             request_context=RuntimeContext(memory_enabled=True, runtime_prompt_blocks={"x": "y"}),
             history_preloaded=True,
         )
+
+
+@pytest.mark.parametrize("saved,search", [(False, True), (True, False), (False, False), (True, True)])
+async def test_run_bounds_reused_memory_policy_before_building_prompt(monkeypatch, saved, search):
+    agent = Agent(name="MemoryConsentAgent")
+    context = ExecutionContext(call_id="root_call", root_call_id="root_call")
+    cached = [
+        {
+            "id": "memory-1",
+            "content": "Private remembered fact",
+            "source_conversation_id": None,
+            "scope": "user",
+            "agent_id": None,
+        }
+    ]
+    request = RuntimeContext(
+        memory_enabled=saved,
+        chat_search_enabled=search,
+        archival_recall_items=cached,
+        memory_policy=MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True),
+    )
+
+    async def inspect_prompt_context(resolved, _context):
+        assert resolved.memory_policy.include_user_core is saved
+        assert resolved.memory_policy.archival_auto_recall is saved
+        assert resolved.memory_policy.conversation_auto_recall is search
+        assert resolved.archival_recall_items == (cached if saved else [])
+        raise RuntimeError("verified privacy boundary")
+
+    monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_a, **_k: [])
+    monkeypatch.setattr(agent, "_prepare_request_context", inspect_prompt_context)
+    with pytest.raises(RuntimeError, match="verified privacy boundary"):
+        await agent._prepare_run(
+            input="hello",
+            context=context,
+            execution_start=0.0,
+            max_turns=None,
+            model=None,
+            temperature=None,
+            max_tokens=None,
+            top_p=None,
+            frequency_penalty=None,
+            presence_penalty=None,
+            response_format=None,
+            verbosity=None,
+            reasoning=None,
+            reasoning_summary=None,
+            selected_tools=None,
+            request_context=request,
+            history_preloaded=True,
+        )
+    assert request.archival_recall_items == cached
+    assert request.memory_policy.conversation_auto_recall is True

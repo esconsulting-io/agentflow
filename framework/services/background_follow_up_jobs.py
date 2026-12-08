@@ -36,7 +36,7 @@ from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.request_preparation import load_follow_up_memory_enabled
+from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
@@ -355,12 +355,16 @@ async def deliver_background_completion(
     async def prepare_run_kwargs() -> dict[str, Any]:
         nonlocal goal_context
         goal_context = await load_goal_follow_up_context(
-            conversation_id=request.conversation_id, request_context=request_context
+            conversation_id=request.conversation_id, request_context=request_context, run_user_id=request.user_id
         )
-        run_context = goal_context.request_context if goal_context is not None else request_context.copy()
-        # The turn runs with the user's current memory switch, not the one the child run started with, so turning
-        # memory off while the child ran applies; an evaluation conversation stays off.
-        run_context.memory_enabled = await load_follow_up_memory_enabled(request.conversation_id, request.user_id)
+        if goal_context is not None:
+            run_context = goal_context.request_context
+        else:
+            run_context = request_context.copy()
+            capabilities = await load_follow_up_memory_capabilities(request.conversation_id, request.user_id)
+            run_context.memory_enabled = capabilities["memory_enabled"]
+            run_context.chat_search_enabled = capabilities["chat_search_enabled"]
+            run_context.memory_policy = None
         return {"request_context": run_context}
 
     async def enforce_goal_turn(follow_up: AgentFollowUpResult) -> None:

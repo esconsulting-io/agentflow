@@ -451,7 +451,7 @@ async def _review_llm_operations(monkeypatch, operations, memories, *, active_ag
     apply_mock = AsyncMock(return_value=[])
     outcomes = []
     llm_mock = AsyncMock(return_value=_llm_response({"operations": operations}))
-    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", apply_mock)
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
@@ -703,7 +703,7 @@ def _patch_sleep_time_runtime(
     monkeypatch.setattr(sleep_time, "fire_and_forget", _capture)
     monkeypatch.setattr(sleep_time.asyncio, "sleep", _no_sleep)
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: "tenant-1")
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", AsyncMock())
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
@@ -1006,7 +1006,7 @@ async def _drive_user_consolidation(
     captured: list = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
     if memory_enabled is not None:
-        monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(side_effect=memory_enabled))
+        monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(side_effect=memory_enabled))
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
 
     async def _fake_get_db():
@@ -1359,7 +1359,7 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
     monkeypatch.setattr(sleep_time, "claim_maintenance", claim_with_scope)
     memory_mock = AsyncMock()
     wiki_mock = AsyncMock(side_effect=RuntimeError("wiki unavailable"))
-    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=False))
+    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=False))
     monkeypatch.setattr(sleep_time, "_review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
 

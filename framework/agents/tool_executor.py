@@ -205,42 +205,36 @@ async def _apply_delegated_agent_memory(
         None,
         get_auth_principal(),
         memory_enabled=child_context.memory_enabled,
+        chat_search_enabled=child_context.chat_search_enabled,
     )
     child_context.set_memory_policy(memory_policy)
     agent_id = sub_agent._db_agent_id
     archival_task = (
-        asyncio.create_task(
-            auto_recall_archival_memory(
-                memory_policy=memory_policy,
-                user_id=user_id,
-                message=query,
-                agent_id=agent_id,
-                timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
-                label=f"delegated {sub_agent.name} archival_recall",
-            )
+        auto_recall_archival_memory(
+            memory_policy=memory_policy,
+            user_id=user_id,
+            message=query,
+            agent_id=agent_id,
+            timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
+            label=f"delegated {sub_agent.name} archival_recall",
         )
         if memory_policy.archival_auto_recall
-        else None
+        else asyncio.sleep(0, result=None)
     )
     conversation_task = (
-        asyncio.create_task(
-            auto_recall_conversations(
-                memory_policy=memory_policy,
-                user_id=user_id,
-                agent_id=agent_id,
-                query=query,
-                exclude_conversation_id=conversation_id,
-                timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
-                label=f"delegated {sub_agent.name} conversation_recall",
-            )
+        auto_recall_conversations(
+            memory_policy=memory_policy,
+            user_id=user_id,
+            agent_id=agent_id,
+            query=query,
+            exclude_conversation_id=conversation_id,
+            timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
+            label=f"delegated {sub_agent.name} conversation_recall",
         )
         if agent_id and memory_policy.conversation_auto_recall
-        else None
+        else asyncio.sleep(0, result=None)
     )
-    archival_recall, conversation_recall = await asyncio.gather(
-        archival_task or asyncio.sleep(0, result=None),
-        conversation_task or asyncio.sleep(0, result=None),
-    )
+    archival_recall, conversation_recall = await asyncio.gather(archival_task, conversation_task)
     if archival_recall is not None and archival_recall.matches:
         child_context.set_archival_recall_items(build_archival_recall_items(list(archival_recall.matches)))
     if conversation_recall is not None and conversation_recall.matches:

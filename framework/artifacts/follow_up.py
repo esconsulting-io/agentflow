@@ -19,7 +19,7 @@ from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.request_preparation import load_follow_up_memory_enabled
+from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
@@ -262,7 +262,7 @@ async def trigger_artifact_action_follow_up(
         request_context = RuntimeContext(
             agent_invocation_mode=AgentInvocationMode.DIRECT,
             knowledge_base_scope=knowledge_base_scope,
-            memory_enabled=await load_follow_up_memory_enabled(conversation_id, run_user_id),
+            **await load_follow_up_memory_capabilities(conversation_id, run_user_id),
         )
     try:
         result = await trigger_agent_follow_up(

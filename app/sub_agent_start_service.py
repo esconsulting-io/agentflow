@@ -209,7 +209,10 @@ async def start_sub_agent(
                 "sub_agent_id": subagent_id,
             },
         )
-        tool_preflight = _ToolPreflightState(memory_enabled=user_settings["capabilities"]["memoryEnabled"])
+        tool_preflight = _ToolPreflightState(
+            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+            chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
+        )
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
         # Continuations wait for the serialized goal snapshot below.
         if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):

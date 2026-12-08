@@ -75,7 +75,7 @@ async def test_evaluation_run_is_not_offered_the_memory_tools(tenant: Tenant) ->
     memory_off = await _main_agent_tool_names(tenant, await _run_context(tenant, is_evaluation=True))
 
     assert memory_on >= MEMORY_TOOL_NAMES
-    assert memory_off == memory_on - MEMORY_TOOL_NAMES
+    assert memory_off == memory_on - MEMORY_TOOL_NAMES - {"search_past_conversations"}
 
 
 async def test_tool_catalog_read_without_a_request_context_omits_the_memory_tools(tenant: Tenant) -> None:

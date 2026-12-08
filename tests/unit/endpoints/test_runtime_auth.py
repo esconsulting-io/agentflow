@@ -45,6 +45,7 @@ from framework.services.scoped_config_effective_service import (
     EffectiveScopedConfig,
 )
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
+from tests.fixtures.settings import user_settings_fixture
 
 
 def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) -> None:
@@ -87,7 +88,7 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
             get_agent_by_id=AsyncMock(return_value=author),
         ),
     )
-    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
     _mount_agent_catalog(app)
@@ -1743,7 +1744,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     load_agent = AsyncMock(side_effect=lambda target_id: parent if target_id == parent_id else agent)
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
     monkeypatch.setattr(direct_run_routes, "get_agent_by_id", load_agent)
-    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService())
     _mount_agent_catalog(app)

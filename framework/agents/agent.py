@@ -1624,6 +1624,10 @@ class Agent(PromptMixin, Executable):
         unavailable_tool_names = (
             runtime_resources.unavailable_tool_names if runtime_resources is not None else frozenset()
         )
+        if not memory_enabled:
+            unavailable_tool_names |= MEMORY_TOOL_NAMES
+        if request_context is None or not request_context.chat_search_enabled:
+            unavailable_tool_names |= {"search_past_conversations"}
         from framework.mcp.runtime_tool import McpTool
 
         has_mcp_tools = any(
@@ -1671,10 +1675,7 @@ class Agent(PromptMixin, Executable):
             # sub-agents run, so an agent without sub-agents can never use them.
             if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
                 continue
-            # A producer whose graph dependencies (artifact types, playbooks)
-            # are unavailable to this run is omitted with them, and the memory
-            # tools are omitted when memory is off for the run.
-            if tool_name in unavailable_tool_names or (not memory_enabled and tool_name in MEMORY_TOOL_NAMES):
+            if tool_name in unavailable_tool_names:
                 continue
             # Saved, selected and inherited question grants never transfer
             # ownership of the user conversation to a delegated worker.
@@ -4222,16 +4223,14 @@ class Agent(PromptMixin, Executable):
         retrieval_mode = resolve_retrieval_mode(self.config.retrieval_mode, request_context.retrieval_mode)
         request_context = dataclasses.replace(
             request_context,
-            memory_policy=(
-                request_context.memory_policy
-                if request_context.memory_policy is not None
-                else effective_memory_policy(
-                    self.config.memory_policy,
-                    None,
-                    get_auth_principal(),
-                    memory_enabled=request_context.memory_enabled,
-                )
+            memory_policy=effective_memory_policy(
+                self.config.memory_policy,
+                request_context.memory_policy,
+                get_auth_principal(),
+                memory_enabled=request_context.memory_enabled,
+                chat_search_enabled=request_context.chat_search_enabled,
             ),
+            archival_recall_items=request_context.archival_recall_items if request_context.memory_enabled else [],
             retrieval_mode=retrieval_mode,
         )
         from framework.services.foreground_approvals import resumed_foreground_turn_budget

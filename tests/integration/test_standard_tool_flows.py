@@ -216,15 +216,15 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
         assert isinstance(json.loads(await dispatch(configured, conversation_id, user_id, name, arguments)), str)
 
 
-async def test_empty_custom_agent_recovers_conversations_and_memory_off_gates_past_ones(custom_agent):
+async def test_empty_custom_agent_recovers_conversations_with_independent_chat_search_control(custom_agent):
     db, agent, conversation_id, user_id = custom_agent
-    memory_off = RuntimeContext(memory_enabled=False)
-    memory_on = RuntimeContext(memory_enabled=True)
+    search_off = RuntimeContext(memory_enabled=True, chat_search_enabled=False)
+    search_on = RuntimeContext(memory_enabled=False, chat_search_enabled=True)
     await ConversationService.add_user_message_part(
         conversation_id=conversation_id, content="Nebula decision is cobalt.", seq=0
     )
     result = await dispatch(
-        agent, conversation_id, user_id, "search_current_conversation", {"query": "Nebula"}, memory_off
+        agent, conversation_id, user_id, "search_current_conversation", {"query": "Nebula"}, search_off
     )
     assert "cobalt" in result
     previous = await ConversationService.create_conversation(owner_user_id=user_id, agent_id=agent._db_agent_id)
@@ -232,20 +232,25 @@ async def test_empty_custom_agent_recovers_conversations_and_memory_off_gates_pa
         await ConversationService.add_user_message_part(
             conversation_id=previous.id, content="Orion decision is emerald.", seq=0
         )
-        # A run with memory off is refused past conversations.
-        for name, arguments in (
-            ("search_past_conversations", {"query": "Orion"}),
-            ("read_conversation", {"target_conversation_id": previous.id}),
-        ):
-            refused = json.loads(await dispatch(agent, conversation_id, user_id, name, arguments, memory_off))
-            assert refused["error_type"] == "MEMORY_DISABLED"
-            assert "emerald" not in json.dumps(refused)
+        assert "search_past_conversations" not in agent.resolve_selected_tool_names(None, request_context=search_off)
+        refused = json.loads(
+            await dispatch(
+                agent,
+                conversation_id,
+                user_id,
+                "read_conversation",
+                {"target_conversation_id": previous.id},
+                search_off,
+            )
+        )
+        assert refused["error_type"] == "CHAT_SEARCH_DISABLED"
+        assert "emerald" not in json.dumps(refused)
         found = await dispatch(
-            agent, conversation_id, user_id, "search_past_conversations", {"query": "Orion"}, memory_on
+            agent, conversation_id, user_id, "search_past_conversations", {"query": "Orion"}, search_on
         )
         assert "emerald" in found
         read = await dispatch(
-            agent, conversation_id, user_id, "read_conversation", {"target_conversation_id": previous.id}, memory_on
+            agent, conversation_id, user_id, "read_conversation", {"target_conversation_id": previous.id}, search_on
         )
         assert "emerald" in read
         assert "[end_of_conversation]" in read

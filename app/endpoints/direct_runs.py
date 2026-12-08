@@ -59,7 +59,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.execution.request_lock import RequestLockUnavailable
-from framework.execution.request_preparation import load_run_memory_enabled
+from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
@@ -124,10 +124,12 @@ def _direct_tool_runtime_context(
     *,
     origin_type: str,
     memory_enabled: bool,
+    chat_search_enabled: bool = False,
     memory_policy: MemoryPolicy,
 ) -> RuntimeContext:
     return RuntimeContext(
         memory_enabled=memory_enabled,
+        chat_search_enabled=chat_search_enabled,
         memory_policy=memory_policy,
         knowledge_base_scope=get_knowledge_base_scope(),
         tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
@@ -447,15 +449,15 @@ async def run_tool_directly(
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        memory_enabled = await load_run_memory_enabled(current_user.user_id, current_user)
+        memory_capabilities = await load_run_memory_capabilities(current_user.user_id, current_user)
         # With memory off the memory tools are hidden, here as in agent runs.
-        if not memory_enabled and tool.name in MEMORY_TOOL_NAMES:
+        if not memory_capabilities["memory_enabled"] and tool.name in MEMORY_TOOL_NAMES:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
         memory_policy = effective_memory_policy(
             tool_owner.config.memory_policy,
             None,
             current_user,
-            memory_enabled=memory_enabled,
+            **memory_capabilities,
         )
         agent_scope_id = _resolve_agent_db_id(agent, agent_id)
         # Unconditional so a sub-agent owner without ``_db_agent_id``
@@ -611,7 +613,7 @@ async def run_tool_directly(
             request_context = _direct_tool_runtime_context(
                 request,
                 origin_type=origin_type,
-                memory_enabled=memory_enabled,
+                **memory_capabilities,
                 memory_policy=memory_policy,
             )
             run_kwargs: dict[str, Any] = {

@@ -22,6 +22,7 @@ from framework.extensions import (
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.services.settings_service import SettingsService
 from tests.fixtures.prompt_blocks import prompt_block_row
+from tests.fixtures.settings import user_settings_fixture
 
 
 def _user(*, runtime_budget_context=None):
@@ -66,7 +67,7 @@ async def test_fetch_user_profile_uses_registered_provider(
     assert await _fetch_user_profile() == expected
     context = _build_request_context(
         current_user=_user(),
-        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_settings=user_settings_fixture(),
         user_timezone="America/New_York",
         user_profile=expected,
     )
@@ -214,7 +215,7 @@ def test_request_context_inherits_authenticated_budget_context():
 
     context = _build_request_context(
         current_user=_user(runtime_budget_context=budget_context),
-        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_settings=user_settings_fixture(),
         user_timezone="UTC",
     )
 
@@ -394,7 +395,7 @@ def test_render_page_context_escapes_client_controlled_values():
 def test_empty_page_context_is_omitted(page):
     context = _build_request_context(
         current_user=_user(),
-        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_settings=user_settings_fixture(),
         user_timezone="America/New_York",
         session_context={"page": page},
     )
@@ -424,7 +425,7 @@ def test_build_request_context_extracts_personalization_profile_fields():
     context = _build_request_context(
         current_user=_user(),
         user_settings={
-            "capabilities": {"memoryEnabled": True},
+            "capabilities": user_settings_fixture()["capabilities"],
             "personalization": {
                 "aboutUser": "Works on enterprise sales",
                 "nickname": "Ace",
@@ -456,7 +457,7 @@ def test_build_request_context_keeps_authenticated_name_with_extension_profile_f
             email="test@example.com",
             runtime_budget_context=tenant_budget_context("tenant-a"),
         ),
-        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_settings=user_settings_fixture(),
         user_timezone="America/New_York",
         user_profile=RequestUserProfile(title="Core", department="Profile"),
     )
@@ -491,7 +492,7 @@ async def test_timezone_less_request_resolves_the_stored_value_and_renders_it(mo
     )
     context = _build_request_context(
         current_user=_user(),
-        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_settings=user_settings_fixture(),
         user_timezone=await SettingsService().resolve_user_timezone("user-1", client_timezone=None),
     )
 
@@ -505,7 +506,7 @@ def test_current_user_omits_the_timezone_line_when_nothing_is_known():
     """No UTC default anywhere: an unknown timezone renders no Timezone line."""
     context = _build_request_context(
         current_user=_user(),
-        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_settings=user_settings_fixture(),
         user_timezone=None,
     )
 

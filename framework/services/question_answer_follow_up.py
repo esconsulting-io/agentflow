@@ -17,7 +17,7 @@ from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.request_preparation import load_follow_up_memory_enabled
+from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
@@ -133,7 +133,7 @@ async def trigger_question_answer_follow_up(*, conversation_id: str, request_id:
             run_kwargs={
                 "request_context": RuntimeContext(
                     agent_invocation_mode=AgentInvocationMode.DIRECT,
-                    memory_enabled=await load_follow_up_memory_enabled(conversation_id, get_user_id()),
+                    **await load_follow_up_memory_capabilities(conversation_id, get_user_id()),
                 )
             },
             conversation_run_id=run_id,

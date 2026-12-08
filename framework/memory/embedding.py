@@ -84,12 +84,17 @@ async def embed_memory_query(
 
 
 async def embed_memory_contents(contents: list[str], *, model: str) -> list[list[float]]:
-    """Embed archival memory contents in one batched call (order preserved)."""
+    """Embed distinct archival contents once, returning independent vectors in the original order."""
     if not contents:
         return []
     embedder = get_memory_embedder(model)
-    vectors = await embedder.embed_documents(contents)
-    if len(vectors) != len(contents):
-        raise RuntimeError(f"memory embedder returned {len(vectors)} vectors for {len(contents)} inputs")
+    unique_contents = list(dict.fromkeys(contents))
+    vectors = await embedder.embed_documents(unique_contents)
+    if len(vectors) != len(unique_contents):
+        raise RuntimeError(f"memory embedder returned {len(vectors)} vectors for {len(unique_contents)} inputs")
     native_dimension = _native_dimension(embedder)
-    return [pad_to_storage_dimension(vector, native_dimension=native_dimension) for vector in vectors]
+    by_content = {
+        content: pad_to_storage_dimension(vector, native_dimension=native_dimension)
+        for content, vector in zip(unique_contents, vectors, strict=True)
+    }
+    return [list(by_content[content]) for content in contents]

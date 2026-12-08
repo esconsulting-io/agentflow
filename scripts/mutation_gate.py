@@ -506,10 +506,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M132-memory-character-cap",
         "tools/memory/memory_tools.py",
-        "memories = [_recall_item(match) for match in ranked]",
+        "memories = [_recall_item(match, accessible_sources) for match in ranked]",
         "memories = []\n    used = 0\n    for match in ranked:\n"
         "        used += len(match.content)\n        if memories and used > 8_000:\n"
-        "            break\n        memories.append(_recall_item(match))",
+        "            break\n        memories.append(_recall_item(match, accessible_sources))",
         "Selected saved facts are discarded locally before framework paging can retain them.",
         (
             "tests/integration/tools/test_recall_memory.py::"

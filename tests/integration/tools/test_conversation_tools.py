@@ -155,6 +155,7 @@ async def _run(
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
     memory_enabled: bool = True,
+    chat_search_enabled: bool = True,
 ) -> list[Event]:
     async with tenant_context(env.name):
         runtime = build_tool_runtime_context(
@@ -165,7 +166,7 @@ async def _run(
             tenant_id=env.name,
             user_id=user,
             agent_id=agent or env.agent,
-            request_context=RuntimeContext(memory_enabled=memory_enabled),
+            request_context=RuntimeContext(memory_enabled=memory_enabled, chat_search_enabled=chat_search_enabled),
         )
         return [event async for event in tool.get().run(arguments, runtime=runtime)]
 
@@ -491,9 +492,8 @@ async def test_read_conversation_rejects_a_padded_id_in_the_schema(tenant: Tenan
     )
 
 
-async def test_read_conversation_honours_the_runs_memory_off_for_past_conversations_only(tenant: Tenant) -> None:
-    """Fails when a run with memory off (an evaluation run as the launching user) reads the user's past
-    conversations because the user's stored settings have Memory on, or when it blocks the current conversation."""
+async def test_read_conversation_honours_chat_search_consent_for_past_conversations_only(tenant: Tenant) -> None:
+    """The run's history opt-out overrides stored consent without blocking its current conversation."""
     user = _user_id("read-memory")
     past = await _conversation(tenant, "Past", owner=user)
     current = await _conversation(tenant, "Current", owner=user)
@@ -509,6 +509,7 @@ async def test_read_conversation_honours_the_runs_memory_off_for_past_conversati
             user=user,
             conversation_id=current,
             memory_enabled=False,
+            chat_search_enabled=False,
         )
     )
     current_page = _result(
@@ -519,14 +520,14 @@ async def test_read_conversation_honours_the_runs_memory_off_for_past_conversati
             user=user,
             conversation_id=current,
             memory_enabled=False,
+            chat_search_enabled=False,
         )
     )
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
-        "MEMORY_DISABLED",
+        "CHAT_SEARCH_DISABLED",
         False,
-        "Memory is off for this conversation, so past conversations can't be read. "
-        "The current conversation is still readable.",
+        "Past-chat search is off, so past conversations cannot be read. The current conversation is still readable.",
     )
     assert current_page.endswith("[seq:0 | User | 2026-08-31T23:50Z] current turn\n[end_of_conversation]")
 
@@ -885,20 +886,18 @@ async def test_search_past_conversations_rejects_invalid_arguments(
     assert (error["error_type"], error["retryable"]) == (error_type, False)
 
 
-async def test_search_past_conversations_refuses_while_the_runs_memory_is_off(tenant: Tenant) -> None:
-    """Fails when a run with memory off (an evaluation run as the launching user) searches the user's past
-    conversations because the user's stored settings have Memory on."""
+async def test_search_past_conversations_refuses_when_the_runs_chat_search_is_off(tenant: Tenant) -> None:
+    """Stored saved-memory consent cannot override a run's past-chat opt-out."""
     user = _user_id("past-memory")
     await _acme_conversation(tenant, user)
     await _set_memory(tenant, user, enabled=True)
 
-    error = _error(await _search_past(tenant, {"query": "Acme renewal"}, user, memory_enabled=False))
+    error = _error(await _search_past(tenant, {"query": "Acme renewal"}, user, chat_search_enabled=False))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
-        "MEMORY_DISABLED",
+        "CHAT_SEARCH_DISABLED",
         False,
-        "Memory is off for this conversation, so past conversations can't be searched. "
-        "If the user wants them searched, they can turn Memory on in Settings.",
+        "Past-chat search is off. The user can enable Search past chats in Memory settings.",
     )
 
 

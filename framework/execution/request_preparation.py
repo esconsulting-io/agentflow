@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from html import escape
-from typing import Any
+from typing import Any, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,29 +33,30 @@ async def _load_user_settings(user_id: str, *, session: AsyncSession | None = No
     return await settings_service.get_settings(user_id=user_id, session=session)
 
 
-async def load_run_memory_enabled(user_id: str, principal: Any) -> bool:
-    """Whether memory is on for a run that skips chat preparation (direct tool runs, artifact tool actions).
+class RunMemoryCapabilities(TypedDict):
+    memory_enabled: bool
+    chat_search_enabled: bool
 
-    The user's settings with the principal's scoped runtime settings merged over them, as chat preparation reads them.
-    """
+
+async def load_run_memory_capabilities(user_id: str, principal: Any) -> RunMemoryCapabilities:
+    """Resolve independent saved-memory and history permissions in one settings read."""
     user_settings = merge_runtime_effective_settings(await _load_user_settings(user_id), principal)
-    return user_settings["capabilities"]["memoryEnabled"]
+    return {
+        "memory_enabled": user_settings["capabilities"]["memoryEnabled"],
+        "chat_search_enabled": user_settings["capabilities"]["chatSearchEnabled"],
+    }
 
 
-async def load_follow_up_memory_enabled(conversation_id: str, user_id: str | None) -> bool:
-    """Whether memory is on for a turn a conversation runs without a chat request (a follow-up or a wake).
-
-    An evaluation conversation runs with memory off, as its chat turns do; any other conversation uses the
-    user's settings under the bound principal (``load_run_memory_enabled``).
-    """
+async def load_follow_up_memory_capabilities(conversation_id: str, user_id: str | None) -> RunMemoryCapabilities:
+    """Refresh current permissions for a wake; evaluation conversations have neither permission."""
     if not user_id:
         raise ValueError("A follow-up turn requires the user it runs as to resolve memory")
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
         raise ValueError(f"Conversation '{conversation_id}' does not exist")
     if conversation.origin_type == EXPERIMENT_ORIGIN_TYPE or active_eval_environment() is not None:
-        return False
-    return await load_run_memory_enabled(user_id, get_auth_principal())
+        return {"memory_enabled": False, "chat_search_enabled": False}
+    return await load_run_memory_capabilities(user_id, get_auth_principal())
 
 
 def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:
@@ -99,6 +100,7 @@ def _build_request_context(
         user_company=current_user.tenant_name,
         user_timezone=user_timezone,
         memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
         budget_context=current_user.runtime_budget_context,
     )
     if current_user.name:
@@ -250,3 +252,35 @@ _SESSION_CONTEXT_RENDERERS: dict[str, Any] = {
     "page": _render_page_context,
     "selection": _render_selection_context,
 }
+
+
+def _isolate_evaluation_settings(
+    request: Any,
+    user_settings: dict[str, Any],
+    *,
+    is_evaluation: bool,
+) -> dict[str, Any]:
+    """Exclude the initiator's private context before evaluation prompt preparation."""
+    if not is_evaluation:
+        return user_settings
+    request.session_context = None
+    return {
+        **user_settings,
+        "personalization": None,
+        "capabilities": {
+            **user_settings["capabilities"],
+            "memoryEnabled": False,
+            "memoryLearningEnabled": False,
+            "chatSearchEnabled": False,
+        },
+    }
+
+
+def _prompt_config_for_agent(prompt_configs: Any, agent: Any) -> dict[str, Any] | None:
+    if not isinstance(prompt_configs, dict):
+        return None
+    agent_id = getattr(agent, "_db_agent_id", None)
+    if not isinstance(agent_id, str) or not agent_id:
+        return None
+    config = prompt_configs.get(agent_id)
+    return config if isinstance(config, dict) else None

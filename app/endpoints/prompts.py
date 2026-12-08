@@ -480,6 +480,7 @@ async def preview_prospective_agent_prompt(
         agent_id=draft_id,
         current_user=current_user,
         memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
         http_request=http_request,
     )
     preview_request = SystemPromptPreviewRequest(
@@ -508,6 +509,7 @@ async def _build_draft_preview_agent(
     agent_id: str,
     current_user: AuthenticatedPrincipal,
     memory_enabled: bool,
+    chat_search_enabled: bool = False,
     saved_agent: Agent | None = None,
     http_request: Request | None = None,
 ) -> tuple[Agent, dict[str, str]]:
@@ -614,7 +616,9 @@ async def _build_draft_preview_agent(
         )
     )
     available_tool_names = frozenset(
-        agent.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=memory_enabled))
+        agent.resolve_selected_tool_names(
+            None, request_context=RuntimeContext(memory_enabled=memory_enabled, chat_search_enabled=chat_search_enabled)
+        )
     )
     prospective_context_blocks: dict[str, str] = {}
     if skills and "load_skill" in available_tool_names:
@@ -664,12 +668,14 @@ async def _preview_system_prompt_for_agent(
     """
     try:
         memory_enabled = user_settings["capabilities"]["memoryEnabled"]
+        chat_search_enabled = user_settings["capabilities"]["chatSearchEnabled"]
         if request.agent_draft is not None:
             agent, prospective_context_blocks = await _build_draft_preview_agent(
                 request.agent_draft,
                 agent_id=_resolve_agent_db_id(agent, id),
                 current_user=current_user,
                 memory_enabled=memory_enabled,
+                chat_search_enabled=chat_search_enabled,
                 saved_agent=agent,
                 http_request=http_request,
             )
@@ -691,6 +697,7 @@ async def _preview_system_prompt_for_agent(
             request.memory_policy,
             current_user,
             memory_enabled=memory_enabled,
+            chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
         )
 
         personalization_data = _extract_personalization(user_settings)
@@ -708,10 +715,15 @@ async def _preview_system_prompt_for_agent(
         # artifact selection while building the draft agent.
         if preview_definition is None:
             await agent.bind_runtime_artifact_types(
-                RuntimeContext(artifacts=request.artifacts, memory_enabled=memory_enabled)
+                RuntimeContext(
+                    artifacts=request.artifacts, memory_enabled=memory_enabled, chat_search_enabled=chat_search_enabled
+                )
             )
         set_tools(
-            agent.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=memory_enabled))
+            agent.resolve_selected_tool_names(
+                None,
+                request_context=RuntimeContext(memory_enabled=memory_enabled, chat_search_enabled=chat_search_enabled),
+            )
         )
         agent_db_id = _resolve_agent_db_id(agent, id)
 

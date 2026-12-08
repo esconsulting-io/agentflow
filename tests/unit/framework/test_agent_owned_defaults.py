@@ -48,7 +48,9 @@ def test_explicit_memory_policy_overrides_agent_default() -> None:
     agent_policy = MemoryPolicy(archival_auto_recall=True)
     explicit = MemoryPolicy(conversation_auto_recall=True, min_score=0.4)
 
-    assert effective_memory_policy(agent_policy, explicit, None, memory_enabled=True) is explicit
+    assert (
+        effective_memory_policy(agent_policy, explicit, None, memory_enabled=True, chat_search_enabled=True) == explicit
+    )
 
 
 def test_delegated_agent_inherits_kb_authority_without_root_assignment_selection() -> None:

@@ -67,6 +67,7 @@ from framework.execution.request_preparation import (
     _build_request_context,
     _fetch_user_profile,
     _load_prompt_configs,
+    _prompt_config_for_agent,
     render_local_date_context,
 )
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
@@ -274,16 +275,6 @@ async def _gather_or_cancel(tasks: list[asyncio.Task[Any]]) -> list[Any]:
     except (asyncio.CancelledError, Exception):
         await _cancel_and_drain_tasks(tasks)
         raise
-
-
-def _prompt_config_for_agent(prompt_configs: Any, agent: Any) -> dict[str, Any] | None:
-    if not isinstance(prompt_configs, dict):
-        return None
-    agent_id = getattr(agent, "_db_agent_id", None)
-    if not isinstance(agent_id, str) or not agent_id:
-        return None
-    config = prompt_configs.get(agent_id)
-    return config if isinstance(config, dict) else None
 
 
 async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
@@ -1597,6 +1588,7 @@ async def _prepare_agent_chat_run(
                         retrieval_mode=retrieval_mode,
                         eval_environment=eval_environment,
                         memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+                        chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
                     ),
                 ),
             )
@@ -1892,6 +1884,7 @@ async def _prepare_agent_chat_run(
             artifacts=request.artifacts,
             goal_mode_active=goal_mode_active,
             memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+            chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
             retrieval_mode=retrieval_mode,
             eval_environment=eval_environment,
         )

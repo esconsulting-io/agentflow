@@ -679,6 +679,7 @@ class _MemoryMixin:
         content_embedding: list[float] | None = None,
         content_embedding_model: str | None = None,
         source_conversation_id: str | None = None,
+        clear_source_on_content_change: bool = False,
         valid_until: datetime | None = None,
         set_valid_until: bool = False,
         scope_partition_key: str | None = None,
@@ -780,11 +781,12 @@ class _MemoryMixin:
                     if rejections:
                         raise ShorthandMemoryError(rejections[0])
 
+                content_changed = content is not None and content != row.content
                 if content is not None:
                     row.content = content
                 if kind is not None:
                     row.kind = kind
-                if source_conversation_id is not None:
+                if source_conversation_id is not None or (clear_source_on_content_change and content_changed):
                     row.source_conversation_id = source_conversation_id
                 if set_valid_until:
                     row.valid_until = valid_until

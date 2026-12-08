@@ -26,6 +26,7 @@ from framework.memory.memory_service import (
     parse_memory_version,
     update_memory,
 )
+from framework.memory.provenance import accessible_memory_sources
 
 router = APIRouter(prefix="/memories", tags=["Memory"])
 
@@ -98,14 +99,16 @@ class MemoryUpdateRequest(BaseModel):
         return self
 
 
-def _memory_response(memory: MemoryData) -> MemoryResponse:
+def _memory_response(memory: MemoryData, accessible_sources: set[str]) -> MemoryResponse:
     return MemoryResponse(
         id=memory.id,
         kind=memory.kind,
         content=memory.content,
         scope=memory.scope,
         agent_id=memory.agent_id,
-        source_conversation_id=memory.source_conversation_id,
+        source_conversation_id=(
+            memory.source_conversation_id if memory.source_conversation_id in accessible_sources else None
+        ),
         valid_until=format_memory_timestamp(memory.valid_until) if memory.valid_until is not None else None,
         created_at=format_memory_timestamp(memory.created_at),
         updated_at=format_memory_timestamp(memory.updated_at),
@@ -181,8 +184,11 @@ async def list_memories(
             MemoryListPosition(last.kind, last.scope, last.updated_at, last.id),
             binding=binding,
         )
+    sources = await accessible_memory_sources(
+        context.principal.user_id, [memory.source_conversation_id for memory in memories]
+    )
     return MemoryListResponse(
-        memories=[_memory_response(memory) for memory in memories],
+        memories=[_memory_response(memory, sources) for memory in memories],
         total=total,
         limit=limit,
         offset=offset,
@@ -214,7 +220,10 @@ async def create_memory_endpoint(
         raise _memory_invalid(e) from e
     if created.outcome == "unchanged_duplicate":
         response.status_code = status.HTTP_200_OK
-    return _memory_response(created.memory)
+    return _memory_response(
+        created.memory,
+        await accessible_memory_sources(context.principal.user_id, [created.memory.source_conversation_id]),
+    )
 
 
 @router.get("/{memory_id}", response_model=MemoryResponse, responses=api_error_responses(404))
@@ -226,7 +235,9 @@ async def get_memory_endpoint(memory_id: MemoryIdPath, context: PersonalContext)
     )
     if memory is None:
         raise _memory_not_found(memory_id)
-    return _memory_response(memory)
+    return _memory_response(
+        memory, await accessible_memory_sources(context.principal.user_id, [memory.source_conversation_id])
+    )
 
 
 @router.patch("/{memory_id}", response_model=MemoryResponse, responses=api_error_responses(404, 409, 422))
@@ -247,6 +258,7 @@ async def update_memory_endpoint(
             str(memory_id),
             expected_updated_at=request.expected_updated_at,
             content=request.content,
+            clear_source_on_content_change=request.content is not None,
             kind=request.kind,
             valid_until=request.valid_until,
             set_valid_until="valid_until" in request.model_fields_set,
@@ -260,7 +272,9 @@ async def update_memory_endpoint(
         raise _memory_invalid(e) from e
     if memory is None:
         raise _memory_not_found(memory_id)
-    return _memory_response(memory)
+    return _memory_response(
+        memory, await accessible_memory_sources(context.principal.user_id, [memory.source_conversation_id])
+    )
 
 
 @router.delete(

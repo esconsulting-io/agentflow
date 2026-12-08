@@ -231,6 +231,11 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
         AsyncMock(side_effect=[_snapshot(include_knowledge_base_scope=False), _snapshot(autonomy="autonomous")]),
     )
     monkeypatch.setattr(goal_follow_up_context.GoalService, "reconcile_goal_state_event", AsyncMock())
+    monkeypatch.setattr(
+        goal_follow_up_context,
+        "load_follow_up_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": False, "chat_search_enabled": True}),
+    )
 
     fallback_scope = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -255,6 +260,10 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
 
     assert supervised is not None
     assert supervised.request_context.goal_unattended is True
+    assert supervised.request_context.memory_enabled is False
+    assert supervised.request_context.chat_search_enabled is True
+    assert original.memory_enabled is True
+    assert original.chat_search_enabled is False
     assert supervised.request_context.budget_context == tenant_budget_context("tenant-a")
     assert supervised.request_context.knowledge_base_scope is not None
     assert supervised.request_context.knowledge_base_scope.authority.selected_scope == ScopeRef(

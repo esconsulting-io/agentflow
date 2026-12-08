@@ -20,6 +20,7 @@ from framework.execution.runtime_sessions import (
     revoke_runtime_snapshots_for_scope_in_session,
     runtime_principal_key,
 )
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -500,8 +501,10 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
             assert await db.verify_conversation_access(
                 conversation_id, identity.user_id, scope_partition_key=current_runtime_scope_partition()
             ) is (account == "one")
-            settings = merge_runtime_effective_settings({"capabilities": {"memoryEnabled": True}}, principal)
+            settings = merge_runtime_effective_settings(user_settings_fixture(), principal)
             assert settings["capabilities"]["memoryEnabled"] is (account != "one")
+            assert settings["capabilities"]["memoryLearningEnabled"] is False
+            assert settings["capabilities"]["chatSearchEnabled"] is False
             context = _build_request_context(current_user=principal, user_settings=settings, user_timezone=None)
             assert context.budget_context == principal.runtime_budget_context
             assert context.budget_context.funder_subject.subject_id == tenant

@@ -745,7 +745,7 @@ def _runtime(monkeypatch, captured):
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
     monkeypatch.setattr(sleep_time, "CREATION_DELAY_SECONDS", 0)
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
     monkeypatch.setattr(sleep_time, "fire_and_forget", lambda coro, **_kwargs: captured.append(coro))
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
@@ -1178,7 +1178,9 @@ async def test_failure_after_prepare_but_before_provider_dispatch_releases_claim
     db, identity, user = conversation
     captured = []
     _runtime(monkeypatch, captured)
-    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(side_effect=RuntimeError("settings unavailable")))
+    monkeypatch.setattr(
+        sleep_time, "_memory_learning_enabled", AsyncMock(side_effect=RuntimeError("settings unavailable"))
+    )
 
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
     await captured.pop()

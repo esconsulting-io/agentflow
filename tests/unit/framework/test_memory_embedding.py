@@ -98,3 +98,17 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     assert lookup.call_args.kwargs["provider"] == "openai"
     dispatch.assert_not_awaited()
     reserve.assert_not_awaited()
+
+
+async def test_repeated_facts_are_embedded_once_without_changing_vector_order_or_aliasing(monkeypatch):
+    first = [1.0] + [0.0] * 1535
+    second = [0.0, 1.0] + [0.0] * 1534
+    documents = AsyncMock(return_value=[first, second])
+    monkeypatch.setattr(embedding.LiteLLMEmbedder, "embed_documents", documents)
+    vectors = await embedding.embed_memory_contents(
+        ["same fact", "different fact", "same fact"], model="openai/text-embedding-3-small"
+    )
+    documents.assert_awaited_once_with(["same fact", "different fact"])
+    assert vectors == [first, second, first]
+    vectors[0][0] = 0.5
+    assert vectors[2][0] == 1.0

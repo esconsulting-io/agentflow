@@ -208,7 +208,7 @@ def _validate_content(content: str, kind: MemoryKind) -> None:
 
 
 async def _embed_archival_content(content: str, kind: MemoryKind) -> tuple[list[float] | None, str | None]:
-    """Embed archival content synchronously; ``core`` rows are never searched.
+    """Embed archival content synchronously; core rows use keyword recall without vectors.
 
     Raises if embedding fails so the write fails loudly rather than persisting an
     archival row with a NULL vector that hybrid recall would silently miss.
@@ -263,6 +263,8 @@ async def update_memory(
     kind: MemoryKind | None = None,
     valid_until: datetime | None = None,
     set_valid_until: bool = False,
+    source_conversation_id: str | None = None,
+    clear_source_on_content_change: bool = False,
     partition: MemoryScopePartition | None = None,
     expected_updated_at: datetime | None = None,
     requesting_agent_id: str | None = None,
@@ -312,6 +314,8 @@ async def update_memory(
         content_embedding_model=embedding_model,
         valid_until=stored_valid_until,
         set_valid_until=set_valid_until,
+        source_conversation_id=source_conversation_id,
+        clear_source_on_content_change=clear_source_on_content_change,
         expected_updated_at=expected_updated_at,
         requesting_agent_id=requesting_agent_id,
         enforce_agent_scope=enforce_agent_scope,

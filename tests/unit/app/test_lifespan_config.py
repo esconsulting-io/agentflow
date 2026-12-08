@@ -48,6 +48,8 @@ def test_worker_mode_rejects_unknown_value(monkeypatch):
 
 
 def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI, AsyncMock, list[AsyncMock]]:
+    import asyncio
+
     class Application:
         registry = object()
 
@@ -61,7 +63,11 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
         return None
 
     initialize_worker_tenants = AsyncMock()
-    worker_loops = [AsyncMock() for _ in range(7)]
+
+    async def worker_loop(*_args, **_kwargs) -> None:
+        await asyncio.Future()
+
+    worker_loops = [AsyncMock(side_effect=worker_loop) for _ in range(7)]
     monkeypatch.setattr(lifespan_module, "_start_observability", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app, **_kwargs: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
@@ -87,6 +93,14 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
         strict=True,
     ):
         monkeypatch.setattr(lifespan_module, name, worker_loop)
+    for name in (
+        "_run_conversation_run_reaper",
+        "_run_mcp_projection_refresh_worker",
+        "run_tenant_provisioning_worker",
+        "run_funder_recovery_worker",
+        "run_financial_projection_worker",
+    ):
+        monkeypatch.setattr(lifespan_module, name, AsyncMock(side_effect=worker_loops[0].side_effect))
     monkeypatch.setattr(lifespan_module, "drain_background_tasks", no_async_work)
     monkeypatch.setattr(lifespan_module, "_cleanup_knowledge_bases", no_async_work)
     monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_work)

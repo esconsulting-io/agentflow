@@ -27,7 +27,7 @@ from framework.budget.context import BudgetContext
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.request_preparation import load_follow_up_memory_enabled
+from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
@@ -343,7 +343,7 @@ async def wake_parent_with_child_message(
             else RuntimeContext(
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 knowledge_base_scope=knowledge_base_scope,
-                memory_enabled=await load_follow_up_memory_enabled(conversation_id, user_id),
+                **await load_follow_up_memory_capabilities(conversation_id, user_id),
             )
         )
         request_context.agent_message_chain_id = agent_message_chain_id

@@ -112,6 +112,8 @@ class Tenant:
         user_id: str | None = None,
         ambient_user_id: str | None = None,
         memory_policy: MemoryPolicy = _AGENT_DEFAULT_MEMORY_POLICY,
+        memory_enabled: bool = True,
+        chat_search_enabled: bool = False,
         agent_approval_opt_out: bool = False,
         approval: ApprovalStatus | None = None,
     ) -> list[Event]:
@@ -134,7 +136,11 @@ class Tenant:
                     user_id=acting_user,
                     agent_id=agent_id,
                     conversation_id=conversation_id,
-                    request_context=RuntimeContext(memory_enabled=True, memory_policy=memory_policy),
+                    request_context=RuntimeContext(
+                        memory_enabled=memory_enabled,
+                        chat_search_enabled=chat_search_enabled,
+                        memory_policy=memory_policy,
+                    ),
                 )
                 # Store/CAS cases may explicitly exercise the supported per-agent approval opt-out.
                 # Default approval is proved separately through the real agent factory and executor.

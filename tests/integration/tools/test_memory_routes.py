@@ -409,3 +409,32 @@ async def test_memory_cursor_seek_avoids_deep_offset_scan_with_matching_index(te
     # fetch 20 heap rows in index order. Neither plan should traverse the old prefix.
     assert scanned(after) <= 100, after
     print({"memory_cursor_plan": {"before_scanned": scanned(before), "after_scanned": scanned(after)}})
+
+
+async def test_manual_content_edit_clears_source_and_inaccessible_sources_are_hidden(
+    tenant: Tenant, client: AsyncClient
+):
+    source = await tenant.create_conversation()
+    foreign = await tenant.create_conversation(user_id=tenant.other_user_id)
+    tool_result(await tenant.run(save_memory, {"content": "User prefers metric units."}, conversation_id=source))
+    rows = (await client.get("/api/v1/memories", params={"scope": "all"})).json()["memories"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source_conversation_id"] == source
+    unchanged = await client.patch(
+        f"/api/v1/memories/{row['id']}", json={"expected_updated_at": row["updated_at"], "content": row["content"]}
+    )
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json()["source_conversation_id"] == source
+    row = unchanged.json()
+    response = await client.patch(
+        f"/api/v1/memories/{row['id']}",
+        json={"expected_updated_at": row["updated_at"], "content": "User prefers imperial units."},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["source_conversation_id"] is None
+    await tenant.sql(
+        "UPDATE memories SET source_conversation_id = :source WHERE id = CAST(:id AS uuid)",
+        {"source": foreign, "id": row["id"]},
+    )
+    assert (await client.get(f"/api/v1/memories/{row['id']}")).json()["source_conversation_id"] is None

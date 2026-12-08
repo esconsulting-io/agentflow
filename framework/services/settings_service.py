@@ -80,6 +80,8 @@ class AppearanceSettingsPatch(_SettingsSectionPatch):
 
 class CapabilitiesSettingsPatch(_SettingsSectionPatch):
     memory_enabled: bool = Field(default=True, alias="memoryEnabled")
+    memory_learning_enabled: bool = Field(default=True, alias="memoryLearningEnabled")
+    chat_search_enabled: bool = Field(default=True, alias="chatSearchEnabled")
 
 
 class ModelSettingsPatch(_SettingsSectionPatch):
@@ -162,6 +164,8 @@ class AppearanceSettings(_SettingsSectionPatch):
 
 class CapabilitiesSettings(_SettingsSectionPatch):
     memory_enabled: bool = Field(alias="memoryEnabled")
+    memory_learning_enabled: bool = Field(alias="memoryLearningEnabled")
+    chat_search_enabled: bool = Field(alias="chatSearchEnabled")
 
 
 class ModelSettings(_SettingsSectionPatch):

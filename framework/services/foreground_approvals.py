@@ -331,6 +331,7 @@ def _foreground_checkpoint(
         tool_policy_fingerprints=scope.fingerprints,
         tool_runtime=ToolRuntimeSnapshot(
             memory_enabled=scope.runtime.memory_enabled,
+            chat_search_enabled=scope.runtime.chat_search_enabled,
             memory_policy=scope.runtime.memory_policy,
             resources=scope.runtime.resources,
             client=scope.runtime.client,

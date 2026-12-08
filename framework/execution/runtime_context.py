@@ -104,6 +104,7 @@ class RuntimeContext:
     retrieval_mode: RetrievalMode | None = None
     # Whether memory is on for the run, resolved from the user's settings by the run's entry point.
     memory_enabled: bool = field(kw_only=True)
+    chat_search_enabled: bool = field(default=False, kw_only=True)
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     artifact_viewer_id: str | None = None
     knowledge_bases: list[str] | None = None
@@ -184,6 +185,7 @@ class RuntimeContext:
         if self.retrieval_mode is not None:
             self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
         self.memory_enabled = _required_bool(self.memory_enabled, "memory_enabled")
+        self.chat_search_enabled = _required_bool(self.chat_search_enabled, "chat_search_enabled")
         self.set_archival_recall_items(self.archival_recall_items)
         self.artifact_viewer_id = _optional_string(self.artifact_viewer_id, "artifact_viewer_id")
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
@@ -361,6 +363,7 @@ class RuntimeContext:
         if context.memory_policy is not None:
             payload["memory_policy"] = context.memory_policy.model_dump()
         payload["memory_enabled"] = context.memory_enabled
+        payload["chat_search_enabled"] = context.chat_search_enabled
         if context.automated:
             payload["automated"] = True
         if context.interactive_client is not None:

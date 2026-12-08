@@ -8,13 +8,14 @@ missing (chat surfaces it as a context-loading warning).
 
 import asyncio
 from collections.abc import Awaitable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Generic, Literal, TypeVar
 
 from framework.cancellation import OperationCancelled
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import recall_archival_matches
+from framework.memory.provenance import accessible_memory_sources
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy
@@ -103,7 +104,17 @@ async def auto_recall_archival_memory(
             limit=memory_policy.archival_limit,
             min_score=memory_policy.min_score,
         )
-        return recall.matches if recall is not None else []
+        matches = recall.matches if recall is not None else []
+        sources = await accessible_memory_sources(user_id, [match.source_conversation_id for match in matches])
+        return [
+            replace(
+                match,
+                source_conversation_id=(
+                    match.source_conversation_id if match.source_conversation_id in sources else None
+                ),
+            )
+            for match in matches
+        ]
 
     return await _run_auto_recall(
         _recall(),

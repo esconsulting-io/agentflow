@@ -133,7 +133,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
 
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
-    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(
         sleep_time,
         "resolve_task_model",

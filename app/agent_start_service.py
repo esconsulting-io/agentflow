@@ -163,9 +163,10 @@ from framework.execution.request_lock import (
 )
 from framework.execution.request_preparation import (
     _extract_personalization,
+    _isolate_evaluation_settings,
     _load_prompt_configs,
     _load_user_settings,
-    load_run_memory_enabled,
+    load_run_memory_capabilities,
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import (
@@ -405,6 +406,7 @@ def _apply_agent_defaults(
         request.memory_policy,
         get_auth_principal(),
         memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
     )
 
 
@@ -1386,6 +1388,7 @@ async def _fail_unhanded_chat_turn(
 class _ToolPreflightState:
     # Whether memory is on for the turn; the preflight catalog omits the memory tools when it is off.
     memory_enabled: bool
+    chat_search_enabled: bool = False
     approval_policy_context: str | dict[str, list[str]] | None = None
     prepared_active_goal: _PreparedActiveGoal | None = None
 
@@ -1412,6 +1415,7 @@ async def _prepare_tool_preflight(
         goal_mode_active=state.prepared_active_goal.snapshot is not None,
         artifacts=request.artifacts,
         memory_enabled=state.memory_enabled,
+        chat_search_enabled=state.chat_search_enabled,
     )
     await tool_catalog.bind_runtime_artifact_types(request_context)
     state.approval_policy_context = _resolve_and_validate_tools(
@@ -2006,23 +2010,6 @@ def _apply_chat_request_context(
     return _resolve_agent_db_id(agent, request_agent_id)
 
 
-def _isolate_evaluation_settings(
-    request: BaseAgentRequest,
-    user_settings: dict[str, Any],
-    *,
-    is_evaluation: bool,
-) -> dict[str, Any]:
-    """Exclude the initiator's private context before evaluation prompt preparation."""
-    if not is_evaluation:
-        return user_settings
-    request.session_context = None
-    return {
-        **user_settings,
-        "personalization": None,
-        "capabilities": {**user_settings["capabilities"], "memoryEnabled": False},
-    }
-
-
 def _record_agent_run_dispatch_latency(request_context: RuntimeContext, *, request_started_at: float) -> float:
     request_to_agent_run_ms = round((time.perf_counter() - request_started_at) * 1000.0, 1)
     preparation_timings = request_context.preparation_timings_ms
@@ -2360,6 +2347,7 @@ async def _build_prewarm_request_context(
     owner_agent_id: str | None,
     budget_context: BudgetContext | None,
     memory_enabled: bool,
+    chat_search_enabled: bool = False,
 ) -> RuntimeContext:
     """Build the request context that produces the agent-static cacheable prefix.
 
@@ -2378,6 +2366,7 @@ async def _build_prewarm_request_context(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         budget_context=budget_context,
         memory_enabled=memory_enabled,
+        chat_search_enabled=chat_search_enabled,
     )
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
@@ -2485,7 +2474,7 @@ async def _prewarm_agent_cache_impl(
         agent_name=agent.name,
         owner_agent_id=agent._db_agent_id,
         budget_context=current_user.runtime_budget_context,
-        memory_enabled=await load_run_memory_enabled(current_user.user_id, current_user),
+        **await load_run_memory_capabilities(current_user.user_id, current_user),
     )
     await agent.bind_runtime_artifact_types(request_context)
     system_messages = agent._build_system_messages(request_context=request_context)
@@ -2940,7 +2929,10 @@ async def execute_agent_chat(
                 skill_preview_draft_conversation_id=evaluation.private_draft_conversation_id,
             ),
         )
-        tool_preflight = _ToolPreflightState(memory_enabled=user_settings["capabilities"]["memoryEnabled"])
+        tool_preflight = _ToolPreflightState(
+            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+            chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
+        )
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
         # Continuations wait for the serialized goal snapshot below.
         if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):

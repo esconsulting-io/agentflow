@@ -39,7 +39,7 @@ from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.execution.request_preparation import load_run_memory_enabled
+from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -1196,14 +1196,12 @@ async def preview_prompt_block(
             id=block_name, status="ok" if wrapped else "empty", body=static_body, wrapped=wrapped
         )
     # A dynamic block renders with the memory policy a run of this agent resolves for the previewing user.
-    memory_enabled = await load_run_memory_enabled(current_user.user_id, current_user)
+    memory_capabilities = await load_run_memory_capabilities(current_user.user_id, current_user)
     runtime_agent = await get_agent_by_id(str(preview_agent.id))
-    set_tools(
-        runtime_agent.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=memory_enabled))
-    )
+    set_tools(runtime_agent.resolve_selected_tool_names(None, request_context=RuntimeContext(**memory_capabilities)))
     set_memory_policy(
-        effective_memory_policy(preview_agent.memory_policy, None, current_user, memory_enabled=memory_enabled),
-        memory_enabled=memory_enabled,
+        effective_memory_policy(preview_agent.memory_policy, None, current_user, **memory_capabilities),
+        memory_enabled=memory_capabilities["memory_enabled"],
     )
     try:
         metadata_overrides = {block_name: db_row} if db_row is not None and db_row.type == "dynamic" else None

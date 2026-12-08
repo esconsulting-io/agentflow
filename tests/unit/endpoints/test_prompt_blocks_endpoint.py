@@ -192,7 +192,11 @@ def fake_db(monkeypatch):
     monkeypatch.setattr(prompt_blocks_endpoint, "_set_request_tool_context", _noop)
     runtime_agent = SimpleNamespace(resolve_selected_tool_names=lambda *_args, **_kwargs: {"start_goal"})
     monkeypatch.setattr(prompt_blocks_endpoint, "get_agent_by_id", AsyncMock(return_value=runtime_agent))
-    monkeypatch.setattr(prompt_blocks_endpoint, "load_run_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        prompt_blocks_endpoint,
+        "load_run_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
+    )
     return db
 
 

@@ -30,7 +30,7 @@ from framework.database.migration_models import BatchJob, ConversationPart
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.request_preparation import load_follow_up_memory_enabled
+from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
@@ -215,7 +215,7 @@ async def process_agent_message_job(
     async def work(ownership: BatchJobOwnership) -> str:
         async def prepare_run_kwargs() -> dict[str, RuntimeContext]:
             context = RuntimeContext(
-                memory_enabled=await load_follow_up_memory_enabled(request.conversation_id, user_id),
+                **await load_follow_up_memory_capabilities(request.conversation_id, user_id),
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
                 automated=True,
                 interactive_client=False,

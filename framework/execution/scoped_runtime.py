@@ -91,14 +91,14 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
         return user_settings
 
     effective_config = getattr(principal, "runtime_effective_config", None)
-    if not isinstance(effective_config, dict) or not effective_config:
-        return user_settings
-
-    scoped_settings = _settings_document(effective_config)
-    if not scoped_settings:
-        return user_settings
-
-    return merge_json_objects(user_settings, scoped_settings)
+    scoped_settings = _settings_document(effective_config) if isinstance(effective_config, dict) else {}
+    merged = merge_json_objects(user_settings, scoped_settings)
+    # Signed sessions cannot grant access beyond the user's consent. New permissions require an explicit grant.
+    scoped_capabilities = scoped_settings.get("capabilities", {})
+    for name in ("memoryEnabled", "memoryLearningEnabled", "chatSearchEnabled"):
+        granted = scoped_capabilities.get(name, name == "memoryEnabled")
+        merged["capabilities"][name] = user_settings["capabilities"][name] and granted
+    return merged
 
 
 def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: Any) -> MemoryPolicy:

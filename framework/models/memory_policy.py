@@ -30,33 +30,32 @@ class MemoryPolicy(BaseModel):
     include_agent_core: bool = True
 
 
-_MEMORY_OFF_POLICY = MemoryPolicy(
-    archival_auto_recall=False,
-    conversation_auto_recall=False,
-    include_user_core=False,
-    include_agent_core=False,
-)
-
-
 def effective_memory_policy(
     agent_policy: MemoryPolicy,
     request_override: MemoryPolicy | None,
     principal: Any,
     *,
     memory_enabled: bool,
+    chat_search_enabled: bool = False,
 ) -> MemoryPolicy:
     """The policy one agent run uses.
 
     The request override replaces the agent's policy; the result is bounded by the principal's scoped maximum.
-    With memory off for the run, nothing is recalled or injected.
+    Saved-memory and past-chat recall are each bounded by their independent run permission.
     """
     from framework.execution.scoped_runtime import (  # noqa: PLC0415  # LAYER-1: cycle via framework.execution.scoped_runtime
         constrain_runtime_memory_policy,
     )
 
-    if not memory_enabled:
-        return _MEMORY_OFF_POLICY
-    return constrain_runtime_memory_policy(
+    policy = constrain_runtime_memory_policy(
         request_override if request_override is not None else agent_policy,
         principal,
+    )
+    return policy.model_copy(
+        update={
+            "archival_auto_recall": policy.archival_auto_recall and memory_enabled,
+            "include_user_core": policy.include_user_core and memory_enabled,
+            "include_agent_core": policy.include_agent_core and memory_enabled,
+            "conversation_auto_recall": policy.conversation_auto_recall and chat_search_enabled,
+        }
     )

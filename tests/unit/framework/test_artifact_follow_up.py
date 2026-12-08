@@ -311,7 +311,10 @@ async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
             ),
         ) as runner_mock,
         patch("framework.artifacts.follow_up.load_goal_follow_up_context", new=AsyncMock(return_value=None)),
-        patch("framework.artifacts.follow_up.load_follow_up_memory_enabled", new=AsyncMock(return_value=False)),
+        patch(
+            "framework.artifacts.follow_up.load_follow_up_memory_capabilities",
+            new=AsyncMock(return_value={"memory_enabled": False, "chat_search_enabled": False}),
+        ),
     ):
         await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -388,7 +391,10 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
             "framework.artifacts.follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.artifacts.follow_up.load_follow_up_memory_enabled", new=AsyncMock(return_value=True)),
+        patch(
+            "framework.artifacts.follow_up.load_follow_up_memory_capabilities",
+            new=AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
+        ),
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",

@@ -617,6 +617,7 @@ async def _run_member_model_turn(
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
     conversation: MemberConversation,
+    chat_search_enabled: bool = False,
 ) -> tuple[str, Exception | None]:
     """One council member turn on the member's seated ``model``.
 
@@ -658,6 +659,7 @@ async def _run_member_model_turn(
                 knowledge_bases=get_knowledge_bases(),
                 knowledge_base_scope=get_knowledge_base_scope(),
                 memory_enabled=memory_enabled,
+                chat_search_enabled=chat_search_enabled,
             ),
         ):
             delta_text = visible_text_delta(event)
@@ -700,6 +702,7 @@ async def _invoke_member(
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
     conversation: MemberConversation,
+    chat_search_enabled: bool = False,
 ) -> tuple[str, bool]:
     """Prepend the persona to ``base_message`` and run the turn on the member's seated model.
 
@@ -717,6 +720,7 @@ async def _invoke_member(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        chat_search_enabled=chat_search_enabled,
         conversation=conversation,
     )
     if text:
@@ -747,6 +751,7 @@ async def _run_member_turn(
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
     conversation: MemberConversation,
+    chat_search_enabled: bool = False,
 ) -> tuple[str, bool]:
     """Invoke ModelCouncilAgent for a single council member's debate turn."""
     base_message = build_debater_user_prompt(
@@ -768,6 +773,7 @@ async def _run_member_turn(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        chat_search_enabled=chat_search_enabled,
         conversation=conversation,
     )
 
@@ -781,6 +787,7 @@ async def _run_independent_member_turn(
     cancellation_token: asyncio.Event | None,
     memory_enabled: bool,
     conversation: MemberConversation,
+    chat_search_enabled: bool = False,
 ) -> tuple[str, bool]:
     """Invoke ModelCouncilAgent for a single council member's independent (no cross-talk) analysis."""
     base_message = build_independent_user_prompt(question)
@@ -792,6 +799,7 @@ async def _run_independent_member_turn(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        chat_search_enabled=chat_search_enabled,
         conversation=conversation,
     )
 
@@ -814,6 +822,7 @@ async def _run_visible_member_turn(
     cancellation_token: Any,
     memory_enabled: bool,
     conversation: MemberConversation,
+    chat_search_enabled: bool = False,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """Append one visible council turn and stream the artifact/progress updates."""
     content["turns"].append(
@@ -856,6 +865,7 @@ async def _run_visible_member_turn(
         parent_call_id=parent_call_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        chat_search_enabled=chat_search_enabled,
         conversation=conversation,
     )
 
@@ -919,6 +929,7 @@ async def _run_independent_schedule(
     parent_call_id: str | None,
     cancellation_token: Any,
     memory_enabled: bool,
+    chat_search_enabled: bool = False,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """Run the ``independent`` schedule: every member analyzes alone, in parallel, in one pass."""
     content["phase"] = "independent_analysis"
@@ -961,6 +972,7 @@ async def _run_independent_schedule(
             parent_call_id=parent_call_id,
             cancellation_token=cancellation_token,
             memory_enabled=memory_enabled,
+            chat_search_enabled=chat_search_enabled,
         )
         return index, text, failed
 
@@ -1014,6 +1026,7 @@ async def run_panel_deliberation(
     cancellation_token: Any,
     memory_enabled: bool,
     convene_destination: str,
+    chat_search_enabled: bool = False,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """Cast the council and run its speaker schedule.
 
@@ -1072,6 +1085,7 @@ async def run_panel_deliberation(
                     parent_call_id=parent_call_id,
                     cancellation_token=cancellation_token,
                     memory_enabled=memory_enabled,
+                    chat_search_enabled=chat_search_enabled,
                 ):
                     yield update
     elif orchestration_mode == "directed":
@@ -1121,6 +1135,7 @@ async def run_panel_deliberation(
                 parent_call_id=parent_call_id,
                 cancellation_token=cancellation_token,
                 memory_enabled=memory_enabled,
+                chat_search_enabled=chat_search_enabled,
             ):
                 yield update
     elif orchestration_mode == "independent":
@@ -1136,6 +1151,7 @@ async def run_panel_deliberation(
             parent_call_id=parent_call_id,
             cancellation_token=cancellation_token,
             memory_enabled=memory_enabled,
+            chat_search_enabled=chat_search_enabled,
         )
         async with aclosing(independent):
             async for update in independent:
@@ -1457,6 +1473,7 @@ class _CouncilRun:
     tenant_id: str | None
     cancellation_token: Any
     memory_enabled: bool
+    chat_search_enabled: bool
     artifact_id: str
     content: dict[str, Any]
     answer: str = ""
@@ -1523,6 +1540,7 @@ async def _open_council_run(
     tenant_id = runtime.identity.tenant_id
     cancellation_token = runtime.cancellation_token
     memory_enabled = runtime.memory_enabled
+    chat_search_enabled = runtime.chat_search_enabled
 
     if not conversation_id or not message_id:
         raise ValueError("model_council requires conversation_id and message_id to persist the artifact")
@@ -1562,6 +1580,7 @@ async def _open_council_run(
         tenant_id=tenant_id,
         cancellation_token=cancellation_token,
         memory_enabled=memory_enabled,
+        chat_search_enabled=chat_search_enabled,
         artifact_id=artifact.id,
         content=content,
     )
@@ -1759,6 +1778,7 @@ async def _run_council(run: _CouncilRun, artifact: Any) -> AsyncGenerator[dict[s
         tenant_id=run.tenant_id,
         cancellation_token=run.cancellation_token,
         memory_enabled=run.memory_enabled,
+        chat_search_enabled=run.chat_search_enabled,
         convene_destination="synthesis" if run.ballot is None else "voting",
     ):
         yield update

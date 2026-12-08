@@ -163,13 +163,13 @@ async def read_conversation(
             _raise_not_found("agent_mismatch")
         if not await verify_conversation_access(target_conversation_id, user_id, required_access_level="viewer"):
             _raise_not_found("no_grant")
-        if target_conversation_id != runtime.conversation.conversation_id and not runtime.memory_enabled:
+        if target_conversation_id != runtime.conversation.conversation_id and not runtime.chat_search_enabled:
             raise ToolError(
-                "Memory is off for this conversation, so past conversations can't be read. "
+                "Past-chat search is off, so past conversations cannot be read. "
                 "The current conversation is still readable.",
                 tool_name="read_conversation",
                 is_retryable=False,
-                error_type="MEMORY_DISABLED",
+                error_type="CHAT_SEARCH_DISABLED",
             )
 
         # Fetch one extra row to detect "more available" without a second query.

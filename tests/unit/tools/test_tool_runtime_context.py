@@ -186,6 +186,7 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
         "user_timezone",
         "budget_context",
         "memory_enabled",
+        "chat_search_enabled",
     }
     assert restored.memory_enabled is False
     assert restored.to_request_context().memory_enabled is False

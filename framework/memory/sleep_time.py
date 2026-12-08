@@ -32,6 +32,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database, set_current_tenant
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
+from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.usage_helpers import count_local_tokens
@@ -515,10 +516,11 @@ def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
     return None
 
 
-async def _memory_enabled(user_id: str) -> bool:
-
-    user_settings = await SettingsService().get_settings(user_id)
-    return user_settings["capabilities"]["memoryEnabled"]
+async def _memory_learning_enabled(user_id: str) -> bool:
+    user_settings = merge_runtime_effective_settings(
+        await SettingsService().get_settings(user_id), get_auth_principal()
+    )
+    return user_settings["capabilities"]["memoryLearningEnabled"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -616,7 +618,7 @@ async def _review_memory_slice(
     attribution = agent_usage_attribution(agent_id=run.agent_id) if run.agent_id else main_agent_usage_attribution()
     # Cover archival-query and memory-write embeddings as well as the review chat call.
     with attribution:
-        if not await _memory_enabled(run.user_id):
+        if not await _memory_learning_enabled(run.user_id):
             attempt.record("skipped_disabled")
         elif await _consume_memory_suppression(run.tenant_id, run.conversation_id):
             attempt.record("skipped_suppressed")
@@ -952,7 +954,7 @@ async def _run_sleep_time_creation(
         scope_changed[operation.scope] = True
     scope_tag = _scope_tag(scope_changed["user"], scope_changed["agent"])
     try:
-        if not await _memory_enabled(user_id):
+        if not await _memory_learning_enabled(user_id):
             outcome("skipped_disabled")
             return
         # A shorthand-contract rejection names one operation; drop only that operation (logged) and

@@ -107,12 +107,20 @@ async def _run_background_completion_follow_up(state) -> None:
     ids=["user-turned-memory-off-during-the-child-run", "user-memory-on", "evaluation-conversation"],
 )
 async def test_background_completion_follow_up_uses_the_users_current_memory_switch(
-    completion_intent, stored_memory_enabled, evaluation_conversation, memory_tool_offered
+    completion_intent, stored_memory_enabled, evaluation_conversation, memory_tool_offered, monkeypatch
 ):
     """Fails when the root follow-up for a finished background child keeps the memory switch from the child run's
     snapshot (memory on) after the user turned memory off, treats an evaluation conversation's memory as on, or drops
     memory although the user's switch is on."""
     state = completion_intent
+    resolve_goal = background_follow_up_jobs.load_goal_follow_up_context
+
+    async def resolve_goal_as_actor(**kwargs):
+        # A shared conversation's goal creator may differ from this completion's actor. Consent follows the actor.
+        assert kwargs["run_user_id"] == state.owner
+        return await resolve_goal(**kwargs)
+
+    monkeypatch.setattr(background_follow_up_jobs, "load_goal_follow_up_context", resolve_goal_as_actor)
     child_config = (await job_store.get_status(state.source_id))["metadata"]["config"]
     assert child_config["request_context"]["memory_enabled"] is True
     await _assign_recall_memory(state.agent_id)

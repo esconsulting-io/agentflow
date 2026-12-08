@@ -139,13 +139,12 @@ async def search_past_conversations(
             error_type="VALIDATION_ERROR",
         )
 
-    if not runtime.memory_enabled:
+    if not runtime.chat_search_enabled:
         raise ToolError(
-            "Memory is off for this conversation, so past conversations can't be searched. "
-            "If the user wants them searched, they can turn Memory on in Settings.",
+            "Past-chat search is off. The user can enable Search past chats in Memory settings.",
             tool_name=_TOOL_NAME,
             is_retryable=False,
-            error_type="MEMORY_DISABLED",
+            error_type="CHAT_SEARCH_DISABLED",
         )
 
     try:

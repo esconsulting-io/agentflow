@@ -31,6 +31,7 @@ from framework.llm.reasoning import (
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from tests.fixtures.prompt_blocks import prompt_block_row
+from tests.fixtures.settings import user_settings_fixture
 
 
 class _PrefixHost(PromptMixin):
@@ -190,7 +191,7 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
     monkeypatch.setattr(execution, "resolve_tenant_model", _resolve)
     monkeypatch.setattr(
         "framework.execution.request_preparation._load_user_settings",
-        AsyncMock(return_value={"capabilities": {"memoryEnabled": True}}),
+        AsyncMock(return_value=user_settings_fixture()),
     )
 
     def _allow(*args, **kwargs):
@@ -281,7 +282,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     _patch_prewarm_dependencies(monkeypatch, agent)
     monkeypatch.setattr(
         "framework.execution.request_preparation._load_user_settings",
-        AsyncMock(return_value={"capabilities": {"memoryEnabled": memory_enabled}}),
+        AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryEnabled": memory_enabled}})),
     )
     filter_host = Agent(name=agent.name, llm_service=agent.llm_service)
     definitions = [{"type": "function", "function": {"name": name}} for name in ("do_thing", "save_memory")]

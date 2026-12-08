@@ -136,8 +136,9 @@ class ToolRuntimeContext:
     # The run's resolved memory policy (``effective_memory_policy``). None only for a call outside an agent's
     # policy: an artifact tool action, or a queued call whose stored snapshot predates the policy.
     memory_policy: MemoryPolicy | None
-    # Whether memory is on for the run; tools that read the user's memory or past conversations refuse when it is off.
+    # Whether saved memory is available to the run; past-chat access has its own permission.
     memory_enabled: bool
+    chat_search_enabled: bool = field(default=False, kw_only=True)
     conversation: ToolConversationContext = field(default_factory=ToolConversationContext)
     identity: ToolPrincipalContext = field(default_factory=ToolPrincipalContext)
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
@@ -159,6 +160,7 @@ class ToolRuntimeSnapshot:
     """Serializable, non-secret runtime state for queued tool execution."""
 
     memory_enabled: bool
+    chat_search_enabled: bool = field(default=False, kw_only=True)
     # None for a snapshot whose run carried no resolved policy; a queued call's stored payload may omit it.
     memory_policy: MemoryPolicy | None
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
@@ -170,6 +172,7 @@ class ToolRuntimeSnapshot:
         resources, client, budget_context, memory_policy, memory_enabled = _project_request_context(request)
         return cls(
             memory_enabled=memory_enabled,
+            chat_search_enabled=request.chat_search_enabled if request is not None else False,
             resources=resources,
             client=client,
             budget_context=budget_context,
@@ -223,6 +226,7 @@ class ToolRuntimeSnapshot:
             budget_context=self.budget_context,
             memory_policy=self.memory_policy,
             memory_enabled=self.memory_enabled,
+            chat_search_enabled=self.chat_search_enabled,
         )
 
 
@@ -249,6 +253,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "budget_context",
         "memory_policy",
         "memory_enabled",
+        "chat_search_enabled",
     }
 )
 
@@ -398,6 +403,7 @@ def build_tool_runtime_context(
         ),
         memory_policy=memory_policy,
         memory_enabled=memory_enabled,
+        chat_search_enabled=request_context.chat_search_enabled if request_context is not None else False,
         conversation=ToolConversationContext(
             conversation_id=conversation_id,
             message_id=message_id,

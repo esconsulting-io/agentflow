@@ -105,7 +105,11 @@ async def test_artifact_review_executes_approval_gated_tool_without_second_promp
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
-    monkeypatch.setattr(action_execution, "load_run_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        action_execution,
+        "load_run_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
+    )
 
     assert _approval_gated_tool.get().requires_approval() is True
     result = await action_execution.execute_artifact_tool(
@@ -175,7 +179,11 @@ async def test_artifact_review_closes_tool_stream_before_return(
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
-    monkeypatch.setattr(action_execution, "load_run_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        action_execution,
+        "load_run_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
+    )
 
     result = await action_execution.execute_artifact_tool(
         artifact=_artifact(),
@@ -250,7 +258,11 @@ async def test_artifact_review_rejects_malformed_error_events(
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
-    monkeypatch.setattr(action_execution, "load_run_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        action_execution,
+        "load_run_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
+    )
 
     with pytest.raises(action_execution.ArtifactToolExecutionError, match=message) as exc_info:
         await action_execution.execute_artifact_tool(
@@ -289,7 +301,11 @@ async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.Mon
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
-    monkeypatch.setattr(action_execution, "load_run_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        action_execution,
+        "load_run_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
+    )
 
     with pytest.raises(action_execution.ArtifactToolExecutionError, match="value 3 is invalid") as exc_info:
         await action_execution.execute_artifact_tool(

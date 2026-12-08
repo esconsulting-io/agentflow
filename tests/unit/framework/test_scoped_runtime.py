@@ -154,6 +154,7 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
     user_settings = {
         "appearance": {"chatBackgroundCss": "base"},
         "general": {"followUpEnabled": True},
+        "capabilities": {"memoryEnabled": True, "memoryLearningEnabled": True, "chatSearchEnabled": True},
     }
 
     merged = merge_runtime_effective_settings(user_settings, principal)
@@ -162,6 +163,7 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
     assert merged == {
         "appearance": {"chatBackgroundCss": "scoped"},
         "general": {"followUpEnabled": True, "showReasoning": False},
+        "capabilities": {"memoryEnabled": True, "memoryLearningEnabled": False, "chatSearchEnabled": False},
     }
     assert resources.knowledge_bases == ["kb-bound"]
     assert resources.skills == ["skill-from-config"]
@@ -1220,7 +1222,10 @@ def test_binding_a_catalog_id_rejects_an_empty_identity() -> None:
 @pytest.mark.parametrize("tenant_mode", [True, False])
 def test_chat_settings_scope_respects_extension_mode(monkeypatch: pytest.MonkeyPatch, tenant_mode: bool) -> None:
     monkeypatch.setattr(extension_registry, "uses_tenant_chat_settings", lambda: tenant_mode)
-    baseline = {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}
+    baseline = {
+        "general": {"verbose_enabled": False, "title_regeneration_interval": 10},
+        "capabilities": {"memoryEnabled": True, "memoryLearningEnabled": True, "chatSearchEnabled": True},
+    }
     principal = _principal(
         scope_path=[{"provider": "external", "scopeType": "hq", "scopeId": "hq-1"}],
         effective_config={"settings": {"general": {"verbose_enabled": True, "title_regeneration_interval": 3}}},
@@ -1230,6 +1235,25 @@ def test_chat_settings_scope_respects_extension_mode(monkeypatch: pytest.MonkeyP
         "general": {
             "verbose_enabled": not tenant_mode,
             "title_regeneration_interval": 10 if tenant_mode else 3,
-        }
+        },
+        "capabilities": {"memoryEnabled": True, "memoryLearningEnabled": tenant_mode, "chatSearchEnabled": tenant_mode},
     }
-    assert baseline == {"general": {"verbose_enabled": False, "title_regeneration_interval": 10}}
+    assert baseline == {
+        "general": {"verbose_enabled": False, "title_regeneration_interval": 10},
+        "capabilities": {"memoryEnabled": True, "memoryLearningEnabled": True, "chatSearchEnabled": True},
+    }
+
+
+@pytest.mark.parametrize("field", ["memoryEnabled", "memoryLearningEnabled", "chatSearchEnabled"])
+def test_signed_memory_grants_cannot_override_user_opt_out(field: str) -> None:
+    base = {"capabilities": {"memoryEnabled": True, "memoryLearningEnabled": True, "chatSearchEnabled": True}}
+    base["capabilities"][field] = False
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "p"}],
+        effective_config={
+            "settings": {
+                "capabilities": {"memoryEnabled": True, "memoryLearningEnabled": True, "chatSearchEnabled": True}
+            }
+        },
+    )
+    assert merge_runtime_effective_settings(base, principal)["capabilities"][field] is False

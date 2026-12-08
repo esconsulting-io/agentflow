@@ -6,6 +6,7 @@ validation, and required field enforcement.
 """
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -41,7 +42,7 @@ from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.recall import ArchivalRecall
+from framework.memory.recall import ArchivalRecall, MemoryRecallMatch
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS
@@ -55,13 +56,16 @@ def _user_settings(overrides: dict[str, Any]) -> dict[str, Any]:
     return merge_settings_objects(DEFAULT_SETTINGS, overrides)
 
 
-def _archival_match(content: str) -> SimpleNamespace:
-    return SimpleNamespace(
+def _archival_match(content: str) -> MemoryRecallMatch:
+    return MemoryRecallMatch(
         id="memory-1",
         content=content,
         source_conversation_id=None,
         scope="user",
         agent_id=None,
+        kind="archival",
+        score=1.0,
+        updated_at=datetime(2026, 1, 1),
     )
 
 
@@ -149,7 +153,7 @@ class TestRemovedFieldsRejected:
             agent,
         )
 
-        assert request.memory_policy is agent_policy
+        assert request.memory_policy == agent_policy
         assert request.model is None
         assert request.reasoning_summary is None
 

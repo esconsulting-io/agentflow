@@ -17,6 +17,7 @@ scope-then-recency ordering alone.
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+import json
 from typing import Any, Literal
 
 # NOTE: the knowledge-base ``Document`` / ``reciprocal_rank_fusion`` imports are
@@ -105,7 +106,7 @@ def build_archival_memory_block(recall_items: list[dict[str, Any]]) -> str | Non
     )
 
     body = data_provenance_disclosure(
-        "\n".join(item["content"] for item in recall_items),
+        json.dumps(recall_items, ensure_ascii=False),
         source="recalled memory",
     )
     return named_context_block("archival_memory", body)

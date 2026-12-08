@@ -12,7 +12,7 @@ from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import visible_root_message_sql
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-from framework.execution.request_preparation import load_follow_up_memory_enabled
+from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
@@ -127,7 +127,7 @@ async def trigger_integration_connected_follow_up(
                     "cancellation_token": stop,
                     "request_context": RuntimeContext(
                         agent_invocation_mode=AgentInvocationMode.DIRECT,
-                        memory_enabled=await load_follow_up_memory_enabled(conversation_id, get_user_id()),
+                        **await load_follow_up_memory_capabilities(conversation_id, get_user_id()),
                         interactive_client=False,
                         oauth_continuation_authority=authority,
                     ),

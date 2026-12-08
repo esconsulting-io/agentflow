@@ -1285,7 +1285,8 @@
     "system_prompt_request_scope:positional_or_keyword?",
     "core_memory_withdrawal_revision:positional_or_keyword?",
     "system_prompt_configuration_sha256:positional_or_keyword?",
-    "memory_enabled:keyword_only"
+    "memory_enabled:keyword_only",
+    "chat_search_enabled:keyword_only?"
    ]
   },
   "framework.extensions.api.agents.SubAgent": {
@@ -2240,7 +2241,8 @@
     "observed_seqs:positional_or_keyword?",
     "oauth_continuation_authority:positional_or_keyword?",
     "mcp_runtime_cache:positional_or_keyword?",
-    "connections:positional_or_keyword?"
+    "connections:positional_or_keyword?",
+    "chat_search_enabled:keyword_only?"
    ]
   },
   "framework.extensions.api.tools.ToolRuntimeSnapshot": {
@@ -2250,7 +2252,8 @@
     "memory_policy:positional_or_keyword",
     "resources:positional_or_keyword?",
     "client:positional_or_keyword?",
-    "budget_context:positional_or_keyword?"
+    "budget_context:positional_or_keyword?",
+    "chat_search_enabled:keyword_only?"
    ]
   },
   "framework.extensions.api.tools.build_call_id": {

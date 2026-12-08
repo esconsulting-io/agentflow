@@ -16,7 +16,7 @@ from framework.artifacts.specs import get_artifact_tool_action_config
 from framework.context.tool_context import get_auth_principal, get_knowledge_base_scope
 from framework.database.base import ArtifactData, ConversationMarkerData
 from framework.exceptions import ToolError
-from framework.execution.request_preparation import load_run_memory_enabled
+from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventMetadata, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES
@@ -474,11 +474,11 @@ async def execute_artifact_tool(
         )
     call_id = build_call_id("artifact_tool")
     try:
-        memory_enabled = await load_run_memory_enabled(user_id, get_auth_principal())
+        memory_capabilities = await load_run_memory_capabilities(user_id, get_auth_principal())
     except Exception as exc:
         raise ArtifactToolPreparationError("Could not load the user's memory setting.") from exc
     # With memory off the memory tools are hidden, here as in agent runs.
-    if not memory_enabled and tool_name in MEMORY_TOOL_NAMES:
+    if not memory_capabilities["memory_enabled"] and tool_name in MEMORY_TOOL_NAMES:
         raise ArtifactToolUnavailableError(f"Tool {tool_name!r} is unavailable while memory is off.")
     try:
         runtime = build_tool_runtime_context(
@@ -489,7 +489,7 @@ async def execute_artifact_tool(
             tenant_id=tenant_id,
             user_id=user_id,
             request_context=RuntimeContext(
-                memory_enabled=memory_enabled,
+                **memory_capabilities,
                 knowledge_base_scope=get_knowledge_base_scope(),
                 interactive_client=False,
                 automated=False,
