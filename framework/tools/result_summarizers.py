@@ -182,6 +182,7 @@ class DatasetDeclaration(NamedTuple):
     forecast_levels_key: str | None
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by register_cached_tool while tool modules import
 _REGISTRY: dict[str, _CacheConfig] = {
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),
 }

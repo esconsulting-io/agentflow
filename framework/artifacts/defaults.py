@@ -228,6 +228,7 @@ class ArtifactDefault:
 # ``artifacts/<type>/ARTIFACT.py`` files — each triggers the ``@artifact``
 # decorator in ``framework.artifacts.specs``. Keyed by name for O(1) dedup
 # and lookup.
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact and default discovery at startup
 _DEFAULTS: dict[str, ArtifactDefault] = {}
 _DISCOVERED_ROOTS: tuple[tuple[Path, str], ...] | None = None
 

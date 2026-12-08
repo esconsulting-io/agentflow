@@ -406,6 +406,7 @@ async def _probe_alpaca(credentials: dict[str, str]) -> ProbeResult:
     return _classify(ALPACA_DISPLAY_NAME, response.status_code)
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by extension registration at startup
 INTEGRATION_PROBES: dict[str, ProbeFn] = {
     **{provider_id: _web_search_probe(provider) for provider_id, provider in WEB_SEARCH_PROVIDERS.items()},
     "newsapi": _probe_newsapi,

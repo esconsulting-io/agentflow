@@ -63,6 +63,7 @@ OutboxHandler = Callable[..., Awaitable[OutboxPostCommit | None]]
 # Registry populated at import time. Single-process — each worker / request
 # handler imports the handler modules at startup so every replica agrees on
 # which handler names are valid.
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by register_outbox_handlers at startup
 _handlers: dict[str, OutboxHandler] = {}
 _LLM_USAGE_HANDLER = "record_llm_usage"
 
@@ -88,6 +89,7 @@ class OutboxRetryPolicy:
             raise ValueError("Outbox operator_retry must be a boolean")
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by register_outbox_handlers at startup
 _retry_policies: dict[str, OutboxRetryPolicy] = {}
 
 

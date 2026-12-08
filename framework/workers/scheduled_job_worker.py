@@ -28,6 +28,7 @@ _metrics = MetricsClient.get()
 
 JobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by scheduled_job_handlers registration at startup
 _HANDLERS: dict[str, JobHandler] = {}
 CLAIM_LIMIT = 10
 HANDLER_TIMEOUT_SECONDS = 900

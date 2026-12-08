@@ -31,6 +31,7 @@ from framework.integrations.shared_provider import (
 )
 
 _REQUIREMENTS_LOCK = threading.Lock()
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by extension registration at startup
 _DECLARED_REQUIREMENTS: dict[str, tuple[str, ...]] = {}
 
 

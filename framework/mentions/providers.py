@@ -182,6 +182,7 @@ class PlaceholderMentionProvider(MentionSearchProvider):
         )
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by core and extension provider registration at startup
 _PROVIDERS: dict[str, MentionSearchProvider] = {"static": StaticOptionsMentionProvider()}
 
 

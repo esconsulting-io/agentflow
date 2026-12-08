@@ -96,6 +96,7 @@ EntityResolverResult = Sequence[dict[str, Any] | UnresolvedContextRef]
 EntityResolverFn = Callable[[list[dict[str, Any]]], Coroutine[Any, Any, EntityResolverResult]]
 _ResolverFn = TypeVar("_ResolverFn", bound=EntityResolverFn)
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @entity_resolver while resolver modules import
 _resolvers: dict[str, EntityResolverFn] = {}
 
 

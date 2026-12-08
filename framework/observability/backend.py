@@ -99,6 +99,7 @@ class ObservabilityBackend:
 NO_BACKEND = ObservabilityBackend(name="none")
 
 # Factories build a backend on first use, so a vendor package is imported only when it is selected.
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by backend registration at startup
 _FACTORIES: dict[str, Callable[[], ObservabilityBackend]] = {}
 _active: ObservabilityBackend | None = None
 _lock = threading.Lock()

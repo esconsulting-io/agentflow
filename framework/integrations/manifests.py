@@ -385,6 +385,7 @@ def _probe(provider_id: str) -> IntegrationProbeBinding:
     return IntegrationProbeBinding(probe_id=provider_id)
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by integration and extension registration at startup
 INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
     "newsapi": IntegrationManifest(
         provider_id="newsapi",
@@ -638,6 +639,7 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
 # migrate to manifest terminology.
 INTEGRATION_SPECS: Mapping[str, IntegrationManifest] = INTEGRATION_MANIFESTS
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by integration and extension registration at startup
 EXTERNAL_API_KEY_PROVIDERS: dict[str, ExternalApiKeyProvider] = {
     field.key_id: ExternalApiKeyProvider(
         id=field.key_id,
@@ -651,6 +653,7 @@ EXTERNAL_API_KEY_PROVIDERS: dict[str, ExternalApiKeyProvider] = {
     for field in manifest.fields
 }
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by integration and extension registration at startup
 _KEY_ID_TO_LOCATION: dict[str, tuple[str, str]] = {
     field.key_id: (manifest.provider_id, field.field_id)
     for manifest in INTEGRATION_MANIFESTS.values()
@@ -688,6 +691,7 @@ def register_integration_manifest(manifest: IntegrationManifest) -> None:
         _KEY_ID_TO_LOCATION[field.key_id] = (manifest.provider_id, field.field_id)
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by integration and extension registration at startup
 CONNECTION_PROVIDERS: dict[str, IntegrationManifest] = {}
 """Connection provider manifests by provider id. Their credentials live in the ``connections`` store."""
 

@@ -192,12 +192,19 @@ _DISPLAY_MODE_VALUES = {"panel", "inline"}
 # summary schemas + follow-up behavior) and for the content schema of the artifact's ``content``
 # dict. None of this is persisted to the per-tenant ``artifacts`` table —
 # the contract is code-owned, not tenant-configurable.
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact while artifact modules import
 _EVENT_ACTIONS: dict[str, frozenset[str]] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact while artifact modules import
 _EVENT_SCHEMAS: dict[str, dict[str, type[BaseModel]]] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact while artifact modules import
 _EVENT_FOLLOW_UP_ACTIONS: dict[str, frozenset[str]] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact while artifact modules import
 _CONTENT_SCHEMAS: dict[str, type[BaseModel]] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact while artifact modules import
 _STATE_SCHEMAS: dict[str, type[BaseModel]] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact while artifact modules import
 _CONTENT_EDIT_ACTIONS: dict[str, ContentEditAction] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact while artifact modules import
 _TOOL_ACTIONS: dict[tuple[str, str], ArtifactToolActionConfig] = {}
 
 

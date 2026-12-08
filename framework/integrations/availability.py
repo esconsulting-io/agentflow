@@ -90,7 +90,9 @@ IntegrationDependencyAvailabilityResolver = Callable[
     [str | None, ToolIntegrationDependency, AuthenticatedPrincipal | None],
     Awaitable[ToolIntegrationDependencyAvailability],
 ]
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by extension registration at startup
 _CUSTOM_AVAILABILITY_RESOLVERS: dict[str, IntegrationAvailabilityResolver] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by extension registration at startup
 _CUSTOM_DEPENDENCY_AVAILABILITY_RESOLVERS: dict[str, IntegrationDependencyAvailabilityResolver] = {}
 
 

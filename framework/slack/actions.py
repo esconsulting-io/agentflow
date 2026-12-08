@@ -72,6 +72,7 @@ class SlackActionContext:
 
 
 SlackActionHandler = Callable[[SlackActionContext], Awaitable[str | None]]
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by extension registration at startup
 _handlers: dict[str, SlackActionHandler] = {}
 
 

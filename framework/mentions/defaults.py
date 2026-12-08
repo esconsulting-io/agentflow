@@ -113,7 +113,9 @@ CORE_MENTION_DEFINITIONS: tuple[MentionDefinition, ...] = (
     ),
 )
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by mention discovery at startup
 _DEFINITIONS: dict[str, MentionDefinition] = {}
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by mention discovery at startup
 _DEFINITION_SOURCES: dict[str, tuple[str, str]] = {}
 _DISCOVERED = False
 _LAST_DISCOVERY_RESULT = MentionDiscoveryResult()

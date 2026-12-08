@@ -1045,6 +1045,7 @@ class ErrorCodeEntry:
     transitional: bool = False
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by extension registration at startup
 _extension_codes: dict[str, ExtensionErrorCode] = {}
 
 
