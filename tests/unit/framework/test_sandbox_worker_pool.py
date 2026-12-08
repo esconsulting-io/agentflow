@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import selectors
 import subprocess
 import threading
 import time
@@ -48,13 +47,20 @@ class _TerminableProcess:
         self._exited.set()
 
 
+class _ClosedChannel:
+    def send(self, frame) -> None:
+        raise OSError("closed")
+
+    def close(self) -> None:
+        pass
+
+
 def _worker_for_process(process) -> SandboxWorker:
     worker = object.__new__(SandboxWorker)
     worker.network_allowlist = ()
     worker._process = process
     worker._lock = threading.Lock()
-    worker._stdout_buffer = bytearray()
-    worker._stdout_selector = selectors.DefaultSelector()
+    worker._channel = _ClosedChannel()
     worker.last_used = time.monotonic()
     return worker
 

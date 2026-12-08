@@ -8,15 +8,13 @@ from tests.fixtures.process_settings import configure_process_settings
 
 def test_build_deno_run_argv_uses_deny_net_by_default(tmp_path) -> None:
     bundle_dir = str(tmp_path)
-    argv = build_deno_run_argv(bundle_dir=bundle_dir, network_allowlist=(), daemon=False)
+    argv = build_deno_run_argv(bundle_dir=bundle_dir, network_allowlist=())
     assert "--deny-net" in argv
     assert f"--allow-read={bundle_dir}" in argv
-    assert "--deny-write" in argv
     assert "--deny-import" in argv
     assert "--no-remote" in argv
     assert "--no-npm" in argv
-    assert not any(arg.startswith("--allow-write") for arg in argv)
-    assert "--daemon" not in argv
+    assert [arg for arg in argv if arg.startswith("--allow-write")] == ["--allow-write=/dev/fd/3"]
 
 
 def test_require_deno_executable_uses_configured_path(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -45,7 +43,6 @@ def test_build_deno_run_argv_allowlists_hosts(monkeypatch: pytest.MonkeyPatch, t
     argv = build_deno_run_argv(
         bundle_dir=bundle_dir,
         network_allowlist=["api.example.com", "api.other.com"],
-        daemon=True,
     )
     assert "--deny-net" in argv
     assert not any(argument.startswith("--allow-net") for argument in argv)
@@ -53,6 +50,5 @@ def test_build_deno_run_argv_allowlists_hosts(monkeypatch: pytest.MonkeyPatch, t
     runner_index = argv.index("/opt/agentflow/runner/main.ts")
     assert config_index < runner_index
     assert argv[config_index + 1] == str(tmp_path / "deno.json")
-    assert "--daemon" in argv
     assert "--bundle-dir" in argv
     assert bundle_dir in argv

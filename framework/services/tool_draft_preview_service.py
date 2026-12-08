@@ -17,9 +17,9 @@ from framework.security.redaction import is_sensitive_key, redact_known_secrets,
 from framework.services.catalog_draft_service import CatalogDraftError, lock_catalog_draft, require_catalog_draft
 from framework.services.conversation_service import ConversationService
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
+from framework.tools.sandbox.channel import SandboxWorkerTimeoutError
 from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
 from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
-from framework.tools.sandbox.worker_pool import SandboxWorkerTimeoutError
 from framework.utils.datetime_utils import utc_now_aware
 
 

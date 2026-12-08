@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
-import json
 import os
-import selectors
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +19,14 @@ from framework.database.base import parse_env_int
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_known_secrets
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
+from framework.tools.sandbox.channel import (
+    ChannelLimits,
+    SandboxChannelClosedError,
+    SandboxWorkerProtocolError,
+    SandboxWorkerTimeoutError,
+    WorkerResourceLimits,
+    spawn_channel_worker,
+)
 from framework.tools.sandbox.deno_argv import build_deno_python_argv, build_deno_run_argv
 from framework.tools.sandbox.host_bridge import SandboxHostBridge
 from framework.tools.sandbox.pyodide_assets import require_pyodide_dir
@@ -31,9 +37,13 @@ _POOL_LOCK = threading.Lock()
 _POOL: SandboxWorkerPool | None = None
 _TERMINATE_TIMEOUT_SECONDS = 2.0
 _SHUTDOWN_RPC_TIMEOUT_SECONDS = 1.0
-_STDOUT_READ_CHUNK_BYTES = 65536
-_STARTUP_STDERR_MAX_BYTES = 4096
 _WASM32_ADDRESS_SPACE_MB = 4096
+_MIB = 1024 * 1024
+# Kernel ceilings under the runtimes' own limits (V8 heap flag, Pyodide memory cap, per-call deadlines). A tool
+# worker is warm across many calls, so its CPU ceiling bounds a runaway, not a call. A Python worker serves one run.
+TOOL_WORKER_RESOURCES = WorkerResourceLimits(open_files=256, cpu_seconds=3600, data_bytes=1024 * _MIB)
+_PYTHON_WORKER_CPU_SECONDS = 300
+_PYTHON_WORKER_DATA_HEADROOM_BYTES = 1024 * _MIB
 # Host variables a worker process inherits: Deno's cache location, TLS trust and egress proxy settings, and locale.
 # Everything else (credentials, database URLs, loader variables such as LD_LIBRARY_PATH) stays out of the worker.
 _WORKER_ENVIRONMENT_KEYS = frozenset(
@@ -58,14 +68,6 @@ _WORKER_ENVIRONMENT_KEYS = frozenset(
 )
 
 
-class SandboxWorkerTimeoutError(TimeoutError):
-    """A sandbox worker RPC exceeded its deadline; the worker process was killed."""
-
-
-class SandboxWorkerProtocolError(RuntimeError):
-    """A sandbox worker wrote a line that is not a JSON object; the worker process was killed."""
-
-
 @dataclass(frozen=True)
 class WorkerPoolKey:
     tenant_id: str
@@ -79,30 +81,32 @@ def worker_environment() -> dict[str, str]:
 
 
 class SandboxWorker:
-    """One long-lived ``deno run --daemon`` subprocess."""
+    """One long-lived Deno runner subprocess, spoken to through a ``ProcessFrameChannel``."""
 
-    def __init__(self, *, argv: list[str], network_allowlist: tuple[str, ...], announces_ready: bool) -> None:
+    def __init__(
+        self,
+        *,
+        argv: list[str],
+        network_allowlist: tuple[str, ...],
+        announces_ready: bool,
+        channel_limits: ChannelLimits | None = None,
+        resource_limits: WorkerResourceLimits | None = None,
+    ) -> None:
         self.network_allowlist = network_allowlist
         self._lock = threading.Lock()
-        self._stdout_buffer = bytearray()
         self._ready = not announces_ready
         # Warm modules can retain credentials between invocations. Keep coverage
         # for this tenant/source worker's lifetime, under the same RPC lock.
         self._resolved_secrets: set[str] = set()
         self.last_used = time.monotonic()
-        process = subprocess.Popen(
+        process, channel = spawn_channel_worker(
             argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=0,
             env=worker_environment(),
+            limits=channel_limits or ChannelLimits(),
+            resources=resource_limits or WorkerResourceLimits(),
         )
-        if process.stdout is None:
-            raise RuntimeError("Sandbox worker stdout pipe was not created")
         self._process: subprocess.Popen[bytes] | None = process
-        self._stdout_selector = selectors.DefaultSelector()
-        self._stdout_selector.register(process.stdout, selectors.EVENT_READ)
+        self._channel = channel
 
     def close(self) -> None:
         """Ask the worker to exit, then terminate (and finally kill) the process."""
@@ -112,7 +116,7 @@ class SandboxWorker:
                 with contextlib.suppress(OSError):
                     self._write_message({"method": "shutdown", "id": str(uuid.uuid4())})
             self._process = None
-            self._stdout_selector.close()
+            self._channel.close()
         if process is None:
             return
         try:
@@ -129,7 +133,7 @@ class SandboxWorker:
         """Kill the worker process; the caller holds ``_lock``."""
         process = self._process
         self._process = None
-        self._stdout_selector.close()
+        self._channel.close()
         if process is None:
             return
         process.kill()
@@ -144,39 +148,13 @@ class SandboxWorker:
         return self._process is not None and self._process.poll() is None
 
     def _write_message(self, payload: dict[str, Any]) -> None:
-        process = self._process
-        if process is None or process.stdin is None:
+        if self._process is None:
             raise RuntimeError("Sandbox worker stdio is unavailable")
-        process.stdin.write((json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8"))
-        process.stdin.flush()
+        self._channel.send(payload)
 
-    def _read_message(self, *, deadline: float) -> dict[str, Any]:
-        """Return the next JSON object line from the worker, waiting no later than ``deadline``."""
-        process = self._process
-        if process is None or process.stdout is None:
-            raise RuntimeError("Sandbox worker stdio is unavailable")
-        stdout_fd = process.stdout.fileno()
-        while True:
-            newline_index = self._stdout_buffer.find(b"\n")
-            if newline_index >= 0:
-                line = bytes(self._stdout_buffer[:newline_index])
-                del self._stdout_buffer[: newline_index + 1]
-                if not line.strip():
-                    continue
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    data = None
-                if not isinstance(data, dict):
-                    raise SandboxWorkerProtocolError(f"Sandbox worker sent a non-object message: {line[:200]!r}")
-                return data
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not self._stdout_selector.select(timeout=remaining):
-                raise SandboxWorkerTimeoutError("Sandbox worker RPC timed out")
-            chunk = os.read(stdout_fd, _STDOUT_READ_CHUNK_BYTES)
-            if not chunk:
-                raise RuntimeError("Sandbox worker closed stdout")
-            self._stdout_buffer.extend(chunk)
+    def diagnostics(self) -> str:
+        """The bounded tail of what the worker's code wrote to stdout and stderr."""
+        return self._channel.diagnostics()
 
     def _handle_host_message(self, message: dict[str, Any], host_bridge: SandboxHostBridge) -> None:
         host_id = message.get("host_id")
@@ -217,7 +195,7 @@ class SandboxWorker:
             try:
                 self._write_message(message)
                 while True:
-                    data = self._read_message(deadline=deadline)
+                    data = self._channel.receive(deadline=deadline)
                     if data.get("type") == "host" and host_bridge is not None:
                         self._handle_host_message(data, host_bridge)
                         continue
@@ -233,7 +211,7 @@ class SandboxWorker:
                 raise SandboxWorkerTimeoutError(f"Sandbox worker RPC timed out after {timeout} seconds") from None
             except SandboxWorkerProtocolError as exc:
                 self._kill()
-                raise SandboxWorkerProtocolError(redact_known_secrets(str(exc), self._resolved_secrets)) from None
+                raise type(exc)(redact_known_secrets(str(exc), self._resolved_secrets)) from None
             except Exception as exc:  # noqa: BLE001 - worker diagnostics cross the public tool boundary
                 raise RuntimeError(redact_known_secrets(str(exc), self._resolved_secrets)) from None
 
@@ -246,15 +224,16 @@ class SandboxWorker:
             if process is None or process.poll() is not None:
                 raise RuntimeError("Sandbox worker is not running")
             try:
-                message = self._read_message(deadline=time.monotonic() + timeout)
+                message = self._channel.receive(deadline=time.monotonic() + timeout)
             except SandboxWorkerTimeoutError:
                 self._kill()
                 raise SandboxWorkerTimeoutError(
                     f"Sandbox worker did not become ready within {timeout} seconds"
                 ) from None
-            except (RuntimeError, OSError) as exc:
+            except (SandboxChannelClosedError, SandboxWorkerProtocolError, OSError) as exc:
+                diagnostics = self._channel.diagnostics()
                 self._kill()
-                raise RuntimeError(f"Sandbox worker failed to start: {exc}; stderr: {_stderr_tail(process)}") from exc
+                raise RuntimeError(f"Sandbox worker failed to start: {exc}; output: {diagnostics}") from exc
             if message.get("type") != "ready":
                 self._kill()
                 raise SandboxWorkerProtocolError(f"Sandbox worker sent {message!r} before announcing ready")
@@ -289,14 +268,6 @@ class SandboxWorker:
         self.last_used = time.monotonic()
         response = self._rpc({"method": "run_python", "params": params}, timeout=timeout)
         return response.get("result")
-
-
-def _stderr_tail(process: subprocess.Popen[bytes]) -> str:
-    """Return the end of an exited worker's stderr for startup diagnostics."""
-    if process.stderr is None:
-        return ""
-    data = process.stderr.read()
-    return data[-_STARTUP_STDERR_MAX_BYTES:].decode("utf-8", errors="replace").strip()
 
 
 class SandboxWorkerPool:
@@ -385,8 +356,13 @@ class SandboxWorkerPool:
             oldest_key = min(evictable, key=lambda item: self._workers[item].last_used)
             self._workers.pop(oldest_key).close()
         bundle_dir = self._materialize_bundle(source=source, source_hash=key.source_hash)
-        argv = build_deno_run_argv(bundle_dir=bundle_dir, network_allowlist=key.network_allowlist, daemon=True)
-        worker = SandboxWorker(argv=argv, network_allowlist=key.network_allowlist, announces_ready=False)
+        argv = build_deno_run_argv(bundle_dir=bundle_dir, network_allowlist=key.network_allowlist)
+        worker = SandboxWorker(
+            argv=argv,
+            network_allowlist=key.network_allowlist,
+            announces_ready=False,
+            resource_limits=TOOL_WORKER_RESOURCES,
+        )
         self._workers[key] = worker
         return worker
 
@@ -396,7 +372,16 @@ class SandboxWorkerPool:
             pyodide_dir=require_pyodide_dir(),
             memory_limit_bytes=self._python_memory_limit_bytes,
         )
-        return SandboxWorker(argv=argv, network_allowlist=(), announces_ready=True)
+        return SandboxWorker(
+            argv=argv,
+            network_allowlist=(),
+            announces_ready=True,
+            resource_limits=WorkerResourceLimits(
+                open_files=256,
+                cpu_seconds=_PYTHON_WORKER_CPU_SECONDS,
+                data_bytes=self._python_memory_limit_bytes + _PYTHON_WORKER_DATA_HEADROOM_BYTES,
+            ),
+        )
 
     def _take_python_worker(self, tenant_id: str) -> SandboxWorker:
         """Return the tenant's warm spare, or a new worker when it has none; the caller holds ``_lock``."""
@@ -549,9 +534,8 @@ async def shutdown_sandbox_worker_pool() -> None:
 
 
 __all__ = [
+    "SandboxWorker",
     "SandboxWorkerPool",
-    "SandboxWorkerProtocolError",
-    "SandboxWorkerTimeoutError",
     "get_sandbox_worker_pool",
     "shutdown_sandbox_worker_pool",
 ]

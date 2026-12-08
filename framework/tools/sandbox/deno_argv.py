@@ -9,6 +9,7 @@ from typing import Sequence
 from config.settings import settings
 from framework.tools.sandbox.bundle import sandbox_bundle_config_path
 from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
+from framework.tools.sandbox.worker_launcher import FRAME_FD
 
 _DEFAULT_DENO_PATH = "/opt/agentflow/bin/deno"
 _DEFAULT_RUNNER_ENTRY = "/opt/agentflow/runner/main.bundle.js"
@@ -52,14 +53,18 @@ def resolve_runner_entry() -> str:
 
 
 def _permission_argv(*, readable_dir: str) -> list[str]:
-    """``deno run`` prefix that denies every capability except reading ``readable_dir``."""
+    """``deno run`` prefix that denies every capability except reading ``readable_dir``.
+
+    The one write grant is the RPC frame pipe: the runner opens it, then revokes all write permission before it
+    loads any user code (``sandbox/agentflow-sandbox/main.ts``).
+    """
     return [
         resolve_deno_path(),
         "run",
         "--no-prompt",
         "--deny-read",
         f"--allow-read={readable_dir}",
-        "--deny-write",
+        f"--allow-write=/dev/fd/{FRAME_FD}",
         "--deny-run",
         "--deny-env",
         "--deny-sys",
@@ -73,9 +78,8 @@ def build_deno_run_argv(
     *,
     bundle_dir: str,
     network_allowlist: Sequence[str],  # noqa: ARG001 - retained caller contract; host bridge enforces it
-    daemon: bool,
 ) -> list[str]:
-    """Build a ``deno run`` argv for the sandbox runner; ``network_allowlist`` holds validated hostnames."""
+    """Build the ``deno run`` argv for a tool worker daemon; ``network_allowlist`` holds validated hostnames."""
     argv = _permission_argv(readable_dir=bundle_dir)
     # All HTTP is mediated by the host, including connect-time public-IP checks.
     argv.append("--deny-net")
@@ -83,8 +87,6 @@ def build_deno_run_argv(
     if bundle_config is not None:
         argv.extend(["--config", bundle_config])
     argv.append(resolve_runner_entry())
-    if daemon:
-        argv.append("--daemon")
     argv.extend(["--bundle-dir", bundle_dir])
     return argv
 
@@ -98,7 +100,6 @@ def build_deno_python_argv(*, pyodide_dir: str, memory_limit_bytes: int) -> list
         *_permission_argv(readable_dir=pyodide_dir),
         "--deny-net",
         resolve_runner_entry(),
-        "--daemon",
         "--python-pyodide-dir",
         pyodide_dir,
         "--python-memory-limit-bytes",

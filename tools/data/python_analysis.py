@@ -25,7 +25,8 @@ from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.dataset_service import DatasetUnavailableError, ResolvedDataset, resolve_dataset
-from framework.tools.sandbox.worker_pool import SandboxWorkerTimeoutError, get_sandbox_worker_pool
+from framework.tools.sandbox.channel import SandboxWorkerTimeoutError
+from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool
 
 PYTHON_ANALYSIS_TOOL_NAME = "python_analysis"
 PYTHON_STATS_TOOL_NAME = "python_stats"

@@ -524,5 +524,12 @@
   "security-0528": "test_should_crawl_url_allows_common_www_redirect_scope",
   "security-0529": "test_should_crawl_url_preserves_start_netloc_scope",
   "foreground-approval-frame-authority": "test_nested_approval_restores_child_then_parent_after_worker_and_redis_loss",
-  "foreground-safe-join-recovery": "test_ordinary_root_recovers_only_its_certified_join"
+  "foreground-safe-join-recovery": "test_ordinary_root_recovers_only_its_certified_join",
+  "sandbox-channel-user-output-cannot-forge-frames": "test_user_output_cannot_forge_rpc_frames",
+  "sandbox-channel-oversized-frame-raises-output-limit-and-kills-worker": "test_a_frame_past_the_cap_raises_the_typed_error_and_kills_the_worker",
+  "sandbox-channel-stdout-flood-is-bounded-and-cannot-block-a-result": "test_a_stdout_flood_without_newlines_is_bounded_and_cannot_block_a_result",
+  "sandbox-channel-stderr-flood-cannot-block-a-result": "test_a_stderr_flood_cannot_block_a_result",
+  "sandbox-channel-runaway-cpu-is-killed-at-the-deadline": "test_runaway_cpu_is_killed_at_the_call_deadline",
+  "sandbox-channel-memory-exhaustion-ends-the-worker-not-the-host": "test_memory_exhaustion_ends_the_worker_and_not_the_host",
+  "sandbox-channel-worker-runs-under-resource-limits": "test_the_worker_runs_under_its_resource_limits"
 }

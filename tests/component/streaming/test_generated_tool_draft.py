@@ -194,7 +194,7 @@ async def test_reviewed_calculator_runs_with_registration_parameter_order(calcul
     )
     materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
     worker = SandboxWorker(
-        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=(), daemon=True),
+        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=()),
         network_allowlist=(),
         announces_ready=False,
     )
@@ -244,7 +244,7 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
     assert resolved.param_names == ["price", "discount_percent"]
     materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
     worker = SandboxWorker(
-        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=(), daemon=True),
+        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=()),
         network_allowlist=(),
         announces_ready=False,
     )
