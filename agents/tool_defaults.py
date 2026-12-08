@@ -17,10 +17,8 @@ and goal runtime tools to active goal runs.
 """
 
 from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED, MAIN_AGENT_NAME
-from framework.agents.identity import AGENTFLOW_DESIGNER_NAME
 from framework.connections.providers import enabled_connection_provider_agent_tools
 from framework.extensions.contributions import extension_contribution_registry
-from framework.tools.auth import ADMIN_RESOURCE_TOOL_NAMES
 
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
@@ -60,16 +58,6 @@ _DOMAIN_AGENT_EXCLUDED_TOOL_NAMES = frozenset(
 
 _DOMAIN_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS - _DOMAIN_AGENT_EXCLUDED_TOOL_NAMES
 
-_RESOURCE_AUTHORING_TOOLS = ADMIN_RESOURCE_TOOL_NAMES | {
-    "read_settings",
-    "edit_settings",
-    "load_skill",
-    "load_artifact_spec",
-    "read_artifact",
-    "update_artifact",
-    "read_conversation",
-}
-
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS
     | {
@@ -87,8 +75,21 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_AGENT_TOOLS,
-    "ResourceAuthorAgent": _RESOURCE_AUTHORING_TOOLS,
-    AGENTFLOW_DESIGNER_NAME: _RESOURCE_AUTHORING_TOOLS | {"ask_question"},
+    "ResourceAuthorAgent": frozenset(
+        {
+            "read_settings",
+            "edit_settings",
+            "read_resource",
+            "create_resource",
+            "update_resource",
+            "delete_resource",
+            "load_skill",
+            "load_artifact_spec",
+            "read_artifact",
+            "update_artifact",
+            "read_conversation",
+        }
+    ),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "get_url_context",

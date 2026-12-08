@@ -32,30 +32,24 @@ SKILLS = {pair[0] for pair in AUTHORING.values()}
 ARTIFACTS = {pair[1] for pair in AUTHORING.values()}
 
 
-async def test_authoring_resources_follow_the_agent_across_navigation_surfaces(processing_tenant):
+async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing_tenant):
     db = await get_database()
     await bootstrap_tenant(db)
     main = await db.get_agent_by_name("MainAgent")
     author = await db.get_agent_by_name("ResourceAuthorAgent")
-    designer = await db.get_agent_by_name("AgentflowDesigner")
     principal = authenticated_principal_fixture(
         user_id="auth0|author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
     )
     set_auth_principal(principal)
-    for row, expected_skills, expected_artifacts in (
-        (main, set(), set()),
-        (author, SKILLS, ARTIFACTS),
-        (designer, SKILLS, ARTIFACTS),
-    ):
+    for row, expected in ((main, set()), (author, SKILLS)):
         agent = await AgentFactory.create_from_db(row.id)
         before = (await db.get_skills(row.id), await db.get_artifacts(row.id))
         for surface in (None, *AUTHORING):
-            output_types = await agent.bind_runtime_artifact_types(
+            await agent.bind_runtime_artifact_types(
                 RuntimeContext(memory_enabled=False, origin_type="user_chat", origin_surface=surface)
             )
             bound = get_runtime_resources()
-            assert SKILLS.intersection(s.name for s in bound.skills) == expected_skills
-            assert ARTIFACTS & output_types == expected_artifacts
+            assert SKILLS.intersection(s.name for s in bound.skills) == expected
         assert (await db.get_skills(row.id), await db.get_artifacts(row.id)) == before
     set_runtime_resources(None)
     set_auth_principal(None)

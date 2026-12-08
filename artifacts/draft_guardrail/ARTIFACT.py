@@ -34,7 +34,7 @@ from framework.services.resource_drafts import GuardrailDraftContent, ResourceDr
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
-    agent=["ResourceAuthorAgent", "AgentflowDesigner"],
+    agent=["ResourceAuthorAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     definition = content.get("definition", {})

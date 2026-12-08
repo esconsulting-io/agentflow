@@ -40,7 +40,7 @@ async def _prepare_authored(
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
-    agent=["ResourceAuthorAgent", "AgentflowDesigner"],
+    agent=["ResourceAuthorAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:

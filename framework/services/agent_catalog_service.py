@@ -15,7 +15,6 @@ from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
-from framework.agents.identity import is_agent_deletion_protected
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.context.tool_context import get_auth_principal
@@ -341,7 +340,6 @@ def _catalog_payload(
         "display_name_override": overrides.get(cfg.name),
         "description": cfg.description or f"Executable: {cfg.name}",
         "source": "system" if cfg.is_system_agent else "custom",
-        "deletable": not is_agent_deletion_protected(cfg),
         "available": cfg.available,
         "created_by_user_id": cfg.created_by_user_id,
         "created_at": cfg.created_at,

@@ -23,8 +23,6 @@ from __future__ import annotations
 
 import re
 
-from framework.agents.identity import AGENTFLOW_DESIGNER_NAME
-
 AGENT_SUFFIX = " Agent"
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SEPARATOR_RUN = re.compile(r"[\s_\-]+")
@@ -65,15 +63,15 @@ def resolve_agent_display_name(
     """Resolve the canonical agent display name.
 
     Tenant overrides are public copy authored by admins, so they are returned
-    exactly after trimming. Designer keeps its configured title. Other code
-    defaults get the conventional ``" Agent"`` suffix. Empty defensive inputs
-    resolve to ``""``.
+    exactly after trimming. Code defaults still get the conventional
+    ``" Agent"`` suffix when omitted from the decorator label/name. For valid
+    agents this resolves to non-empty copy; empty defensive inputs resolve to
+    ``""``.
     """
     if tenant_override and tenant_override.strip():
         return tenant_override.strip()
     if decorator_label and decorator_label.strip():
-        label = decorator_label.strip()
-        return label if name == AGENTFLOW_DESIGNER_NAME else _ensure_agent_suffix(label)
+        return _ensure_agent_suffix(decorator_label.strip())
     return _ensure_agent_suffix(humanize_identifier(name))
 
 

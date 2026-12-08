@@ -24,7 +24,6 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.artifacts.defaults import artifact_id_for
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
 from framework.guardrails.constants import PII_GUARDRAIL_ID
@@ -153,72 +152,6 @@ async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
     missing = await client.get(f"/api/v1/agents/{uuid4()}")
     assert missing.status_code == 404
     assert missing.json()["code"] == "agent_not_found"
-
-
-async def test_designer_admin_configuration_survives_bootstrap_and_deletion_is_refused(
-    processing_tenant: str, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = "openai/gpt-5.4-mini"
-    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={model}, default_model=model))
-    db = await get_database()
-    await bootstrap_tenant(db)
-    path = "/api/v1/agents/35e3fbd6-e145-46f2-b091-8db7e53b4ea2"
-
-    _act_as(_member())
-    listed = await client.get("/api/v1/agents", params={"name": "AgentflowDesigner"})
-    assert listed.status_code == 200, listed.text
-    (designer,) = listed.json()
-    assert designer["id"] == path.rsplit("/", 1)[-1]
-    assert (designer["display_name"], designer["role"], designer["can_be_chat_root"]) == (
-        "Agentflow Designer",
-        "agent",
-        True,
-    )
-    assert (designer["editable"], designer["deletable"]) == (False, False)
-    denied = await client.patch(path, json={"description": "Member edit"})
-    assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied")
-    _act_as(
-        authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|designer-identity-only"),
-            tenant_name=processing_tenant,
-            token_scopes=("agentflow:agent-identity:write",),
-        )
-    )
-    denied = await client.patch(path, json={"display_name_override": "Member rename"})
-    assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied")
-
-    _act_as(_admin())
-    changed = await client.patch(
-        path,
-        json={"display_name_override": "Workflow Designer", "llm_config": {"model": model}},
-    )
-    assert changed.status_code == 200, changed.text
-    assert (changed.json()["editable"], changed.json()["deletable"]) == (True, False)
-    prompt_response = await client.get(f"{path}/prompt-blocks")
-    assert prompt_response.status_code == 200, prompt_response.text
-    prompt = prompt_response.json()
-    edited_prompt = [block_id for block_id in prompt["prompt_block_ids"] if block_id != "agentflow_designer_role"]
-    assert edited_prompt != prompt["prompt_block_ids"]
-    saved = await client.put(
-        f"{path}/prompt-blocks",
-        json={
-            "prompt_block_ids": edited_prompt,
-            "expected_revision": prompt["revision"],
-            "expected_catalog_revision": prompt["catalog_revision"],
-        },
-    )
-    assert saved.status_code == 200, saved.text
-    denied = await client.delete(path)
-    assert (denied.status_code, denied.json()["code"]) == (409, "agent_system_readonly")
-
-    await bootstrap_tenant(db)
-    detail = await client.get(path)
-    assert detail.status_code == 200, detail.text
-    assert detail.json()["display_name"] == "Workflow Designer"
-    assert detail.json()["llm_config"]["model"] == model
-    prompt = await client.get(f"{path}/prompt-blocks")
-    assert prompt.status_code == 200, prompt.text
-    assert prompt.json()["prompt_block_ids"] == edited_prompt
 
 
 @pytest.mark.parametrize("enabled", [set(), {"openai/gpt-5.4-mini"}])

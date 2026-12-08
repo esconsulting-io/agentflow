@@ -1,4 +1,4 @@
-"""Application-owned catalog operations protected by tenant administrator authority."""
+"""Application-owned catalog operations exposed to the resource author only."""
 
 from collections.abc import Awaitable, Callable
 from typing import Literal

@@ -1423,11 +1423,9 @@ def test_resource_policy_retargets_defaults_without_changing_core_content():
     extension_contribution_registry.restore(baseline)
     assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == (
         "ResourceAuthorAgent",
-        "AgentflowDesigner",
     )
     assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == [
-        "ResourceAuthorAgent",
-        "AgentflowDesigner",
+        "ResourceAuthorAgent"
     ]
     assert runtime_resource_is_enabled(principal, resource_type="skill", resource_name="skill-authoring")
 

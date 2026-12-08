@@ -182,12 +182,12 @@ async def test_editable_paths_are_visible_through_read_settings_but_read_only_pa
     }.isdisjoint(edit_settings_module._AGENT_EDITABLE_PATHS)
 
 
-async def test_tool_is_seeded_only_to_main_and_authoring_agents() -> None:
+async def test_tool_is_seeded_only_to_main_and_resource_author_agents() -> None:
     consumers = {
         agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "edit_settings" in tool_names
     }
 
-    assert consumers == {MAIN_AGENT_NAME, "ResourceAuthorAgent", "AgentflowDesigner"}
+    assert consumers == {MAIN_AGENT_NAME, "ResourceAuthorAgent"}
 
 
 @pytest.mark.parametrize(

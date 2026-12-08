@@ -2,7 +2,6 @@
 description: Create, read, update and delete catalog resources using their authoritative schemas and approval-gated operations.
 agents:
   - ResourceAuthorAgent
-  - AgentflowDesigner
 tags:
   - authoring
 required_tools:

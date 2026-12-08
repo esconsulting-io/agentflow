@@ -7,19 +7,16 @@ from uuid import uuid4
 import pytest
 
 from app import agent_start_service
-from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from app.resource_authoring import register_resource_authoring_runtime
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.identity import AGENTFLOW_DESIGNER_ID
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.models.approval_models import ApprovalStatus
 from framework.services import ServiceRegistry, executable_approval
 from framework.services.approval_manager import get_approval_manager
 from scripts.sync_system_catalog import register_runtime_catalog_modules
-from tests.fixtures.guardrail_chat import root_answers
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.mock_services import MockLLMService
@@ -88,13 +85,7 @@ class AuthoringLLM(MockLLMService):
 
 @pytest.mark.parametrize(
     "approved,editing,entry",
-    [
-        (True, False, "chat"),
-        (False, False, "chat"),
-        (True, True, "chat"),
-        (True, False, "settings"),
-        (True, False, "designer"),
-    ],
+    [(True, False, "chat"), (False, False, "chat"), (True, True, "chat"), (True, False, "settings")],
 )
 async def test_normal_chat_authoring_approval_and_catalog_isolation(
     processing_tenant, monkeypatch, approved, editing, entry
@@ -146,9 +137,7 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     # The user and provider are the only scripted actors; approval persistence and dispatch stay real.
     monkeypatch.setattr(manager, "register_pending_request", user_response)
     monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
-    agent_name = {"chat": "MainAgent", "settings": "ResourceAuthorAgent", "designer": "AgentflowDesigner"}[entry]
-    agent = await db.get_agent_by_name(agent_name)
-    assert agent is not None and agent.id is not None
+    main = await db.get_agent_by_name("MainAgent" if entry == "chat" else "ResourceAuthorAgent")
     await agent_start_service.execute_agent_chat(
         request=BaseAgentRequest(
             message="Create a vendor contract review skill with an insurance checklist.",
@@ -157,10 +146,9 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
             origin_type="user_chat",
             origin_metadata={"surface": "skills_settings"} if entry == "settings" else None,
         ),
-        id=agent.id,
+        id=main.id,
         current_user=principal,
         credentials=None,
-        delivery=agent_turn_http_response,
     )
     expected = (
         {"resource_type": "skill", "resource_id": resource_id, "changes": definition}
@@ -187,45 +175,3 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
         return
     rows = await list_skills(db=db, names=[definition["name"]])
     assert len(rows) == (1 if approved else 0)
-
-
-async def test_member_can_chat_with_designer_without_admin_catalog_tools(processing_tenant, monkeypatch):
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-    register_runtime_catalog_modules()
-    db = await get_database()
-    await bootstrap_tenant(db)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
-    principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id(f"designer-member-{uuid4().hex}"),
-        tenant_name=processing_tenant,
-    )
-
-    offered_tools: set[str] = set()
-
-    class MemberLLM(MockLLMService):
-        def _get_intelligent_response(self, messages, tools):
-            offered_tools.update(tool["function"]["name"] for tool in tools)
-            return "Start with the agent’s intended audience.", None
-
-    ServiceRegistry.register("llm_service", MemberLLM())
-    response = await agent_start_service.execute_agent_chat(
-        request=BaseAgentRequest(
-            message="How do I design a support agent?",
-            message_id=f"message_{uuid4().hex}",
-            stream=False,
-            origin_type="user_chat",
-            origin_metadata={"surface": "standalone_chat"},
-        ),
-        id=AGENTFLOW_DESIGNER_ID,
-        current_user=principal,
-        credentials=None,
-        delivery=agent_turn_http_response,
-    )
-    assert "load_skill" in offered_tools
-    assert offered_tools.isdisjoint(AUTHOR_TOOLS), offered_tools & AUTHOR_TOOLS
-    conversation_id = response["conversation_id"]
-    assert [content for content, _ in await root_answers(conversation_id)] == [
-        "Start with the agent’s intended audience."
-    ]
-    conversation = await db.get_conversation(conversation_id)
-    assert conversation is not None and conversation.agent_id == AGENTFLOW_DESIGNER_ID

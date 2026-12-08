@@ -57,7 +57,7 @@ from framework.agents.configuration_service import (
     InvalidPromptCompositionError,
     InvalidToolAssignmentsError,
 )
-from framework.agents.identity import AGENTFLOW_DESIGNER_ID, is_agent_deletion_protected, is_main_agent
+from framework.agents.identity import is_main_agent
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
@@ -162,7 +162,6 @@ class AgentSummary(CatalogResourceBase):
     icon_display: str | None
     icon_color: str | None
     role: Literal["agent", "sub_agent"]
-    deletable: bool = Field(description="Whether the caller can delete this agent.")
     can_be_chat_root: bool = Field(
         description="False when the agent carries no tools of its own and runs only with a parent's tool scope."
     )
@@ -393,7 +392,7 @@ class AgentUpdateRequest(_AgentSettings):
         default=None,
         description=(
             f"The tenant's display name for this agent; null clears it. Requires `{AGENT_IDENTITY_WRITE_SCOPE}` or "
-            "tenant-admin authority when it is the only field. Agentflow Designer requires tenant-admin authority."
+            "tenant-admin authority when it is the only field."
         ),
     )
 
@@ -446,12 +445,10 @@ async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
         raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ADMIN_MESSAGE)
 
 
-async def _require_updater(agent_id: str, current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> None:
-    """The narrow identity grant applies to customer agents and other existing agent identities."""
-    if (
-        agent_id != AGENTFLOW_DESIGNER_ID
-        and request.model_fields_set - {"expected_revision"} == {"display_name_override"}
-        and principal_has_scope(current_user, AGENT_IDENTITY_WRITE_SCOPE)
+async def _require_updater(current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> None:
+    """Tenant admins update every field; the agent-identity scope alone updates ``display_name_override``."""
+    if request.model_fields_set - {"expected_revision"} == {"display_name_override"} and principal_has_scope(
+        current_user, AGENT_IDENTITY_WRITE_SCOPE
     ):
         return
     await _require_admin(current_user)
@@ -542,7 +539,6 @@ def _summary_values(
         **payload,
         "resolved_llm_config": _resolved_llm_config(model_policy, payload["llm_config"]),
         "editable": is_admin,
-        "deletable": is_admin and payload["deletable"],
         "default_for_new_agent": False,
         "agents": [
             ResourceAgentRef(id=parent_id, name=names[parent_id]) for parent_id in parent_ids if parent_id in names
@@ -811,7 +807,7 @@ async def _update_agent(
     restored_from_revision: int | None = None,
     clear_definition_fields: frozenset[str] = frozenset(),
 ) -> AgentDetail:
-    await _require_updater(agent_id, current_user, request)
+    await _require_updater(current_user, request)
     agent = await load_assignment_agent(agent_id, current_user)
     if request.available is False and is_main_agent(agent):
         raise ApiError(
@@ -875,7 +871,7 @@ async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Resp
     config = await db.get_agent(agent_id)
     if config is None or not config.is_active:
         raise _not_found(agent_id)
-    if is_agent_deletion_protected(config):
+    if config.is_system_agent:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             ErrorCode.AGENT_SYSTEM_READONLY,
