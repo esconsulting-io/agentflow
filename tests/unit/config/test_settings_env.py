@@ -152,7 +152,7 @@ def test_runtime_scope_partitioning_activation_requires_confirmed_drain(monkeypa
         config_settings._runtime_scope_partitioning_activation()
 
     monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", "true")
-    assert config_settings._runtime_scope_partitioning_activation() == (True, True)
+    assert config_settings._runtime_scope_partitioning_activation() is True
 
 
 def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypatch):

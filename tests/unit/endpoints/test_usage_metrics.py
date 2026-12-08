@@ -18,7 +18,6 @@ from app.endpoints.usage import (
     _USAGE_ROWS_CTE,
     _csv_safe_cell,
     _execute_usage_metric_query_batch,
-    _failed_execution_call_case,
     _history_since,
     _sub_agent_calls_cte,
     _tool_call_rows_cte,
@@ -155,22 +154,6 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
     app.include_router(usage_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[usage_endpoint.resolve_scoped_budget_principal] = verified_principal
     return app
-
-
-def test_failed_execution_call_case_counts_only_failed_status() -> None:
-    sql = _failed_execution_call_case()
-
-    assert "COALESCE(status, '') = 'failed'" in sql
-    assert "cancelled" not in sql
-    assert "error_info" not in sql
-
-
-def test_failed_execution_call_case_applies_table_alias() -> None:
-    sql = _failed_execution_call_case("cp")
-
-    assert "COALESCE(cp.status, '') = 'failed'" in sql
-    assert "cancelled" not in sql
-    assert "error_info" not in sql
 
 
 def test_execution_success_rate_uses_only_classified_success_and_failure_counts() -> None:

@@ -6,10 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 
 from app.endpoints import llm, meta
-from config import settings as config_settings
 from framework.llm.model_registry import (
     get_decision_model_ids,
     get_image_generation_model_ids,
@@ -32,9 +30,7 @@ async def _admin_principal():
     )
 
 
-@pytest.mark.parametrize("control_url", ["", "postgresql://unreachable.invalid/retired"])
-def test_code_owned_catalog_matches_both_model_apis_without_control_database(monkeypatch, control_url):
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", control_url)
+def test_code_owned_catalog_matches_both_model_apis_without_control_database(monkeypatch):
     expected_invocable_ids = set(get_model_catalog_ids(agent_invocable=True))
     embedding_ids = set(get_supported_embedding_model_ids())
     image_ids = set(get_image_generation_model_ids())

@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import config.settings as config_settings
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.memory import embedding
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
@@ -85,7 +84,6 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
         raising=False,
     )
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lookup)
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", dispatch)
     monkeypatch.setattr(litellm_service, "admit_llm_request", reserve)
 

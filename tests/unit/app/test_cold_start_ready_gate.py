@@ -948,15 +948,12 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("database_url_configured")
-@pytest.mark.parametrize("retired_url", ["", "postgresql://127.0.0.1:1/agentflow_control"])
-async def test_ready_uses_tenant_and_code_catalog_health_without_control_database(monkeypatch, retired_url):
+async def test_ready_uses_tenant_and_code_catalog_health_without_control_database(monkeypatch):
     from app.asgi import app, readiness_check
-    from config import settings
 
     async def healthy():
         return True
 
-    monkeypatch.setattr(settings, "AGENTFLOW_CONTROL_DATABASE_URL", retired_url)
     monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
     monkeypatch.setattr("app.asgi.health_check_database", healthy)
     monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)

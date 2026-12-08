@@ -157,11 +157,9 @@ class TestResolveLiteLLMCredentials:
         assert "sk-platform" not in tenant_a.credential_version_id
         assert "sk-platform" not in rotated.credential_version_id
 
-    @pytest.mark.parametrize("control_url", ["", "postgresql://unreachable.invalid/control"])
-    async def test_deployed_resolution_needs_no_installation_identity(self, service, monkeypatch, control_url):
+    async def test_deployed_resolution_needs_no_installation_identity(self, service, monkeypatch):
         from config import settings as config_settings
 
-        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", control_url)
         monkeypatch.setattr(config_settings.settings, "ENVIRONMENT", "production")
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")

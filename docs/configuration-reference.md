@@ -140,7 +140,6 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS` | positive int | `"1000"` |  |  |
 | `AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS` | positive int | `"24"` |  | How long a dispatched call whose charge is still unknown keeps its budget hold. At expiry its budget charge is estimated at the captured ceiling. A late provider receipt replaces the estimate. |
 | `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` | bool | `True` | capability | load bundled content packs under content_packs/ |
-| `AGENTFLOW_CONTROL_DATABASE_URL` | string | `""` |  | The retired URL is accepted only to exclude its database from tenant discovery. |
 | `AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED` | bool | `False` | development | Development-only deterministic sales dataset tools for data-bound view verification. |
 | `AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS` | positive int | `"1800"` |  |  |
 | `AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | gate tools on declared integrations instead of the legacy availability path |

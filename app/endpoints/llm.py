@@ -1719,23 +1719,6 @@ def _model_test_plan(
     return validated, None
 
 
-def _models_to_test(
-    models: list[str] | None,
-    provider: str,
-    *,
-    additional_supported_model_ids: set[str] | frozenset[str] | None = None,
-) -> list[str]:
-    """Build a model test plan for internal callers that use exception semantics."""
-    test_models, error = _model_test_plan(
-        models,
-        provider,
-        additional_supported_model_ids=additional_supported_model_ids,
-    )
-    if error is not None:
-        raise ValueError(error)
-    return test_models
-
-
 def _bedrock_payload_from_request(request: SaveLLMConfigRequest | TestAPIKeyRequest) -> BedrockCredentialPayload:
     auth_mode = validate_bedrock_auth_mode(request.auth_mode, default_api_key=True)
     aws_region = validate_bedrock_region(request.aws_region)

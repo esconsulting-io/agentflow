@@ -339,8 +339,6 @@ AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS = _positive_int_env(
     "48",
 )
 
-# The retired URL is accepted only to exclude its database from tenant discovery.
-AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
 # Deployment default web search provider (an integration id declaring web_search) for tenants with no selection and
 # no web search key of their own; validated when search_web resolves a provider.
 WEB_SEARCH_PROVIDER = os.getenv("WEB_SEARCH_PROVIDER", "").strip() or None
@@ -538,7 +536,7 @@ def _env_identifier_list(name: str) -> tuple[str, ...]:
     return values
 
 
-def _runtime_scope_partitioning_activation() -> tuple[bool, bool]:
+def _runtime_scope_partitioning_activation() -> bool:
     enabled = _env_bool("RUNTIME_SCOPE_PARTITIONING_ENABLED", default=False)
     drain_confirmed = _env_bool("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", default=False)
     if enabled and not drain_confirmed:
@@ -546,7 +544,7 @@ def _runtime_scope_partitioning_activation() -> tuple[bool, bool]:
             "RUNTIME_SCOPE_PARTITIONING_ENABLED requires "
             "RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED=true after the claim-aware rollout is drained"
         )
-    return enabled, drain_confirmed
+    return enabled
 
 
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
@@ -609,9 +607,7 @@ AGENTFLOW_TENANT_MAPPING_PROVIDER = os.getenv("AGENTFLOW_TENANT_MAPPING_PROVIDER
 # with both flags false; then drain old tasks and the maximum one-hour session
 # TTL before starting enabled issuers. Startup fails closed unless the deployment
 # explicitly confirms that drain invariant.
-RUNTIME_SCOPE_PARTITIONING_ENABLED, RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED = (
-    _runtime_scope_partitioning_activation()
-)
+RUNTIME_SCOPE_PARTITIONING_ENABLED = _runtime_scope_partitioning_activation()
 AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED = _env_bool(
     "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
     default=True,
@@ -1576,7 +1572,6 @@ class Settings(BaseSettings):
 
 
 LOCAL_DEVELOPMENT_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
-NON_PRODUCTION_ENVIRONMENTS = {*LOCAL_DEVELOPMENT_ENVIRONMENTS, "dev-next"}
 PRODUCTION_LIKE_ENVIRONMENTS = {"prod", "production", "prod-next", "stage", "staging"}
 
 

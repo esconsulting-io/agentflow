@@ -5,7 +5,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import config.settings as config_settings
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
@@ -130,11 +129,6 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("output_tokens", "15"),
         _entry("cached_input_tokens", "0.3"),
         _entry("cache_write_input_tokens", "3.75", cache_ttl="5m"),
-    )
-    monkeypatch.setattr(
-        config_settings,
-        "AGENTFLOW_CONTROL_DATABASE_URL",
-        "postgresql+asyncpg://control/agentflow",
     )
     get_rate_card = MagicMock(return_value=complete_card)
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", get_rate_card)

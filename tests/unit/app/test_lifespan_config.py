@@ -193,10 +193,8 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
         initialize_worker_tenants.assert_awaited_once_with()
 
 
-@pytest.mark.parametrize("control_url", ["", "postgresql://unreachable.invalid/retired"])
-async def test_web_lifespan_skips_background_workers(monkeypatch, control_url):
+async def test_web_lifespan_skips_background_workers(monkeypatch):
     monkeypatch.delenv("AGENTFLOW_INSTALLATION_ID", raising=False)
-    monkeypatch.setattr("config.settings.AGENTFLOW_CONTROL_DATABASE_URL", control_url)
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
     app, initialize_worker_tenants, worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="web")
 

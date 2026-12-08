@@ -32,7 +32,6 @@ def test_conflicting_region_selectors_fail_closed(monkeypatch):
 
 
 def test_local_development_uses_one_visible_explicit_fallback(monkeypatch):
-    monkeypatch.setattr(tenant_llm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", None)
     monkeypatch.setattr(tenant_llm_service.config_settings, "local_development_features_enabled", lambda: True)
 
     assert resolve_effective_platform_bedrock_region() == "us-west-2"

@@ -897,15 +897,6 @@ class UsageEventsResponse(BaseModel):
 _DAY_LABELS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
 
-def _failed_execution_call_case(alias: str = "") -> str:
-    """SQL CASE for real tool/sub-agent execution failures.
-
-    Counts only ``status = 'failed'``. Cancellations remain excluded from Failed.
-    """
-    prefix = f"{alias}." if alias else ""
-    return f"CASE WHEN COALESCE({prefix}status, '') = 'failed' THEN 1 ELSE 0 END"
-
-
 def _non_success_completed_outcomes_sql() -> str:
     outcomes = (
         TERMINAL_OUTCOME_APPROVAL_DENIED,

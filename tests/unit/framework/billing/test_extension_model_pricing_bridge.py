@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from config import settings as config_settings
 from framework.billing import provider_usage_pricing
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
@@ -73,7 +72,6 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
     from framework.llm import litellm_service
 
     _register_priced_model()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     discovery = AsyncMock(return_value=frozenset({_MODEL}))
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan.get_tenant_llm_service",
@@ -110,7 +108,6 @@ async def test_extension_pricing_fails_closed_when_exact_access_is_unknown(monke
     from framework.llm import litellm_service
 
     _register_priced_model()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset())),
@@ -153,7 +150,6 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
     from framework.llm import litellm_service, model_registry
 
     _register_priced_model()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
@@ -173,11 +169,10 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
         )
 
 
-async def test_catalog_readiness_uses_the_same_explicit_extension_authority(monkeypatch) -> None:
+async def test_catalog_readiness_uses_the_same_explicit_extension_authority() -> None:
     from framework.services.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     service = TenantLLMService()
     service.resolve_litellm_credentials = AsyncMock(return_value=_credentials())  # type: ignore[method-assign]
 
@@ -195,11 +190,10 @@ async def test_catalog_readiness_uses_the_same_explicit_extension_authority(monk
     service.resolve_litellm_credentials.assert_not_awaited()
 
 
-async def test_catalog_readiness_ignores_legacy_scope_marker(monkeypatch) -> None:
+async def test_catalog_readiness_ignores_legacy_scope_marker() -> None:
     from framework.services.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     credentials = _credentials()
     credentials.pricing_authorization = "scope_bound"
     service = TenantLLMService()
@@ -221,7 +215,6 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     from framework.observability.usage_context import LLMUsageContext
 
     _register_priced_model()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
@@ -280,7 +273,6 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
     from framework.llm import litellm_service
 
     _register_priced_model()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),

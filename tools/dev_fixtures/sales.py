@@ -2,9 +2,9 @@
 
 Registered only when ``AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED=true`` (refused
 in production-like environments). Daily revenue for five regions over two
-years is a pure function of (region, day), so ``sales_fixture_manifest`` states
-the exact totals, peaks and per-region sums a live run must reproduce. Region
-names deliberately contain punctuation, markup, emoji and CJK text.
+years is a pure function of (region, day), so a live run reproduces exact totals,
+peaks and per-region sums. Region names deliberately contain punctuation, markup,
+emoji and CJK text.
 ``query_sales_warehouse`` returns per-region aggregates in the warehouse SQL result
 shape, with the ``Decimal`` values Snowflake's DictCursor returns for scaled NUMBER columns.
 """
@@ -278,15 +278,6 @@ def sales_orders(start: str, end: str) -> dict[str, Any]:
     }
 
 
-def _hourly_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    top = max(rows, key=lambda row: row["revenue"])
-    return {
-        "row_count": len(rows),
-        "total_revenue": sum(row["revenue"] for row in rows),
-        "peak_hour": {"period": top["period"], "revenue": top["revenue"]},
-    }
-
-
 def _warehouse_column(name: str, warehouse_type: str, family: str, scale: int | None) -> dict[str, Any]:
     return {
         "name": name,
@@ -336,49 +327,6 @@ def sales_warehouse_summary(start: str, end: str) -> dict[str, Any]:
         "validation_issues": [],
         "query_id": "fixture-query",
         "dialect": "snowflake",
-    }
-
-
-def sales_fixture_manifest() -> dict[str, Any]:
-    """Exact expected answers for live verification, computed from the same generator."""
-    full = (FIXTURE_START.isoformat(), FIXTURE_END.isoformat())
-    daily = sales_timeseries("day", *full, "none", False)["rows"]
-    weekly = sales_timeseries("week", *full, "none", False)["rows"]
-    monthly = sales_timeseries("month", *full, "none", False)["rows"]
-    by_region = sales_timeseries("total", *full, "region", False)["rows"]
-    orders = sales_orders(*full)["rows"]
-
-    def peak(rows: list[dict[str, Any]]) -> dict[str, Any]:
-        top = max(rows, key=lambda row: row["revenue"])
-        return {"period": top["period"], "revenue": top["revenue"]}
-
-    yearly: dict[str, int] = defaultdict(int)
-    for row in daily:
-        yearly[row["period"][:4]] += row["revenue"]
-    return {
-        "range": {"start": full[0], "end": full[1]},
-        "regions": list(REGIONS),
-        "total_revenue": sum(row["revenue"] for row in daily),
-        "total_orders": len(orders),
-        "revenue_by_year": dict(yearly),
-        "revenue_by_region": {row["region"]: row["revenue"] for row in by_region},
-        "revenue_by_month": {row["period"]: row["revenue"] for row in monthly},
-        "weekly_revenue": {row["period"]: row["revenue"] for row in weekly},
-        "peak_day": peak(daily),
-        "peak_week": peak(weekly),
-        "peak_month": peak(monthly),
-        "weekly_partial_periods": sales_timeseries("week", *full, "none", False)["partial_periods"],
-        "hourly_2025_q1": _hourly_summary(sales_timeseries("hour", "2025-01-01", "2025-03-31", "none", False)["rows"]),
-        "hourly_spikes": [f"{day.isoformat()}T{hour:02d}:00" for day, hour in HOURLY_SPIKES],
-        "hourly_outage": [f"{HOURLY_OUTAGE[0].isoformat()}T{hour:02d}:00" for hour in HOURLY_OUTAGE[1]],
-        "row_counts": {
-            "day": len(daily),
-            "day_by_region": len(daily) * len(REGIONS),
-            "hour": len(daily) * 24,
-            "week": len(weekly),
-            "month": len(monthly),
-            "orders": len(orders),
-        },
     }
 
 

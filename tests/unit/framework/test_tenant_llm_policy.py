@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from config import settings as config_settings
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.llm.helper_models import AgentFlowLLMHelper
@@ -774,7 +773,6 @@ def test_unpriced_direct_provider_model_passes_static_byo_validation_for_scope_p
 
 
 async def test_first_byo_credential_uses_code_prices_without_scope_import(monkeypatch) -> None:
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     service = TenantLLMService()
     stored_configs: list[object] = []
     query_result = MagicMock()
@@ -817,7 +815,6 @@ async def test_first_byo_credential_uses_code_prices_without_scope_import(monkey
 
 
 async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credential_scope_card(monkeypatch) -> None:
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     service = TenantLLMService()
     retained_model = "openai/gpt-5.4"
     new_model = "openai/gpt-5.4-mini"
@@ -872,7 +869,6 @@ async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credenti
 
 
 async def test_save_tenant_key_can_remove_retained_byo_model_without_current_card(monkeypatch) -> None:
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     service = TenantLLMService()
     retained_model = "openai/gpt-5.4"
     existing = SimpleNamespace(
@@ -924,7 +920,6 @@ async def test_save_tenant_key_can_remove_retained_byo_model_without_current_car
 
 
 async def test_update_model_preferences_rejects_new_model_missing_from_credential_scope_card(monkeypatch) -> None:
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     service = TenantLLMService()
     retained_model = "openai/gpt-5.4"
     new_model = "openai/gpt-5.4-mini"
@@ -976,7 +971,6 @@ async def test_update_model_preferences_rejects_new_model_missing_from_credentia
 
 
 async def test_update_model_preferences_can_remove_retained_model_without_current_card(monkeypatch) -> None:
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql+asyncpg://control")
     service = TenantLLMService()
     retained_model = "openai/gpt-5.4"
     config = SimpleNamespace(

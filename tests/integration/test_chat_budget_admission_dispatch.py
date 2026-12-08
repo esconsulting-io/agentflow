@@ -8,7 +8,6 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-import config.settings as config_settings
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
@@ -31,7 +30,6 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
         dispatch_logger = MagicMock()
         monkeypatch.setattr(funder_admission, "logger", logger)
         monkeypatch.setattr(dispatch_admission, "logger", dispatch_logger)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         from framework.budget import funder_first_use

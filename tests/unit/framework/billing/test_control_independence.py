@@ -12,7 +12,6 @@ from framework.llm.litellm_service import (
 
 
 def test_missing_control_url_does_not_disable_provider_meter_validation(monkeypatch):
-    monkeypatch.setattr(settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
     monkeypatch.setattr(settings, "local_development_features_enabled", lambda: False)
     with pytest.raises(ProviderBillableUsageMissingError):
         require_rate_card_provider_usage(
@@ -24,7 +23,6 @@ def test_missing_control_url_does_not_disable_provider_meter_validation(monkeypa
 
 
 def test_missing_control_url_preserves_paid_execution_requirements(monkeypatch):
-    monkeypatch.setattr(settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
     monkeypatch.setattr(settings, "local_development_features_enabled", lambda: False)
     with pytest.raises(LLMUsageAccountingError):
         require_provider_execution_accounting(enabled=False, tenant_id="contoso")

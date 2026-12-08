@@ -19,7 +19,6 @@ import config.settings as config_settings
 async def test_capture_code_prices_without_pricing_database(monkeypatch, authorization, operation, model):
     from framework.llm import litellm_service as service
 
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
     monkeypatch.setattr(config_settings, "local_development_features_enabled", lambda: False)
     store = AsyncMock(side_effect=AssertionError("Pricing attempted database I/O"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
