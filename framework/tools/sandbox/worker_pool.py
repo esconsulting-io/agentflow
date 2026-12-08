@@ -519,6 +519,7 @@ def _require_tenant_id(tenant_id: str | None) -> str:
 
 
 def get_sandbox_worker_pool() -> SandboxWorkerPool:
+    # allow[ASYNC-3/module-global-state:process-singleton]: created under _POOL_LOCK; reset=shutdown_sandbox_worker_pool
     global _POOL
     with _POOL_LOCK:
         if _POOL is None:
@@ -527,6 +528,7 @@ def get_sandbox_worker_pool() -> SandboxWorkerPool:
 
 
 async def shutdown_sandbox_worker_pool() -> None:
+    # allow[ASYNC-3/module-global-state:process-singleton]: the reset hook itself; reset=shutdown_sandbox_worker_pool
     global _POOL
     with _POOL_LOCK:
         pool = _POOL

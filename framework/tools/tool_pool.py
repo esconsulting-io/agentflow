@@ -66,6 +66,7 @@ def init_tool_pools() -> None:
 
 def get_tool_executor() -> ThreadPoolExecutor:
     """Return the shared executor for native blocking sync tools."""
+    # allow[ASYNC-3/module-global-state:process-singleton]: thread pool, locked creation; reset=shutdown_tool_pools
     global _tool_executor
     if _tool_executor is None:
         with _executor_lock:
@@ -79,6 +80,7 @@ def get_tool_executor() -> ThreadPoolExecutor:
 
 def get_sandbox_tool_executor() -> ThreadPoolExecutor:
     """Return the shared executor for Deno sandbox tool execution."""
+    # allow[ASYNC-3/module-global-state:process-singleton]: thread pool, locked creation; reset=shutdown_tool_pools
     global _sandbox_tool_executor
     if _sandbox_tool_executor is None:
         with _executor_lock:
@@ -98,6 +100,7 @@ async def shutdown_tool_pools(timeout: float = 5.0) -> None:  # noqa: ASYNC109  
     drain window, but shutdown never creates a helper thread that can remain
     blocked behind a hung tool after this coroutine returns.
     """
+    # allow[ASYNC-3/module-global-state:process-singleton]: the reset hook itself; reset=shutdown_tool_pools
     global _tool_executor, _sandbox_tool_executor
     with _executor_lock:
         executors = (

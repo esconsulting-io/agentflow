@@ -18,6 +18,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-2/suppressed-cancellation](#async_2_suppressed_cancellation) | streaming cleanup swallows cancellation | block | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
 | [ASYNC-3/module-global-state](#async_3_module_global_state) | mutable module-level state | ratchet | visitor |
+| [ASYNC-3/process-singleton-contract](#async_3_process_singleton_contract) | process-singleton waivers name a working reset hook and create race-free | block | visitor |
 | [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
 | [ASYNC-3/unbounded-gather](#async_3_unbounded_gather) | asyncio.gather over data-sized input without a concurrency bound | block | visitor |
 | [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
@@ -634,7 +635,7 @@ async def start(work) -> None:
 - Mode: ratchet
 - Detector: visitor in `rules/async_3_module_global_state.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ASYNC-3/module-global-state:<case>]: <reason>` on the line or the comment line above; allowed cases: `import-time-registry`: filled only while modules import (decorators or registration calls at import time) and read-only after startup; `locked-bounded-cache`: a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ASYNC-3/module-global-state:<case>]: <reason>` on the line or the comment line above; allowed cases: `import-time-registry`: filled only while modules import (decorators or registration calls at import time) and read-only after startup; `locked-bounded-cache`: a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned; `process-singleton`: a `global` holding one process-wide object (a thread pool, a backend) that is not bound to an event loop and carries no per-request state; the waiver names its reset hook (`reset=<function>`) and ASYNC-3/process-singleton-contract checks the hook resets it and that creation cannot race. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: Module state outlives requests and tenants: it leaks data across tenants, grows without bound (the OAuth refresh-lock map), races between coroutines and threads, and makes tests order-dependent because nothing resets it.
 - Fix: Give the state an owner with a lifetime: an instance created in the app lifespan and passed in (or held on `app.state`), a `ContextVar` for per-request/per-task values, or a bounded cache object (`cachetools.TTLCache`/`LRUCache`) owned by a class, with a lock when coroutines or threads share it. A registry filled by decorators at import time should freeze after import. Never `global` from a function.
 - Good example in the tree: `framework/llm/capacity.py:21`
@@ -715,6 +716,119 @@ def build(keys: list[str]) -> dict[str, int]:
 
 def lookup(name: str) -> str:
     return _ALIASES.get(name, name)
+```
+
+<a id="async_3_process_singleton_contract"></a>
+
+## ASYNC-3/process-singleton-contract: process-singleton waivers name a working reset hook and create race-free
+
+- Mode: block
+- Detector: visitor in `rules/async_3_process_singleton.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: A process-singleton waiver is only safe when tests and shutdown can put the module back to its initial state and two coroutines cannot both create the object; the waiver text alone proves neither.
+- Fix: Name the hook that tears the singleton down (`reset=close_thing`) and make it assign every waived name back to `None` (or close it). In an `async def`, create the object under a lock or at startup, before any `await`. If the object belongs to one event loop or carries per-request state, it is not a process singleton: give it a lifespan owner instead of a waiver.
+- Good example in the tree: `framework/tools/tool_pool.py:69`
+
+Violation (`framework/services/example_singletons.py`):
+
+```python
+import asyncio
+import threading
+
+_lock = threading.Lock()
+_client = None
+_pool = None
+_cache = None
+_engine = None
+_session = None
+
+
+def get_client(factory):
+    global _client  # allow[ASYNC-3/module-global-state:process-singleton]: one per process
+    if _client is None:
+        _client = factory()
+    return _client
+
+
+def get_pool(factory):
+    # allow[ASYNC-3/module-global-state:process-singleton]: one per process; reset=close_everything
+    global _pool
+    if _pool is None:
+        _pool = factory()
+    return _pool
+
+
+def get_cache(factory):
+    # allow[ASYNC-3/module-global-state:process-singleton]: one per process; reset=forget_cache
+    global _cache
+    if _cache is None:
+        _cache = factory()
+    return _cache
+
+
+def forget_cache():
+    global _cache  # allow[ASYNC-3/module-global-state:process-singleton]: the reset hook; reset=forget_cache
+    _cache = {}
+
+
+async def get_engine(factory):
+    # allow[ASYNC-3/module-global-state:process-singleton]: one per process; reset=dispose_engine
+    global _engine
+    if _engine is None:
+        _engine = await factory()
+    return _engine
+
+
+async def dispose_engine():
+    global _engine  # allow[ASYNC-3/module-global-state:process-singleton]: the reset hook; reset=dispose_engine
+    engine, _engine = _engine, None
+    if engine is not None:
+        await engine.dispose()
+
+
+# allow[ASYNC-3/module-global-state:process-singleton]: not a global statement; reset=dispose_engine
+SESSIONS = {}
+```
+
+Compliant (`framework/services/example_singletons.py`):
+
+```python
+import asyncio
+import threading
+
+_lock = threading.Lock()
+_async_lock = asyncio.Lock()
+_executor = None
+_engine = None
+_started = False
+
+
+def get_executor(factory):
+    global _executor  # allow[ASYNC-3/module-global-state:process-singleton]: one pool per process; reset=shutdown
+    with _lock:
+        if _executor is None:
+            _executor = factory()
+        return _executor
+
+
+async def get_engine(factory):
+    # allow[ASYNC-3/module-global-state:process-singleton]: created under a lock; reset=shutdown
+    global _engine
+    async with _async_lock:
+        if _engine is None:
+            _engine = await factory()
+    return _engine
+
+
+async def shutdown():
+    # allow[ASYNC-3/module-global-state:process-singleton]: the reset hook itself; reset=shutdown
+    global _executor, _engine, _started
+    executor, _executor = _executor, None
+    _engine = None
+    _started = False
+    if executor is not None:
+        executor.shutdown()
 ```
 
 <a id="async_3_tenant_loop"></a>

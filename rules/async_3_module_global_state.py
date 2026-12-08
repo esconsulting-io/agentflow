@@ -193,5 +193,10 @@ RULE = Rule(
         "locked-bounded-cache": (
             "a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned"
         ),
+        "process-singleton": (
+            "a `global` holding one process-wide object (a thread pool, a backend) that is not bound to an event loop "
+            "and carries no per-request state; the waiver names its reset hook (`reset=<function>`) and "
+            "ASYNC-3/process-singleton-contract checks the hook resets it and that creation cannot race"
+        ),
     },
 )

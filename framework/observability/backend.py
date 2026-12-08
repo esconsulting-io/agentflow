@@ -167,6 +167,7 @@ def _build() -> ObservabilityBackend:
 
 def observability_backend() -> ObservabilityBackend:
     """The process's backend, built once on first use."""
+    # allow[ASYNC-3/module-global-state:process-singleton]: built under _lock; reset=reset_observability_backend
     global _active
     backend = _active
     if backend is not None:
@@ -191,6 +192,7 @@ def start_observability() -> ObservabilityBackend:
 
 def reset_observability_backend() -> None:
     """Forget the selected backend so the next use selects again (tests, and after changing the variables)."""
+    # allow[ASYNC-3/module-global-state:process-singleton]: the reset hook itself; reset=reset_observability_backend
     global _active
     with _lock:
         _active = None
@@ -199,6 +201,7 @@ def reset_observability_backend() -> None:
 @contextmanager
 def use_observability_backend(backend: ObservabilityBackend) -> Iterator[ObservabilityBackend]:
     """Install ``backend`` for the duration of the block (tests)."""
+    # allow[ASYNC-3/module-global-state:process-singleton]: test override; reset=reset_observability_backend
     global _active
     with _lock:
         previous, _active = _active, backend
