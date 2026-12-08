@@ -37,6 +37,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | ratchet | ruff |
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
 | [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
+| [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | ratchet | visitor |
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | ratchet | visitor |
@@ -1459,6 +1460,73 @@ Compliant (`framework/rules_fixture.py`):
 ```python
 """Any module of at most 2,000 lines passes; one over the limit may only shrink (a 2,000-line example would not fit
 here, so tests/unit/rules/test_engine.py covers the metric with a generated file)."""
+```
+
+<a id="org_2_retry_after_parser"></a>
+
+## ORG-2/retry-after-parser: Retry-After header parsed outside the shared parser
+
+- Mode: block
+- Detector: visitor in `rules/org_2_retry_after_parser.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py, framework/utils/http_headers.py
+- Waiver: `# allow[ORG-2/retry-after-parser:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Local parsers drifted: one accepted negative and exponent values, one rejected fractions, one ignored HTTP-dates. One parser gives every client the same wait for the same header.
+- Fix: Pass the header value straight to framework.utils.http_headers.parse_retry_after(...), which handles delay-seconds and HTTP-dates (RFC 9110 section 10.2.3) and returns None for anything else; apply your own default or bound to its result.
+- Good example in the tree: `framework/connections/runtime.py:271`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from email.utils import parsedate_to_datetime
+
+
+def wait_seconds(response) -> float:
+    raw = response.headers.get("retry-after")
+    try:
+        return float(raw)
+    except ValueError:
+        return 2.0
+
+
+def wait_until(response):
+    return parsedate_to_datetime(response.headers["Retry-After"])
+
+
+def wait_default(headers) -> int:
+    return int(headers.get("Retry-After", "1"))
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    return float(value) if value else None
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from framework.utils.http_headers import parse_retry_after
+
+
+def wait_seconds(response) -> float:
+    seconds = parse_retry_after(response.headers.get("retry-after"))
+    return 2.0 if seconds is None else min(seconds, 15.0)
+
+
+def is_throttled(response) -> bool:
+    return response.status_code == 403 and "retry-after" in response.headers
+
+
+def outgoing() -> dict[str, str]:
+    headers = {"Retry-After": "30"}
+    headers["Retry-After"] = "31"
+    return headers
+
+
+def millis(headers) -> str | None:
+    return headers.get("retry-after-ms")
+
+
+def by_keyword(response) -> float | None:
+    return parse_retry_after(value=response.headers.get("Retry-After"))
 ```
 
 <a id="qry_1_mixed_session_styles"></a>

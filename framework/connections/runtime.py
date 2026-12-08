@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from email.utils import parsedate_to_datetime
 import math
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -57,6 +56,7 @@ from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_web_search_provider
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.http_headers import parse_retry_after
 
 if TYPE_CHECKING:
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -267,26 +267,10 @@ def _is_rate_limited(response: httpx.Response, policy: ConnectionRateLimitPolicy
     return policy.quota_remaining_header is not None and response.headers.get(policy.quota_remaining_header) == "0"
 
 
-def _retry_after_seconds(value: str) -> float | None:
-    """RFC 9110 section 10.2.3: delay-seconds or an HTTP date; ``None`` for a value that is neither."""
-    stripped = value.strip()
-    if stripped.isdigit():
-        return float(stripped)
-    try:
-        moment = parsedate_to_datetime(stripped)
-    except (TypeError, ValueError):
-        return None
-    if moment.tzinfo is None:
-        return None
-    return max(0.0, (moment - utc_now_aware()).total_seconds())
-
-
 def _rate_limit_wait_seconds(response: httpx.Response, policy: ConnectionRateLimitPolicy, *, attempt: int) -> float:
-    retry_after = response.headers.get("retry-after")
-    if retry_after is not None:
-        seconds = _retry_after_seconds(retry_after)
-        if seconds is not None:
-            return seconds
+    seconds = parse_retry_after(response.headers.get("retry-after"))
+    if seconds is not None:
+        return seconds
     if policy.quota_reset_header is not None:
         reset = response.headers.get(policy.quota_reset_header)
         if reset is not None and reset.strip().isdigit():

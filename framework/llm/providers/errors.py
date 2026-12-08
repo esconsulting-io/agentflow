@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-import math
 import sys
 
 import httpx
+
+from framework.utils.http_headers import parse_retry_after
 
 
 class LLMProtocolError(RuntimeError):
@@ -91,20 +90,6 @@ def sdk_refuses_retry(exc: Exception) -> bool:
     from litellm.exceptions import AuthenticationError, BadRequestError, BudgetExceededError, PermissionDeniedError
 
     return isinstance(exc, (AuthenticationError, BadRequestError, BudgetExceededError, PermissionDeniedError))
-
-
-def parse_retry_after(value: str | None) -> float | None:
-    if value is None:
-        return None
-    try:
-        seconds = float(value)
-        return max(0.0, seconds) if math.isfinite(seconds) else None
-    except ValueError:
-        try:
-            reset = parsedate_to_datetime(value)
-            return max(0.0, (reset - datetime.now(timezone.utc)).total_seconds())
-        except (TypeError, ValueError, OverflowError):
-            return None
 
 
 def raise_for_provider_status(response: httpx.Response, *, provider: str) -> None:

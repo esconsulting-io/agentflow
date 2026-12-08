@@ -42,9 +42,9 @@ from tenacity import (
 )
 
 from framework.exceptions import ToolError
-from framework.llm.providers.errors import parse_retry_after
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import RetryStrategy
+from framework.utils.http_headers import parse_retry_after
 
 # Type variable for generic return type
 T = TypeVar("T")

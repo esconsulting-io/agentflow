@@ -32,6 +32,7 @@ from framework.services.tenant_config_service import get_tenant_web_search_provi
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import TTL_REALTIME
+from framework.utils.http_headers import parse_retry_after
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 from framework.utils.validation import require_int_range
 
@@ -144,13 +145,9 @@ def _get_request_gate(provider: WebSearchProvider) -> asyncio.Semaphore:
 
 
 def _retry_after_seconds(response: httpx.Response) -> float:
-    """The provider's Retry-After in seconds, bounded; the default when the header is absent or not a number."""
-    raw = response.headers.get("retry-after")
-    try:
-        seconds = float(raw) if raw is not None else DEFAULT_RETRY_AFTER_SECONDS
-    except ValueError:
-        seconds = DEFAULT_RETRY_AFTER_SECONDS
-    return min(max(seconds, 0.0), MAX_RETRY_AFTER_SECONDS)
+    """The provider's Retry-After in seconds, bounded; the default when the header is absent or not a valid value."""
+    seconds = parse_retry_after(response.headers.get("retry-after"))
+    return min(DEFAULT_RETRY_AFTER_SECONDS if seconds is None else seconds, MAX_RETRY_AFTER_SECONDS)
 
 
 async def close_web_search_http_clients() -> None:
