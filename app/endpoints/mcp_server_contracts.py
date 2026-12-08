@@ -343,7 +343,7 @@ async def _require_mcp_admin(current_user: AuthenticatedPrincipal) -> None:
 
 
 def _require_user_principal(current_user: AuthenticatedPrincipal, message: str) -> None:
-    if current_user.principal_kind != "human" or current_user.token_use == "runtime_session":
+    if current_user.principal_kind != "human" or current_user.is_runtime_session:
         raise _permission_denied(message)
 
 

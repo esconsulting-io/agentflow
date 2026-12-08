@@ -27,7 +27,7 @@ def set_resolved_request_tool_context(
     set_current_tenant(tenant_name)
     bearer_token = (
         None
-        if current_user.principal_kind == "service" or current_user.delegated_actor is not None
+        if current_user.is_machine or current_user.delegated_actor is not None
         else (credentials.credentials if credentials else None)
     )
     set_full_context(

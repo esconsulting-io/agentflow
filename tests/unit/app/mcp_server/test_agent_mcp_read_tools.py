@@ -14,6 +14,7 @@ from app.mcp_server.context import AgentMcpRequestContext
 from framework.execution import request_preparation
 from framework.skills import skill as skill_module
 from framework.skills.skill import SkillFileEntry
+from tests.utils.principal_fakes import principal_namespace
 
 
 def _context(*, is_tenant_admin: bool) -> AgentMcpRequestContext:
@@ -21,7 +22,7 @@ def _context(*, is_tenant_admin: bool) -> AgentMcpRequestContext:
         tenant="acme",
         agent_id="agent-1",
         agent=SimpleNamespace(name="Sales Agent"),
-        principal=SimpleNamespace(user_id="user-1", principal_kind="user"),
+        principal=principal_namespace(user_id="user-1", principal_kind="user"),
         is_tenant_admin=is_tenant_admin,
         exposure=SimpleNamespace(enabled_tools=("get_prompt",)),
         grant_id="grant-1",

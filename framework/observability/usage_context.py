@@ -73,7 +73,7 @@ def _trusted_runtime_budget_context() -> BudgetContext | None:
     if ambient is not None:
         return ambient
     principal = get_auth_principal()
-    candidate = getattr(principal, "runtime_budget_context", None)
+    candidate = principal.runtime_budget_context if principal is not None else None
     return candidate if isinstance(candidate, BudgetContext) else None
 
 

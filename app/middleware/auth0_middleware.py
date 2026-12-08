@@ -57,6 +57,7 @@ from framework.identity.principal import (
     DelegatedActor,
     PrincipalRef,
     local_dev_principal_ref,
+    parse_token_use,
 )
 from framework.llm.service_tier import set_tenant_service_tier
 from framework.logging.enhanced_logger import get_logger
@@ -1018,7 +1019,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
             name=display_name,
             auth0_client_id=client_id,
             token_scopes=tuple(_extract_token_scopes(claims)),
-            token_use=str(claims.get("token_use") or claims.get("gty") or "").strip() or None,
+            token_use=parse_token_use(str(claims.get("token_use") or claims.get("gty") or "").strip()),
             runtime_budget_context=tenant_budget_context(tenant_name),
             token_claims=dict(claims),
         )
@@ -1095,7 +1096,7 @@ async def _build_auth_service_principal(
     else:
         name = str(claims.get("name") or "").strip() or (client_id if principal_type == "machine" else None) or None
     email = str(claims.get("email") or "").strip() or None
-    token_use = _auth_service_token_use(claims) or None
+    token_use = parse_token_use(_auth_service_token_use(claims))
 
     await _apply_tenant_service_tier_context()
 
@@ -1417,7 +1418,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
         name=name,
         auth0_client_id=client_id,
         token_scopes=tuple(_extract_token_scopes(claims)),
-        token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
+        token_use=RUNTIME_SESSION_TOKEN_USE,  # the runtime verifier admits only runtime_session tokens
         account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
         authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
         parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,

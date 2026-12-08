@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
@@ -16,6 +15,7 @@ from framework.services.tenant_llm_service import (
     TenantProviderConfigurationSnapshot,
 )
 from tests.fixtures.tenant_model_policy import helper_assignments
+from tests.utils.principal_fakes import principal_namespace
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -47,7 +47,7 @@ async def test_unknown_provider_access_is_retryable_not_an_empty_catalog(monkeyp
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: TenantService())
     monkeypatch.setattr(provider_model_access, "resolve_provider_model_access", unavailable)
     with pytest.raises(HTTPException) as exc:
-        await meta.tenant_model_payloads(SimpleNamespace(tenant_name="tenant-a"))
+        await meta.tenant_model_payloads(principal_namespace(tenant_name="tenant-a"))
     assert exc.value.status_code == 503
     assert exc.value.headers == {"Retry-After": "2"}
     assert "temporarily unavailable" in exc.value.detail
@@ -98,7 +98,7 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
 
     models = await meta.list_available_models(
         scope="tenant",
-        current_user=SimpleNamespace(tenant_name="tenant-a"),
+        current_user=principal_namespace(tenant_name="tenant-a"),
     )
 
     by_id = {model["id"]: model for model in models}
@@ -188,7 +188,7 @@ async def test_tenant_model_selector_does_not_resolve_billing_prices(monkeypatch
 
     models = await meta.list_available_models(
         scope="tenant",
-        current_user=SimpleNamespace(tenant_name="tenant-a"),
+        current_user=principal_namespace(tenant_name="tenant-a"),
     )
 
     by_id = {model["id"]: model for model in models}

@@ -2010,8 +2010,8 @@ async def generate_agent_lab_recommendations(
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
-    tenant_id = getattr(current_user, "tenant_name", None)
-    if not isinstance(tenant_id, str) or not tenant_id:
+    tenant_id = current_user.tenant_name
+    if not tenant_id:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Tenant context is required")
     auto = agent_lab_auto_state(conversation)
     if auto.attempt is not None and auto.attempt.status in {"queued", "processing"}:

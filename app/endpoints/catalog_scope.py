@@ -8,7 +8,6 @@ from fastapi import Depends, Request, status
 from app.api_errors import ApiError
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
 from app.middleware.auth0_middleware import (
-    RUNTIME_SESSION_TOKEN_USE,
     AuthenticatedPrincipal,
     get_current_principal,
     get_current_user,
@@ -31,7 +30,7 @@ def cached_catalog_scope_selection(
 async def bind_catalog_scope(request: Request, current_user: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
     original_principal = current_user
     selection = None
-    if current_user.token_use != RUNTIME_SESSION_TOKEN_USE:
+    if not current_user.is_runtime_session:
         selection = await resolve_verified_scope_selection(request, current_user, scope_label="Resource catalog")
         if selection is not None:
             provider, path = selection

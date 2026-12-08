@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from tests.utils.principal_fakes import principal_namespace
+
 
 def test_company_context_cache_key_separates_sibling_runtime_policy_snapshots():
     from framework.prompts.block_registry import prompt_block_registry
@@ -32,7 +34,7 @@ def test_company_context_cache_key_separates_sibling_runtime_policy_snapshots():
 def test_runtime_brand_profile_overlays_known_fields_without_exposing_unknown_values():
     from framework.services.brand_profile_service import apply_runtime_brand_profile
 
-    principal = SimpleNamespace(
+    principal = principal_namespace(
         runtime_provider="external",
         runtime_scope_path=({"scopeType": "account", "scopeId": "athens"},),
         runtime_effective_config={
@@ -60,7 +62,7 @@ def test_runtime_brand_profile_is_noop_without_authenticated_scope_path():
     from framework.services.brand_profile_service import apply_runtime_brand_profile
 
     profile = {"company_name": "Tenant"}
-    principal = SimpleNamespace(
+    principal = principal_namespace(
         runtime_provider="external",
         runtime_scope_path=(),
         runtime_effective_config={"branding": {"company_name": "Scoped"}},
@@ -72,7 +74,7 @@ def test_runtime_brand_profile_is_noop_without_authenticated_scope_path():
 def test_runtime_brand_assets_overlay_only_public_asset_urls():
     from framework.services.tenant_config_store import apply_runtime_brand_assets
 
-    principal = SimpleNamespace(
+    principal = principal_namespace(
         runtime_provider="external",
         runtime_scope_path=({"scopeType": "account", "scopeId": "athens"},),
         runtime_effective_config={
@@ -108,7 +110,7 @@ def test_runtime_brand_assets_are_noop_without_authenticated_scope_path():
     from framework.services.tenant_config_store import apply_runtime_brand_assets
 
     assets = {"logo_url": "https://tenant.example.com/logo.svg"}
-    principal = SimpleNamespace(
+    principal = principal_namespace(
         runtime_provider="external",
         runtime_scope_path=(),
         runtime_effective_config={"branding": {"assets": {"logo_url": "https://account.example.com/logo.svg"}}},

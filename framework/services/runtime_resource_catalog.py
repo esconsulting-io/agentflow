@@ -13,6 +13,7 @@ from framework.artifacts.defaults import is_llm_authored_artifact_type
 from framework.context.tool_context import get_auth_principal
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.goals import GOAL_SKILL_NAME
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.skill_preview import SkillPreviewDefinition
 from framework.services.resource_dependencies import (
     ResourceGraph,
@@ -51,7 +52,7 @@ async def _independent_tools(session: AsyncSession, agent_id: str, names: Collec
     return set(rows.scalars())
 
 
-def _resource_enabled(principal: Any, ref: ResourceRef, resource: Any) -> bool:
+def _resource_enabled(principal: AuthenticatedPrincipal | None, ref: ResourceRef, resource: Any) -> bool:
     return runtime_resource_is_enabled(
         principal,
         resource_type="artifact_type" if ref[0] == "artifact" else "skill",

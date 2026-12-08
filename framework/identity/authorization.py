@@ -56,11 +56,7 @@ def principal_is_tenant_admin(principal: AuthenticatedPrincipal | None) -> bool:
 
 def principal_can_administer_agent_resources(principal: AuthenticatedPrincipal | None) -> bool:
     """Agent catalogs accept signed admins or the local developer acting as themselves."""
-    if (
-        principal is None
-        or principal.principal_kind not in {"human", "service"}
-        or principal.token_use == "runtime_session"
-    ):
+    if principal is None or principal.principal_kind not in {"human", "service"} or principal.is_runtime_session:
         return False
     return principal_has_scope(principal, TENANT_ADMIN_SCOPE) or (
         is_dev_bypass_principal(principal) and principal.identity.subject == DEFAULT_LOCAL_DEV_SUBJECT

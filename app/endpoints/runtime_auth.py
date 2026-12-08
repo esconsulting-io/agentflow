@@ -20,7 +20,6 @@ from app.endpoints.principal_guards import (
     scope_values_include_scope,
 )
 from app.middleware.auth0_middleware import (
-    RUNTIME_SESSION_TOKEN_USE,
     AuthenticatedPrincipal,
     get_current_principal,
 )
@@ -103,8 +102,7 @@ def runtime_scoped_context_from_principal(principal: AuthenticatedPrincipal) -> 
     """Return runtime scope/config metadata from an authenticated principal."""
     if isinstance(principal.runtime_context, dict) and principal.runtime_context:
         return dict(principal.runtime_context)
-    token_claims = getattr(principal, "token_claims", {}) or {}
-    runtime_context = token_claims.get("runtime") if isinstance(token_claims, dict) else None
+    runtime_context = principal.token_claims.get("runtime")
     return dict(runtime_context) if isinstance(runtime_context, dict) else {}
 
 
@@ -218,12 +216,12 @@ def _refresh_principal(
 ) -> tuple[AuthPrincipal, dict[str, Any], BudgetContext, uuid.UUID]:
     """Recover refresh authority from a verified, live runtime snapshot."""
 
-    if current_principal.token_use != RUNTIME_SESSION_TOKEN_USE:
+    if not current_principal.is_runtime_session:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="A live runtime session is required.",
         )
-    if current_principal.principal_kind == "service":
+    if current_principal.is_machine:
         raise HTTPException(status_code=403, detail="Machine runtime sessions require external re-exchange.")
     scoped_context = runtime_scoped_context_from_principal(current_principal)
     raw_principal = scoped_context.get("principal")

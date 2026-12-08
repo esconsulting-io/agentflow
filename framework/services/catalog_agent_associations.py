@@ -1,8 +1,13 @@
 """Project batched resource associations through the existing agent policy."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, TypeVar
+
+if TYPE_CHECKING:
+    from framework.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,7 +22,7 @@ _Assigned = TypeVar("_Assigned", str, AgentRef)
 
 
 def visible_agent_associations(
-    associations: Mapping[str, Sequence[_Assigned]], *, principal: Any
+    associations: Mapping[str, Sequence[_Assigned]], *, principal: AuthenticatedPrincipal | None
 ) -> dict[str, list[_Assigned]]:
     """Drop the agents ``principal`` may not see from each resource's agent names or refs."""
     # Keep service-first imports independent of agent/runtime initialization.

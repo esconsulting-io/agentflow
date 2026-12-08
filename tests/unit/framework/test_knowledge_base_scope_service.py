@@ -8,6 +8,7 @@ from framework.plugins.contracts import ScopeRef
 from framework.services.knowledge_base_scope_service import (
     runtime_knowledge_base_assignment_authorizer,
 )
+from tests.utils.principal_fakes import principal_namespace
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product")
 HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq")
@@ -50,7 +51,7 @@ async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_s
         set_knowledge_base_scope(projection)
     else:
         set_auth_principal(
-            SimpleNamespace(
+            principal_namespace(
                 runtime_provider="fabrikam",
                 runtime_scope_path=[
                     {"provider": owner.provider, "scopeType": owner.scope_type, "scopeId": owner.scope_id}

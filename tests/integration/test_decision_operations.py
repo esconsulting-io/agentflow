@@ -118,7 +118,7 @@ def native_decision_runtime(monkeypatch, tenant, budget):
 
     monkeypatch.setenv("ENCRYPTION_KEY", "00" * 32)
     principal = authenticated_principal_fixture(
-        user_id="decision-owner", tenant_name=tenant, token_use="access", runtime_budget_context=budget
+        user_id="decision-owner", tenant_name=tenant, runtime_budget_context=budget
     )
     llm = service.get_tenant_llm_service()
     policy = TenantModelPolicy(
@@ -279,7 +279,7 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
         assert (await authority.read(fence)).settled_usd == Decimal("0.00000246")
         with pytest.raises(jobs.DecisionConflict):
             await jobs.submit_decisions(request.model_copy(update={"model": MODEL}), principal)
-        other = authenticated_principal_fixture(user_id="other", tenant_name=processing_tenant, token_use="access")
+        other = authenticated_principal_fixture(user_id="other", tenant_name=processing_tenant)
         with pytest.raises(LookupError):
             await jobs.decision_status(response.id, other)
     finally:

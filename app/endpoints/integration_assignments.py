@@ -65,7 +65,7 @@ async def add_integration_to_agent(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
     body: Annotated[IntegrationAddRequest | None, Body()] = None,
 ) -> IntegrationAddResponse:
-    if current_user.token_use == "runtime_session":
+    if current_user.is_runtime_session:
         raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot change agent integrations")
     is_admin = await is_tenant_admin_principal(current_user, detail="Agent owner or tenant admin permission required")
     try:
@@ -197,7 +197,7 @@ async def add_installed_mcp_server_to_agent(
     server_id: UUID,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> IntegrationAddResponse:
-    if current_user.token_use == "runtime_session":
+    if current_user.is_runtime_session:
         raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot change agent integrations")
     is_admin = await is_tenant_admin_principal(current_user, detail="Agent owner or tenant admin permission required")
     try:

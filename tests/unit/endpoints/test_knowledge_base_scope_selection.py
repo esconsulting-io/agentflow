@@ -178,6 +178,7 @@ async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypa
     class _Principal:
         tenant_name = "tenant-a"
         token_use = None
+        is_runtime_session = False
 
         def __init__(self, values: dict[str, object] | None = None) -> None:
             self.values = values or {}

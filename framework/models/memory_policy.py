@@ -1,8 +1,13 @@
 """Agent-owned memory retrieval policy and its per-run resolution."""
 
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
+
+if TYPE_CHECKING:
+    from framework.identity.principal import AuthenticatedPrincipal
 
 # The tools that read or change the user's stored memories. A run with memory off is not offered them.
 MEMORY_TOOL_NAMES = frozenset({"save_memory", "recall_memory", "forget_memory"})
@@ -33,7 +38,7 @@ class MemoryPolicy(BaseModel):
 def effective_memory_policy(
     agent_policy: MemoryPolicy,
     request_override: MemoryPolicy | None,
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
     *,
     memory_enabled: bool,
     chat_search_enabled: bool = False,

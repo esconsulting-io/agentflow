@@ -25,7 +25,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 async def retry_integration_entry(
     *, agent_id: str, entry_id: str, principal: AuthenticatedPrincipal
 ) -> IntegrationEntryState:
-    if principal.principal_kind != "human" or principal.token_use == "runtime_session":
+    if principal.principal_kind != "human" or principal.is_runtime_session:
         raise PermissionError("Integration retry requires a signed-in member")
     async with (await get_database()).async_session_factory() as session:
         try:

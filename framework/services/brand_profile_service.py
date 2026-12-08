@@ -29,6 +29,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError, require_brand_capability
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_template_renderer import render_brand_reference, render_brand_skill
 from framework.services.tenant_config_store import (
@@ -105,11 +106,11 @@ def _row_to_profile(row: Any) -> dict[str, Any]:
     return profile
 
 
-def apply_runtime_brand_profile(profile: dict[str, Any], principal: Any) -> dict[str, Any]:
+def apply_runtime_brand_profile(profile: dict[str, Any], principal: AuthenticatedPrincipal | None) -> dict[str, Any]:
     """Overlay display-safe scoped brand fields for the authenticated runtime session."""
     if not has_runtime_scope_context(principal):
         return profile
-    effective_config = getattr(principal, "runtime_effective_config", None)
+    effective_config = principal.runtime_effective_config
     if not isinstance(effective_config, dict):
         return profile
     branding = effective_config.get("branding") or effective_config.get("brandProfile")

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, Union, get_
 from pydantic import AfterValidator, BaseModel
 
 from framework.exceptions import ToolError, ToolValidationError
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.council_models import WorkspaceDefaultCouncilModels
 from framework.llm.model_registry import (
     ReasoningEffortValue,
@@ -469,7 +470,7 @@ def _optional_arguments(tool: ArgumentOwner) -> dict[str, tuple[Any, tuple[Any, 
 
 
 async def resolve_default_model(
-    tenant_id: str | None, *, principal: Any | None = None, policy: Any | None = None
+    tenant_id: str | None, *, principal: AuthenticatedPrincipal | None = None, policy: Any | None = None
 ) -> str | None:
     """The chat model an unset model argument runs on: the tenant's waterfall model that produces strict JSON
     Schema, resolved as dispatch resolves it (policy, runtime scope and provider entitlement). ``None`` when no
@@ -514,7 +515,9 @@ class WorkspaceModels:
     image_generation_models: tuple[str, ...]
 
 
-async def resolve_workspace_models(tenant_id: str, *, principal: Any, policy: TenantModelPolicy) -> WorkspaceModels:
+async def resolve_workspace_models(
+    tenant_id: str, *, principal: AuthenticatedPrincipal | None, policy: TenantModelPolicy
+) -> WorkspaceModels:
     """The :class:`WorkspaceModels` of a tenant from its model ``policy``.
 
     Image models come from the model settings alone: provider credentials are checked when a tool runs, so a

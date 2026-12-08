@@ -21,6 +21,33 @@ from framework.budget.run_budget import RunBudget
 
 PrincipalKind = Literal["human", "service", "system"]
 
+TokenUse = Literal[
+    # Scoped runtime-session JWT minted by AgentFlow (framework.execution.runtime_session_tokens).
+    "runtime_session",
+    # In-process credential for queued or delegated work acting for a captured principal.
+    "internal_proxy",
+    # Auth-service machine token.
+    "client_credentials",
+    # Auth-service token exchanged for a user.
+    "user_exchange",
+    # Legacy Auth0 machine token: its ``gty`` grant type, spelled the Auth0 way.
+    "client-credentials",
+]
+"""Every ``token_use`` AgentFlow issues or accepts. Authorization reads it through the principal's predicates."""
+
+_TOKEN_USES: frozenset[str] = frozenset(get_args(TokenUse))
+
+
+def parse_token_use(value: object) -> TokenUse | None:
+    """Return ``value`` as a known token use, or ``None`` for a missing or unrecognized one.
+
+    An unrecognized value grants nothing: every authorization check compares against a known token use.
+    """
+    if isinstance(value, str) and value in _TOKEN_USES:
+        return cast(TokenUse, value)
+    return None
+
+
 LOCAL_DEV_PROVIDER = "agentflow-dev"
 LOCAL_DEV_ISSUER = "agentflow://local-development"
 DEFAULT_LOCAL_DEV_SUBJECT = "dev|local-dev-user"
@@ -142,7 +169,7 @@ class AuthenticatedPrincipal(BaseModel):
     name: str | None = None
     auth0_client_id: str | None = None
     token_scopes: tuple[str, ...] = ()
-    token_use: str | None = None
+    token_use: TokenUse | None = None
     account_id: str | None = None
     authorized_account_id: str | None = None
     parent_account_id: str | None = None
@@ -161,6 +188,12 @@ class AuthenticatedPrincipal(BaseModel):
     #: Present in stored evaluation-job principal snapshots; never set or read.
     admin_tenant_name: str | None = None
 
+    @field_validator("token_use", mode="before")
+    @classmethod
+    def _known_token_use(cls, value: object) -> TokenUse | None:
+        """Stored principal snapshots (queued evaluation and Lab jobs) may predate ``TokenUse``: map, never fail."""
+        return parse_token_use(value)
+
     @model_validator(mode="after")
     def _validate_delegation(self) -> AuthenticatedPrincipal:
         if self.delegated_actor is None:
@@ -177,6 +210,21 @@ class AuthenticatedPrincipal(BaseModel):
     def has_personal_account(self) -> bool:
         """Linked channel users run as their account. Workspace-only members retain a channel identity."""
         return self.identity.kind == "human" and self.identity.provider not in {"slack", "teams"}
+
+    @property
+    def is_runtime_session(self) -> bool:
+        """Authenticated with a scoped runtime-session token: never an admin, and bound to its scope path."""
+        return self.token_use == "runtime_session"
+
+    @property
+    def is_internal_proxy(self) -> bool:
+        """An in-process credential that acts for a captured principal (queued and delegated work)."""
+        return self.token_use == "internal_proxy"
+
+    @property
+    def is_machine(self) -> bool:
+        """A service (machine) principal rather than a human or the system."""
+        return self.identity.kind == "service"
 
     @computed_field
     @property

@@ -9,6 +9,7 @@ from framework.attachments.ingestion import get_attachment_metadata_by_ids
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_context
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.mentions.models import (
@@ -42,7 +43,15 @@ def _ref_metadata(definition: MentionDefinition, **metadata: Any) -> dict[str, A
     }
 
 
-def _knowledge_base_is_mentionable(principal: Any, kb: KnowledgeBaseCatalogEntry, visible_ids: set[str]) -> bool:
+def _context_principal(context: MentionSearchContext | None) -> AuthenticatedPrincipal | None:
+    """The caller a mention search runs for; ``MentionSearchContext.current_user`` is untyped extension API."""
+    current_user = context.current_user if context else None
+    return current_user if isinstance(current_user, AuthenticatedPrincipal) else None
+
+
+def _knowledge_base_is_mentionable(
+    principal: AuthenticatedPrincipal | None, kb: KnowledgeBaseCatalogEntry, visible_ids: set[str]
+) -> bool:
     """Whether ``principal`` may see ``kb`` through a mention: runtime scope, owner read access, and enablement."""
     return (
         kb.id in visible_ids
@@ -111,8 +120,8 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         limit: int = 10,
         context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
-        current_user = context.current_user if context else None
-        user_id = exact_str_or_none(getattr(current_user, "user_id", None))
+        current_user = _context_principal(context)
+        user_id = exact_str_or_none(current_user.user_id if current_user else None)
         if user_id is None:
             return []
 
@@ -161,9 +170,9 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         limit: int = 10,
         context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
-        current_user = context.current_user if context else None
-        tenant = exact_str_or_none(getattr(current_user, "tenant_name", None))
-        user_id = exact_str_or_none(getattr(current_user, "user_id", None))
+        current_user = _context_principal(context)
+        tenant = exact_str_or_none(current_user.tenant_name if current_user else None)
+        user_id = exact_str_or_none(current_user.user_id if current_user else None)
         if context is None or tenant is None or user_id is None:
             return []
 

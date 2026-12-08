@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.services.catalog_scope_policy import (
     owner_is_manageable,
@@ -59,7 +60,7 @@ def owner_scope_from_columns(
         raise KnowledgeBaseOwnerError("Knowledge-base owner scope is invalid") from exc
 
 
-def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | None) -> bool:
+def runtime_principal_can_read_owner(principal: AuthenticatedPrincipal | None, owner_scope: ScopeRef | None) -> bool:
     """Apply the ownership ceiling for runtime callers and callers with no signed scope."""
     from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: context.tool_context imports framework.knowledge back (cycle)
         get_knowledge_base_scope,
@@ -76,11 +77,13 @@ def runtime_principal_can_read_owner(principal: object, owner_scope: ScopeRef | 
             return True
     if not has_runtime_scope_context(principal):
         return owner_is_readable(owner_scope, ())
-    selected_path = scope_refs_from_runtime_path(getattr(principal, "runtime_scope_path", ()))
+    selected_path = scope_refs_from_runtime_path(principal.runtime_scope_path)
     return bool(selected_path) and KnowledgeBaseScopeAuthority(selected_path=selected_path).can_read_owner(owner_scope)
 
 
-def runtime_principal_can_read_knowledge_base(principal: object, kb_id: str, owner_scope: ScopeRef | None) -> bool:
+def runtime_principal_can_read_knowledge_base(
+    principal: AuthenticatedPrincipal | None, kb_id: str, owner_scope: ScopeRef | None
+) -> bool:
     """Intersect the principal's owner ceiling with a saved execution projection."""
     from framework.context.tool_context import (  # noqa: PLC0415  # LAYER-1: context.tool_context imports framework.knowledge back (cycle)
         get_knowledge_base_scope,

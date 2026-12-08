@@ -282,7 +282,14 @@ async def test_prepared_artifact_state_context_is_not_re_resolved_after_commit(
     await action_helpers.queue_goal_progress_for_artifact_state_actions(
         conversation_id="conv_1",
         action_events=({"part_id": "ctx_action_art_1_sent"},),
-        current_user=SimpleNamespace(user_id="auth0|user_1", runtime_budget_context=tenant_budget_context("tenant_1")),
+        current_user=SimpleNamespace(
+            user_id="auth0|user_1",
+            runtime_budget_context=tenant_budget_context("tenant_1"),
+            runtime_model_policy_overlay=None,
+            runtime_provider=None,
+            runtime_context={},
+            runtime_scope_path=(),
+        ),
         credentials=None,
         source="state_patch",
         context_already_prepared=True,

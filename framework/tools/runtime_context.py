@@ -301,7 +301,7 @@ def _project_request_context(
     principal = get_auth_principal()
     principal_kind = None
     if principal is not None:
-        principal_kind = "internal_proxy" if principal.token_use == "internal_proxy" else principal.principal_kind
+        principal_kind = "internal_proxy" if principal.is_internal_proxy else principal.principal_kind
     return (
         ToolResourceScopes(
             knowledge_bases=tuple(request.knowledge_bases) if request.knowledge_bases is not None else None,

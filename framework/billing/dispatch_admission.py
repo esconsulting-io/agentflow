@@ -415,7 +415,5 @@ def _budget_context_for_provider_attempt(context: Any | None) -> BudgetContext |
     # subject sealed into its snapshot, so the fallback yields that subject
     # rather than a broader one, and an attempt with no principal at all is
     # still refused.
-    principal = getattr(get_auth_principal(), "runtime_budget_context", None)
-    if isinstance(principal, BudgetContext):
-        return principal
-    return None
+    principal = get_auth_principal()
+    return principal.runtime_budget_context if principal is not None else None

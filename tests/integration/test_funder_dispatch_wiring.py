@@ -20,6 +20,7 @@ from framework.observability.usage_context import LLMUsageContext
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_funder_recovery import recovery_stack
+from tests.utils.principal_fakes import principal_namespace
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -257,7 +258,7 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         agent.llm_service = llm.LiteLLMService()
         _patch_prewarm_dependencies(monkeypatch, agent)
         set_tenant_context("budget-disposable")
-        user = SimpleNamespace(tenant_name="budget-disposable", user_id="qa", runtime_budget_context=context)
+        user = principal_namespace(tenant_name="budget-disposable", user_id="qa", runtime_budget_context=context)
 
         assert await prewarm_agent_cache(id="agent-db-id", current_user=user, credentials=None) == {
             "status": "scheduled",

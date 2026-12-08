@@ -1907,7 +1907,7 @@ async def get_model_access_settings(
     if (
         current_user.principal_kind != "human"
         or current_user.delegated_actor is not None
-        or current_user.token_use == "runtime_session"
+        or current_user.is_runtime_session
         or not any(
             principal_has_scope(current_user, scope) for scope in (MACHINE_AGENT_CHAT_SCOPE, MACHINE_TENANT_ADMIN_SCOPE)
         )

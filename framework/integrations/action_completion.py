@@ -68,7 +68,7 @@ def integration_follow_up_seed_id(request_id: str) -> str:
 
 
 async def _owned_request(session: AsyncSession, request_id: str, principal: AuthenticatedPrincipal) -> Any:
-    if principal.principal_kind != "human" or principal.token_use == "runtime_session":
+    if principal.principal_kind != "human" or principal.is_runtime_session:
         raise PermissionError("Integration actions require a signed-in member")
     row = (
         await session.execute(

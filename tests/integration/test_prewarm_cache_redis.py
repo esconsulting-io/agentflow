@@ -9,7 +9,6 @@ must still be sent.
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -20,6 +19,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.utils import redis_pool
 from tests.unit.endpoints.test_prewarm_cache import _drain_background_warm, _FakeAgent, _patch_prewarm_dependencies
+from tests.utils.principal_fakes import principal_namespace
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
@@ -45,7 +45,7 @@ async def shared_redis(monkeypatch: pytest.MonkeyPatch):
 
 async def _warm(tenant_id: str) -> dict:
     set_tenant_context(tenant_id)
-    user = SimpleNamespace(
+    user = principal_namespace(
         tenant_name=tenant_id,
         user_id="user-1",
         runtime_budget_context=tenant_budget_context(tenant_id),

@@ -95,7 +95,7 @@ def capture_admitted_runtime_identity(context: Any) -> AdmittedRuntimeIdentity |
     lease = root_turn_authority.current_root_turn()
     if lease is None:
         return None
-    if principal.token_use == "internal_proxy":
+    if principal.is_internal_proxy:
         # A legacy root wake retains a conversation hash, not a verified
         # creating scope path. It cannot invent native admission authority.
         return None

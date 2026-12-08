@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from framework.knowledge.scope_policy import (
@@ -13,6 +11,7 @@ from framework.knowledge.scope_policy import (
 )
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_scope_policy import scope_refs_from_runtime_path
+from tests.utils.principal_fakes import principal_namespace
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
 NATIONAL_HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="national-hq")
@@ -161,14 +160,14 @@ def test_signed_runtime_path_parser_denies_invalid_paths() -> None:
 
 
 def test_runtime_owner_ceiling_without_a_signed_scope_reads_only_tenant_wide() -> None:
-    principal = SimpleNamespace(runtime_provider=None, runtime_scope_path=())
+    principal = principal_namespace(runtime_provider=None, runtime_scope_path=())
 
     assert runtime_principal_can_read_owner(principal, None) is True
     assert runtime_principal_can_read_owner(principal, DOWNTOWN) is False
 
 
 def test_runtime_owner_ceiling_allows_tenant_wide_ancestors_and_local_but_not_siblings() -> None:
-    principal = SimpleNamespace(
+    principal = principal_namespace(
         runtime_provider="fabrikam",
         runtime_scope_path=(
             {"provider": "fabrikam", "scopeType": "product", "scopeId": "product-1"},
@@ -184,7 +183,7 @@ def test_runtime_owner_ceiling_allows_tenant_wide_ancestors_and_local_but_not_si
 
 
 def test_runtime_owner_ceiling_denies_a_malformed_nonempty_path() -> None:
-    principal = SimpleNamespace(
+    principal = principal_namespace(
         runtime_provider="fabrikam",
         runtime_scope_path=({"provider": "fabrikam", "scopeType": "account"},),
     )

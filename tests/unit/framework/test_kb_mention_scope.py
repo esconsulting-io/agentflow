@@ -6,14 +6,15 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context, set_auth_principal
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.mentions.providers import get_provider
 from framework.plugins.contracts import ScopeRef
+from tests.utils.principal_fakes import human_principal
 
 
-def _scoped_principal(*, allowed_id: str | None = None) -> SimpleNamespace:
-    return SimpleNamespace(
-        user_id="user-1",
+def _scoped_principal(*, allowed_id: str | None = None) -> AuthenticatedPrincipal:
+    return human_principal(
         runtime_provider="external",
         runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
         runtime_effective_config={},
@@ -131,7 +132,7 @@ async def test_kb_mention_search_and_hydration_apply_owner_projection(monkeypatc
     results = await get_provider("knowledge_base").search(
         _definition(),
         query="",
-        context=SimpleNamespace(current_user=SimpleNamespace(user_id="user-1"), agent_id="agent-1"),
+        context=SimpleNamespace(current_user=human_principal(), agent_id="agent-1"),
     )
     hydrated = await get_provider("knowledge_base").hydrate(_definition(), ref_id=foreign_id)
 

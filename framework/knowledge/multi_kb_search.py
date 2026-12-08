@@ -17,6 +17,7 @@ from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_names,
     runtime_managed_file_is_enabled,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.base import Document
 from framework.knowledge.citation_locator import (
     build_kb_chunk_locator,
@@ -140,7 +141,9 @@ async def _embed_queries(embedder: Any, queries: list[str], *, search_type: str)
         ) from exc
 
 
-def _denied_resource_ids(principal: Any, kb: KnowledgeBase, params: SearchParams) -> tuple[str, ...]:
+def _denied_resource_ids(
+    principal: AuthenticatedPrincipal | None, kb: KnowledgeBase, params: SearchParams
+) -> tuple[str, ...]:
     if principal is None:
         return tuple(params.denied_resource_ids or ())
     return tuple(
@@ -149,7 +152,7 @@ def _denied_resource_ids(principal: Any, kb: KnowledgeBase, params: SearchParams
     )
 
 
-def _is_readable(principal: Any, doc: Document) -> bool:
+def _is_readable(principal: AuthenticatedPrincipal | None, doc: Document) -> bool:
     metadata = doc.metadata
     return runtime_managed_file_is_enabled(
         principal,
@@ -228,7 +231,7 @@ def _chunk_search_targets(
     searchable: list[KnowledgeBase],
     embeddings_by_kb: dict[str, tuple[list[float], ...]],
     *,
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
     params: SearchParams,
 ) -> list[ChunkSearchTarget]:
     """One ``search_chunks`` target per KB: its embeddings, vector-field weights, denials and text-search config."""
@@ -253,7 +256,7 @@ def _fused_candidates(
     params: SearchParams,
     search_type: str,
     kb_by_storage_id: dict[str, KnowledgeBase],
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
 ) -> list[Document]:
     """Apply freshness decay, fuse the ranked lists by RRF, label each document's KB and keep the readable ones."""
     if params.freshness_boost:

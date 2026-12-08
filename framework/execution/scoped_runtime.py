@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeGuard
 
 from framework.context import tool_context
 from framework.execution.model_policy_snapshot import (
@@ -18,6 +18,7 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.extensions import contributions
 from framework.extensions.registry import extension_registry
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.registry import is_builtin_provider
 from framework.services.tenant_llm_service import TenantModelPolicy
@@ -66,18 +67,19 @@ class RuntimeResourceDecision:
     scope_id: str
 
 
-def has_runtime_scope_context(principal: Any) -> bool:
+def has_runtime_scope_context(principal: AuthenticatedPrincipal | None) -> TypeGuard[AuthenticatedPrincipal]:
     """Return whether an authenticated principal carries a resolved scope path."""
-    runtime_context = getattr(principal, "runtime_context", None)
-    runtime_context = runtime_context if isinstance(runtime_context, dict) else {}
-    provider = getattr(principal, "runtime_provider", None) or runtime_context.get("provider")
+    if principal is None:
+        return False
+    provider = principal.runtime_provider or principal.runtime_context.get("provider")
     if not isinstance(provider, str) or not provider or is_builtin_provider(provider):
         return False
-    scope_path = getattr(principal, "runtime_scope_path", None)
-    return isinstance(scope_path, (list, tuple)) and bool(scope_path)
+    return bool(principal.runtime_scope_path)
 
 
-def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: Any) -> dict[str, Any]:
+def merge_runtime_effective_settings(
+    user_settings: dict[str, Any], principal: AuthenticatedPrincipal | None
+) -> dict[str, Any]:
     """Overlay scoped settings from the runtime session onto tenant/user settings.
 
     Expected effective-config shape:
@@ -91,7 +93,7 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     if extension_registry.uses_tenant_chat_settings() or not has_runtime_scope_context(principal):
         return user_settings
 
-    effective_config = getattr(principal, "runtime_effective_config", None)
+    effective_config = principal.runtime_effective_config
     scoped_settings = _settings_document(effective_config) if isinstance(effective_config, dict) else {}
     merged = merge_json_objects(user_settings, scoped_settings)
     # Signed sessions cannot grant access beyond the user's consent. New permissions require an explicit grant.
@@ -102,11 +104,11 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     return merged
 
 
-def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: Any) -> MemoryPolicy:
+def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: AuthenticatedPrincipal | None) -> MemoryPolicy:
     """Constrain request/agent memory policy by the signed scoped maximum."""
     if not has_runtime_scope_context(principal):
         return policy
-    effective_config = getattr(principal, "runtime_effective_config", None)
+    effective_config = principal.runtime_effective_config
     if not isinstance(effective_config, dict):
         return policy
     raw = effective_config.get("memoryPolicy") or effective_config.get("memory_policy")
@@ -180,7 +182,9 @@ def _migrate_legacy_scoped_show_reasoning(effective_config: dict[str, Any]) -> d
     return normalized
 
 
-def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: Any) -> TenantModelPolicy:
+def merge_runtime_effective_model_policy(
+    policy: TenantModelPolicy, principal: AuthenticatedPrincipal | None
+) -> TenantModelPolicy:
     """Overlay runtime-scoped model availability onto the tenant policy.
 
     The admin side may persist scoped config with either snake_case or camelCase
@@ -194,7 +198,7 @@ def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: A
 
 
 def capture_runtime_model_policy_overlay(
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
     inherited: RuntimeModelPolicyOverlay | None = None,
 ) -> RuntimeModelPolicyOverlay | None:
     """Capture authenticated restrictions plus any trusted parent-job snapshot."""
@@ -210,24 +214,24 @@ def capture_current_runtime_model_policy_overlay() -> RuntimeModelPolicyOverlay 
     return capture_runtime_model_policy_overlay(tool_context.get_auth_principal())
 
 
-def runtime_model_policy_overlay(principal: Any) -> RuntimeModelPolicyOverlay | None:
+def runtime_model_policy_overlay(principal: AuthenticatedPrincipal | None) -> RuntimeModelPolicyOverlay | None:
     """Snapshot request-scoped model availability without retaining principal credentials."""
 
     active_principal = tool_context.get_auth_principal()
     if principal is None:
         principal = active_principal
     projection = combine_runtime_model_policy_overlays(
-        RuntimeModelPolicyOverlay.from_payload(getattr(principal, "runtime_model_policy_overlay", None)),
+        RuntimeModelPolicyOverlay.from_payload(principal.runtime_model_policy_overlay if principal else None),
         RuntimeModelPolicyOverlay.from_payload(
-            getattr(active_principal, "runtime_model_policy_overlay", None)
-            if active_principal is not principal
+            active_principal.runtime_model_policy_overlay
+            if active_principal is not None and active_principal is not principal
             else None
         ),
     )
     if not has_runtime_scope_context(principal):
         return projection
 
-    effective_config = getattr(principal, "runtime_effective_config", None)
+    effective_config = principal.runtime_effective_config
     if not isinstance(effective_config, dict) or not effective_config:
         return projection
 
@@ -311,7 +315,9 @@ def apply_runtime_model_policy_overlay(
     )
 
 
-def apply_runtime_effective_resources_to_request(request: Any, principal: Any) -> ScopedRuntimeResources:
+def apply_runtime_effective_resources_to_request(
+    request: Any, principal: AuthenticatedPrincipal | None
+) -> ScopedRuntimeResources:
     """Apply scoped resource maximums without allowing caller input to widen them."""
     resources = runtime_effective_resources(principal)
     decisions = runtime_resource_decisions(principal)
@@ -343,13 +349,13 @@ def apply_runtime_effective_resources_to_request(request: Any, principal: Any) -
     return resources
 
 
-def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
+def runtime_effective_resources(principal: AuthenticatedPrincipal | None) -> ScopedRuntimeResources:
     """Extract run resource allowlists from runtime effective config detail."""
     return _runtime_effective_resources(principal, decisions=runtime_resource_decisions(principal))
 
 
 def _runtime_effective_resources(
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
     *,
     decisions: dict[tuple[str, str], RuntimeResourceDecision],
 ) -> ScopedRuntimeResources:
@@ -357,7 +363,7 @@ def _runtime_effective_resources(
     if not has_runtime_scope_context(principal):
         return ScopedRuntimeResources()
 
-    effective_config = getattr(principal, "runtime_effective_config", None)
+    effective_config = principal.runtime_effective_config
     config_resources = _resources_document(effective_config if isinstance(effective_config, dict) else {})
     effective_bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     binding_resources = _resources_from_bindings(effective_bindings, governed_resource_types)
@@ -390,14 +396,14 @@ def _runtime_effective_resources(
     )
 
 
-def runtime_resource_decisions(principal: Any) -> dict[tuple[str, str], RuntimeResourceDecision]:
+def runtime_resource_decisions(
+    principal: AuthenticatedPrincipal | None,
+) -> dict[tuple[str, str], RuntimeResourceDecision]:
     """Read exact, registered resource decisions from signed runtime context."""
 
     if not has_runtime_scope_context(principal):
         return {}
-    runtime_context = getattr(principal, "runtime_context", None)
-    if not isinstance(runtime_context, dict):
-        return {}
+    runtime_context = principal.runtime_context
     detail = runtime_context.get(_EFFECTIVE_CONFIG_DETAIL_KEY)
     if not isinstance(detail, dict):
         return {}
@@ -454,7 +460,9 @@ def runtime_resource_decisions(principal: Any) -> dict[tuple[str, str], RuntimeR
     return decisions
 
 
-def runtime_configuration_document(principal: Any, *, resource_type: str) -> dict[str, Any] | None:
+def runtime_configuration_document(
+    principal: AuthenticatedPrincipal | None, *, resource_type: str
+) -> dict[str, Any] | None:
     """Project winning configuration decisions into one canonical runtime document.
 
     A remove decision resets that configuration resource to the tenant baseline,
@@ -474,7 +482,7 @@ def runtime_configuration_document(principal: Any, *, resource_type: str) -> dic
 
 
 def runtime_resource_is_enabled(
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
     *,
     resource_type: str,
     resource_name: str,
@@ -513,14 +521,14 @@ def runtime_resource_is_enabled(
     )
 
 
-def runtime_resource_type_is_governed(principal: Any, *, resource_type: str) -> bool:
+def runtime_resource_type_is_governed(principal: AuthenticatedPrincipal | None, *, resource_type: str) -> bool:
     """Return whether the signed snapshot contains an exact catalog for this type."""
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     return governed_resource_types is not None and _normalize_resource_type(resource_type) in governed_resource_types
 
 
 def runtime_managed_file_is_enabled(
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
     *,
     kb_id: str,
     document_id: str,
@@ -549,7 +557,7 @@ def runtime_managed_file_is_enabled(
     )
 
 
-def runtime_denied_managed_file_document_ids(principal: Any, *, kb_id: str) -> list[str]:
+def runtime_denied_managed_file_document_ids(principal: AuthenticatedPrincipal | None, *, kb_id: str) -> list[str]:
     """Return canonical and legacy denied document IDs for search-filter pushdown."""
     prefix = f"{kb_id}/"
     denied: list[str] = []
@@ -565,7 +573,7 @@ def runtime_denied_managed_file_document_ids(principal: Any, *, kb_id: str) -> l
     return denied
 
 
-def runtime_denied_managed_file_names(principal: Any) -> list[str]:
+def runtime_denied_managed_file_names(principal: AuthenticatedPrincipal | None) -> list[str]:
     """Return legacy unqualified file aliases for pre-ranking source filters."""
     denied: list[str] = []
     for (resource_type, resource_id), decision in runtime_resource_decisions(principal).items():
@@ -686,11 +694,11 @@ def _resources_document(effective_config: dict[str, Any]) -> ScopedRuntimeResour
 
 
 def _effective_resource_binding_projection(
-    principal: Any,
+    principal: AuthenticatedPrincipal | None,
 ) -> tuple[list[dict[str, Any]] | None, set[str] | None]:
-    runtime_context = getattr(principal, "runtime_context", None)
-    if not isinstance(runtime_context, dict):
+    if principal is None:
         return None, None
+    runtime_context = principal.runtime_context
     detail = runtime_context.get(_EFFECTIVE_CONFIG_DETAIL_KEY)
     if not isinstance(detail, dict):
         return None, None

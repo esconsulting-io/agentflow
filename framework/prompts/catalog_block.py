@@ -102,9 +102,9 @@ def _scope_token(scope: object) -> str:
 
 def _runtime_policy_token() -> str:
     principal = get_auth_principal()
-    claims = getattr(principal, "token_claims", None)
-    if not isinstance(claims, dict):
+    if principal is None:
         return "none"
+    claims = principal.token_claims
     identity = claims.get("policy_snapshot_digest") or claims.get("policy_snapshot_id")
     return _scope_token(identity) if identity else "none"
 

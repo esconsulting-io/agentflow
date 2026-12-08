@@ -57,7 +57,7 @@ async def _mint_oauth_continuation_authority(
     tenant_id = connection.get_current_tenant()
     if (
         principal is None
-        or principal.token_use != "internal_proxy"
+        or not principal.is_internal_proxy
         or principal.principal_kind != "human"
         or tenant_id is None
         or principal.tenant_name != tenant_id

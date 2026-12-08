@@ -11,6 +11,7 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.principal_adapter import plugin_principal_type
 
 
@@ -288,16 +289,14 @@ async def load_runtime_snapshot_in_session(
 async def revalidate_runtime_principal_in_session(
     session: Any,
     *,
-    principal: Any,
+    principal: AuthenticatedPrincipal,
 ) -> RuntimeSessionSnapshot:
     """Revalidate the live opaque generation at an internal execution boundary."""
 
-    if getattr(principal, "token_use", None) != "runtime_session":
+    if not principal.is_runtime_session:
         raise RuntimeSessionReplayError("A live runtime session is required")
-    claims = getattr(principal, "token_claims", None)
-    identity = getattr(principal, "identity", None)
-    if not isinstance(claims, dict) or identity is None:
-        raise RuntimeSessionReplayError("Runtime session binding is unavailable")
+    claims = principal.token_claims
+    identity = principal.identity
     try:
         snapshot_id = uuid.UUID(str(claims["snapshot_id"]))
         session_family = uuid.UUID(str(claims["session_family"]))

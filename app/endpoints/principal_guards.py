@@ -34,7 +34,7 @@ def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope
 
 def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
-    if current_principal.principal_kind != "service":
+    if not current_principal.is_machine:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,
@@ -67,7 +67,7 @@ def require_user_or_scoped_machine_principal(
     """Allow normal users, or machine principals with an explicit delegated-user scope."""
     if current_principal.principal_kind == "human":
         return
-    if current_principal.principal_kind == "service" and _machine_has_scope(current_principal, required_scope):
+    if current_principal.is_machine and _machine_has_scope(current_principal, required_scope):
         return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
@@ -86,9 +86,7 @@ def require_user_or_scoped_machine_principal_any(
         raise ValueError("required_scopes must be non-empty")
     if current_principal.principal_kind == "human":
         return
-    if current_principal.principal_kind == "service" and any(
-        _machine_has_scope(current_principal, scope) for scope in required_scopes
-    ):
+    if current_principal.is_machine and any(_machine_has_scope(current_principal, scope) for scope in required_scopes):
         return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,

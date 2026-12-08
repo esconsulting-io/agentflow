@@ -43,6 +43,7 @@ from framework.services.website_to_brand import (
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.workspace_keys import converge_platform_keys
+from tests.utils.principal_fakes import principal_namespace
 
 pytestmark = [
     pytest.mark.integration,
@@ -192,11 +193,10 @@ async def test_put_partial_update_persists_and_renders(admin_client):
 
 
 async def test_scoped_brand_is_visible_to_the_session_and_excluded_from_the_saved_skill(admin_client, monkeypatch):
-    from types import SimpleNamespace
 
     from framework.services import brand_profile_service
 
-    scope = SimpleNamespace(
+    scope = principal_namespace(
         runtime_provider="external",
         runtime_scope_path=({"scopeType": "account", "scopeId": "studio"},),
         runtime_effective_config={

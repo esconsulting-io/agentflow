@@ -10,10 +10,11 @@ from framework.execution import runtime_partition
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.services import access_control_service, artifact_service, conversation_service
 from tests.utils.postgresql_helpers import make_postgresql_db
+from tests.utils.principal_fakes import principal_namespace
 
 
 def test_runtime_partitioning_is_inert_for_sessions_minted_before_activation(monkeypatch: pytest.MonkeyPatch):
-    principal = SimpleNamespace(
+    principal = principal_namespace(
         token_use="runtime_session",
         token_claims={"scope_partition": "scope:v1:sha256:" + "a" * 64},
     )

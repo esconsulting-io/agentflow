@@ -13,7 +13,7 @@ def capture_current_runtime_budget_context_payload() -> dict[str, Any]:
     """Return the authenticated request's funding context for durable work."""
 
     principal = tool_context.get_auth_principal()
-    context = getattr(principal, "runtime_budget_context", None)
+    context = principal.runtime_budget_context if principal is not None else None
     if not isinstance(context, BudgetContext):
         raise ValueError("Queued runtime work requires the caller's trusted budget context")
     return context.model_dump(mode="json", by_alias=True)

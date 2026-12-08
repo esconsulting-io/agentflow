@@ -369,7 +369,7 @@ async def _init_authenticated_request(
     """Bind request context and load settings required by a real chat turn."""
     _bind_authenticated_request_context(current_user, credentials)
     profile = None
-    if current_user.name and current_user.token_use != "runtime_session":
+    if current_user.name and not current_user.is_runtime_session:
         profile = authenticated_profile_observation(
             current_user,
             partition_key=current_runtime_scope_partition(),
@@ -677,7 +677,7 @@ def _bind_tool_approval_policies(
         return None
     # Trusted workflow execution is a service credential: a plain machine principal, or one that signs a run on
     # behalf of the workflow's owner (the API's run-as-owner token). A person's own token cannot set policies.
-    if current_user.principal_kind != "service" and current_user.delegated_actor is None:
+    if not current_user.is_machine and current_user.delegated_actor is None:
         raise HTTPException(
             status_code=403,
             detail="tool_approval_policies can only be set by trusted workflow execution.",
@@ -725,7 +725,7 @@ def _bind_tool_pre_authorizations(request: BaseAgentRequest, current_user: Authe
     grants = request.tool_pre_authorizations
     if grants is None:
         return None
-    if current_user.principal_kind != "service" and current_user.delegated_actor is None:
+    if not current_user.is_machine and current_user.delegated_actor is None:
         raise HTTPException(
             status_code=403,
             detail="tool_pre_authorizations can only be set by trusted workflow execution.",
@@ -1862,7 +1862,7 @@ async def _admit_and_prepare_chat_turn(
 async def _resolve_chat_conversation(
     *,
     requested_conversation_id: str | None,
-    current_user: Any,
+    current_user: AuthenticatedPrincipal,
     owner_user_id: str,
     agent: Any,
     agent_db_id: Any,

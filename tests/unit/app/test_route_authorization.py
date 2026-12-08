@@ -137,13 +137,14 @@ def test_gate_policy_refuses_with_a_coded_403_and_passes_the_principal_through()
 
 
 def test_scope_families_accept_exactly_their_principals():
-    from types import SimpleNamespace
-
     from app.authorization import HUMAN_MEMBER, machine_only_scope, machine_scope, resource_writer
+    from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 
-    def principal(kind, scopes=(), token_use="access"):
-        identity = SimpleNamespace(kind=kind, provider="auth0", issuer="https://issuer/", subject="s")
-        return SimpleNamespace(principal_kind=kind, token_scopes=tuple(scopes), token_use=token_use, identity=identity)
+    def principal(kind, scopes=(), token_use=None):
+        identity = PrincipalRef(kind=kind, provider="auth0", issuer="https://issuer/", subject="s")
+        return AuthenticatedPrincipal(
+            identity=identity, tenant_name="t", token_scopes=tuple(scopes), token_use=token_use
+        )
 
     service = principal("service", ["agentflow:x"])
     assert machine_scope("agentflow:x").check(service)

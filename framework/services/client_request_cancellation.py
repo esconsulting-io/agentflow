@@ -32,7 +32,6 @@ from framework.database.migration_models import (
 )
 from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
@@ -330,7 +329,7 @@ async def _record_client_request_stop(
         if scope.fence_id != scope_id or scope.authorization_scope_key != fence.authorization_scope_key:
             raise ValueError("Prepared client-request scope does not match its persisted identity")
         if (
-            principal.token_use == RUNTIME_SESSION_TOKEN_USE or current_scope.authorization_scope_path
+            principal.is_runtime_session or current_scope.authorization_scope_path
         ) and current_scope.authorization_scope_path != scope.authorization_scope_path:
             raise PermissionError("Prepared client-request scope is outside the authenticated path ceiling")
         execution_actor = parse_canonical_principal_id(fence.user_id)

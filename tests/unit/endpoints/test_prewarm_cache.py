@@ -210,6 +210,9 @@ def _fake_user() -> SimpleNamespace:
         name="Ada",
         email="ada@example.com",
         runtime_budget_context=tenant_budget_context("tenant-x"),
+        runtime_provider=None,
+        runtime_context={},
+        runtime_scope_path=(),
     )
 
 

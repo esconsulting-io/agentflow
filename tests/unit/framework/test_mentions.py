@@ -47,6 +47,7 @@ from framework.mentions.providers import (
     search_mentions,
 )
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.utils.principal_fakes import human_principal
 from tests.utils.real_data_factory import RealTestDataFactory
 
 
@@ -1719,7 +1720,7 @@ async def test_file_mention_search_uses_database_scoped_visibility_before_limiti
     from framework.mentions.core_providers import FileMentionProvider
 
     definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
-    current_user = SimpleNamespace(user_id="u1", tenant_name="t1")
+    current_user = human_principal(subject="u1", tenant_name="t1")
     observed: dict[str, object] = {}
 
     async def _search(**kwargs):
@@ -1744,7 +1745,7 @@ async def test_file_mention_search_uses_database_scoped_visibility_before_limiti
         "query": "visible",
         "agent_id": "agent-1",
         "limit": 2,
-        "viewer_user_id": "u1",
+        "viewer_user_id": current_user.user_id,
         "tenant": "t1",
     }
 

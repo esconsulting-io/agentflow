@@ -27,7 +27,7 @@ class McpConnection(BaseModel):
 async def list_mcp_connections(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> list[McpConnection]:
-    if current_user.principal_kind != "human" or current_user.token_use == "runtime_session":
+    if current_user.principal_kind != "human" or current_user.is_runtime_session:
         raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "MCP accounts require a user principal.")
     connections = await list_user_connections(current_user)
     return [

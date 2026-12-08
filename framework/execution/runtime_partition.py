@@ -25,7 +25,6 @@ from config import settings
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 
@@ -91,7 +90,7 @@ def bind_request_selected_scope(principal: AuthenticatedPrincipal) -> None:
     that the request later acts as (for example a service principal) does not.
     """
     provider = principal.runtime_provider
-    if principal.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if principal.is_runtime_session:
         raise ValueError("Signed runtime sessions carry their own frozen partition.")
     if not isinstance(provider, str) or not provider or not principal.runtime_scope_path:
         raise ValueError("A request selected scope requires a verified provider and scope path.")
@@ -121,11 +120,7 @@ def _verified_selection(principal: AuthenticatedPrincipal) -> tuple[dict[str, An
 
 def verified_scope_path(principal: AuthenticatedPrincipal) -> tuple[ScopeRef, ...]:
     """The authenticated path ceiling, independent of physical partition activation."""
-    raw = (
-        principal.runtime_scope_path
-        if principal.token_use == RUNTIME_SESSION_TOKEN_USE
-        else _verified_selection(principal)
-    )
+    raw = principal.runtime_scope_path if principal.is_runtime_session else _verified_selection(principal)
     path = tuple(
         ScopeRef(provider=ref["provider"], scope_type=ref["scopeType"], scope_id=ref["scopeId"]) for ref in raw
     )
@@ -166,7 +161,7 @@ def selected_scope_partition(principal: AuthenticatedPrincipal) -> str | None:
     verification signal. Signed runtime sessions carry their own frozen
     partition and are never resolved here.
     """
-    if principal.token_use == RUNTIME_SESSION_TOKEN_USE or not settings.RUNTIME_SCOPE_PARTITIONING_ENABLED:
+    if principal.is_runtime_session or not settings.RUNTIME_SCOPE_PARTITIONING_ENABLED:
         return None
     scope_path = _verified_selection(principal)
     if not scope_path:
@@ -191,7 +186,7 @@ def current_runtime_scope_partition() -> str | None:
     principal = get_auth_principal()
     if principal is None:
         return None
-    if principal.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if principal.is_runtime_session:
         return _signed_session_partition(principal)
     return selected_scope_partition(principal)
 
@@ -246,7 +241,7 @@ def current_personal_scope_partition() -> str | None:
     if bound is not None:
         return bound.scope_partition_key
     principal = get_auth_principal()
-    if principal is not None and principal.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if principal is not None and principal.is_runtime_session:
         return _signed_session_partition(principal)
     if not settings.RUNTIME_SCOPE_PARTITIONING_ENABLED:
         return None

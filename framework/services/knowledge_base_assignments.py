@@ -13,6 +13,7 @@ from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.context.tool_context import get_auth_principal, get_knowledge_bases
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
 from framework.identity.authorization import principal_can_administer_agent_resources
+from framework.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +38,7 @@ def knowledge_base_assignment_selection() -> list[str] | None:
 def runtime_visible_knowledge_base_ids(
     knowledge_base_ids: list[str],
     *,
-    principal: Any | None = None,
+    principal: AuthenticatedPrincipal | None = None,
 ) -> list[str]:
     """Project durable assignments through the signed runtime KB ceiling."""
     if principal is None:
@@ -80,7 +81,7 @@ def _canonical_knowledge_base_ids(knowledge_bases: list[Any]) -> list[str]:
     return validated
 
 
-def _runtime_denied_ids(knowledge_base_ids: list[str], principal: Any | None) -> list[str]:
+def _runtime_denied_ids(knowledge_base_ids: list[str], principal: AuthenticatedPrincipal | None) -> list[str]:
     visible = set(runtime_visible_knowledge_base_ids(knowledge_base_ids, principal=principal))
     return [kb_id for kb_id in knowledge_base_ids if kb_id not in visible]
 
@@ -171,7 +172,9 @@ async def _owner_scope_hidden_retained(
     return {kb_id for kb_id in retained if kb_id not in authorization.readable_ids}
 
 
-def _require_execution_scope(validated: list[str], selected_kb_ids: list[str] | None, principal: Any | None) -> None:
+def _require_execution_scope(
+    validated: list[str], selected_kb_ids: list[str] | None, principal: AuthenticatedPrincipal | None
+) -> None:
     denied_by_selected_scope = [
         kb_id for kb_id in validated if selected_kb_ids is not None and kb_id not in selected_kb_ids
     ]
@@ -190,7 +193,7 @@ async def _validate_in_session(
     agent_id: str | None,
     lock_for_assignment: bool,
     authorize_assignment: KnowledgeBaseAssignmentAuthorizer | None,
-    principal: Any | None,
+    principal: AuthenticatedPrincipal | None,
     selected_kb_ids: list[str] | None,
 ) -> tuple[set[str], list[str]]:
     """Return the existing ids and the retained ids implicitly kept beyond ``validated``."""

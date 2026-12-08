@@ -9,7 +9,6 @@ from fastapi import Request
 from app.api_errors import ApiError
 from app.endpoints.scope_payload import scope_path_payload
 from app.endpoints.scope_selection import resolve_verified_scope_selection
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from app.scope_headers import selected_scope_headers_present
 from config import settings
 from framework.conversation_visibility import ConversationReadVisibility
@@ -28,7 +27,7 @@ async def resolve_conversation_read_visibility(
 ) -> ConversationReadVisibility | None:
     if not selected_scope_headers_present(request):
         return None
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         raise ApiError(
             403, ErrorCode.PERMISSION_DENIED, "Runtime session scope cannot be overridden by request headers."
         )

@@ -850,7 +850,7 @@ def _is_fresh_owner_activity(tenant_id: str, user_id: str) -> bool:
         principal is not None
         and principal.identity.kind == "human"
         and principal.delegated_actor is None
-        and principal.token_use != "internal_proxy"
+        and not principal.is_internal_proxy
         and principal.tenant_name == tenant_id
         and principal.user_id == user_id
     )

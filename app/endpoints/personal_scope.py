@@ -8,7 +8,7 @@ from fastapi import Depends, Request, status
 
 from app.api_errors import ApiError
 from app.endpoints.execution_principal import get_scoped_personal_principal
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config import settings
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import (
@@ -29,7 +29,7 @@ async def get_personal_resource_context(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> PersonalResourceContext:
     """Resolve a frozen runtime scope or a provider-verified selected scope."""
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         principal = await get_scoped_personal_principal(request, current_user)
         return PersonalResourceContext(
             principal=principal,

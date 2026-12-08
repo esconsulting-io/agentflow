@@ -37,7 +37,6 @@ from framework.execution.runtime_partition import (
     current_runtime_scope_partition,
     verified_scope_path,
 )
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.extensions.delegation_events import (
     DelegatedExecutionTarget,
     DelegationEventConflict,
@@ -119,11 +118,11 @@ async def _authorized_target_scope(
         raise PermissionError("Native binding does not match its persisted admission identity")
     current_partition = current_runtime_scope_partition()
     if (
-        current_partition is not None or principal.token_use == RUNTIME_SESSION_TOKEN_USE or claim is not None
+        current_partition is not None or principal.is_runtime_session or claim is not None
     ) and current_partition != identity.scope_partition_key:
         raise PermissionError("Native binding is outside the authenticated runtime partition")
     current_path = verified_scope_path(principal)
-    if (principal.token_use == RUNTIME_SESSION_TOKEN_USE or current_path) and current_path != identity.scope_path:
+    if (principal.is_runtime_session or current_path) and current_path != identity.scope_path:
         raise PermissionError("Native binding is outside the authenticated scope-path ceiling")
     if cancellation_authority is None and identity.scope_path:
         if identity.principal_id != principal.user_id:

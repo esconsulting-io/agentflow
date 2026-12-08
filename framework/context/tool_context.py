@@ -155,7 +155,7 @@ def approval_can_reach_approver(*, interactive: bool) -> bool:
     if interactive:
         return True
     principal = current_auth_principal.get()
-    return principal is not None and principal.token_use == "internal_proxy" and principal.delegated_actor is not None
+    return principal is not None and principal.is_internal_proxy and principal.delegated_actor is not None
 
 
 def resolve_interactive_client(
@@ -508,7 +508,7 @@ def bind_client_capabilities_from_request_context(request_context: RuntimeContex
     principal = current_auth_principal.get()
     if principal is None:
         principal_kind = None
-    elif principal.token_use == "internal_proxy":
+    elif principal.is_internal_proxy:
         principal_kind = "internal_proxy"
     else:
         principal_kind = principal.principal_kind

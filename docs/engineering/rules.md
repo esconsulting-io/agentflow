@@ -83,6 +83,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
 | [QRY-5/formatted-sql](#qry_5_formatted_sql) | formatted SQL reaches text()/execute() (shapes S608 misses) | block | visitor |
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | block | ruff |
+| [SEC-5/principal-getattr](#sec_5_principal_getattr) | authenticated principal field read through getattr | block | visitor |
+| [SEC-5/principal-any](#sec_5_principal_any) | authenticated principal typed as Any or object | block | visitor |
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside the frame channel | block | visitor |
 | [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | ratchet | visitor |
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | block | visitor |
@@ -4024,6 +4026,106 @@ from sqlalchemy import text
 
 async def load(session, user_id: str):
     return await session.execute(text("SELECT * FROM agents WHERE user_id = :user_id"), {"user_id": user_id})
+```
+
+<a id="sec_5_principal_getattr"></a>
+
+## SEC-5/principal-getattr: authenticated principal field read through getattr
+
+- Mode: block
+- Detector: visitor in `rules/sec_5_principal_typing.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[SEC-5/principal-getattr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Principal fields decide authorization. Read through getattr or an Any parameter, a renamed or mistyped field silently becomes None and the check fails open or closed without a type error.
+- Fix: Type it as framework.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
+- Good example in the tree: `framework/execution/scoped_runtime.py:69`
+
+Violation (`framework/execution/example.py`):
+
+```python
+def is_runtime(principal) -> bool:
+    return getattr(principal, "token_use", None) == "runtime_session"
+
+
+def tenant_of(current_user) -> str | None:
+    return getattr(current_user, "tenant_name", None)
+
+
+def scope_of(ctx) -> object:
+    return getattr(ctx.auth, "runtime_scope_path", ())
+```
+
+Compliant (`framework/execution/example.py`):
+
+```python
+from framework.identity.principal import AuthenticatedPrincipal
+
+
+def is_runtime(principal: AuthenticatedPrincipal | None) -> bool:
+    return principal is not None and principal.is_runtime_session
+
+
+def requested(request: object, field_name: str) -> object:
+    # A dynamic field name on a non-principal is not a principal read.
+    return getattr(request, field_name, None)
+
+
+def role_of(executable: object) -> object:
+    return getattr(executable, "role", None)
+```
+
+<a id="sec_5_principal_any"></a>
+
+## SEC-5/principal-any: authenticated principal typed as Any or object
+
+- Mode: block
+- Detector: visitor in `rules/sec_5_principal_typing.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[SEC-5/principal-any:<case>]: <reason>` on the line or the comment line above; allowed cases: `extension-api`: a field of the public extension API (docs/extending.md), retyped only with an API change. A waiver without an allowed case is debt (a violation).
+- Why: Principal fields decide authorization. Read through getattr or an Any parameter, a renamed or mistyped field silently becomes None and the check fails open or closed without a type error.
+- Fix: Type it as framework.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
+- Good example in the tree: `framework/execution/scoped_runtime.py:69`
+
+Violation (`framework/services/example.py`):
+
+```python
+from typing import Any, Optional
+
+
+def merge(settings: dict, principal: Any) -> dict:
+    return settings
+
+
+async def load(*, current_user: object | None = None) -> None:
+    return None
+
+
+def resolve(auth_principal: Optional[Any]) -> None:
+    return None
+
+
+class Context:
+    current_user: "Any | None" = None
+```
+
+Compliant (`framework/services/example.py`):
+
+```python
+from typing import Any
+
+from framework.identity.principal import AuthenticatedPrincipal
+
+
+def merge(settings: dict[str, Any], principal: AuthenticatedPrincipal | None) -> dict[str, Any]:
+    return settings
+
+
+def describe(value: Any, current_user: AuthenticatedPrincipal) -> str:
+    return f"{current_user.user_id}: {value}"
+
+
+class Context:
+    current_user: AuthenticatedPrincipal | None = None
 ```
 
 <a id="sec_6_sandbox_stdio"></a>

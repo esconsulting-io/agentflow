@@ -92,7 +92,7 @@ class AgentMcpExposureResponse(BaseModel):
 
 
 async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
-    if getattr(current_user, "token_use", None) == "runtime_session":
+    if current_user.is_runtime_session:
         raise HTTPException(status_code=403, detail=_ADMIN_MESSAGE)
     await require_tenant_admin_principal(current_user, detail=_ADMIN_MESSAGE)
 
@@ -218,11 +218,7 @@ class AgentMcpConnectedAppResponse(BaseModel):
 def _connection_subject(current_user: AuthenticatedPrincipal) -> str:
     require_user_principal(current_user, detail="A signed-in user is required")
     issuer = settings.AGENT_MCP_AUTH0_ISSUER
-    if (
-        current_user.token_use == "runtime_session"
-        or not issuer
-        or current_user.identity.issuer != normalize_issuer(issuer)
-    ):
+    if current_user.is_runtime_session or not issuer or current_user.identity.issuer != normalize_issuer(issuer):
         raise ApiError(403, ErrorCode.PERMISSION_DENIED, "This sign-in cannot manage MCP connections")
     # OAuth grants store the verified upstream subject, while REST uses canonical provider-qualified identities.
     return current_user.identity.subject

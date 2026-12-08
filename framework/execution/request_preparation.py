@@ -16,6 +16,7 @@ from framework.extensions.request_profiles import (
     RequestUserProfile,
     request_user_profile_provider_registry,
 )
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
 from framework.services.conversation_service import ConversationService
@@ -38,7 +39,7 @@ class RunMemoryCapabilities(TypedDict):
     chat_search_enabled: bool
 
 
-async def load_run_memory_capabilities(user_id: str, principal: Any) -> RunMemoryCapabilities:
+async def load_run_memory_capabilities(user_id: str, principal: AuthenticatedPrincipal | None) -> RunMemoryCapabilities:
     """Resolve independent saved-memory and history permissions in one settings read."""
     user_settings = merge_runtime_effective_settings(await _load_user_settings(user_id), principal)
     return {

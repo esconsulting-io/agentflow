@@ -245,7 +245,7 @@ async def accessible_agent_tools(
 def _require_member(current_user: AuthenticatedPrincipal) -> str:
     if (
         current_user.principal_kind != "human"
-        or current_user.token_use == "runtime_session"
+        or current_user.is_runtime_session
         or current_user.identity.provider in {"slack", "teams"}
     ):
         raise ApiError(

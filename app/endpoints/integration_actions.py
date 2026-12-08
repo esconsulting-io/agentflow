@@ -93,7 +93,7 @@ SignedInMember = Annotated[AuthenticatedPrincipal, authorize(HUMAN_MEMBER, detai
 
 
 def require_member(principal: AuthenticatedPrincipal) -> None:
-    if principal.principal_kind != "human" or principal.token_use == "runtime_session":
+    if principal.principal_kind != "human" or principal.is_runtime_session:
         raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _MEMBER_DETAIL)
 
 

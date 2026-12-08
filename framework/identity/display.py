@@ -162,7 +162,7 @@ def authenticated_profile_observation(
         return None
     # Runtime refresh and later requests reuse a sealed old profile. Only an
     # external exchange records that profile; replay must not outrank a new login.
-    if principal.token_use == "runtime_session" or principal.name is None:
+    if principal.is_runtime_session or principal.name is None:
         return None
     display_name = principal.name.strip()
     if not display_name or len(display_name) > 512:

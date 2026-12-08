@@ -15,7 +15,7 @@ from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.error_codes import ErrorCode
@@ -422,7 +422,7 @@ async def _require_scope_directory_reader(
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AuthenticatedPrincipal:
     """Allow a tenant admin, or a runtime session reading its own hierarchy."""
-    if current_principal.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_principal.is_runtime_session:
         return current_principal
     await require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
     return current_principal
@@ -439,7 +439,7 @@ def _require_parent_within_session(
     Core stays provider-neutral here: it compares canonical refs and never
     interprets what a level means.
     """
-    if principal.token_use != RUNTIME_SESSION_TOKEN_USE:
+    if not principal.is_runtime_session:
         return
     if parent is None:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "A runtime session must name the parent scope it is enumerating.")

@@ -27,6 +27,7 @@ from framework.services.scoped_config_effective_service import compute_effective
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantModelPolicy
 from framework.tools.integration_dependencies import ToolIntegrationDependency
+from tests.utils.principal_fakes import principal_namespace
 
 _UNSET = object()
 
@@ -62,7 +63,7 @@ def _principal(
         )
     effective_config_detail["effectiveResourceBindings"] = effective_resource_bindings
     effective_config_detail["governedResourceTypes"] = governed_resource_types
-    return SimpleNamespace(
+    return principal_namespace(
         runtime_provider="external",
         runtime_scope_path=list(scope_path or []),
         runtime_effective_config=dict(effective_config or {}),

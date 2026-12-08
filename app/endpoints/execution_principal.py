@@ -9,7 +9,7 @@ from app.endpoints.scope_selection import (
     resolve_scoped_budget_principal,
     resolve_scoped_personal_principal,
 )
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, security
+from app.middleware.auth0_middleware import get_current_principal, security
 from app.scope_headers import selected_scope_headers_present
 from config import settings as config_settings
 from framework.database.connection import tenant_context
@@ -29,7 +29,7 @@ async def get_execution_principal(
     # runtime session's scope or funding context.
     if not _has_scope_selection(request):
         return current_user
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
     if request is None:
         raise RuntimeError("scope selection headers require a request")
@@ -66,7 +66,7 @@ async def get_scoped_personal_principal(
     """Resolve an admin-selected or signed-account-bound personal scope."""
     if not _has_scope_selection(request):
         return current_user
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
     if request is None:
         raise RuntimeError("scope selection headers require a request")
@@ -90,7 +90,7 @@ async def bind_selected_scope_partition(
     if not config_settings.RUNTIME_SCOPE_PARTITIONING_ENABLED or not _has_scope_selection(request):
         return
     current_user = await get_current_principal(request, credentials, SecurityScopes())
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         return
     # The same admin-only verification chat applies through the budget resolver.
     selection = await resolve_admin_scope_selection(

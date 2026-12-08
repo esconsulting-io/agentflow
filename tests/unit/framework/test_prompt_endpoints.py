@@ -23,6 +23,7 @@ from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.models.enums import ExecutionType
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
 from tests.fixtures.settings import user_settings_fixture
+from tests.utils.principal_fakes import principal_namespace
 
 CATALOG_REVISION = "a" * 64
 
@@ -43,7 +44,7 @@ def _agent(
 
 
 def _principal() -> SimpleNamespace:
-    return SimpleNamespace(
+    return principal_namespace(
         user_id="admin-1",
         tenant_name="tenant-a",
         principal_kind="human",
@@ -51,7 +52,7 @@ def _principal() -> SimpleNamespace:
 
 
 def _scoped_principal() -> SimpleNamespace:
-    return SimpleNamespace(
+    return principal_namespace(
         user_id="admin-1",
         tenant_name="tenant-a",
         principal_kind="human",

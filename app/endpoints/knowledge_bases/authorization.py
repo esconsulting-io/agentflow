@@ -22,7 +22,6 @@ from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, 
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
 from app.middleware.auth0_middleware import (
-    RUNTIME_SESSION_TOKEN_USE,
     AuthenticatedPrincipal,
     selected_scope_from_headers,
 )
@@ -75,7 +74,7 @@ async def _verified_owner_scope_path(
     request: Request | None,
     current_user: AuthenticatedPrincipal,
 ) -> tuple[ScopeRef, ...] | None:
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         if not current_user.runtime_scope_path:
             return None
         path = scope_refs_from_runtime_path(current_user.runtime_scope_path)
@@ -118,7 +117,7 @@ async def selected_knowledge_base_operation_scope(
     current_user: AuthenticatedPrincipal,
 ) -> tuple[tuple[ScopeRef, ...] | None, AuthenticatedPrincipal]:
     """Verify the selected owner and resolve funding for paid KB operations."""
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         return await knowledge_base_owner_scope_path(request, current_user), current_user
     resolved = await _verified_header_scope(request, current_user)
     if resolved is None:
@@ -153,7 +152,7 @@ async def _resolve_knowledge_base_scope(
     current_user: AuthenticatedPrincipal,
 ) -> KnowledgeBaseScopeProjection | None:
     path = await knowledge_base_owner_scope_path(request, current_user)
-    if current_user.token_use == RUNTIME_SESSION_TOKEN_USE:
+    if current_user.is_runtime_session:
         return runtime_session_knowledge_base_projection(current_user)
     if path is None:
         return None

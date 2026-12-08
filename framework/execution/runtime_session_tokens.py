@@ -1,8 +1,10 @@
 """Runtime session signing configuration shared by issuance and verification."""
 
+from typing import Final
+
 from config.settings import local_development_features_enabled, settings
 
-RUNTIME_SESSION_TOKEN_USE = "runtime_session"
+RUNTIME_SESSION_TOKEN_USE: Final = "runtime_session"
 RUNTIME_LOCAL_SESSION_SECRET = "agentflow-local-runtime-session-secret"
 
 

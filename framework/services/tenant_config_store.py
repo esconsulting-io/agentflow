@@ -8,7 +8,6 @@ renders the brand skill through ``brand_profile_service``.
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.utils.db_session import session_scope
 
 # Fixed UUID for the singleton ``tenant_config`` row — seeded in migration
@@ -25,11 +25,13 @@ TENANT_CONFIG_ID = "00000000-0000-0000-0000-000000000001"
 BRAND_ASSET_FIELDS = ("website_url", "favicon_url", "logo_url", "icon_url")
 
 
-def apply_runtime_brand_assets(assets: dict[str, str | None], principal: Any) -> dict[str, str | None]:
+def apply_runtime_brand_assets(
+    assets: dict[str, str | None], principal: AuthenticatedPrincipal | None
+) -> dict[str, str | None]:
     """Overlay public brand asset URLs from the authenticated scope snapshot."""
     if not has_runtime_scope_context(principal):
         return assets
-    effective_config = getattr(principal, "runtime_effective_config", None)
+    effective_config = principal.runtime_effective_config
     if not isinstance(effective_config, dict):
         return assets
     branding = effective_config.get("branding") or effective_config.get("brandProfile")

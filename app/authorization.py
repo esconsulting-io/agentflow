@@ -86,7 +86,7 @@ HUMAN_MEMBER: Final = AuthorizationPolicy(
     id="human_member",
     summary="A user principal acting directly: never a runtime-session token.",
     default_detail="This endpoint requires a signed-in user.",
-    check=lambda principal: principal.principal_kind == "human" and principal.token_use != "runtime_session",
+    check=lambda principal: principal.principal_kind == "human" and not principal.is_runtime_session,
 )
 RESOURCE_ACCESS: Final = AuthorizationPolicy(
     id="resource_access",
@@ -147,7 +147,7 @@ def machine_scope(scope: str) -> AuthorizationPolicy:
     def check(principal: AuthenticatedPrincipal) -> bool:
         if is_dev_bypass_principal(principal):
             return True
-        return principal.principal_kind == "service" and principal_has_scope(principal, scope)
+        return principal.is_machine and principal_has_scope(principal, scope)
 
     return AuthorizationPolicy(
         id=f"{MACHINE_SCOPE_FAMILY}:{scope}",
@@ -161,7 +161,7 @@ def machine_only_scope(scope: str) -> AuthorizationPolicy:
     """A machine token carrying ``scope``; unlike ``machine_scope``, the local-dev bypass user is refused too."""
 
     def check(principal: AuthenticatedPrincipal) -> bool:
-        return principal.principal_kind == "service" and principal_has_scope(principal, scope)
+        return principal.is_machine and principal_has_scope(principal, scope)
 
     return AuthorizationPolicy(
         id=f"{MACHINE_ONLY_SCOPE_FAMILY}:{scope}",
@@ -196,7 +196,7 @@ def user_or_machine_scope(scope: str) -> AuthorizationPolicy:
     def check(principal: AuthenticatedPrincipal) -> bool:
         if principal.principal_kind == "human":
             return True
-        return principal.principal_kind == "service" and principal_has_scope(principal, scope)
+        return principal.is_machine and principal_has_scope(principal, scope)
 
     return AuthorizationPolicy(
         id=f"{USER_OR_MACHINE_SCOPE_FAMILY}:{scope}",

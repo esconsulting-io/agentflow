@@ -22,7 +22,7 @@ OUTBOX_OPERATIONS_SCOPE = "agentflow:outbox:operate"
 
 
 def _require_operator(principal: AuthenticatedPrincipal) -> None:
-    if principal.principal_kind != "service":
+    if not principal.is_machine:
         raise HTTPException(status_code=403, detail="Outbox operations require a machine principal.")
     require_scoped_machine_principal(
         principal,

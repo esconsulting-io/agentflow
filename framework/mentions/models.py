@@ -157,6 +157,7 @@ class MentionHoverConfig(BaseModel):
 class MentionSearchContext(BaseModel):
     """Request context passed to provider adapters."""
 
+    # allow[SEC-5/principal-any:extension-api]: MentionSearchContext is public extension API; core reads it typed
     current_user: Any | None = None
     agent_id: str | None = None
 
