@@ -34,7 +34,7 @@ from framework.database.connection import (
 
 def _reset_connection_state() -> None:
     connection_module._reset_tenant_registry_for_testing()
-    connection_module._healthcheck_database_instance = None
+    connection_module.readiness_database.instance = None
 
 
 @pytest.fixture(autouse=True)

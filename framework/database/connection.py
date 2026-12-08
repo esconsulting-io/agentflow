@@ -49,8 +49,6 @@ logger = get_logger()
 # (and cache) a tenant-scoped database instance whose DATABASE_URL points at
 # that tenant's database.
 _current_tenant: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
-_healthcheck_database_instance: PostgreSQLDatabase | None = None
-_healthcheck_database_lock = asyncio.Lock()
 _registry_settings = TenantDatabaseRegistrySettings.from_env()
 MAX_TENANT_DATABASE_INSTANCES = _registry_settings.max_instances
 # Errors that mean "the database is unreachable right now" — safe to report as
@@ -220,15 +218,40 @@ def _parse_healthcheck_database_config() -> DatabaseConfig:
     )
 
 
+class ReadinessDatabase:
+    """The unscoped readiness database, created on first use and closed by ``close_database``."""
+
+    __slots__ = ("_lock", "instance")
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self.instance: PostgreSQLDatabase | None = None
+
+    async def get(self) -> PostgreSQLDatabase:
+        async with self._lock:
+            if self.instance is None:
+                instance = create_database_instance(_parse_healthcheck_database_config())
+                await instance.initialize()
+                self.instance = instance
+            return self.instance
+
+    async def close(self) -> None:
+        instance, self.instance = self.instance, None
+        if instance is None:
+            return
+        try:
+            await instance.close()
+        except DATABASE_CONNECTIVITY_ERRORS as e:
+            logger.warning(f"Failed closing readiness database connection: {e}")
+        logger.info("Readiness database connection closed")
+
+
+readiness_database = ReadinessDatabase()
+
+
 async def _healthcheck_database() -> PostgreSQLDatabase:
-    """Return the singleton unscoped readiness database instance."""
-    global _healthcheck_database_instance
-    async with _healthcheck_database_lock:
-        if _healthcheck_database_instance is None:
-            instance = create_database_instance(_parse_healthcheck_database_config())
-            await instance.initialize()
-            _healthcheck_database_instance = instance
-        return _healthcheck_database_instance
+    """Return the unscoped readiness database instance."""
+    return await readiness_database.get()
 
 
 def require_matching_tenant_identity(tenant_name: str) -> str:
@@ -387,7 +410,6 @@ async def tenant_asyncpg_connection() -> AsyncIterator[asyncpg.Connection]:
 
 async def close_database() -> None:
     """Close all database connections (tenant-scoped)."""
-    global _healthcheck_database_instance
     await _tenant_database_registry.shutdown()
     registry_reset = await _tenant_database_registry.reset_after_shutdown()
     logger.info(
@@ -395,13 +417,7 @@ async def close_database() -> None:
         event="database.registry.closed",
         data={"registry_reset": registry_reset},
     )
-    if _healthcheck_database_instance is not None:
-        try:
-            await _healthcheck_database_instance.close()
-        except DATABASE_CONNECTIVITY_ERRORS as e:
-            logger.warning(f"Failed closing readiness database connection: {e}")
-        _healthcheck_database_instance = None
-        logger.info("Readiness database connection closed")
+    await readiness_database.close()
 
 
 async def _health_check_unscoped_database() -> bool:
