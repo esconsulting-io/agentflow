@@ -16,6 +16,8 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
             import asyncio
             from pathlib import Path
 
+            _KEEP = []
+
             def test_dirty_runtime():
                 from framework.utils import redis_pool
                 from framework.execution import request_lock
@@ -27,8 +29,10 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.skills.defaults import load_skill_defaults
                 from framework.artifacts.defaults import _DEFAULTS
                 from framework.streaming import artifact_parsers
-                redis_pool._redis_checked = True
-                redis_pool._redis_client = object()
+                _dirty_loop = asyncio.new_event_loop()
+                _dirty_loop.run_until_complete(redis_pool.get_shared_redis())
+                _KEEP.append(_dirty_loop)
+                assert len(redis_pool.shared_redis) == 1
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
                 wake_throttle._interim_wake_semaphore = asyncio.Semaphore(1)
                 shared_registry.set_agent_registry(object())
@@ -50,7 +54,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.skills.defaults import _discover_skill_layers
                 from framework.artifacts.defaults import _DEFAULTS
                 from framework.streaming import artifact_parsers
-                assert redis_pool._redis_client is None and redis_pool._redis_checked is False
+                assert len(redis_pool.shared_redis) == 0
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
                 assert wake_throttle._interim_wake_semaphore is None
                 assert shared_registry.agent_registry_slot.value is None

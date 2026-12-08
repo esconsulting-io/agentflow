@@ -76,7 +76,6 @@
       "framework/tools/result_summarizers.py": 1,
       "framework/utils/async_tasks.py": 1,
       "framework/utils/prompt_read_budget.py": 1,
-      "framework/utils/redis_pool.py": 3,
       "framework/workers/supervision.py": 1,
       "tools/research/url_context.py": 1,
       "tools/workflows/events.py": 2

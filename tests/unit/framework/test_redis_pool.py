@@ -45,3 +45,42 @@ def test_shared_redis_client_is_rebuilt_when_event_loop_changes(monkeypatch):
     assert second is clients[1]
     assert clients[0].closed is True
     assert clients[1].closed is True
+
+
+def test_a_live_loop_keeps_its_client_when_another_loop_asks(monkeypatch):
+    import redis.asyncio as aioredis
+
+    from config import settings as config_settings
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    clients: list[_FakeRedis] = []
+
+    def _from_url(*args, **kwargs):  # noqa: ARG001
+        clients.append(_FakeRedis())
+        return clients[-1]
+
+    monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379/0", raising=False)
+    monkeypatch.setattr(aioredis, "from_url", _from_url)
+    _reset_pool_state()
+
+    live = asyncio.new_event_loop()
+    try:
+        first = live.run_until_complete(redis_pool.get_shared_redis())
+        other = asyncio.run(redis_pool.get_shared_redis())
+        again = live.run_until_complete(redis_pool.get_shared_redis())
+
+        assert first is again is clients[0]
+        assert other is clients[1]
+        assert clients[0].closed is False
+
+        live.run_until_complete(redis_pool.close_shared_redis())
+        assert clients[0].closed is True
+    finally:
+        live.close()
+        _reset_pool_state()

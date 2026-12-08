@@ -1,8 +1,9 @@
-"""Process-wide async Redis client built lazily from ``REDIS_URL``.
+"""Shared async Redis clients built lazily from ``REDIS_URL``.
 
 ``get_shared_redis`` returns one cached ``redis.asyncio`` client per event loop,
-or None when ``REDIS_URL`` is unset or invalid. The module also provides
-``redis_key_segment`` for key namespaces and helpers to close clients.
+or None when ``REDIS_URL`` is unset or invalid. ``shared_redis`` owns those
+clients. The module also provides ``redis_key_segment`` for key namespaces and
+helpers to close clients.
 """
 
 from __future__ import annotations
@@ -19,10 +20,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
-
-_redis_client: Any | None = None
-_redis_checked = False
-_redis_loop: asyncio.AbstractEventLoop | None = None
 
 
 def redis_key_segment(value: str) -> str:
@@ -52,63 +49,95 @@ def _close_redis_client_sync(client: Any) -> None:
     fire_and_forget(close_redis_client(client), description="close stale redis client")
 
 
-async def get_shared_redis() -> Any | None:
-    """Return a shared async Redis client, or None when unavailable."""
-    global _redis_client, _redis_checked, _redis_loop
-    current_loop = asyncio.get_running_loop()
-    if _redis_checked:
-        if _redis_client is None or _redis_loop is current_loop:
-            return _redis_client
-        # redis.asyncio clients are event-loop-bound. TestClient and
-        # other embedded ASGI runners may create multiple loops in one
-        # process; reusing the old client makes later lock releases fail
-        # and leaves Redis keys stuck until TTL.
-        await close_redis_client(_redis_client)
-        _redis_client = None
-        _redis_checked = False
-        _redis_loop = None
-    _redis_checked = True
+class _LoopRedis:
+    """The client one event loop uses; ``client`` is None when Redis is not configured."""
+
+    __slots__ = ("client",)
+
+    def __init__(self, client: Any | None) -> None:
+        self.client = client
+
+
+class SharedRedis:
+    """One ``redis.asyncio`` client per event loop.
+
+    ``redis.asyncio`` clients are event-loop-bound: TestClient and other embedded ASGI runners create several loops
+    in one process, and reusing another loop's client makes lock releases fail and leaves Redis keys stuck until TTL.
+    Each loop gets its own client. When a loop first asks, the clients of loops that have since closed are closed
+    and dropped, so a process that runs loops one after another holds one client at a time.
+    """
+
+    __slots__ = ("_by_loop",)
+
+    def __init__(self) -> None:
+        # Strong keys: a closed loop stays here until the next lookup closes its client.
+        self._by_loop: dict[asyncio.AbstractEventLoop, _LoopRedis] = {}
+
+    def __len__(self) -> int:
+        """How many event loops hold an entry (tests)."""
+        return len(self._by_loop)
+
+    async def get(self) -> Any | None:
+        loop = asyncio.get_running_loop()
+        entry = self._by_loop.get(loop)
+        if entry is not None:
+            return entry.client
+        stale = [other for other in list(self._by_loop) if other.is_closed()]
+        entry = _LoopRedis(_build_client())
+        self._by_loop[loop] = entry
+        for other in stale:
+            dropped = self._by_loop.pop(other, None)
+            if dropped is not None and dropped.client is not None:
+                await close_redis_client(dropped.client)
+        return entry.client
+
+    async def close(self) -> None:
+        """Close and drop the running loop's client."""
+        entry = self._by_loop.pop(asyncio.get_running_loop(), None)
+        if entry is not None and entry.client is not None:
+            await close_redis_client(entry.client)
+
+    def reset(self) -> None:
+        """Drop every loop's client so the next call rebuilds it, closing the dropped clients."""
+        entries = list(self._by_loop.values())
+        self._by_loop.clear()
+        for entry in entries:
+            if entry.client is not None:
+                _close_redis_client_sync(entry.client)
+
+
+def _build_client() -> Any | None:
     redis_url = settings.REDIS_URL
     if not redis_url:
         return None
     try:
-        _redis_client = aioredis.from_url(redis_url, decode_responses=True)
-        _redis_loop = current_loop
-        logger.info(f"Redis client configured ({redis_url.split('@')[-1]})")
+        client = aioredis.from_url(redis_url, decode_responses=True)
     except ValueError as e:
         logger.warning(f"REDIS_URL is invalid, shared Redis client disabled: {e}")
-        _redis_client = None
-        _redis_loop = None
-    return _redis_client
+        return None
+    logger.info(f"Redis client configured ({redis_url.split('@')[-1]})")
+    return client
+
+
+shared_redis = SharedRedis()
+
+
+async def get_shared_redis() -> Any | None:
+    """Return the running loop's shared async Redis client, or None when unavailable."""
+    return await shared_redis.get()
 
 
 async def close_shared_redis() -> None:
-    """Close and drop the cached Redis client."""
-    global _redis_client, _redis_checked, _redis_loop
-    client = _redis_client
-    _redis_client = None
-    _redis_checked = False
-    _redis_loop = None
-    if client is not None:
-        await close_redis_client(client)
+    """Close and drop the running loop's cached Redis client."""
+    await shared_redis.close()
 
 
 def reset_shared_redis() -> None:
-    """Drop the cached client so the next call rebuilds it.
+    """Drop the cached clients so the next call rebuilds them.
 
     ``redis.asyncio`` binds its connection pool to the event loop that
-    first uses it. Production has one long-lived loop, so the
-    process-lifetime cache is correct there. The test suite runs each
-    async test on a fresh event loop; a client cached on test A's loop
-    raises ``Event loop is closed`` for every operation in test B,
-    silently defeating the Redis-backed paths (e.g. the request-dedup
-    compare-and-delete that frees ``agentflow_request_lock:*`` keys).
-    Resetting per test forces a rebuild on the current loop.
+    first uses it. The test suite runs each async test on a fresh event
+    loop; resetting per test forces a rebuild on the current loop and
+    closes the clients of earlier loops.
     """
-    global _redis_client, _redis_checked, _redis_loop
-    client = _redis_client
-    _redis_client = None
-    _redis_checked = False
-    _redis_loop = None
-    if client is not None:
-        _close_redis_client_sync(client)
+    shared_redis.reset()
