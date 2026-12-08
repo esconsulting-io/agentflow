@@ -20,7 +20,6 @@ from framework.billing.provider_receipts import requires_exact_provider_cost_rec
 from framework.billing.provider_usage_recording import record_raw_embedding_usage
 from framework.billing.usage_recording import record_llm_usage_event, record_provider_attempt_failure
 from framework.context.tool_context import get_tenant_id
-from framework.knowledge.internals.concurrency import semaphore_gather
 from framework.llm.embedding_dimensions import (
     embedding_model_accepts_dimensions,
     embedding_model_capabilities,
@@ -46,7 +45,7 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_litellm_credentials,
     validate_tenant_embedding_model,
 )
-from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
 
 logger = get_logger()
 
@@ -323,7 +322,7 @@ class LiteLLMEmbedder:
                     resolved_model=resolved_model,
                 )
 
-            batch_results = await semaphore_gather(
+            batch_results = await bounded_gather(
                 *[
                     self._embed_batch(
                         batch,

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from framework.context.entity_resolvers import (
@@ -17,6 +16,7 @@ from framework.mentions.catalog import get_mention_type
 from framework.mentions.models import MentionDefinition
 from framework.mentions.providers import MentionContext, hydrate_mention_context
 from framework.security.redaction import redact_text
+from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 
@@ -44,7 +44,6 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> Entity
     A ref to an unavailable type is reported ``unavailable``; a ref to a system or unknown type resolves to nothing.
     """
     db = await get_database()
-    sem = asyncio.Semaphore(DYNAMIC_MENTION_RESOLVER_MAX_CONCURRENCY)
 
     definitions: dict[str, MentionDefinition | None] = {}
     for key in {_mention_type_key(ref) for ref in refs}:
@@ -58,10 +57,13 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> Entity
             return None
         if not definition.available:
             return build_unresolved_ref(ref, reason="unavailable")
-        async with sem:
-            return await hydrate_mention_context(definition, ref_id=ref["ref_id"], ref=ref)
+        return await hydrate_mention_context(definition, ref_id=ref["ref_id"], ref=ref)
 
-    results = await asyncio.gather(*(_resolve_one(ref) for ref in refs), return_exceptions=True)
+    results = await bounded_gather(
+        *(_resolve_one(ref) for ref in refs),
+        max_concurrent=DYNAMIC_MENTION_RESOLVER_MAX_CONCURRENCY,
+        return_exceptions=True,
+    )
     resolved: list[dict[str, Any] | UnresolvedContextRef] = []
     for ref, result in zip(refs, results, strict=True):
         if isinstance(result, BaseException):

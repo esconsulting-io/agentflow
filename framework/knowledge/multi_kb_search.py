@@ -29,7 +29,6 @@ from framework.knowledge.document_source import (
     document_viewer_is_addressable,
 )
 from framework.knowledge.exceptions import SearchError
-from framework.knowledge.internals.concurrency import semaphore_gather
 from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.context_expansion import expand_final_results
@@ -56,6 +55,7 @@ from framework.observability.llmobs import (
 from framework.observability.metrics import MetricsClient
 from framework.observability.tracing import start_span
 from framework.security.redaction import redact_text
+from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 
@@ -186,7 +186,7 @@ async def _rerank(
         top_n = len(positions) if keep_all else max(limit, *(kb.reranker_top_n for kb in group_kbs))
         return await reranker.rerank(query, [candidates[position] for position in positions], top_n=top_n)
 
-    reranked_groups = await semaphore_gather(*(rerank_group(positions) for positions in positions_by_model.values()))
+    reranked_groups = await bounded_gather(*(rerank_group(positions) for positions in positions_by_model.values()))
     slots: list[Document | None] = list(candidates)
     for positions, reranked in zip(positions_by_model.values(), reranked_groups, strict=True):
         for index, position in enumerate(positions):

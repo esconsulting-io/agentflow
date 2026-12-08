@@ -691,8 +691,8 @@ class Settings(BaseSettings):
         default=10,
         gt=0,
         description=(
-            "Default concurrency bound for knowledge-base semaphore_gather fan-out when the caller passes no explicit "
-            "limit."
+            "Default concurrency bound for bounded_gather fan-out (framework.utils.async_tasks) when the caller passes "
+            "no explicit limit."
         ),
     )
     AGENTFLOW_TOOL_EVENT_MAX_CHARS: int = Field(

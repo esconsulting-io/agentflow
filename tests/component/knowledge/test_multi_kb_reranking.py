@@ -8,7 +8,6 @@ import pytest
 
 from framework.knowledge import multi_kb_search
 from framework.knowledge.base import Document
-from framework.knowledge.internals import concurrency
 from framework.knowledge.search_models import SearchParams
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
@@ -37,7 +36,7 @@ def _search(monkeypatch, models, rerankers, owners):
 
 
 async def test_rerank_models_overlap_with_a_bound_and_preserve_fused_slots(monkeypatch):
-    monkeypatch.setattr(concurrency, "DEFAULT_CONCURRENCY", 2)
+    monkeypatch.setattr("framework.utils.async_tasks.settings.SEMAPHORE_LIMIT", 2)
     started = {model: asyncio.Event() for model in ("a", "b", "c")}
     release = {model: asyncio.Event() for model in started}
     calls = []

@@ -1,8 +1,12 @@
-"""Fire-and-forget async task management.
+"""Owned async task helpers.
 
-Schedules a coroutine with ``asyncio.create_task``, keeps a strong reference
-to the task until it finishes, logs its failure from a done callback, and
-drains outstanding tasks at shutdown.
+- ``bounded_gather``: fan out over many coroutines with at most N running at once (request-path fan-outs over rows,
+  KBs, credentials). For a small fixed set of siblings use ``asyncio.TaskGroup``; for best-effort fan-outs isolate
+  failures inside each child, or use ``asyncio.gather(..., return_exceptions=True)`` and check each result.
+- ``await_cancellation_safe`` / ``cancel_and_drain``: finish durable work and stop owned tasks without swallowing
+  cancellation.
+- ``fire_and_forget``: schedule a detached coroutine, keep a strong reference until it finishes, log its failure,
+  and drain outstanding tasks at shutdown.
 """
 
 import asyncio
@@ -11,6 +15,7 @@ import itertools
 import time
 from typing import Any, TypeVar
 
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -19,6 +24,70 @@ _T = TypeVar("_T")
 
 # Module-level strong references so fire-and-forget tasks are not GC'd.
 _background_tasks: set[asyncio.Task[Any]] = set()
+
+
+async def bounded_gather(
+    *coroutines: Coroutine[Any, Any, Any], max_concurrent: int | None = None, return_exceptions: bool = False
+) -> list[Any]:
+    """Run coroutines with at most ``max_concurrent`` in flight; results come back in input order.
+
+    Unlike ``asyncio.gather`` over a comprehension, only ``max_concurrent`` tasks exist at a time, so a large input
+    never opens that many connections or provider calls at once. On the first failure no new coroutine starts, the
+    ones already running finish, the rest are closed unstarted, and the failure of the lowest input index is raised.
+    Cancellation cancels the running children and waits for them before propagating.
+
+    ``return_exceptions=True`` is the best-effort form: every coroutine runs, and a child's exception is returned in
+    its slot (as ``asyncio.gather(..., return_exceptions=True)`` does), for the caller to check with ``isinstance``.
+
+    ``max_concurrent`` defaults to ``settings.SEMAPHORE_LIMIT``.
+    """
+    limit = settings.SEMAPHORE_LIMIT if max_concurrent is None else max_concurrent
+    if type(limit) is not int or limit <= 0:
+        for coroutine in coroutines:
+            coroutine.close()
+        raise ValueError("max_concurrent must be a positive integer")
+
+    pending = list(coroutines)
+    results: list[Any] = [None] * len(pending)
+    active: dict[asyncio.Task[Any], int] = {}
+    failures: list[tuple[int, BaseException]] = []
+    next_index = 0
+
+    def admit() -> None:
+        nonlocal next_index
+        while not failures and next_index < len(pending) and len(active) < limit:
+            task = asyncio.create_task(pending[next_index])
+            active[task] = next_index
+            next_index += 1
+
+    admit()
+    try:
+        while active:
+            done, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                index = active.pop(task)
+                # A failure is recorded, not raised, so active siblings settle before it propagates.
+                error = asyncio.CancelledError() if task.cancelled() else task.exception()
+                if error is None:
+                    results[index] = task.result()
+                elif return_exceptions:
+                    results[index] = error
+                else:
+                    failures.append((index, error))
+            admit()
+    except BaseException:
+        for task in active:
+            task.cancel()
+        if active:
+            await asyncio.gather(*active, return_exceptions=True)
+        raise
+    finally:
+        for coroutine in pending[next_index:]:
+            coroutine.close()
+
+    if failures:
+        raise min(failures, key=lambda item: item[0])[1]
+    return results
 
 
 async def await_cancellation_safe(coroutine: Coroutine[Any, Any, Any]) -> Any:

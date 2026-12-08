@@ -23,9 +23,9 @@ from framework.knowledge.exceptions import SearchError
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_catalog_reads import readable_kb_records
 from framework.knowledge.kb_lookup import resolve_knowledge_base_record
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
+from framework.utils.async_tasks import bounded_gather
 
 
 def _search_invalid(exc: TypeError | ValueError) -> ApiError:
@@ -189,13 +189,11 @@ async def search_multiple_knowledge_bases(
         )
     if len(records) != len(kb_ids):
         raise _knowledge_bases_unavailable()
-    semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
-    async def load(index: int) -> KnowledgeBase | None:
-        async with semaphore:
-            return await resolve_knowledge_base_record(records[index], include_unavailable=access.is_tenant_admin)
-
-    loaded = await asyncio.gather(*(load(index) for index in range(len(records))))
+    loaded = await bounded_gather(
+        *(resolve_knowledge_base_record(record, include_unavailable=access.is_tenant_admin) for record in records),
+        max_concurrent=DEFAULT_CONCURRENCY_LIMIT,
+    )
     knowledge_bases = [kb for kb in loaded if kb is not None]
     if len(knowledge_bases) != len(records):
         raise _knowledge_bases_unavailable()

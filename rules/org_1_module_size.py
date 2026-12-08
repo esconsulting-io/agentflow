@@ -25,5 +25,5 @@ RULE = Rule(
         f"A module over {MAX_MODULE_LINES} lines may only shrink. Move a cohesive group of functions or classes into "
         "a sibling module instead of adding to this one."
     ),
-    example="framework/knowledge/internals/concurrency.py:1",
+    example="framework/utils/async_tasks.py:1",
 )

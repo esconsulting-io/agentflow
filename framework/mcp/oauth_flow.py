@@ -17,7 +17,6 @@ codes, PKCE verifiers, and client secrets are never logged.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
@@ -79,6 +78,7 @@ from framework.oauth.protocol import (
 from framework.oauth.state import derive_signing_key, sign_state, verify_state
 from framework.security.redaction import redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
@@ -648,21 +648,19 @@ async def revoke_oauth_credentials(
             endpoints[issuer] = discovered.revocation_endpoint
         except McpOauthFlowError:
             failed_issuers.add(issuer)
-    semaphore = asyncio.Semaphore(4)
 
     async def revoke(credential: McpCredentialRecord) -> str:
-        async with semaphore:
-            payload = credential.plaintext_payload()
-            if payload is None:
-                return "failed"
-            issuer = payload.get("authorization_server")
-            if issuer in failed_issuers:
-                return "failed"
-            return await revoke_oauth_credential(
-                credential, revocation_endpoint=endpoints.get(issuer) if isinstance(issuer, str) else None
-            )
+        payload = credential.plaintext_payload()
+        if payload is None:
+            return "failed"
+        issuer = payload.get("authorization_server")
+        if issuer in failed_issuers:
+            return "failed"
+        return await revoke_oauth_credential(
+            credential, revocation_endpoint=endpoints.get(issuer) if isinstance(issuer, str) else None
+        )
 
-    outcomes = await asyncio.gather(*(revoke(credential) for credential in oauth_credentials))
+    outcomes = await bounded_gather(*(revoke(credential) for credential in oauth_credentials), max_concurrent=4)
     if "failed" in outcomes:
         logger.warning(
             "MCP provider token revocation failed", event="mcp.oauth.revocation_failed", data={"server_id": server.id}

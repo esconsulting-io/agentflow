@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -9,6 +8,7 @@ from framework.attachments import get_attachment_content
 from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
 from framework.prompts.context_aggregation import AttachedDocument
+from framework.utils.async_tasks import bounded_gather
 from framework.vision.attachment_images import ImageDetail, attachment_image_part
 from framework.vision.message_formatter import is_ready_vision_file
 
@@ -36,37 +36,29 @@ async def gather_attachment_contents(
             raise ValueError(str(exc).replace("attachment file_id", "Attachment ID")) from exc
 
     # Fetch all attachments concurrently with bounded concurrency
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
     async def _fetch(file_id: str) -> dict[str, Any]:
-        async with sem:
-            authorized_metadata = (
-                authorized_metadata_by_file_id.get(file_id) if authorized_metadata_by_file_id else None
-            )
-            if authorize_file_id is not None:
-                authorization_result = await authorize_file_id(file_id)
-                if isinstance(authorization_result, dict):
-                    authorized_metadata = authorization_result
-            content = await get_attachment_content(
-                file_id,
-                tenant=tenant_id,
-                metadata=authorized_metadata,
-            )
-            if content is None:
-                raise ValueError(f"Attachment not found or unavailable: {file_id}")
-            if not isinstance(content, dict):
-                raise ValueError(f"Attachment payload must be an object: {file_id}")
-            if not isinstance(content.get("metadata"), dict):
-                raise ValueError(f"Attachment payload missing metadata: {file_id}")
-            if "content" not in content:
-                raise ValueError(f"Attachment payload missing content: {file_id}")
-            return content
+        authorized_metadata = authorized_metadata_by_file_id.get(file_id) if authorized_metadata_by_file_id else None
+        if authorize_file_id is not None:
+            authorization_result = await authorize_file_id(file_id)
+            if isinstance(authorization_result, dict):
+                authorized_metadata = authorization_result
+        content = await get_attachment_content(
+            file_id,
+            tenant=tenant_id,
+            metadata=authorized_metadata,
+        )
+        if content is None:
+            raise ValueError(f"Attachment not found or unavailable: {file_id}")
+        if not isinstance(content, dict):
+            raise ValueError(f"Attachment payload must be an object: {file_id}")
+        if not isinstance(content.get("metadata"), dict):
+            raise ValueError(f"Attachment payload missing metadata: {file_id}")
+        if "content" not in content:
+            raise ValueError(f"Attachment payload missing content: {file_id}")
+        return content
 
-    results = await asyncio.gather(*(_fetch(fid) for fid in validated_ids), return_exceptions=True)
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-    return [r for r in results if not isinstance(r, BaseException)]
+    # The first failure (by input order) is raised once the running fetches settle.
+    return await bounded_gather(*(_fetch(fid) for fid in validated_ids), max_concurrent=DEFAULT_CONCURRENCY_LIMIT)
 
 
 def attached_document(payload: Mapping[str, Any]) -> AttachedDocument:

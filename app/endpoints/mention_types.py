@@ -13,7 +13,6 @@ assigned, or resolved into context for new messages, and still renders in saved 
 
 from __future__ import annotations
 
-import asyncio
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
@@ -91,6 +90,7 @@ from framework.mentions.providers import (
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
+from framework.utils.async_tasks import bounded_gather
 
 router = APIRouter(tags=["mention-types"])
 logger = get_logger()
@@ -1033,7 +1033,6 @@ async def resolve_mentions(
     definitions_by_id_or_key = {
         id_or_key: definition for definition in definitions for id_or_key in (definition.id, definition.key)
     }
-    semaphore = asyncio.Semaphore(MENTION_RESOLVE_MAX_CONCURRENCY)
     bulk_hydrated: dict[tuple[str, str], Any] = {}
     bulk_groups: dict[tuple[str, int], tuple[MentionDefinition, Any, list[MentionResolveRef]]] = {}
     for ref in deduped:
@@ -1065,8 +1064,9 @@ async def resolve_mentions(
             bulk_hydrated[(ref.type, ref.id)] = hydrated_by_id.get(ref.id)
 
     async def _resolve_bounded(ref: MentionResolveRef) -> MentionResolveResult:
-        async with semaphore:
-            return await _resolve_one_mention(definitions_by_id_or_key, ref, bulk_hydrated)
+        return await _resolve_one_mention(definitions_by_id_or_key, ref, bulk_hydrated)
 
-    results = await asyncio.gather(*(_resolve_bounded(ref) for ref in deduped))
+    results = await bounded_gather(
+        *(_resolve_bounded(ref) for ref in deduped), max_concurrent=MENTION_RESOLVE_MAX_CONCURRENCY
+    )
     return MentionResolveResponse(results=list(results))

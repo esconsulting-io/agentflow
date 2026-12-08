@@ -23,7 +23,6 @@ cap against pathological multi-MB blobs.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from typing import Any
@@ -42,6 +41,7 @@ from framework.prompts.utils import xml_attr
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.artifact_service import ArtifactService
+from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 
@@ -173,13 +173,15 @@ async def resolve_agentflow_output_entities(refs: list[dict[str, Any]]) -> Entit
     A ref whose lookup raises is returned as unresolved, so it is reported as a failure rather than a missing
     artifact, and does not affect the other refs.
     """
-    sem = asyncio.Semaphore(AGENTFLOW_OUTPUT_RESOLVER_MAX_CONCURRENCY)
 
     async def _resolve_bounded(ref: dict[str, Any]) -> list[dict[str, Any]]:
-        async with sem:
-            return await _resolve_single(ref)
+        return await _resolve_single(ref)
 
-    results = await asyncio.gather(*(_resolve_bounded(ref) for ref in refs), return_exceptions=True)
+    results = await bounded_gather(
+        *(_resolve_bounded(ref) for ref in refs),
+        max_concurrent=AGENTFLOW_OUTPUT_RESOLVER_MAX_CONCURRENCY,
+        return_exceptions=True,
+    )
     resolved: list[dict[str, Any] | UnresolvedContextRef] = []
     for ref, result in zip(refs, results, strict=True):
         if isinstance(result, BaseException):

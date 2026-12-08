@@ -23,6 +23,7 @@ from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
+from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 
@@ -121,37 +122,35 @@ async def refresh_projection_candidates(
         raise ValueError("concurrency must be positive")
     servers = await McpService.list_servers_by_ids(candidate.server_id for candidate in candidates)
     servers_by_id = {server.id: server for server in servers}
-    semaphore = asyncio.Semaphore(concurrency)
 
     async def refresh_one(candidate: McpCredentialRecord) -> bool:
         server = servers_by_id.get(candidate.server_id)
         if server is None:
             return False
-        async with semaphore:
-            try:
-                await refresh_user_projection(
-                    server=server,
-                    credential=candidate,
-                    tenant_id=tenant_id,
-                    reason=reason,
-                )
-                return True
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - isolate one grant from the bounded batch
-                logger.warning(
-                    "MCP user tool projection refresh failed",
-                    event="mcp.projection.refresh_failed",
-                    data={
-                        "server_id": candidate.server_id,
-                        "credential_id": candidate.id,
-                        "reason": reason,
-                        "error": redact_text(str(exc)),
-                    },
-                )
-                return False
+        try:
+            await refresh_user_projection(
+                server=server,
+                credential=candidate,
+                tenant_id=tenant_id,
+                reason=reason,
+            )
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - isolate one grant from the bounded batch
+            logger.warning(
+                "MCP user tool projection refresh failed",
+                event="mcp.projection.refresh_failed",
+                data={
+                    "server_id": candidate.server_id,
+                    "credential_id": candidate.id,
+                    "reason": reason,
+                    "error": redact_text(str(exc)),
+                },
+            )
+            return False
 
-    results = await asyncio.gather(*(refresh_one(candidate) for candidate in candidates))
+    results = await bounded_gather(*(refresh_one(candidate) for candidate in candidates), max_concurrent=concurrency)
     return sum(results)
 
 

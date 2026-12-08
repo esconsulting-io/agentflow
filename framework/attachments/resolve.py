@@ -5,7 +5,6 @@ Used by tools that need to send files to external services (email attachments,
 Slack file uploads, etc.).
 """
 
-import asyncio
 import base64
 from collections.abc import Mapping
 import mimetypes
@@ -21,6 +20,7 @@ from framework.exceptions import ToolError
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.s3_service import get_s3_service
+from framework.utils.async_tasks import bounded_gather
 
 
 def _attachment_access_denied_error(file_id: str, *, tool_name: str) -> ToolError:
@@ -117,35 +117,29 @@ async def resolve_file_attachments(
         except ValueError as exc:
             raise ToolError(str(exc), tool_name=tool_name) from exc
 
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
     async def _resolve_one(file_id: str) -> dict[str, str]:
-        async with sem:
-            metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
-            if not metadata:
-                raise _attachment_not_found_error(file_id, tool_name=tool_name)
-            await require_attachment_context_access(metadata, file_id=file_id, tool_name=tool_name)
+        metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
+        if not metadata:
+            raise _attachment_not_found_error(file_id, tool_name=tool_name)
+        await require_attachment_context_access(metadata, file_id=file_id, tool_name=tool_name)
 
-            s3_key = metadata.get("s3_key")
-            if not s3_key:
-                raise ToolError(f"Attachment {file_id} is missing storage key", tool_name=tool_name)
+        s3_key = metadata.get("s3_key")
+        if not s3_key:
+            raise ToolError(f"Attachment {file_id} is missing storage key", tool_name=tool_name)
 
-            s3_service = get_s3_service(tenant_id)
-            content_bytes = await s3_service.download_file(s3_key, return_content=True)
-            if not isinstance(content_bytes, (bytes, bytearray)):
-                raise ToolError(f"Attachment {file_id} content could not be loaded", tool_name=tool_name)
+        s3_service = get_s3_service(tenant_id)
+        content_bytes = await s3_service.download_file(s3_key, return_content=True)
+        if not isinstance(content_bytes, (bytes, bytearray)):
+            raise ToolError(f"Attachment {file_id} content could not be loaded", tool_name=tool_name)
 
-            filename = str(metadata.get("original_name") or file_id)
-            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-            return {
-                "fileId": file_id,
-                "name": filename,
-                "contentType": content_type,
-                "contentBase64": base64.b64encode(content_bytes).decode("utf-8"),
-            }
+        filename = str(metadata.get("original_name") or file_id)
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        return {
+            "fileId": file_id,
+            "name": filename,
+            "contentType": content_type,
+            "contentBase64": base64.b64encode(content_bytes).decode("utf-8"),
+        }
 
-    results = await asyncio.gather(*(_resolve_one(fid) for fid in valid_ids), return_exceptions=True)
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-    return [r for r in results if not isinstance(r, BaseException)]
+    # The first failure (by input order) is raised once the running fetches settle.
+    return await bounded_gather(*(_resolve_one(fid) for fid in valid_ids), max_concurrent=DEFAULT_CONCURRENCY_LIMIT)

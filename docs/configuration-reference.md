@@ -107,7 +107,7 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS` | str | `''` |  | Comma-separated non-loopback endpoint hosts accepted by S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT; loopback hosts are always accepted. |
 | `SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | Compatibility switch letting sandboxed code read raw integration credentials; false makes such reads fail in favour of integration.client. |
 | `SECRETS_CACHE_TTL_SEC` | int | `3600` |  | Seconds a fetched platform LLM API key stays cached; 0 disables reuse of completed lookups. |
-| `SEMAPHORE_LIMIT` | int | `10` |  | Default concurrency bound for knowledge-base semaphore_gather fan-out when the caller passes no explicit limit. |
+| `SEMAPHORE_LIMIT` | int | `10` |  | Default concurrency bound for bounded_gather fan-out (framework.utils.async_tasks) when the caller passes no explicit limit. |
 | `SLACK_BOT_SCOPES` | str | `'app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,usergroups:read,users:read,users:read.email'` |  | Comma-separated bot scopes requested for Slack app installs when the tenant's Slack app settings name none. |
 | `SLACK_BROAD_MENTION_POLICY` | str | `'block'` |  | Outbound Slack broad mentions such as @here and @channel: allow sends them as-is; any other value renders them as literal text. |
 | `SLACK_EVENT_MAX_AGE_SECONDS` | int | `300` |  | Maximum age in seconds of a signed Slack request timestamp before the request is rejected. |

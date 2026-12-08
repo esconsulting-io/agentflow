@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal
@@ -16,6 +15,7 @@ from framework.knowledge.kb_source_objects import (
     validate_kb_source_object_key,
 )
 from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
+from framework.utils.async_tasks import bounded_gather
 
 KBSourceObjectAuditStatus = Literal[
     "ok",
@@ -159,11 +159,9 @@ async def audit_kb_source_objects(
 
     after_kb_id: str | None = None
     after_document_id: str | None = None
-    semaphore = asyncio.Semaphore(concurrency)
 
     async def inspect(source: _PersistedDocumentSource) -> KBSourceObjectAuditRecord:
-        async with semaphore:
-            return await _inspect_source(source, tenant_id=tenant_id)
+        return await _inspect_source(source, tenant_id=tenant_id)
 
     while True:
         page = await _load_source_page(
@@ -173,7 +171,7 @@ async def audit_kb_source_objects(
         )
         if not page:
             return
-        for record in await asyncio.gather(*(inspect(source) for source in page)):
+        for record in await bounded_gather(*(inspect(source) for source in page), max_concurrent=concurrency):
             yield record
         last = page[-1]
         after_kb_id = last.kb_id

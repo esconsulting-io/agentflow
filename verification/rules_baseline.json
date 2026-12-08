@@ -628,7 +628,6 @@
       "framework/guardrails/response_remediation.py": 3,
       "framework/integrations/availability.py": 1,
       "framework/integrations/failure_actions.py": 2,
-      "framework/knowledge/internals/concurrency.py": 1,
       "framework/knowledge/kb_lookup.py": 1,
       "framework/knowledge/kb_object_purge.py": 1,
       "framework/knowledge/kb_purge.py": 1,

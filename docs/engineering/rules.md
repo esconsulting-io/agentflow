@@ -2534,7 +2534,7 @@ def build():
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
 - Waiver: `# allow[ORG-1/module-size:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: A module over 2000 lines may only shrink. Move a cohesive group of functions or classes into a sibling module instead of adding to this one.
-- Good example in the tree: `framework/knowledge/internals/concurrency.py:1`
+- Good example in the tree: `framework/utils/async_tasks.py:1`
 
 Compliant (`framework/rules_fixture.py`):
 

@@ -40,6 +40,7 @@ from framework.document_parsing.native_parser import read_native_document
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.services import s3_service
+from framework.utils.async_tasks import bounded_gather
 from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
 from framework.vision.message_formatter import is_ready_vision_file
 from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
@@ -358,21 +359,18 @@ async def _resolve_refs_newest_first(refs: list[AttachmentImageRef], *, model: s
     except _LOAD_ERRORS:
         return {**parts, **{ref.file_id: _text_part(_temporarily_unavailable(ref).note) for ref in candidates}}
 
-    semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
     async def _load(ref: AttachmentImageRef) -> _Normalized | ImageUnavailable:
         found = metadata.get(ref.file_id)
         if found is None:
             return _deleted(ref)
         if ref.file_id not in readable:
             return _not_supplied(ref, "the current user cannot read this attachment", code="access_denied")
-        async with semaphore:
-            try:
-                return await _load_image(ref, found, tenant=tenant)
-            except ImageUnavailable as exc:
-                return exc
+        try:
+            return await _load_image(ref, found, tenant=tenant)
+        except ImageUnavailable as exc:
+            return exc
 
-    loaded = await asyncio.gather(*(_load(ref) for ref in candidates))
+    loaded = await bounded_gather(*(_load(ref) for ref in candidates), max_concurrent=DEFAULT_CONCURRENCY_LIMIT)
     spent = 0
     for ref, outcome in zip(candidates, loaded, strict=True):
         if isinstance(outcome, ImageUnavailable):

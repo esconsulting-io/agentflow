@@ -41,6 +41,7 @@ from framework.database.connection import get_current_tenant, validate_tenant_na
 from framework.extensions.budget_context import ScopedBudgetFundingDefinition
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
+from framework.utils.async_tasks import bounded_gather
 
 
 class RepairRefused(RuntimeError):
@@ -323,7 +324,6 @@ async def inventory_budget(
     after = decode_cursor(target, cursor)
     primary = await resolve_tenant_budget_context()
     rows, more = await _read_page(sessions, target, primary, subject=subject, limit=limit, after=after)
-    concurrency = asyncio.Semaphore(2)
 
     async def inspect(row: Mapping[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {"subject": row["subject_key"], "diagnostic": None, "blocker": None}
@@ -332,14 +332,13 @@ async def inventory_budget(
         except (RepairRefused, ValueError):
             result["blocker"] = "context_unverifiable"
             return result
-        async with concurrency:
-            status = await inspect_initialization_row(
-                context=context,
-                environment=target.environment,
-                period_start=target.period,
-                row=row,
-                live_reader=authority.read,
-            )
+        status = await inspect_initialization_row(
+            context=context,
+            environment=target.environment,
+            period_start=target.period,
+            row=row,
+            live_reader=authority.read,
+        )
         result["diagnostic"] = {**asdict(status), "period_start": target.period.isoformat(), "ready": status.ready}
         # Emit the resumable run ID and allowlisted metadata, never raw owner/checkpoint documents.
         result["generation"] = str(row["generation"]) if row["generation"] else None
@@ -350,7 +349,7 @@ async def inventory_budget(
         result["lease_valid"] = bool(row["lease_valid"])
         return result
 
-    items = await asyncio.gather(*(inspect(r) for r in rows))
+    items = await bounded_gather(*(inspect(r) for r in rows), max_concurrent=2)
     gaps = ["external_accounts_not_discovered"]
     if any(item["blocker"] for item in items):
         gaps.append("unverifiable_local_contexts")

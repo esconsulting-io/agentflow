@@ -25,7 +25,7 @@ from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
 
 logger = get_logger()
 
@@ -237,14 +237,12 @@ async def resolve_knowledge_base_records(
 ) -> tuple[list[KnowledgeBase], list[KnowledgeBaseLoadFailure]]:
     """Load the search runtime for each row; return the loaded KBs and the rows that failed, in row order."""
 
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
-
     async def _resolve(record: KnowledgeBaseModel) -> KnowledgeBase | None:
-        async with sem:
-            return await resolve_knowledge_base_record(record, include_unavailable=include_unavailable)
+        return await resolve_knowledge_base_record(record, include_unavailable=include_unavailable)
 
-    results = await asyncio.gather(
+    results = await bounded_gather(
         *(_resolve(record) for record in records),
+        max_concurrent=DEFAULT_CONCURRENCY_LIMIT,
         return_exceptions=True,
     )
     kbs: list[KnowledgeBase] = []
