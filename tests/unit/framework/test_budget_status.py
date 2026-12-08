@@ -1,14 +1,19 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
+import uuid
 
 import pytest
 
 from framework.budget import status as budget_status
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderState
+from framework.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled
+from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ActiveBudgetPolicy, budget_policy_digest
 from framework.budget.providers import tenant_budget_context
-from framework.budget.reporting import BudgetCounterStatus
 from framework.plugins.contracts import ScopeRef
+
+_NOW = datetime(2026, 8, 17, tzinfo=timezone.utc)
 
 
 def _active(cap: str = "100") -> ActiveBudgetPolicy:
@@ -22,55 +27,98 @@ def _active(cap: str = "100") -> ActiveBudgetPolicy:
     )
 
 
-def _counter(*, kind: str = "primary", cap: str = "100", authorized: str = "0", over: bool = False):
-    return BudgetCounterStatus(
-        counter_key=kind[0] * 64,
-        counter_kind=kind,
-        monthly_cap_usd=Decimal(cap),
-        committed_cost_usd=Decimal(authorized),
-        unsettled_reserved_usd=Decimal("0"),
-        outstanding_granted_usd=Decimal("0"),
-        retained_recovery_usd=Decimal("0"),
-        request_count=3,
-        over_limit=over,
+def _fence(cap: str = "100") -> FunderFence:
+    return FunderFence(
+        shard=TenantShardIdentity.from_tenant_database(environment="test", tenant_database="tenant_a"),
+        subject_key="a" * 64,
+        period_start=date(2026, 8, 1),
+        generation=uuid.UUID(int=1),
+        policy_digest="b" * 64,
+        cap_usd=Decimal(cap),
     )
+
+
+class _Authority:
+    def __init__(self, *, settled: str, reserved: str = "0") -> None:
+        self.settled = Decimal(settled)
+        self.reserved = Decimal(reserved)
+        self.reads: list[FunderFence] = []
+
+    async def read(self, fence: FunderFence) -> FunderState:
+        self.reads.append(fence)
+        return FunderState(fence, self.settled, self.reserved, 0)
+
+
+def _patch_sql(monkeypatch: pytest.MonkeyPatch, *, cap: str = "100", fence: object) -> None:
+    async def active_policy(_session, *, policy_id: str):
+        assert policy_id == "default"
+        return _active(cap)
+
+    async def load_fence(_session, *, context, instant):
+        assert context == tenant_budget_context("tenant-a")
+        assert instant == _NOW
+        if isinstance(fence, Exception):
+            raise fence
+        return fence
+
+    monkeypatch.setattr(budget_status, "get_active_budget_policy_in_session", active_policy)
+    monkeypatch.setattr(budget_status, "load_runtime_fence_in_session", load_fence)
 
 
 @pytest.mark.parametrize(
-    ("counters", "expected"),
+    ("settled", "reserved", "expected"),
     [
-        ((), "allowed"),
-        ((_counter(authorized="79.99"),), "allowed"),
-        ((_counter(authorized="80"),), "near_exhaustion"),
-        ((_counter(authorized="100"),), "denied"),
-        ((_counter(kind="team", cap="10", authorized="9"),), "near_exhaustion"),
-        ((_counter(kind="user", cap="10", authorized="2", over=True),), "denied"),
+        ("0", "0", "allowed"),
+        ("79.99", "0", "allowed"),
+        ("70", "10", "near_exhaustion"),
+        ("100", "0", "denied"),
+        ("90", "15", "denied"),
     ],
 )
-async def test_context_budget_status_uses_balance_projection_and_worst_counter(
-    monkeypatch: pytest.MonkeyPatch,
-    counters: tuple[BudgetCounterStatus, ...],
-    expected: str,
+async def test_context_budget_status_reads_the_enforced_funder_authority(
+    monkeypatch: pytest.MonkeyPatch, settled: str, reserved: str, expected: str
 ) -> None:
-    async def active_policy(_session, *, policy_id: str):
-        assert policy_id == "default"
-        return _active()
-
-    async def load_counters(_session, *, period_start, budget_context):
-        assert period_start.isoformat() == "2026-08-01"
-        assert budget_context == tenant_budget_context("tenant-a")
-        return counters
-
-    monkeypatch.setattr(budget_status, "get_active_budget_policy_in_session", active_policy)
-    monkeypatch.setattr(budget_status, "load_budget_counter_status_in_session", load_counters)
-    result = await budget_status.load_context_budget_status_in_session(
-        object(),
-        budget_context=tenant_budget_context("tenant-a"),
-        now=datetime(2026, 8, 17, tzinfo=timezone.utc),
+    _patch_sql(monkeypatch, fence=_fence())
+    inputs = await budget_status.load_budget_status_inputs_in_session(
+        object(), budget_context=tenant_budget_context("tenant-a"), now=_NOW
     )
+    authority = _Authority(settled=settled, reserved=reserved)
+    result = await budget_status.read_context_budget_status(inputs, authority=authority)
+    assert authority.reads == [_fence()]
     assert result.state == expected
     assert result.category == "monthly_llm_budget"
     assert result.period_start == "2026-08-01"
+    assert (result.settled_usd, result.reserved_usd) == (Decimal(settled), Decimal(reserved))
+
+
+@pytest.mark.parametrize("missing", [AuthorityNotEnrolled("none"), AuthorityInitializing("pending")])
+async def test_unenrolled_month_reports_zero_spend_without_a_redis_read(
+    monkeypatch: pytest.MonkeyPatch, missing: Exception
+) -> None:
+    _patch_sql(monkeypatch, fence=missing)
+    inputs = await budget_status.load_budget_status_inputs_in_session(
+        object(), budget_context=tenant_budget_context("tenant-a"), now=_NOW
+    )
+    assert inputs.fence is None
+    authority = _Authority(settled="999")
+    result = await budget_status.read_context_budget_status(inputs, authority=authority)
+    assert authority.reads == []
+    assert result.state == "allowed"
+    assert result.settled_usd == Decimal("0")
+
+
+async def test_unavailable_authority_and_unsynchronized_cap_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_sql(monkeypatch, fence=AuthorityUnavailable("recovering"))
+    with pytest.raises(AuthorityUnavailable, match="recovering"):
+        await budget_status.load_budget_status_inputs_in_session(
+            object(), budget_context=tenant_budget_context("tenant-a"), now=_NOW
+        )
+
+    _patch_sql(monkeypatch, cap="100", fence=_fence(cap="50"))
+    with pytest.raises(AuthorityUnavailable, match="synchronization"):
+        await budget_status.load_budget_status_inputs_in_session(
+            object(), budget_context=tenant_budget_context("tenant-a"), now=_NOW
+        )
 
 
 async def test_context_budget_status_uses_effective_override_cap(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,23 +134,24 @@ async def test_context_budget_status_uses_effective_override_cap(monkeypatch: py
     async def active_policy(_session, *, policy_id: str):  # noqa: ARG001
         return _active("100")
 
-    async def load_counters(_session, **_kwargs):
-        return (_counter(cap="25", authorized="20"),)
+    async def load_fence(_session, **_kwargs):
+        return _fence(cap="25")
 
     monkeypatch.setattr(budget_status, "get_active_budget_policy_in_session", active_policy)
-    monkeypatch.setattr(budget_status, "load_budget_counter_status_in_session", load_counters)
-    result = await budget_status.load_context_budget_status_in_session(
-        object(),
-        budget_context=context,
-        now=datetime(2026, 8, 17, tzinfo=timezone.utc),
-    )
+    monkeypatch.setattr(budget_status, "load_runtime_fence_in_session", load_fence)
+    inputs = await budget_status.load_budget_status_inputs_in_session(object(), budget_context=context, now=_NOW)
+    result = await budget_status.read_context_budget_status(inputs, authority=_Authority(settled="20"))
     assert result.state == "near_exhaustion"
     assert result.effective_cap_usd == Decimal("25.00000000")
     assert result.effective_source["kind"] == "scoped_override"
 
 
+def test_zero_cap_is_denied() -> None:
+    assert budget_status.budget_runtime_state(authorized=Decimal("0"), cap=Decimal("0")) == "denied"
+
+
 async def test_context_budget_status_rejects_naive_clock() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
-        await budget_status.load_context_budget_status_in_session(
+        await budget_status.load_budget_status_inputs_in_session(
             object(), budget_context=tenant_budget_context("tenant-a"), now=datetime(2026, 8, 17)
         )

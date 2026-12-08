@@ -1,21 +1,48 @@
-"""Context-bound, constant-time runtime budget status reads."""
+"""Context-bound, constant-time runtime budget status reads.
+
+Status comes from the same funder authority that admission enforces (the
+Redis funder state fenced by ``funder_authorities``), exactly like
+``GET /api/budget``. It never reads the retired 0195 balance tables and never
+scans usage events.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from framework.budget.context import BudgetContext
 from framework.budget.effective_policy import resolve_effective_budget_policy
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderState
+from framework.budget.funder_runtime import (
+    AuthorityInitializing,
+    AuthorityNotEnrolled,
+    load_runtime_fence_in_session,
+    runtime_authority,
+)
 from framework.budget.identity import BudgetPeriod
 from framework.budget.policy import exact_usd
 from framework.budget.policy_store import ActiveBudgetPolicy, get_active_budget_policy_in_session
-from framework.budget.reporting import BudgetCounterStatus, load_budget_counter_status_in_session
 
 BudgetRuntimeState = Literal["allowed", "near_exhaustion", "denied"]
 _NEAR_EXHAUSTION_RATIO = Decimal("0.80")
+
+
+class FunderStateReader(Protocol):
+    async def read(self, fence: FunderFence) -> FunderState: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetStatusInputs:
+    """SQL-side inputs for one status read; the Redis read happens after the session closes."""
+
+    period_start: str
+    policy: ActiveBudgetPolicy
+    effective_cap_usd: Decimal
+    effective_source: dict[str, object]
+    fence: FunderFence | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,22 +55,22 @@ class ContextBudgetStatus:
     policy: ActiveBudgetPolicy
     effective_cap_usd: Decimal
     effective_source: dict[str, object]
-    counters: tuple[BudgetCounterStatus, ...]
+    settled_usd: Decimal
+    reserved_usd: Decimal
 
 
-def _counter_ratio(*, authorized: Decimal, cap: Decimal) -> Decimal:
-    if cap <= 0:
-        return Decimal("1")
-    return authorized / cap
-
-
-async def load_context_budget_status_in_session(
+async def load_budget_status_inputs_in_session(
     session: Any,
     *,
     budget_context: BudgetContext,
     now: datetime | None = None,
-) -> ContextBudgetStatus:
-    """Read hard-stop status from indexed balances without scanning usage events."""
+) -> BudgetStatusInputs:
+    """Read the saved policy and the enrolled funder fence in the caller's transaction.
+
+    ``fence`` is ``None`` when no funder is enrolled for the month yet (first use
+    opens it from saved policy with zero spend) or first use is still publishing.
+    Any other unavailable authority raises ``AuthorityUnavailable``.
+    """
 
     instant = now or datetime.now(timezone.utc)
     if instant.tzinfo is None:
@@ -57,50 +84,64 @@ async def load_context_budget_status_in_session(
         budget_context=budget_context,
         active_template=active,
     )
-    counters = await load_budget_counter_status_in_session(
-        session,
-        period_start=period.period_start,
-        budget_context=budget_context,
-    )
-
     cap = exact_usd(effective.document.monthly_cap_usd)
-    primary = next((item for item in counters if item.counter_kind == "primary"), None)
-    ratios = [_counter_ratio(authorized=Decimal("0"), cap=cap)]
-    denied = False
-    if primary is not None:
-        ratios[0] = _counter_ratio(authorized=primary.authorized_cost_usd, cap=cap)
-        denied = primary.over_limit or primary.authorized_cost_usd >= cap
-    for counter in counters:
-        if counter is primary:
-            continue
-        ratios.append(
-            _counter_ratio(
-                authorized=counter.authorized_cost_usd,
-                cap=counter.monthly_cap_usd,
-            )
-        )
-        denied = denied or counter.over_limit or counter.authorized_cost_usd >= counter.monthly_cap_usd
-
-    state: BudgetRuntimeState
-    if denied:
-        state = "denied"
-    elif max(ratios) >= _NEAR_EXHAUSTION_RATIO:
-        state = "near_exhaustion"
-    else:
-        state = "allowed"
-    return ContextBudgetStatus(
-        state=state,
-        category="monthly_llm_budget",
+    fence: FunderFence | None
+    try:
+        fence = await load_runtime_fence_in_session(session, context=budget_context, instant=instant)
+    except (AuthorityNotEnrolled, AuthorityInitializing):
+        fence = None
+    if fence is not None and fence.cap_usd != cap:
+        raise AuthorityUnavailable("Saved budget policy is awaiting admission synchronization")
+    return BudgetStatusInputs(
         period_start=period.period_start.isoformat(),
         policy=active,
         effective_cap_usd=cap,
         effective_source=dict(effective.source),
-        counters=counters,
+        fence=fence,
+    )
+
+
+def budget_runtime_state(*, authorized: Decimal, cap: Decimal) -> BudgetRuntimeState:
+    """Coarse state with the same cap comparison admission uses."""
+
+    if cap <= 0 or authorized >= cap:
+        return "denied"
+    if authorized / cap >= _NEAR_EXHAUSTION_RATIO:
+        return "near_exhaustion"
+    return "allowed"
+
+
+async def read_context_budget_status(
+    inputs: BudgetStatusInputs,
+    *,
+    authority: FunderStateReader | None = None,
+) -> ContextBudgetStatus:
+    """Read settled and reserved spend from the funder authority; call with no SQL session open."""
+
+    settled = Decimal("0")
+    reserved = Decimal("0")
+    if inputs.fence is not None:
+        state = await (authority or runtime_authority()).read(inputs.fence)
+        settled = state.settled_usd
+        reserved = state.reserved_usd
+    return ContextBudgetStatus(
+        state=budget_runtime_state(authorized=settled + reserved, cap=inputs.effective_cap_usd),
+        category="monthly_llm_budget",
+        period_start=inputs.period_start,
+        policy=inputs.policy,
+        effective_cap_usd=inputs.effective_cap_usd,
+        effective_source=inputs.effective_source,
+        settled_usd=settled,
+        reserved_usd=reserved,
     )
 
 
 __all__ = [
     "BudgetRuntimeState",
+    "BudgetStatusInputs",
     "ContextBudgetStatus",
-    "load_context_budget_status_in_session",
+    "FunderStateReader",
+    "budget_runtime_state",
+    "load_budget_status_inputs_in_session",
+    "read_context_budget_status",
 ]

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
-from framework.budget.status import load_context_budget_status_in_session
+from framework.budget.status import load_budget_status_inputs_in_session, read_context_budget_status
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -58,10 +58,12 @@ async def read_budget_status(*, runtime: ToolRuntimeContext) -> ReadBudgetStatus
         database = await get_database()
         async with database.async_session_factory() as session:
             await revalidate_runtime_principal_in_session(session, principal=principal)
-            status = await load_context_budget_status_in_session(
+            inputs = await load_budget_status_inputs_in_session(
                 session,
                 budget_context=runtime.budget_context,
             )
+        # The funder authority read is Redis I/O; it runs after the SQL session is released.
+        status = await read_context_budget_status(inputs)
     except RuntimeSessionReplayError as exc:
         raise ToolError("Budget status context is stale or invalid.", tool_name=_TOOL_NAME) from exc
     except (SQLAlchemyError, TypeError, ValueError, RuntimeError) as exc:
