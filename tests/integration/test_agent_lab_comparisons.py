@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from app.endpoints import agent_lab_comparisons as routes
+from framework.artifacts.json_contract import sorted_json_sha256
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ConversationPart, ConversationRun
@@ -277,7 +278,7 @@ async def test_http_comparison_requires_explicit_consent_authorized_session_and_
 
 async def test_receipt_identity_collision_cannot_overwrite_another_conversation(comparison_world, monkeypatch):
     world = comparison_world
-    receipt_id = "labjudge_" + comparisons._hash([world.parent.id, world.evidence.message_id, str(world.key)])
+    receipt_id = "labjudge_" + sorted_json_sha256([world.parent.id, world.evidence.message_id, str(world.key)])
     other = await ConversationService.create_conversation(owner_user_id=world.owner.user_id)
     await ConversationService.add_user_message_part(
         other.id,

@@ -49,6 +49,11 @@ class WebSearchProvider:
     parse_response: Callable[[Any], tuple[WebSearchSource, ...]]
 
 
+def x_api_key_headers(api_key: str) -> dict[str, str]:
+    """Auth headers for providers that take the key in ``x-api-key``."""
+    return {"x-api-key": api_key}
+
+
 def result_rows(response_json: Any) -> list[dict[str, Any]]:
     """The ``results`` objects of a search response body."""
     if not isinstance(response_json, dict):

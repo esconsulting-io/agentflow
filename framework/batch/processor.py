@@ -2537,10 +2537,6 @@ def _background_interaction_marker_id(conversation_id: str, kind: str, request_i
     return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
 
 
-def _background_event_request_id(event: Event) -> str:
-    return event.interaction_content["id"]
-
-
 def _background_interaction_marker_kind(event_type: EventType) -> str:
     return "needs_approval" if event_type in _APPROVAL_INTERACTION_EVENT_TYPES else "needs_reply"
 
@@ -2554,7 +2550,7 @@ async def _sync_background_interaction_marker(
     event: Event,
 ) -> None:
     """Project background approval/question events into filterable conversation markers."""
-    request_id = _background_event_request_id(event)
+    request_id = event.interaction_id
 
     if event.type in {
         EventType.APPROVAL_REQUIRED,
@@ -2620,7 +2616,7 @@ async def _consume_background_runner_events(
         if interaction_state_changes is not None and event.type in (
             USER_INTERACTION_WAIT_START_EVENTS | USER_INTERACTION_WAIT_TERMINAL_EVENTS
         ):
-            interaction_key = _background_event_request_id(event)
+            interaction_key = event.interaction_id
             interaction_state_changes.put_nowait((interaction_key, event.type in USER_INTERACTION_WAIT_START_EVENTS))
         if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
             try:

@@ -26,7 +26,7 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
-from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentId, agent_assignment_router
+from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
 from app.endpoints.catalog_scope import (
     cached_catalog_scope_selection,
     catalog_write_error_boundary,
@@ -117,18 +117,10 @@ SkillFilePath = Annotated[
 ]
 
 
-def _validate_unique_agent_ids(agent_ids: list[str]) -> list[str]:
-    if len(set(agent_ids)) != len(agent_ids):
-        raise ValueError("agent_ids must not repeat an agent")
-    return agent_ids
-
-
 class SkillCreateRequest(SkillDraftContent):
     """A skill draft plus the agents to assign it to in the same transaction."""
 
-    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
-        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
-    )
+    agent_ids: AgentIds = Field(default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS)
 
 
 class SkillUpdateRequest(BaseModel):
@@ -671,9 +663,7 @@ class SkillFromDraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_id: str = Field(min_length=1, max_length=255)
     expected_content_hash: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
-    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
-        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
-    )
+    agent_ids: AgentIds = Field(default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS)
 
 
 @router.post(

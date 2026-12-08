@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any, Literal, TypedDict, cast
 
+from framework.artifacts.json_contract import reject_non_json_constant
+
 WORKFLOW_OUTPUT_METADATA_KEY = "workflow_output"
 WORKFLOW_OUTPUT_VERSION = 1
 
@@ -24,10 +26,6 @@ def build_workflow_output_metadata(response_format: dict[str, Any] | None) -> Wo
         "version": WORKFLOW_OUTPUT_VERSION,
         "kind": kind,
     }
-
-
-def _reject_non_json_constant(_: str) -> None:
-    raise ValueError
 
 
 def _workflow_output_kind(extra_metadata: dict[str, Any] | None) -> WorkflowOutputKind | None:
@@ -55,7 +53,7 @@ def materialize_workflow_output(
     if kind in {None, "text"}:
         return assistant_message
     try:
-        output = json.loads(final_response_content, parse_constant=_reject_non_json_constant)
+        output = json.loads(final_response_content, parse_constant=reject_non_json_constant)
     except (json.JSONDecodeError, ValueError) as exc:
         raise ValueError("Persisted workflow output is not valid JSON.") from exc
     if not isinstance(output, dict):

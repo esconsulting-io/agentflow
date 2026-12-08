@@ -21,7 +21,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -36,7 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
-from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentId, agent_assignment_router
+from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import (
     REQUEST_ID_LIST_MAX_ITEMS,
@@ -295,12 +294,6 @@ class ToolAssignmentConfig(BaseModel):
         return self
 
 
-def _validate_unique_agent_ids(agent_ids: list[str]) -> list[str]:
-    if len(set(agent_ids)) != len(agent_ids):
-        raise ValueError("agent_ids must not repeat an agent")
-    return agent_ids
-
-
 class _ToolDefinitionValidators(BaseModel):
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", check_fields=False)
     @classmethod
@@ -369,9 +362,7 @@ class ToolCreateRequest(ToolDocument):
 
     icon_type: str | None = Field(default=None, max_length=64, description=_IGNORED_ICON_TYPE_DESCRIPTION)
     permission_review_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
-        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
-    )
+    agent_ids: AgentIds = Field(default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS)
 
 
 _DEFINITION_FIELDS = TOOL_DEFINITION_FIELDS
@@ -1256,9 +1247,7 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
 class ToolFromDraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_id: str = Field(min_length=1, max_length=255)
-    agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
-        default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
-    )
+    agent_ids: AgentIds = Field(default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS)
     permission_review_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 

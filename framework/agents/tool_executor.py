@@ -286,10 +286,6 @@ def _should_forward_runner_event(
     return is_sub_agent and _is_nested_reasoning_event(event)
 
 
-def _interaction_wait_key(event: Event) -> str:
-    return event.interaction_content["id"]
-
-
 def _get_call_display_metadata(
     *,
     tool_obj: Any,
@@ -966,9 +962,9 @@ async def _consume_runner_events(
 
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
             if event_with_seq.starts_user_interaction_wait:
-                pending_runner_interactions.add(_interaction_wait_key(event_with_seq))
+                pending_runner_interactions.add(event_with_seq.interaction_id)
             elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
-                pending_runner_interactions.discard(_interaction_wait_key(event_with_seq))
+                pending_runner_interactions.discard(event_with_seq.interaction_id)
 
             # When verbose=False, nested user-interaction events (approvals, questions)
             # must still reach the client. Re-attach to the visible parent container.
@@ -2057,9 +2053,9 @@ class ToolExecutor:
                 if event is None:
                     break
                 if event.starts_user_interaction_wait:
-                    pending_user_interactions.add(_interaction_wait_key(event))
+                    pending_user_interactions.add(event.interaction_id)
                 elif event.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
-                    pending_user_interactions.discard(_interaction_wait_key(event))
+                    pending_user_interactions.discard(event.interaction_id)
                 yield event
                 if context.cancellation_token and context.cancellation_token.is_set():
                     abort = True

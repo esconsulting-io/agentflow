@@ -20,7 +20,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -36,7 +35,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, resource_writer
 from app.conversation_access import require_conversation_access
-from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentId, agent_assignment_router
+from app.endpoints.agent_assignment_routes import (
+    AgentAssignmentSpec,
+    AgentIds,
+    agent_assignment_router,
+    allow_assignment_read,
+)
 from app.endpoints.catalog_scope import (
     cached_catalog_scope_selection,
     catalog_write_error_boundary,
@@ -129,15 +133,6 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
     """Drop the streaming-type parser cache and the prompt block cache behind ``<available_artifacts>``."""
     invalidate_tenant_artifact_type_cache(tenant_name)
     invalidate_tenant_prompt_block_cache(tenant_name)
-
-
-def _validate_unique_agent_ids(agent_ids: list[str]) -> list[str]:
-    if len(set(agent_ids)) != len(agent_ids):
-        raise ValueError("agent_ids must not repeat an agent")
-    return agent_ids
-
-
-AgentIds = Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)]
 
 
 class ArtifactTypeDocument(BaseModel):
@@ -982,10 +977,6 @@ async def delete_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_use
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-async def _authorize_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
-    """Assigned types are readable to every caller that may see the agent, unavailable ones included."""
-
-
 async def _list_agent_artifact_types(
     agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
 ) -> list[ArtifactTypeSummary]:
@@ -1073,7 +1064,7 @@ router.include_router(
             id_param="artifact_type_id",
             id_type=UUID,
             response_model=ArtifactTypeSummary,
-            authorize_read=_authorize_assignment_read,
+            authorize_read=allow_assignment_read,
             authorize_write=_require_artifact_type_write,
             list_assigned=_list_agent_artifact_types,
             assign=_assign_artifact_type,

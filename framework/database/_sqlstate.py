@@ -24,6 +24,8 @@ PG_UNIQUE_VIOLATION = "23505"
 PG_FOREIGN_KEY_VIOLATION = "23503"
 PG_UNDEFINED_TABLE = "42P01"
 
+CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
+
 
 def sqlstate(exc: SQLAlchemyError) -> str | None:
     """Extract the Postgres SQLSTATE from a SQLAlchemy error; None when it wraps no driver error."""
@@ -51,3 +53,8 @@ def constraint_name(exc: DBAPIError) -> str | None:
         if isinstance(name, str) and name:
             return name
     return None
+
+
+def is_conversation_part_seq_collision(exc: DBAPIError) -> bool:
+    """Whether a conversation-part insert lost the per-conversation ``seq`` race (the unique seq index)."""
+    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == CONVERSATION_PART_SEQ_CONSTRAINT

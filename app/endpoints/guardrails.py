@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 
 from app.api_errors import ApiError, api_error_responses
-from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router
+from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router, allow_assignment_read
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -426,10 +426,6 @@ async def remove_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentU
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-async def _authorize_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
-    """Assigned guardrails are readable to every caller that may see the agent, unavailable ones included."""
-
-
 def _agent_guardrail(
     setting: GuardrailSetting, row: dict[str, object], *, agents: list[AgentRef], caller: _Caller
 ) -> AgentGuardrail:
@@ -507,7 +503,7 @@ router.include_router(
             id_param="guardrail_id",
             id_type=GuardrailId,
             response_model=AgentGuardrail,
-            authorize_read=_authorize_assignment_read,
+            authorize_read=allow_assignment_read,
             authorize_write=_require_guardrail_admin,
             list_assigned=_list_agent_guardrails,
             assign=_assign_guardrail,

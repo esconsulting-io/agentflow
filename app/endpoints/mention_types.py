@@ -19,7 +19,6 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -32,9 +31,10 @@ from pydantic import (
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
-    AgentId,
     AgentIdPath,
+    AgentIds,
     agent_assignment_router,
+    allow_assignment_read,
     load_assignment_agent,
 )
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
@@ -109,15 +109,6 @@ MentionTypeId = Annotated[
 MentionTypeIdPath = Annotated[MentionTypeId, Path(description="The mention type id")]
 SearchQuery = Annotated[str, Query(max_length=256, description="Text to match against the type's options")]
 SearchLimit = Annotated[int, Query(ge=1, le=50, description="Maximum number of options")]
-
-
-def _validate_unique_agent_ids(agent_ids: list[str]) -> list[str]:
-    if len(set(agent_ids)) != len(agent_ids):
-        raise ValueError("agent_ids must not repeat an agent")
-    return agent_ids
-
-
-AgentIds = Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)]
 
 
 class MentionTypeProvider(BaseModel):
@@ -786,10 +777,6 @@ async def search_agent_mention_type_options(
     )
 
 
-async def _authorize_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
-    """Assigned types are readable to every caller that may see the agent: the composer lists them."""
-
-
 async def _list_agent_mention_types(
     agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[MentionTypeSummary]:
@@ -840,7 +827,7 @@ router.include_router(
             id_param="mention_type_id",
             id_type=MentionTypeId,
             response_model=MentionTypeSummary,
-            authorize_read=_authorize_assignment_read,
+            authorize_read=allow_assignment_read,
             authorize_write=_require_mention_type_admin,
             list_assigned=_list_agent_mention_types,
             assign=_assign_mention_type,

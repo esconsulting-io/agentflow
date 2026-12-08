@@ -217,6 +217,11 @@ class Event:
         return content
 
     @property
+    def interaction_id(self) -> str:
+        """The request id of a user-interaction event: what its wait and its answer are keyed by."""
+        return self.interaction_content["id"]
+
+    @property
     def starts_user_interaction_wait(self) -> bool:
         """Whether this event suspends its tool until the user responds."""
         return self.type in USER_INTERACTION_WAIT_START_EVENTS and not is_nonblocking_question_content(

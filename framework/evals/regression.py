@@ -1,11 +1,10 @@
 """Compare persisted product verdicts without running another judge or averaging away regressions."""
 
-import hashlib
-import json
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from framework.artifacts.json_contract import sorted_json_sha256
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.llm.reasoning import ReasoningConfig
 
@@ -73,13 +72,9 @@ class IncomparableRuns(ValueError):
     """The supplied receipts cannot establish a paired regression decision."""
 
 
-def _sha(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def request_overrides_digest(value: dict[str, Any] | None) -> str:
     """Bind the exact stored per-call settings without exporting private prompt/resource payloads."""
-    return _sha(value)
+    return sorted_json_sha256(value)
 
 
 def _candidate_request_digest(candidate: _Candidate) -> str:
@@ -142,7 +137,7 @@ def _question_identity(question: _Question) -> str:
         for turn in question.turns
     ):
         raise IncomparableRuns("Every turn must retain a nonempty reference answer")
-    return _sha(
+    return sorted_json_sha256(
         {
             "scenario_id": question.scenario_id,
             "turns": question.turns,
@@ -191,8 +186,8 @@ def compare_product_runs(
         request_digest = _candidate_request_digest(original)
         if request_digest != _candidate_request_digest(revised):
             raise IncomparableRuns("Candidate request settings changed")
-        left = (original_judge.model_id, _sha(original_judge.reasoning), original_contract.sha256)
-        right = (revised_judge.model_id, _sha(revised_judge.reasoning), revised_contract.sha256)
+        left = (original_judge.model_id, sorted_json_sha256(original_judge.reasoning), original_contract.sha256)
+        right = (revised_judge.model_id, sorted_json_sha256(revised_judge.reasoning), revised_contract.sha256)
         if left != right:
             raise IncomparableRuns("Judge model, reasoning, rubric or serialization changed")
         scoring_contracts.add(left)

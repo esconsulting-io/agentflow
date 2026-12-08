@@ -13,7 +13,9 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from sqlalchemy.exc import IntegrityError
 
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from framework.database._sqlstate import (
+    is_conversation_part_seq_collision,
+)
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -60,7 +62,6 @@ def _trace_write_lock(conversation_id: str) -> asyncio.Lock:
     return lock
 
 
-_CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
 _AGENT_TRANSCRIPT_TRACE_CONFIG = {
     AGENT_TEXT_PART_TYPE: {
         "phase_name": "text_output",
@@ -110,10 +111,6 @@ def _agent_transcript_extra_metadata(part_type: str, extra_metadata: dict[str, A
     }
 
 
-def _is_conversation_part_seq_collision(exc: IntegrityError) -> bool:
-    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_SEQ_CONSTRAINT
-
-
 def _same_agent_segment(existing: ConversationPartData, expected: ConversationPartData) -> bool:
     return (
         existing.conversation_id == expected.conversation_id
@@ -156,7 +153,7 @@ async def _create_conversation_part(
         async with session.begin_nested():
             return await db.create_conversation_part(part, session=session)
     except IntegrityError as exc:
-        if not _is_conversation_part_seq_collision(exc):
+        if not is_conversation_part_seq_collision(exc):
             raise
 
         if session is None:
@@ -594,7 +591,7 @@ class ExecutionService:
         try:
             return await db.complete_execution_part_atomic(**complete_kwargs)
         except IntegrityError as exc:
-            if response_seq is not None and _is_conversation_part_seq_collision(exc):
+            if response_seq is not None and is_conversation_part_seq_collision(exc):
                 logger.error(
                     f"ExecutionService.complete_execution_part hit a duplicate conversation seq={response_seq} "
                     f"for part_id={response_part_id!r}; the writer emitted a seq outside a block it owns",

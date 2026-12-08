@@ -44,7 +44,20 @@ def _validate_agent_id(value: str) -> str:
 # ``agents.id`` is a string key (UUIDs for agents created through the API), so agent ids are exact strings.
 AgentId = Annotated[str, AfterValidator(_validate_agent_id)]
 AgentIdPath = Annotated[AgentId, Path(description="The agent id")]
+
+
+def validate_unique_agent_ids(agent_ids: list[str]) -> list[str]:
+    if len(set(agent_ids)) != len(agent_ids):
+        raise ValueError("agent_ids must not repeat an agent")
+    return agent_ids
+
+
+AgentIds = Annotated[list[AgentId], AfterValidator(validate_unique_agent_ids)]
 IncludeUnavailable = Annotated[bool, Query(description="Include assigned resources that are unavailable")]
+
+
+async def allow_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
+    """Assigned resources are readable to every caller that may see the agent, unavailable ones included."""
 
 
 @dataclass(frozen=True, slots=True)

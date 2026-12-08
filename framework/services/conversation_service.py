@@ -12,7 +12,7 @@ import uuid
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.migration_models import ConversationPart, visible_root_message_part_filter
+from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
 from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 from framework.services.conversation_title_store import (
@@ -37,7 +37,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
 from framework.conversation_visibility import ConversationReadVisibility
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from framework.database._sqlstate import (
+    PG_UNIQUE_VIOLATION,
+    constraint_name,
+    is_conversation_part_seq_collision,
+    sqlstate,
+)
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_ATTENTION_STATUSES,
@@ -68,7 +73,6 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_current_tenant, require_canonical_tenant_session
-from framework.database.migration_models import Conversation
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
@@ -1876,11 +1880,7 @@ class ConversationService:
             )
             if replayed is not None:
                 return replayed
-            if (
-                sqlstate(exc) == PG_UNIQUE_VIOLATION
-                and constraint_name(exc) == "idx_cp_conversation_seq"
-                and hasattr(db, "repair_conversation_part_seq_counter")
-            ):
+            if is_conversation_part_seq_collision(exc) and hasattr(db, "repair_conversation_part_seq_counter"):
                 await db.repair_conversation_part_seq_counter(conversation_id)
                 retry_seq = await ConversationService.reserve_conversation_part_seq_block(
                     conversation_id,

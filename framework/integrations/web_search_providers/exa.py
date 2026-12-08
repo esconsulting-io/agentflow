@@ -11,13 +11,10 @@ from framework.integrations.web_search_providers.contract import (
     field_text,
     joined_excerpts,
     result_rows,
+    x_api_key_headers,
 )
 
 EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search"
-
-
-def _auth_headers(api_key: str) -> dict[str, str]:
-    return {"x-api-key": api_key}
 
 
 def _build_request(query: str, limit: int, published_after: date | None) -> dict[str, Any]:
@@ -49,7 +46,7 @@ EXA = WebSearchProvider(
     provider_id="exa",
     display_name="Exa",
     endpoint=EXA_SEARCH_ENDPOINT,
-    auth_headers=_auth_headers,
+    auth_headers=x_api_key_headers,
     build_request=_build_request,
     parse_response=_parse_response,
 )

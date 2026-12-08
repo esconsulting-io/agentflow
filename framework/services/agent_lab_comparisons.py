@@ -2,15 +2,14 @@
 
 import asyncio
 from dataclasses import dataclass
-import hashlib
 import json
 import secrets
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, cast, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 
+from framework.artifacts.json_contract import sorted_json_sha256
 from framework.budget.context import budget_context_scope
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -48,10 +47,6 @@ Return only the requested JSON: winner (label or null) and a concise evidence-ba
 comparison, not approval for promotion or a substitute for human judgment."""
 
 
-def _hash(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 @dataclass(frozen=True)
 class ComparisonInput:
     session_id: str
@@ -62,7 +57,7 @@ class ComparisonInput:
 
     @property
     def fingerprint(self) -> str:
-        return _hash({"prompt": self.prompt, "answers": self.answers, "response_ids": self.response_ids})
+        return sorted_json_sha256({"prompt": self.prompt, "answers": self.answers, "response_ids": self.response_ids})
 
 
 async def completed_answer_texts(
@@ -234,7 +229,7 @@ async def compare_answers(
     idempotency_key: UUID,
 ) -> AgentLabComparisonReceipt:
     """Replays never dispatch again, including failed or interrupted receipts."""
-    receipt_id = "labjudge_" + _hash([evidence.session_id, evidence.message_id, str(idempotency_key)])
+    receipt_id = "labjudge_" + sorted_json_sha256([evidence.session_id, evidence.message_id, str(idempotency_key)])
     existing = await read_receipt(evidence.session_id, receipt_id)
     if existing is not None:
         if existing.input_sha256 != evidence.fingerprint:
@@ -270,10 +265,10 @@ async def compare_answers(
             requested_by_user_id=principal.user_id,
             created_at=utc_now_aware().isoformat(),
             input_sha256=evidence.fingerprint,
-            candidate_input_sha256={key: _hash(text) for key, text in evidence.answers.items()},
+            candidate_input_sha256={key: sorted_json_sha256(text) for key, text in evidence.answers.items()},
             response_ids=evidence.response_ids,
             rubric_version=COMPARISON_RUBRIC_VERSION,
-            rubric_sha256=_hash(COMPARISON_RUBRIC),
+            rubric_sha256=sorted_json_sha256(COMPARISON_RUBRIC),
             model_id=None,
             reasoning={},
             sides=[

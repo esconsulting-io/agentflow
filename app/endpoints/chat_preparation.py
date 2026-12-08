@@ -44,7 +44,12 @@ from framework.context.tool_context import (
     set_conversation_metadata,
     set_tools,
 )
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from framework.database._sqlstate import (
+    PG_UNIQUE_VIOLATION,
+    constraint_name,
+    is_conversation_part_seq_collision,
+    sqlstate,
+)
 from framework.database.base import (
     ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
     EXPERIMENT_ORIGIN_TYPE,
@@ -186,9 +191,6 @@ _PREPARATION_PROGRESS_STATUSES = {
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
 
 
-_CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
-
-
 _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS = 3
 
 
@@ -209,10 +211,6 @@ class _UserMessageSeqCollision(Exception):
 
 def _is_user_message_duplicate_part(exc: ConstraintViolation) -> bool:
     return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_PKEY_CONSTRAINT
-
-
-def _is_user_message_seq_collision(exc: ConstraintViolation) -> bool:
-    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_SEQ_CONSTRAINT
 
 
 async def _with_timeout(coro, timeout_sec: float, default, label: str):
@@ -512,7 +510,7 @@ async def _persist_user_message(
     except ConstraintViolation as e:
         db_sqlstate = sqlstate(e)
         db_constraint = constraint_name(e)
-        if _is_user_message_seq_collision(e):
+        if is_conversation_part_seq_collision(e):
             logger.warning(
                 f"User message conversation seq collision conversation_id={conversation_id} "
                 f"message_id={message_id} seq={seq} constraint={db_constraint} sqlstate={db_sqlstate}; "
