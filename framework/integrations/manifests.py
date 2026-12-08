@@ -837,22 +837,6 @@ def integration_location_for_key_id(key_id: str) -> tuple[str, str]:
     return location
 
 
-def key_id_for_field(integration_id: str, field_id: str) -> str:
-    """Map an exact ``(integration_id, field_id)`` pair to its runtime key id."""
-    manifest = INTEGRATION_MANIFESTS.get(integration_id)
-    if manifest is None:
-        raise ValueError(f"Unknown integration id {integration_id!r}.")
-    field = manifest.field(field_id)
-    if field is None:
-        raise ValueError(f"Integration {integration_id!r} has no field {field_id!r}.")
-    return field.key_id
-
-
-def integration_key_ids_for_provider(provider_id: str) -> tuple[str, ...]:
-    manifest = get_integration_manifest(provider_id)
-    return tuple(field.key_id for field in manifest.fields)
-
-
 def normalize_external_api_key_provider(provider: str) -> str:
     """Normalize legacy external-key provider inputs to canonical runtime key ids.
 

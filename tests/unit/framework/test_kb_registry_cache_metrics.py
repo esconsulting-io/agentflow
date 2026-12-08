@@ -1,8 +1,8 @@
 """Unit tests for KB registry hit/miss cache metrics.
 
 Mirrors the prompt-block registry metric shape: every lookup through
-``kb_registry.get_by_id`` / ``get_by_name`` emits a ``kb_registry_cache``
-counter tagged with ``event:hit|miss`` and ``lookup:id|name`` so we can
+``kb_registry.get_by_id`` / ``get`` emits a ``kb_registry_cache``
+counter tagged with ``event:hit|miss`` and ``lookup:id|composite`` so we can
 graph hit-rate in DataDog and catch regressions before they hit users.
 """
 
@@ -43,34 +43,6 @@ def _make_mock_kb(name: str, kb_id: str) -> MagicMock:
 
 def _kb_registry_calls(client: MagicMock) -> list:
     return [c for c in client.increment.call_args_list if c.args and c.args[0] == "kb_registry_cache"]
-
-
-def test_get_by_name_miss_emits_miss_metric(_mock_metrics_client):
-    with patch("framework.knowledge.kb_registry._tenant_key", return_value="tenant_a"):
-        result = kb_registry.get_by_name("missing")
-
-    assert result is None
-    calls = _kb_registry_calls(_mock_metrics_client)
-    assert len(calls) == 1
-    tags = calls[0].kwargs.get("tags", [])
-    assert "event:miss" in tags
-    assert "lookup:name" in tags
-
-
-async def test_get_by_name_hit_emits_hit_metric(_mock_metrics_client):
-    kb = _make_mock_kb("docs", "kb-1")
-    with patch("framework.knowledge.kb_registry._tenant_key", return_value="tenant_a"):
-        await kb_registry.register(kb, auto_initialize=False)
-        _mock_metrics_client.reset_mock()
-
-        result = kb_registry.get_by_name("docs")
-
-    assert result is kb
-    calls = _kb_registry_calls(_mock_metrics_client)
-    assert len(calls) == 1
-    tags = calls[0].kwargs.get("tags", [])
-    assert "event:hit" in tags
-    assert "lookup:name" in tags
 
 
 async def test_miss_then_hit_sequence_emits_both_events(_mock_metrics_client):

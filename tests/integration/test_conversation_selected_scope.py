@@ -15,7 +15,7 @@ from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import (
     bind_request_selected_scope,
     bound_scope_partition,
-    clear_request_selected_scope,
+    clear_request_selected_scope_for_testing,
 )
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
@@ -65,7 +65,7 @@ async def test_creation_scope_survives_aggregate_reads_and_cannot_be_spoofed(pro
         unresolved = await ConversationService.create_conversation(
             owner_user_id=principal.user_id, scope_partition_key="scope:v1:sha256:" + "a" * 64
         )
-        clear_request_selected_scope()
+        clear_request_selected_scope_for_testing()
         legacy = await ConversationService.create_conversation(owner_user_id=principal.user_id)
         request = Request({"type": "http", "headers": [], "query_string": b""})
         page = await conversations.list_all_conversations(
@@ -127,7 +127,7 @@ async def test_creation_scope_survives_aggregate_reads_and_cannot_be_spoofed(pro
         assert first is True and second is False and reused.id == original.id
         assert reused.creation_scope == original.creation_scope
     finally:
-        clear_request_selected_scope()
+        clear_request_selected_scope_for_testing()
 
 
 async def test_selected_account_hq_and_tenant_reads_are_isolated(processing_tenant, monkeypatch):

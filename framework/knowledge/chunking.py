@@ -43,17 +43,6 @@ _PAGE_MARKER_RE = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
 logger = get_logger()
 
 
-def extract_chunk_provenance(text: str, chunk_start: int, chunk_end: int) -> dict[str, Any]:
-    """Extract positional information for a chunk within a document.
-
-    ``page_number`` is derived from the nearest ``--- Page N ---`` marker
-    preceding the chunk (the PDF reader embeds these in extracted text).
-    Documents without markers get no ``page_number`` at all — a fabricated
-    estimate is worse than absence for citations.
-    """
-    return _extract_chunk_provenance(_find_page_markers(text), chunk_start, chunk_end)
-
-
 def _find_page_markers(text: str) -> list[tuple[int, int]]:
     """Scan a document once for its ``(position, page_number)`` page markers, in source order."""
     return [(marker.start(), int(marker.group(1))) for marker in _PAGE_MARKER_RE.finditer(text)]

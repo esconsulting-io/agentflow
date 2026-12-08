@@ -93,10 +93,6 @@ class TenantProvisioner:
     def _build_connection_url(self, database: str, *, drivername: str = "postgresql+asyncpg") -> URL:
         return self._endpoint.url_for(database, drivername=drivername)
 
-    def _get_admin_connection_string(self) -> str:
-        """Get connection string for admin database (to create new databases)."""
-        return self._build_connection_url(self.admin_database).render_as_string(hide_password=False)
-
     def _get_tenant_connection_string(self, tenant: str) -> str:
         """Get connection string for a specific tenant database."""
         tenant = validate_tenant_name(tenant)

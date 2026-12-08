@@ -372,26 +372,21 @@ def test_connection_strings_percent_encode_special_characters_in_password(monkey
 
     provisioner = TenantProvisioner()
     tenant_dsn = provisioner._get_tenant_connection_string("acme-corp")
-    admin_dsn = provisioner._get_admin_connection_string()
 
     parsed_tenant = make_url(tenant_dsn)
-    parsed_admin = make_url(admin_dsn)
 
     # The raw password must round-trip — no character mangled.
     assert parsed_tenant.password == raw_password
-    assert parsed_admin.password == raw_password
 
     # The serialized DSN must contain the percent-encoded form so downstream
     # consumers (alembic, asyncpg via DATABASE_URL) parse it correctly.
     assert quote_plus(raw_password) in tenant_dsn
-    assert quote_plus(raw_password) in admin_dsn
 
     # Driver and database routing remain correct.
     assert parsed_tenant.drivername == "postgresql+asyncpg"
     assert parsed_tenant.database == "acme-corp"
     assert parsed_tenant.host == "db.internal"
     assert parsed_tenant.port == 6543
-    assert parsed_admin.database == "postgres"
 
 
 def test_connection_parameters_fall_back_to_database_url(monkeypatch):

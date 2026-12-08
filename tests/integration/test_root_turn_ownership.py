@@ -22,7 +22,7 @@ from framework.execution.root_turn_authority import (
     RootTurnLease,
     bind_root_turn,
 )
-from framework.execution.run_callback_registry import read_run_callback, register_run_callback
+from framework.execution.run_callback_registry import read_run_callback_for_testing, register_run_callback
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
 from framework.services import conversation_title_generation, root_agent_follow_up_service
@@ -105,7 +105,7 @@ async def test_takeover_reaps_dead_owner_run_through_service_settlement(
     grant = await acquire_root_turn(conversation.id, "dead-owner", run_id=run_id)
     assert grant is not None
     assert await register_run_callback(run_id, url="https://callbacks.example.test/run", secret="callback-secret")
-    assert await read_run_callback(run_id) is not None
+    assert await read_run_callback_for_testing(run_id) is not None
     async with hold_root_turn(
         tenant_id=processing_tenant, conversation_id=conversation.id, acquisition_timeout_seconds=4
     ) as lease:
@@ -121,7 +121,7 @@ async def test_takeover_reaps_dead_owner_run_through_service_settlement(
     }
     assert reaped.metadata["orphan_recovered"] is True
     # Settlement went through the service path: the registered completion callback was consumed for delivery.
-    assert await read_run_callback(run_id) is None
+    assert await read_run_callback_for_testing(run_id) is None
 
 
 async def test_clean_release_is_not_a_dead_owner(conversation, processing_tenant):

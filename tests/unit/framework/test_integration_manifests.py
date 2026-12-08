@@ -14,9 +14,7 @@ from framework.integrations.manifests import (
     IntegrationProbeBinding,
     IntegrationToolBinding,
     get_integration_manifest,
-    integration_key_ids_for_provider,
     integration_location_for_key_id,
-    key_id_for_field,
     register_integration_manifest,
     register_integration_manifest_bindings,
     validate_integration_manifest_agent_bindings,
@@ -102,7 +100,6 @@ def test_manifest_fields_are_strict_and_complete() -> None:
             assert field.env_vars
             assert field.key_id not in seen_key_ids
             assert integration_location_for_key_id(field.key_id) == (provider_id, field.field_id)
-            assert key_id_for_field(provider_id, field.field_id) == field.key_id
             seen_key_ids.add(field.key_id)
 
     reddit_fields = {field.field_id: field for field in INTEGRATION_MANIFESTS["reddit"].fields}
@@ -122,7 +119,6 @@ def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
     assert manifest.uses_external_api_keys is False
     assert manifest.fields == ()
     assert manifest.probe is None
-    assert integration_key_ids_for_provider("slack_agent") == ()
     assert set(manifest.capabilities) == {
         "channels_read",
         "users_read",
@@ -148,22 +144,6 @@ def test_manifest_lookup_rejects_aliases_and_coercion() -> None:
     for invalid_provider_id in ("PERPLEXITY", "perplexity_api_key", " technologychecker ", "technology-checker"):
         with pytest.raises(ValueError, match="Unknown integration provider id"):
             get_integration_manifest(invalid_provider_id)
-
-
-def test_integration_key_ids_for_provider_returns_manifest_key_ids() -> None:
-    assert integration_key_ids_for_provider("perplexity") == ("perplexity",)
-    assert integration_key_ids_for_provider("youtube") == ("youtube",)
-    assert integration_key_ids_for_provider("reddit") == (
-        "reddit_client_id",
-        "reddit_client_secret",
-        "reddit_user_agent",
-    )
-
-
-def test_integration_key_ids_for_provider_rejects_unknown_provider_and_aliases() -> None:
-    for invalid_provider_id in ("not_an_integration", "perplexity_api_key", " technologychecker "):
-        with pytest.raises(ValueError, match="Unknown integration provider id"):
-            integration_key_ids_for_provider(invalid_provider_id)
 
 
 def test_manifest_dataclasses_reject_malformed_field_definitions() -> None:

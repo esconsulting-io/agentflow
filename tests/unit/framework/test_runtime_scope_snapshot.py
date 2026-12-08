@@ -6,7 +6,7 @@ import pytest
 
 from framework.batch.job_store import JobMetadata
 from framework.context.tool_context import build_internal_proxy_principal
-from framework.execution.runtime_partition import bind_request_selected_scope, clear_request_selected_scope
+from framework.execution.runtime_partition import bind_request_selected_scope, clear_request_selected_scope_for_testing
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -90,7 +90,7 @@ def test_scope_snapshot_captures_verified_request_selected_scope() -> None:
     try:
         snapshot = RuntimeScopeSnapshot.capture(principal)
     finally:
-        clear_request_selected_scope()
+        clear_request_selected_scope_for_testing()
 
     assert snapshot is not None
     assert snapshot.runtime_provider == "bridge"

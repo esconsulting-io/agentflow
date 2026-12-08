@@ -16,7 +16,11 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.database import postgresql
 from framework.database.connection import get_async_session, get_database
 from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn
-from framework.execution.run_callback_registry import read_callback_delivery, read_run_callback, register_run_callback
+from framework.execution.run_callback_registry import (
+    read_callback_delivery,
+    read_run_callback_for_testing,
+    register_run_callback,
+)
 from framework.services import run_callback_delivery as delivery
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
@@ -115,7 +119,7 @@ async def test_callback_survives_restart_and_postcommit_failure_then_retries_sig
                 callback_secret=SECRET,
             )
             assert await _register_completion_callback(request, run_id)
-            stored = await read_run_callback(run_id)
+            stored = await read_run_callback_for_testing(run_id)
             assert stored["url"] == url and SECRET not in stored["secret_enc"]
             assert await register_run_callback(run_id, url=url, secret=SECRET)
             async with get_async_session() as session:
@@ -148,7 +152,7 @@ async def test_callback_survives_restart_and_postcommit_failure_then_retries_sig
         }
         assert SECRET not in json.dumps(payload)
         assert payload["callback_url"] == url
-        assert await read_run_callback(run_id) is None
+        assert await read_run_callback_for_testing(run_id) is None
         # A fresh worker uses only the committed outbox, even when Redis is empty.
         await drain_outbox(limit=1)
         assert len(received) == 1

@@ -104,8 +104,8 @@ def bind_request_selected_scope(principal: AuthenticatedPrincipal) -> None:
     )
 
 
-def clear_request_selected_scope() -> None:
-    """Forget the request selected scope (for request-agnostic callers and tests)."""
+def clear_request_selected_scope_for_testing() -> None:
+    """Forget the request selected scope between tests."""
     _request_selected_scope.set(None)
 
 

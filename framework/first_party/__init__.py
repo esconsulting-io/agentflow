@@ -8,7 +8,6 @@ from config import settings
 from framework.extensions import loader
 
 BRAND_MODULE = "framework.first_party.brand"
-MODEL_COUNCIL_MODULE = "framework.first_party.model_council"
 
 
 def configured_first_party_modules() -> tuple[str, ...]:

@@ -40,10 +40,10 @@ def _admin(scope_path: tuple[dict[str, str], ...] = (), *, token_use: str | None
 @pytest.fixture(autouse=True)
 def _reset_context():
     clear_context()
-    runtime_partition.clear_request_selected_scope()
+    runtime_partition.clear_request_selected_scope_for_testing()
     yield
     clear_context()
-    runtime_partition.clear_request_selected_scope()
+    runtime_partition.clear_request_selected_scope_for_testing()
 
 
 @pytest.fixture

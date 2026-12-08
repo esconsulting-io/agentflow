@@ -178,13 +178,6 @@ def _lookup_by_name(tenant: str, name: str) -> KnowledgeBase | None:
     return _knowledge_bases.get(tenant, {}).get(kb_id)
 
 
-def get_by_name(name: str) -> KnowledgeBase | None:
-    """Get a specific knowledge base by name for the current tenant."""
-    kb = _lookup_by_name(_tenant_key(), name)
-    _emit_cache_metric("hit" if kb is not None else "miss", "name")
-    return kb
-
-
 def get_by_id(id: str) -> KnowledgeBase | None:
     """Get a specific knowledge base by ID for the current tenant."""
     kb = _lookup_by_id(_tenant_key(), id)

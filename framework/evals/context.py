@@ -15,10 +15,6 @@ from framework.extensions.eval_environments import (
 )
 from framework.models.skill_preview import SkillPreviewDefinition
 
-EVAL_ATTEMPT_HEADER = "X-AgentFlow-Eval-Attempt"
-EVAL_LEASE_HEADER = "X-AgentFlow-Eval-Lease"
-EVAL_GENERATION_HEADER = "X-AgentFlow-Eval-Generation"
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EvalChatContext:

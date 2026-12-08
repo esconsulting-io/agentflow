@@ -163,7 +163,7 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
     return True
 
 
-async def read_run_callback(run_id: str) -> dict[str, str] | None:
+async def read_run_callback_for_testing(run_id: str) -> dict[str, str] | None:
     """Inspect a pending durable destination without exposing it on the run model."""
     database = await get_database()
     async with database.async_session_factory() as session:

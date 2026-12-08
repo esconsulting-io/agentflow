@@ -23,7 +23,6 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 PG_UNIQUE_VIOLATION = "23505"
 PG_FOREIGN_KEY_VIOLATION = "23503"
 PG_UNDEFINED_TABLE = "42P01"
-PG_UNDEFINED_COLUMN = "42703"
 
 
 def sqlstate(exc: SQLAlchemyError) -> str | None:

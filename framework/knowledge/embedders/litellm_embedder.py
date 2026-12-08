@@ -103,9 +103,6 @@ class LiteLLMEmbedder:
         self.request_timeout_seconds = request_timeout_seconds
         self._embedding_dim = self._dimension_for_model(model)
 
-        # Detect if model supports asymmetric embeddings
-        self.supports_input_type = self._check_input_type_support(model)
-
         # The shared memory embedder must never reuse another tenant/payer's vectors.
         # Billing identity contains opaque scope/version IDs, not credential material.
         self._query_cache: OrderedDict[tuple[str, str, str, str, str], list[float]] = OrderedDict()
@@ -138,10 +135,6 @@ class LiteLLMEmbedder:
 
         outcome = "hit" if hit else "miss"
         safe_increment("embedder.query_cache", tags=[f"model:{self.model}", f"outcome:{outcome}"])
-
-    def _check_input_type_support(self, model: str) -> bool:
-        capabilities = embedding_model_capabilities(model)
-        return capabilities is not None and capabilities.document_input_type is not None
 
     @classmethod
     def _require_embedding_pricing(cls, model: str) -> None:

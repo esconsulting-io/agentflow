@@ -57,10 +57,6 @@ class GuardrailRegistry:
         with self._lock:
             return list(self._definitions.values())
 
-    def slugs(self) -> tuple[str, ...]:
-        with self._lock:
-            return tuple(self._definitions)
-
     def clear(self) -> None:
         """Clear all registered guardrails (test-only)."""
         with self._lock:

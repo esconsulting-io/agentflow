@@ -556,8 +556,8 @@ async def test_registry_replace_removes_stale_name_alias():
     await kb_registry.replace(stale, fresh, auto_initialize=False)
 
     assert kb_registry.get_by_id("kb-1") is fresh
-    assert kb_registry.get_by_name("New Name") is fresh
-    assert kb_registry.get_by_name("Old Name") is None
+    assert kb_registry.get("New Name") is fresh
+    assert kb_registry.get("Old Name") is None
 
 
 async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
@@ -569,11 +569,11 @@ async def test_registry_duplicate_names_are_ambiguous_until_one_is_removed():
 
     assert kb_registry.get_by_id("kb-1") is first
     assert kb_registry.get_by_id("kb-2") is second
-    assert kb_registry.get_by_name("Parking Policy") is None
+    assert kb_registry.get("Parking Policy") is None
 
     kb_registry.unregister_if_current(second)
 
-    assert kb_registry.get_by_name("Parking Policy") is first
+    assert kb_registry.get("Parking Policy") is first
 
 
 async def test_registry_evict_closes_removed_knowledge_base():

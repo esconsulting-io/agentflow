@@ -17,7 +17,8 @@ from framework.knowledge.chunking import (
     EnhancedDocument,
     LengthFunction,
     RecursiveChunker,
-    extract_chunk_provenance,
+    _extract_chunk_provenance,
+    _find_page_markers,
     get_document_type_config,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
@@ -286,7 +287,7 @@ def test_extract_chunk_provenance_uses_marker_positions(offset: int, marker_inde
     start = positions[marker_index] + offset
     expected_page = [7, 3, 11][max(0, marker_index - (offset < 0))]
 
-    assert extract_chunk_provenance(text, start, len(text)) == {
+    assert _extract_chunk_provenance(_find_page_markers(text), start, len(text)) == {
         "chunk_position": start,
         "chunk_end_position": len(text),
         "chunk_length": len(text) - start,
@@ -346,12 +347,6 @@ async def test_page_attribution_survives_overlap_and_document_context() -> None:
         assert chunk.metadata["page_number"] == _true_page(text, true_start)
         pages.append(chunk.metadata["page_number"])
     assert set(pages) == {1, 2, 3}
-
-
-def test_extract_chunk_provenance_omits_page_for_unmarked_text() -> None:
-    provenance = extract_chunk_provenance("plain text without any page markers", chunk_start=0, chunk_end=10)
-
-    assert "page_number" not in provenance
 
 
 @pytest.mark.asyncio
