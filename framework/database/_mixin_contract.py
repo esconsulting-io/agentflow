@@ -78,6 +78,14 @@ if TYPE_CHECKING:
         @abstractmethod
         async def lock_active_agents_in_session(self, session: AsyncSession, agent_ids: Sequence[str]) -> None: ...
 
+    class CatalogRowDeletes(ABC):
+        """Provided by ``_ContentCatalogMixin``."""
+
+        @abstractmethod
+        async def _delete_by_id(
+            self, model: type, row_id: str, label: str, *, session: AsyncSession | None = None
+        ) -> bool: ...
+
     class SystemEventParts(ABC):
         """Provided by ``PostgreSQLDatabase``."""
 
@@ -173,12 +181,18 @@ if TYPE_CHECKING:
         @abstractmethod
         def _conversation_metrics_query(conversation_id: str) -> Select[tuple[ExecutionMetric]]: ...
 
+    class AttachmentQueries(ABC):
+        """Provided by ``_AttachmentsMixin``."""
+
         @staticmethod
         @abstractmethod
         def _conversation_attachments_query(conversation_id: str) -> Select[tuple[Attachment]]: ...
 
     class ConversationPartsQueries(ABC):
         """Provided by ``_ConversationPartsMixin``."""
+
+        @abstractmethod
+        def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData: ...
 
         @staticmethod
         @abstractmethod
@@ -238,7 +252,11 @@ if TYPE_CHECKING:
 
     class AgentCatalogHost(AgentRows, AgentAssignment, AgentLock, SessionHost): ...
 
-    class ContentCatalogHost(AgentAssignment, AgentLock, SessionHost): ...
+    class AttachmentsHost(CatalogRowDeletes, AttachmentQueries, ConversationAccess, SessionHost): ...
+
+    class ContentCatalogHost(AgentAssignment, AgentLock, CatalogRowDeletes, SessionHost): ...
+
+    class ConversationCallLookupsHost(ConversationPartsQueries, SessionHost): ...
 
     class ConversationPartsHost(SystemEventParts, ConversationPartsQueries, SessionHost): ...
 
@@ -246,13 +264,17 @@ if TYPE_CHECKING:
 
     class ConversationSearchHost(ConversationRows, ConversationPageSummaries, ConversationAccess, SessionHost): ...
 
-    class ConversationTimelineHost(ConversationRows, ConversationPartsQueries, ConversationAccess, SessionHost): ...
+    class ConversationTimelineHost(
+        ConversationRows, AttachmentQueries, ConversationPartsQueries, ConversationAccess, SessionHost
+    ): ...
 
     class GrantsHost(ConversationAccess, SessionHost): ...
 else:
     SessionHost = object
     AgentCatalogHost = object
+    AttachmentsHost = object
     ContentCatalogHost = object
+    ConversationCallLookupsHost = object
     ConversationPartsHost = object
     ConversationPagesHost = object
     ConversationSearchHost = object
