@@ -58,7 +58,7 @@ def test_each_rule_names_exactly_the_offending_columns(monkeypatch) -> None:
 
     found: dict[str, list[str]] = {}
     for rule in schema.RULES:
-        assert rule.mode == "ratchet"
+        assert rule.mode in ("ratchet", "block")  # a DATA rule flips to block once its count reaches 0
         assert isinstance(rule.detector, Script)
         findings = list(rule.detector.run(repo))
         assert all(isinstance(f, Finding) and f.rule == rule.id and not f.path for f in findings)

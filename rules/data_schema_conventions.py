@@ -177,7 +177,7 @@ RULES = [
     ),
     Rule(
         id="DATA-3/plain-json",
-        mode="ratchet",
+        mode="block",
         **_shared(
             "DATA-3/plain-json",
             "plain JSON column",

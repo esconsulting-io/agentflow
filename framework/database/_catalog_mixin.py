@@ -1646,13 +1646,13 @@ class _ContentCatalogMixin(ContentCatalogHost):
                             """
                             UPDATE agents
                             SET extra_metadata = jsonb_set(
-                                    extra_metadata::jsonb,
+                                    extra_metadata,
                                     '{mention_type_keys}',
-                                    (extra_metadata::jsonb -> 'mention_type_keys') - :mention_type_key
-                                )::json,
+                                    (extra_metadata -> 'mention_type_keys') - :mention_type_key
+                                ),
                                 updated_at = CURRENT_TIMESTAMP
-                            WHERE jsonb_typeof(extra_metadata::jsonb -> 'mention_type_keys') = 'array'
-                              AND (extra_metadata::jsonb -> 'mention_type_keys') ? :mention_type_key
+                            WHERE jsonb_typeof(extra_metadata -> 'mention_type_keys') = 'array'
+                              AND (extra_metadata -> 'mention_type_keys') ? :mention_type_key
                             """
                         ),
                         {"mention_type_key": mention_type_key},

@@ -168,14 +168,11 @@ _AGENT_CATALOG_SQL = """
                        a.keep_messages, a.created_by_user_id, a.sub_agent_count,
                        a.created_at, a.updated_at, a.is_active, a.available,
                        CASE WHEN a.id = :detail_agent_id THEN a.additional_context
-                            WHEN json_typeof(a.additional_context) = 'object'
-                            THEN '{}'::json ELSE a.additional_context END AS additional_context,
-                       -- json accepts NUL and lone surrogate escapes that jsonb and the
-                       -- json functions reject; hand those documents to Python whole.
-                       CASE WHEN json_typeof(a.extra_metadata) = 'object'
-                                 AND a.extra_metadata::text !~ '\\\\u(0000|[dD][89a-fA-F])' THEN
-                           (SELECT COALESCE(json_object_agg(key, value), '{}'::json)
-                            FROM json_each(a.extra_metadata)
+                            WHEN jsonb_typeof(a.additional_context) = 'object'
+                            THEN '{}'::jsonb ELSE a.additional_context END AS additional_context,
+                       CASE WHEN jsonb_typeof(a.extra_metadata) = 'object' THEN
+                           (SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb)
+                            FROM jsonb_each(a.extra_metadata)
                             WHERE key IN ('label', 'icon_color', 'require_approval')
                                OR (a.id = :detail_agent_id AND key = 'animation_type'))
                            ELSE a.extra_metadata END AS metadata,
@@ -183,7 +180,6 @@ _AGENT_CATALOG_SQL = """
                        COALESCE(k.kb_count, 0) AS kb_count,
                        COALESCE(s.skill_count, 0) AS skill_count,
                        COALESCE(c.child_names, ARRAY[]::text[]) AS child_names,
-                       COALESCE(c.malformed, false) AS child_malformed,
                        COALESCE(p.parent_ids, ARRAY[]::text[]) AS parent_ids
                 FROM agents a
                 LEFT JOIN (
@@ -211,8 +207,7 @@ _AGENT_CATALOG_SQL = """
                     WHERE sk.is_active = true GROUP BY sk.agent_id
                 ) s ON s.agent_id = a.id
                 LEFT JOIN (
-                    SELECT rel.parent_id, array_agg(child.name ORDER BY rel.child_id) AS child_names,
-                           bool_or(json_typeof(child.extra_metadata) NOT IN ('object', 'null')) AS malformed
+                    SELECT rel.parent_id, array_agg(child.name ORDER BY rel.child_id) AS child_names
                     FROM agent_subagents rel
                     JOIN agents child ON child.id = rel.child_id AND child.is_active = true
                     JOIN agents visible ON visible.id = rel.parent_id AND visible.is_active = true
@@ -290,9 +285,8 @@ def _catalog_row_config(row: Any) -> AgentConfig:
 def _catalog_row_tool_names(row: Any) -> list[str]:
     """Active tool names of a row; raise on authority metadata the full reads would reject."""
     # The authority reads this projection replaces rejected a non-object
-    # tools.configuration or child extra_metadata; keep leaving that agent out.
-    if row["child_malformed"]:
-        raise ValueError("malformed tool or sub-agent authority metadata")
+    # tools.configuration; keep leaving that agent out. A child's extra_metadata
+    # is an object or NULL by CHECK (ck_agents_extra_metadata_jsonb_type).
     tool_names = []
     for tool in row["tool_rows"]:
         if tool["source"] == "mcp_server" and parse_mcp_tool_configuration(tool["mcp"]).catalog_status != "active":

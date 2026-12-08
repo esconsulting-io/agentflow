@@ -258,7 +258,9 @@ async def test_agent_filter_reports_an_unreadable_agent_row_as_registry_unavaila
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=f"Corrupt{agent_id}", is_system_agent=False))
         await session.flush()
-        await session.execute(text("UPDATE agents SET llm_config='[]'::json WHERE id=:id"), {"id": agent_id})
+        await session.execute(
+            text("""UPDATE agents SET llm_config='{"temperature": "invalid"}'::jsonb WHERE id=:id"""), {"id": agent_id}
+        )
         await session.commit()
 
     try:

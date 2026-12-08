@@ -33,7 +33,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
 | [DATA-1/closed-vocabulary](#data_1_closed_vocabulary) | string status/type/kind column without a closed vocabulary | ratchet | script |
 | [DATA-2/naive-timestamp](#data_2_naive_timestamp) | DateTime without a time zone | ratchet | script |
-| [DATA-3/plain-json](#data_3_plain_json) | plain JSON column | ratchet | script |
+| [DATA-3/plain-json](#data_3_plain_json) | plain JSON column | block | script |
 | [DATA-4/tenant-identity](#data_4_tenant_identity) | tenant identity column in a tenant database | ratchet | script |
 | [DATA-5/fk-or-exempt](#data_5_fk_or_exempt) | <entity>_id column without a foreign key | ratchet | script |
 | [DATA-5/lifecycle-flag](#data_5_lifecycle_flag) | is_active/is_deleted/deleted_at lifecycle flag | ratchet | script |
@@ -1512,7 +1512,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 ## DATA-3/plain-json: plain JSON column
 
-- Mode: ratchet
+- Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
 - Scope: framework/**, migrations/schema_contract.py
 - Waiver: none

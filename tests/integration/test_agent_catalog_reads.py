@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 
 from app.endpoints import agents, mention_types
 from framework.agents.agent_factory import AgentFactory
@@ -307,114 +308,27 @@ async def test_agent_list_skips_only_the_agent_with_a_malformed_authority_row(pr
             await session.commit()
 
 
-async def test_agent_list_tolerates_escapes_only_the_json_type_accepts(processing_tenant, monkeypatch):
-    db = await get_database()
-    main_id, note_id, color_id, surrogate_id = (str(uuid4()) for _ in range(4))
-    async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
-        session.add_all(
-            [
-                Agent(id=main_id, name="MainAgent", is_system_agent=True, description="main"),
-                # json.dumps stores NUL and lone surrogates as escapes: legal for
-                # the json column, rejected by jsonb and by json_each / ->.
-                Agent(
-                    id=note_id,
-                    name="EscapeNoteAgent",
-                    is_system_agent=False,
-                    extra_metadata={"label": "Note", "note": "a\x00b"},
-                ),
-                Agent(
-                    id=color_id, name="EscapeColorAgent", is_system_agent=False, extra_metadata={"icon_color": "b\x00"}
-                ),
-                Agent(
-                    id=surrogate_id,
-                    name="EscapeSurrogateAgent",
-                    is_system_agent=False,
-                    extra_metadata={"label": "Surrogate", "note": "\ud800"},
-                ),
-            ]
-        )
-        await session.commit()
-
-    registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
-    principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
-    try:
-        payload = {agent["id"]: agent for agent in await _list_agents(principal)}
-        assert set(payload) == {main_id, note_id, color_id, surrogate_id}
-        assert payload[note_id]["display_name"] == "Note Agent"
-        assert payload[color_id]["icon_color"] == "b\x00"
-        assert payload[surrogate_id]["display_name"] == "Surrogate Agent"
-    finally:
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [main_id, note_id, color_id, surrogate_id]}
-            )
-            await session.commit()
-
-
-@pytest.mark.parametrize("main_metadata", [{"label": "Main"}, []])
-async def test_agent_list_reads_falsy_non_object_metadata_as_empty(processing_tenant, monkeypatch, main_metadata):
-    db = await get_database()
-    falsy = {"List": [], "False": False, "Zero": 0, "Text": ""}
-    main_id = str(uuid4())
-    ids = {name: str(uuid4()) for name in falsy}
-    async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
-        session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True, extra_metadata=main_metadata))
-        session.add_all(
-            Agent(id=ids[name], name=f"FalsyMetadata{name}Agent", is_system_agent=False, extra_metadata=value)
-            for name, value in falsy.items()
-        )
-        await session.commit()
-
-    registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
-    principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
-    try:
-        payload = await _list_agents(principal)
-        assert {agent["id"] for agent in payload} == {main_id, *ids.values()}
-    finally:
-        async with db.async_session_factory() as session:
-            await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [main_id, *ids.values()]})
-            await session.commit()
-
-
-async def test_agent_list_skips_only_the_parent_of_a_child_with_malformed_metadata(processing_tenant, monkeypatch):
-    db = await get_database()
-    main_id, parent_id, child_id = (str(uuid4()) for _ in range(3))
-    async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
-        session.add_all(
-            [
-                Agent(id=main_id, name="MainAgent", is_system_agent=True, description="main"),
-                Agent(id=parent_id, name="AuthorityParentAgent", is_system_agent=False, description="parent"),
-                # Listed itself as an agent without metadata, but not a valid
-                # sub-agent authority row for its parent.
-                Agent(id=child_id, name="AuthorityChildAgent", is_system_agent=False, extra_metadata=[]),
-            ]
-        )
-        await session.flush()
-        session.add(AgentSubagents(parent_id=parent_id, child_id=child_id))
-        await session.commit()
-
-    registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
-    principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
-    try:
-        payload = await _list_agents(principal)
-        assert {agent["id"] for agent in payload} == {main_id, child_id}
-    finally:
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [main_id, parent_id, child_id]}
-            )
-            await session.commit()
-
-
 @pytest.mark.parametrize(
-    "column,value", [("llm_config", {"temperature": "invalid"}), ("memory_policy", []), ("additional_context", [])]
+    "values",
+    [
+        {"extra_metadata": []},
+        {"extra_metadata": "text"},
+        {"additional_context": []},
+        {"extra_metadata": {"note": "a\x00b"}},
+        {"extra_metadata": {"note": "\ud800"}},
+    ],
 )
+async def test_agent_json_columns_reject_values_the_catalog_cannot_read(processing_tenant, values):
+    """Non-object metadata and escapes jsonb cannot hold are refused on write (ck_agents_*_jsonb_type, jsonb)."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=str(uuid4()), name="UnreadableMetadataAgent", is_system_agent=False, **values))
+        with pytest.raises(DBAPIError):
+            await session.flush()
+        await session.rollback()
+
+
+@pytest.mark.parametrize("column,value", [("llm_config", {"temperature": "invalid"}), ("memory_policy", [])])
 async def test_agent_list_rejects_invalid_stored_config(processing_tenant, monkeypatch, column, value):
     db = await get_database()
     main_id, broken_id = (str(uuid4()) for _ in range(2))
@@ -427,7 +341,7 @@ async def test_agent_list_rejects_invalid_stored_config(processing_tenant, monke
             ]
         )
         await session.flush()
-        assert column in {"llm_config", "memory_policy", "additional_context"}
+        assert column in {"llm_config", "memory_policy"}
         await session.execute(
             text(f"UPDATE agents SET {column} = CAST(:value AS json) WHERE id = :id"),
             {"value": json.dumps(value), "id": broken_id},

@@ -91,7 +91,7 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
     async with db.async_session_factory() as session:
         await session.execute(
             text(
-                "UPDATE agents SET extra_metadata=COALESCE(extra_metadata,'{}'::json)::jsonb "
+                "UPDATE agents SET extra_metadata=COALESCE(extra_metadata,'{}'::jsonb) "
                 "|| CAST(:policy AS jsonb) WHERE id=:id"
             ),
             {

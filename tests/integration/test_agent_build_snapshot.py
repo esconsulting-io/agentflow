@@ -390,10 +390,7 @@ async def test_snapshot_copy_is_avoided_for_a_single_owner_and_overlapping_owner
             await session.commit()
 
 
-@pytest.mark.parametrize("malformed", ["gated_child_tool_configuration", "gated_grandchild_metadata"])
-async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_root(
-    processing_tenant, monkeypatch, malformed
-):
+async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_root(processing_tenant, monkeypatch):
     """The snapshot reads the whole reachable graph, but only built agents may fail the build."""
     monkeypatch.setattr("framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
 
@@ -419,12 +416,8 @@ async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_r
             [AgentSubagents(parent_id=root, child_id=child), AgentSubagents(parent_id=child, child_id=grandchild)]
         )
         await session.flush()
-        if malformed == "gated_child_tool_configuration":
-            await session.execute(text("UPDATE tools SET configuration = '[1]'::jsonb WHERE id = :id"), {"id": tool_id})
-        else:
-            await session.execute(
-                text("UPDATE agents SET extra_metadata = CAST('[1]' AS json) WHERE id = :id"), {"id": grandchild}
-            )
+        # agents.extra_metadata cannot hold a non-object (ck_agents_extra_metadata_jsonb_type); tools.configuration can.
+        await session.execute(text("UPDATE tools SET configuration = '[1]'::jsonb WHERE id = :id"), {"id": tool_id})
         await session.commit()
     checkouts = []
 

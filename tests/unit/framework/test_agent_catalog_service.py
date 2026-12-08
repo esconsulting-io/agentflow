@@ -65,7 +65,6 @@ class _CatalogDb:
                     **row.model_dump(),
                     "tool_rows": self.tool_rows,
                     "child_names": self.children.get(row.id, []),
-                    "child_malformed": False,
                     "parent_ids": [],
                     "kb_count": 0,
                     "skill_count": 0,

@@ -366,14 +366,6 @@
       "wiki_pages.created_at": 1,
       "wiki_pages.updated_at": 1
     },
-    "DATA-3/plain-json": {
-      "agents.additional_context": 1,
-      "agents.extra_metadata": 1,
-      "agents.llm_config": 1,
-      "attachments.extra_metadata": 1,
-      "execution_metrics.custom_metrics": 1,
-      "execution_metrics.models_used": 1
-    },
     "DATA-4/tenant-identity": {
       "admin_audit_events.tenant_name": 1,
       "budget_change_audit.tenant_name": 1,

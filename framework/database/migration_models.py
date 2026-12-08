@@ -14,7 +14,6 @@ import uuid
 
 import sqlalchemy as sa
 from sqlalchemy import (
-    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -302,10 +301,10 @@ class Agent(Base):
     is_system_agent: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa.true(), nullable=False)
     sub_agent_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     llm_config: Mapped[Any] = mapped_column(
-        JSON,
+        JSONB,
         nullable=False,
         default=dict,
-        server_default=sa.text("'{}'::json"),
+        server_default=sa.text("'{}'::jsonb"),
     )
     memory_policy: Mapped[Any] = mapped_column(
         JSONB(none_as_null=True),
@@ -317,7 +316,7 @@ class Agent(Base):
             """"include_agent_core": true}'::jsonb"""
         ),
     )
-    additional_context: Mapped[Any | None] = mapped_column(JSON)
+    additional_context: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     retrieval_mode: Mapped[RetrievalMode] = mapped_column(
         String(16),
         nullable=False,
@@ -334,7 +333,7 @@ class Agent(Base):
         JSONB(none_as_null=True), server_default=sa.text("'{}'::jsonb"), nullable=False
     )
     keep_messages: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
-    extra_metadata: Mapped[Any | None] = mapped_column(JSON)
+    extra_metadata: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=func.now(), server_default=func.now(), nullable=False
     )
@@ -352,6 +351,15 @@ class Agent(Base):
         CheckConstraint("revision > 0", name="ck_agents_revision"),
         CheckConstraint("retrieval_mode IN ('automatic', 'tool_calls', 'both')", name="ck_agents_retrieval_mode"),
         CheckConstraint(f"available OR name <> '{MAIN_AGENT_NAME}'", name="ck_agents_main_agent_available"),
+        CheckConstraint("jsonb_typeof(llm_config) = 'object'", name="ck_agents_llm_config_jsonb_type"),
+        CheckConstraint(
+            "additional_context IS NULL OR jsonb_typeof(additional_context) = 'object'",
+            name="ck_agents_additional_context_jsonb_type",
+        ),
+        CheckConstraint(
+            "extra_metadata IS NULL OR jsonb_typeof(extra_metadata) = 'object'",
+            name="ck_agents_extra_metadata_jsonb_type",
+        ),
         Index("idx_agents_name", "name"),
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_is_active", "is_active"),
@@ -2142,7 +2150,7 @@ class ExecutionMetric(Base):
         Float, default=0.0, nullable=False, server_default=sa.text("'0'::double precision")
     )
     llm_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
-    models_used: Mapped[Any | None] = mapped_column(JSON)  # List of model names used
+    models_used: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))  # List of model names used
 
     # Performance metrics
     duration_ms: Mapped[int | None] = mapped_column(Integer)
@@ -2151,7 +2159,7 @@ class ExecutionMetric(Base):
     error_message: Mapped[str | None] = mapped_column(Text)
 
     # Custom metrics
-    custom_metrics: Mapped[Any | None] = mapped_column(JSON)
+    custom_metrics: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     timestamp: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False, server_default=func.now())
 
     # Relationships
@@ -2165,6 +2173,14 @@ class ExecutionMetric(Base):
         CheckConstraint("total_cost >= 0", name="check_total_cost_positive"),
         CheckConstraint("llm_calls >= 0", name="check_llm_calls_positive"),
         CheckConstraint("duration_ms >= 0", name="check_metric_duration_positive"),
+        CheckConstraint(
+            "models_used IS NULL OR jsonb_typeof(models_used) = 'array'",
+            name="ck_execution_metrics_models_used_jsonb_type",
+        ),
+        CheckConstraint(
+            "custom_metrics IS NULL OR jsonb_typeof(custom_metrics) = 'object'",
+            name="ck_execution_metrics_custom_metrics_jsonb_type",
+        ),
         Index("idx_execution_metrics_conversation_id", "conversation_id"),
         Index("idx_execution_metrics_call_id", "call_id"),
         Index("idx_execution_metrics_execution_type", "execution_type"),
@@ -2433,7 +2449,7 @@ class Attachment(Base):
     file_type: Mapped[str] = mapped_column(String(50), nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     content_type: Mapped[str | None] = mapped_column(String(255))
-    extra_metadata: Mapped[Any | None] = mapped_column(JSON)
+    extra_metadata: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime, default=func.now(), nullable=False, server_default=func.now()
     )
@@ -2444,6 +2460,10 @@ class Attachment(Base):
     # Constraints and indexes
     __table_args__ = (
         CheckConstraint("file_size >= 0", name="check_file_size_positive"),
+        CheckConstraint(
+            "extra_metadata IS NULL OR jsonb_typeof(extra_metadata) = 'object'",
+            name="ck_attachments_extra_metadata_jsonb_type",
+        ),
         Index("idx_attachments_conversation_id", "conversation_id"),
         Index("idx_attachments_part_id", "part_id"),
         Index("idx_attachments_file_type", "file_type"),
