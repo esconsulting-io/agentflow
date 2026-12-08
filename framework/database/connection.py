@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import environment as envvars
 from config.settings import settings
 from framework.context.tool_context import get_auth_principal, get_tenant_id
+from framework.database.admission_retry import acquire_with_retry
 from framework.database.base import (
     DB_MAX_OVERFLOW_DEFAULT,
     DB_POOL_SIZE_DEFAULT,
@@ -302,7 +303,9 @@ async def get_database() -> PostgreSQLDatabase:
     tenant_name = require_resolved_tenant_name()
 
     try:
-        return cast(PostgreSQLDatabase, await _tenant_database_registry.get_or_create(tenant_name))
+        return cast(
+            PostgreSQLDatabase, await acquire_with_retry(lambda: _tenant_database_registry.get_or_create(tenant_name))
+        )
     except Exception as e:
         logger.error(f"Failed to initialize database for tenant {tenant_name}: {e}")
         raise

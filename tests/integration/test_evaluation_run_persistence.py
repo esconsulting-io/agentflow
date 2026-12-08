@@ -67,6 +67,7 @@ from framework.database.connection import (
     set_current_tenant,
     tenant_context,
 )
+from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import (
     Agent,
     Conversation,
@@ -78,6 +79,7 @@ from framework.database.migration_models import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.evals import run_job
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
@@ -1985,6 +1987,128 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
         assert (
             await session.scalar(text("SELECT count(*) FROM batch_jobs WHERE created_by_user_id = :owner"), owner) == 0
         )
+
+
+async def test_evaluation_survives_database_admission_timeout_without_replaying_model_calls(
+    processing_tenant: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pending attempts survive admission timeouts and a completed answer is saved without another model call."""
+    database = await get_database()
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-admission-{uuid4().hex}"), tenant_name=processing_tenant
+    )
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+
+    calls: Counter[str] = Counter()
+
+    async def fake_provider(*, request, current_user, evaluation: EvalChatContext, **_kwargs):
+        attempt_id = evaluation.experiment_id
+        assert attempt_id is not None
+        calls[attempt_id] += 1
+        conversation_id = f"conv_{uuid4().hex}"
+        async with database.async_session_factory() as session, session.begin():
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=current_user.user_id,
+                    title="Evaluation",
+                    extra_metadata={},
+                    origin_type="experiment",
+                    origin_id=attempt_id,
+                )
+            )
+        answer = (
+            '{"verdict":"pass","reason":"Matches.","turns":[{"turn":1,"verdict":"pass","reason":"Matches."}]}'
+            if request.response_format is not None
+            else "42"
+        )
+        return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
+
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", fake_provider)
+    question_set_id = await EvaluationRunService.create_question_set(
+        owner_user_id=principal.user_id,
+        question_set=EvaluationQuestionSetInput(
+            name="Database admission",
+            questions=[
+                EvaluationQuestionInput(turns=[QuestionTurn(question=question, expected_answer="42")])
+                for question in ("Six times seven?", "Forty-one plus one?")
+            ],
+        ),
+    )
+    run_id = await EvaluationRunService.create_run(
+        question_set_ids=[question_set_id],
+        agent_id="agent-a",
+        candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
+        judge_agent_id="judge-agent",
+        judge=_JUDGE,
+        execution_principal=principal,
+        idempotency_key=uuid4().hex,
+    )
+    run = await EvaluationRunService.get_run(run_id=run_id)
+    assert run is not None and run.active_job_id
+    job_id = run.active_job_id
+    job = await get_status(job_id)
+    assert job is not None
+    metadata = parse_metadata_dict(job["metadata"])
+    assert metadata is not None
+
+    gate = _tenant_database_registry._process_gate
+    acquire = gate.acquire
+    refused: list[str] = []
+    saturate_next: str | None = None
+
+    async def acquire_during_contention(timeout: float) -> float:
+        nonlocal saturate_next
+        phase, saturate_next = saturate_next, None
+        if phase is None:
+            return await acquire(timeout)
+        acquired = 0
+        try:
+            for _ in range(_tenant_database_registry.settings.process_admission_limit):
+                await acquire(timeout)
+                acquired += 1
+            return await acquire(0.001)
+        except DatabaseBusyError:
+            refused.append(phase)
+            raise
+        finally:
+            for _ in range(acquired):
+                gate.release()
+
+    def saturate_once(phase, operation):
+        async def wrapped(**kwargs):
+            nonlocal saturate_next
+            if phase not in refused:
+                saturate_next = phase
+            return await operation(**kwargs)
+
+        return wrapped
+
+    monkeypatch.setattr(gate, "acquire", acquire_during_contention)
+    for operation_name in ("get_work_item_contexts", "record_candidate_attempt"):
+        operation = getattr(EvaluationRunService, operation_name)
+        monkeypatch.setattr(EvaluationRunService, operation_name, saturate_once(operation_name, operation))
+    monkeypatch.setattr(run_job, "_processor", None)
+    run_job.register_evaluation_run_job_processor(evals_endpoint.process_evaluation_run_job)
+    async with tenant_context(processing_tenant), asyncio.timeout(30):
+        await run_job.evaluation_run_job_processor()(
+            job_id=job_id,
+            request_payload=_request_payload_from_job(job, metadata),
+            budget_context=metadata["budget_context"],
+            tenant_id=processing_tenant,
+            user_id=principal.user_id,
+        )
+
+    run = await EvaluationRunService.get_run(run_id=run_id)
+    assert run is not None and run.status == "completed"
+    assert refused == ["get_work_item_contexts", "record_candidate_attempt"]
+    attempts = [item for question in run.questions for item in question.candidate_attempts]
+    assert [(attempt.status, attempt.candidate_answer) for attempt in attempts] == [("completed", "42")] * 2
+    judges = [judge for attempt in attempts for judge in attempt.judge_attempts]
+    assert [(judge.status, judge.verdict["verdict"]) for judge in judges] == [("completed", "pass")] * 2
+    assert calls == {attempt.id: 1 for attempt in [*attempts, *judges]}
 
 
 # Both jobs share the session database through real service paths; bind its tenant as the batch worker would.

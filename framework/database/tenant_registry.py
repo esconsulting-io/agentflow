@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 import contextlib
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field
 import threading
 import time
@@ -15,6 +15,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from config.tenant_database import TenantDatabaseRegistrySettings, pool_capacity
+from framework.database.admission_retry import acquire_with_retry
 from framework.database.errors import DatabaseBusyError
 from framework.database.nested_leases import enter_lease, exit_lease
 from framework.database.schema_readiness import require_tenant_schema
@@ -331,7 +332,8 @@ class TenantDatabaseRegistry:
         # QRY-2: report a second lease on this tenant by the same task before it can wait on itself.
         lease = enter_lease(entry.tenant_name)
         try:
-            async with self._admitted_session(entry) as session:
+            async with AsyncExitStack() as stack:
+                session = await acquire_with_retry(lambda: stack.enter_async_context(self._admitted_session(entry)))
                 yield session
         finally:
             exit_lease(lease)
