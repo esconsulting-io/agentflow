@@ -17,6 +17,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="STRM-1/streaming-response",
     title="StreamingResponse built outside framework/streaming/response.py",
+    mode="ratchet",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/streaming/response.py"]),
     fix=(

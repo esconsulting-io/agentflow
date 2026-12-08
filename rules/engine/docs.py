@@ -95,11 +95,17 @@ def _waiver_text(rule: Rule) -> str:
     if rule.waivers == "none" or rule.mode == "external":
         return "none"
     form = (
-        f"`# noqa: {rule.detector.code}  # {rule.tag}: <reason>`"
+        f"`# noqa: {rule.detector.code}  # {rule.tag}[<case>]: <reason>`"
         if isinstance(rule.detector, Ruff)
-        else f"`# allow[{rule.id}]: <reason>` on the line or the comment line above"
+        else f"`# allow[{rule.id}:<case>]: <reason>` on the line or the comment line above"
     )
-    return form + (" (counted in a shrink-only `-waived` ratchet)" if rule.counts_waivers else " (not counted)")
+    if rule.waiver_cases:
+        cases = "; ".join(f"`{case}`: {why}" for case, why in sorted(rule.waiver_cases.items()))
+        allowed = f"allowed cases: {cases}"
+    else:
+        allowed = "no allowed cases: every waiver is debt"
+    debt = "counted in the shrink-only `-waived` ratchet" if rule.counts_waivers else "a violation"
+    return f"{form}; {allowed}. A waiver without an allowed case is debt ({debt})."
 
 
 def explain(root: Path, rules: list[Rule], baseline: dict) -> str:
@@ -187,8 +193,10 @@ RULE = Rule(
     title="<short noun phrase for the violation>",
     # Pick one detector: Ruff("CODE"), AstGrep({{"pattern": "..."}}), Visitor(check), Script(run).
     detector=AstGrep({{"pattern": "TODO_REPLACE_ME($$$ARGS)"}}, message="TODO_REPLACE_ME($$$ARGS)"),
-    # "ratchet" baselines today's count and lets it only shrink; "block" allows none.
-    mode="ratchet",
+    # "block" (the target) allows none. Only while the code still has violations: "ratchet", which baselines today's
+    # count and lets it only shrink; `make rules-update` flips it back to "block" when the count reaches 0.
+    mode="block",
+    # Cases where a waiver is legitimate, if any: waiver_cases={{"case-slug": "when it applies"}}.
     fix="<what to write instead, concretely>",
     example="<path/to/good/example.py:LINE>",
     rationale="<why the rule exists, one or two sentences>",

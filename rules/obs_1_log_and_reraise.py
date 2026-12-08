@@ -25,6 +25,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="OBS-1/log-and-reraise",
     title="except block logs at ERROR and re-raises",
+    mode="ratchet",
     detector=Visitor(check),
     fix=(
         "Log an exception once, where it is handled. Code that re-raises adds context to the exception "

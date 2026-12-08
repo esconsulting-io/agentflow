@@ -16,6 +16,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="CFG-1/settings-module-import",
     title="`from config import settings` imports the settings module",
+    mode="ratchet",
     detector=Visitor(check),
     fix=(
         "Import the validated object: `from config.settings import settings`, then read `settings.NAME`. The module "

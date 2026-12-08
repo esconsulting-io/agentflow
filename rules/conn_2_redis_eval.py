@@ -18,6 +18,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="CONN-2/redis-eval",
     title="inline Redis EVAL",
+    mode="ratchet",
     detector=Visitor(check),
     fix=(
         "Register Lua once with `redis.register_script(SCRIPT)` at module level and call the returned script object; "

@@ -12,11 +12,11 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [AF-5/protected-tests](#af_5_protected_tests) | protected security behavior lost or duplicated | block | script |
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
-| [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | ratchet | visitor |
+| [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
 | [ASYNC-3/while-true](#async_3_while_true) | unsupervised worker loop | block | visitor |
-| [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | ratchet | visitor |
+| [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
-| [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | ratchet | visitor |
+| [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | block | visitor |
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | ratchet | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
@@ -25,7 +25,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
 | [ERR-1/HTTPException](#err_1_httpexception) | new HTTPException | ratchet | visitor |
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | ratchet | visitor |
-| [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | ratchet | visitor |
+| [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
@@ -153,7 +153,7 @@ def test_reads(monkeypatch, session):
 - Mode: ratchet
 - Detector: ruff `ASYNC`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# noqa: ASYNC  # ASYNC-1: <reason>` (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# noqa: ASYNC  # ASYNC-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Keep the event loop free: `await asyncio.to_thread(...)` for blocking file/SDK work, async clients for network I/O, `asyncio.sleep` instead of `time.sleep`.
 - Good example in the tree: `framework/knowledge/upload_staging.py:440`
 
@@ -184,7 +184,7 @@ async def wait() -> None:
 - Mode: ratchet
 - Detector: visitor in `rules/async_1_asyncio_run.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/document_parsing/parser_worker.py
-- Waiver: `# allow[ASYNC-1/asyncio-run]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[ASYNC-1/asyncio-run:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Library code is called from a running loop: make the function async and await it. Only process entrypoints (tenant_provisioning*.py, parser_worker.py) start an event loop.
 - Good example in the tree: `framework/database/tenant_provisioning_jobs.py:187`
 
@@ -215,10 +215,10 @@ async def serve() -> None: ...
 
 ## ASYNC-3/create-task: unowned asyncio task
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/async_3_create_task.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ASYNC-3/create-task]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[ASYNC-3/create-task:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Detached work goes through `fire_and_forget(coro, description=...)` (framework.utils.async_tasks); sibling lifetimes use `asyncio.TaskGroup`; otherwise keep and await the task.
 - Good example in the tree: `framework/llm/litellm_service.py:1616`
 
@@ -256,7 +256,7 @@ async def start(work) -> None:
 - Mode: block
 - Detector: visitor in `rules/async_3_while_true.py`
 - Scope: app/lifespan.py, framework/workers/**; excluding framework/workers/supervision.py
-- Waiver: `# allow[ASYNC-3/while-true]: <reason>` on the line or the comment line above (not counted)
+- Waiver: `# allow[ASYNC-3/while-true:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A bare loop that raises is gone for good, and one slow tenant stalls the rest; the supervisor restarts loops and gives each tenant its own timeout and backoff.
 - Fix: Write one bounded pass and let the framework loop it: `run_per_tenant_poller(PerTenantPoller(...), names)` for per-tenant work or `run_periodic(...)` otherwise, started with `supervise('workers.<name>', ...)` (framework.workers.supervision; docs/supervised-workers.md).
 - Good example in the tree: `framework/workers/outbox_worker.py`
@@ -303,10 +303,10 @@ async def drain(queue) -> None:
 
 ## CFG-1/env-access: process environment read outside config/
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/cfg_1_env_access.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/**, framework/tenant_discovery.py
-- Waiver: `# allow[CFG-1/env-access]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[CFG-1/env-access:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Read the environment only through config/: a typed `settings` field for startup configuration, or an `EnvVar` declared with a description in config/environment.py (`envvars.NAME.get()`, read at call time). Data-chosen names use `envvars.read_env(name)`; whole-environment forwarding uses `envvars.process_environment()`. Tenant scope goes through framework.tenant_discovery.resolve_tenants().
 - Good example in the tree: `config/environment.py:25`
 
@@ -346,7 +346,7 @@ TOKEN = envvars.GITHUB_TOKEN.get()
 - Mode: ratchet
 - Detector: visitor in `rules/cfg_1_settings_module_import.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[CFG-1/settings-module-import]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[CFG-1/settings-module-import:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Import the validated object: `from config.settings import settings`, then read `settings.NAME`. The module also holds import-time constants that bypass validation and test overrides. `from config import environment as envvars` stays the accessor for EnvVar reads.
 - Good example in the tree: `framework/cancellation.py:29`
 
@@ -372,10 +372,10 @@ TOKEN = envvars.GITHUB_TOKEN.get()
 
 ## CONN-2/redis-client: Redis client or pool built outside the factories
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/conn_2_redis_client.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/redis_pool.py, framework/budget/**
-- Waiver: `# allow[CONN-2/redis-client]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[CONN-2/redis-client:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Get the client from framework.utils.redis_pool (bounded pool, socket timeouts). Only framework/budget/ builds its own dedicated pools.
 - Good example in the tree: `framework/utils/redis_pool.py:74`
 
@@ -413,7 +413,7 @@ POOL = redis.BlockingConnectionPool.from_url("redis://localhost", max_connection
 - Mode: ratchet
 - Detector: visitor in `rules/conn_2_redis_eval.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[CONN-2/redis-eval]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[CONN-2/redis-eval:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Register Lua once with `redis.register_script(SCRIPT)` at module level and call the returned script object; it uses EVALSHA and reloads on NOSCRIPT.
 - Good example in the tree: `framework/utils/rate_limit.py:16`
 
@@ -448,7 +448,7 @@ def evaluate(model, batch):
 - Mode: ratchet
 - Detector: visitor in `rules/conn_2_redis_incr.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[CONN-2/redis-incr]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[CONN-2/redis-incr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Create the counter and its TTL atomically: `pipeline.incr(key).expire(key, ttl)` in one transaction (or a registered Lua script). A bare INCR leaves a key without TTL if the process dies.
 - Good example in the tree: `framework/memory/sleep_time.py:469`
 
@@ -475,7 +475,7 @@ async def hit(redis, key: str, ttl: int) -> int:
 - Mode: ratchet
 - Detector: visitor in `rules/conn_3_http_client.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/llm/http_client.py, framework/llm/providers/bedrock_identity.py
-- Waiver: `# allow[CONN-3/http-client]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[CONN-3/http-client:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Get the client from a factory that sets timeouts, limits and lifetime: framework.llm.http_client for httpx, framework.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, aiohttp.ClientSession or boto3.client/resource per call.
 - Good example in the tree: `framework/llm/http_client.py:164`
 
@@ -521,7 +521,7 @@ async def fetch(url: str, client: httpx.AsyncClient | None = None) -> bytes:
 - Mode: ratchet
 - Detector: visitor in `rules/data_6_table.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
-- Waiver: `# allow[DATA-6/table]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[DATA-6/table:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Declare the table once, as a mapped class in framework/database/migration_models.py (or in sql_managed_schema.py for SQL-managed tables), and import it from there.
 - Good example in the tree: `framework/database/sql_managed_schema.py:11`
 
@@ -644,7 +644,7 @@ def build(code: str):
 - Mode: ratchet
 - Detector: visitor in `rules/err_1_http_exception.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-1/HTTPException]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[ERR-1/HTTPException:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Do not add HTTPException. Raise `ApiError(status_code, code, message, details)` from app.api_errors. Existing sites are being converted (ERR-1 campaign); the count only shrinks.
 - Good example in the tree: `app/api_errors.py:58`
 
@@ -679,7 +679,7 @@ def get(agent_id: str, agents: dict):
 - Mode: ratchet
 - Detector: visitor in `rules/err_2_error_frame.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/event_json.py
-- Waiver: `# allow[ERR-2/error-frame]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[ERR-2/error-frame:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Build error frames with `create_error_event(...)` in framework/streaming/event_json.py so live, replayed and saved frames share one redacted, public shape.
 - Good example in the tree: `framework/streaming/event_json.py:230`
 
@@ -704,10 +704,10 @@ def on_failure(exc: Exception) -> dict:
 
 ## ERR-5/broad-catch-4xx: broad except turns any failure into a 4xx
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_5_broad_catch.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-5/broad-catch-4xx]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[ERR-5/broad-catch-4xx:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Catch the specific exceptions that mean the client is wrong and map only those to 4xx. An outage or bug behind a broad catch is a 503 (or re-raised), never 401/403/404: a 401 makes clients re-authenticate in a loop.
 - Good example in the tree: `app/middleware/auth0_middleware.py:606`
 
@@ -750,7 +750,7 @@ def verify(token: str, verifier) -> dict:
 - Mode: ratchet
 - Detector: visitor in `rules/err_5_broad_catch.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-5/broad-catch-no-traceback]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[ERR-5/broad-catch-no-traceback:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or `exc_info=True`. Keep the `# noqa: BLE001  — <reason>` on the except line.
 - Good example in the tree: `framework/observability/metrics.py:78`
 
@@ -791,7 +791,7 @@ def emit(metric) -> None:
 - Mode: ratchet
 - Detector: ruff `PLC0415`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# noqa: PLC0415  # LAYER-1: <reason>` (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# noqa: PLC0415  # LAYER-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: A function-level import hides a dependency (often a cycle) and moves import failures to run time.
 - Fix: Move the import to module top. Type-only use goes under `if TYPE_CHECKING:`. A cycle inside your area is restructured. A cycle crossing areas, or a deliberate lazy import of a heavy optional dependency, keeps `# noqa: PLC0415  # LAYER-1: <reason>`.
 - Good example in the tree: `framework/agents/identity.py:1`
@@ -850,7 +850,7 @@ def render(rows: list["Event"]) -> str:
 - Mode: ratchet
 - Detector: visitor in `rules/obs_1_log_and_reraise.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[OBS-1/log-and-reraise]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[OBS-1/log-and-reraise:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Log an exception once, where it is handled. Code that re-raises adds context to the exception (`raise DomainError(...) from exc`, or `exc.add_note(...)`) instead of logging; the handler that finally catches it logs it with the traceback.
 - Good example in the tree: `framework/database/postgresql.py:724`
 
@@ -891,7 +891,7 @@ def save(row) -> None:
 - Mode: ratchet
 - Detector: visitor in `rules/obs_2_stdlib_logger.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/logging/**, app/asgi.py
-- Waiver: `# allow[OBS-2/stdlib-logger]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[OBS-2/stdlib-logger:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Use `get_logger()` from framework.logging.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers.
 - Good example in the tree: `framework/agents/database_registry.py:50`
 
@@ -918,7 +918,7 @@ logger = get_logger()
 - Mode: ratchet
 - Detector: visitor in `rules/obs_2_warning_event.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[OBS-2/warning-event]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[OBS-2/warning-event:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Give the call a stable dotted event name and put identifiers in data=: `logger.warning("Tenant poll timed out", event="scheduler.poll.timeout", data={"tenant": name})`.
 - Good example in the tree: `app/endpoints/llm.py:400`
 
@@ -954,7 +954,7 @@ def poll(tenant: str) -> None:
 - Mode: ratchet
 - Detector: ruff `C901` (lint.mccabe.max-complexity=25)
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# noqa: C901  # ORG-1: <reason>` (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# noqa: C901  # ORG-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Split the function into named helpers (one decision per helper) until complexity is at most 25. Behaviour-preserving; add a characterization test first if none covers it.
 - Good example in the tree: `framework/tenant_discovery.py:130`
 
@@ -1034,7 +1034,7 @@ def classify(x):
 - Mode: ratchet
 - Detector: visitor in `rules/org_1_function_length.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ORG-1/function-length]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[ORG-1/function-length:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Extract cohesive steps into named helpers until the body is at most 150 lines. The signature, decorators and docstring do not count.
 - Good example in the tree: `framework/tenant_discovery.py:130`
 
@@ -1359,7 +1359,7 @@ def build():
 - Mode: ratchet (metric, limit 2000)
 - Detector: visitor in `rules/org_1_module_size.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
-- Waiver: `# allow[ORG-1/module-size]: <reason>` on the line or the comment line above (not counted)
+- Waiver: `# allow[ORG-1/module-size:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: A module over 2000 lines may only shrink. Move a cohesive group of functions or classes into a sibling module instead of adding to this one.
 - Good example in the tree: `framework/knowledge/internals/concurrency.py:1`
 
@@ -1377,7 +1377,7 @@ here, so tests/unit/rules/test_engine.py covers the metric with a generated file
 - Mode: ratchet
 - Detector: visitor in `rules/qry_1_mixed_session_styles.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
-- Waiver: `# allow[QRY-1/mixed-session-styles]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-1/mixed-session-styles:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: A half-converted module reads as converted while some of its functions still take their own checkout.
 - Fix: Finish the module: every data-access function takes `session` and opens through `session_scope`; raw opens stay only in boundary functions.
 - Good example in the tree: `framework/utils/db_session.py:1`
@@ -1426,7 +1426,7 @@ async def also_scoped(db, agent_id, *, session=None):
 - Mode: ratchet
 - Detector: visitor in `rules/qry_1_session_open.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
-- Waiver: `# allow[QRY-1/session-open]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-1/session-open:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: A helper that opens its own session cannot join its caller's transaction: composing N of them costs N pool checkouts and N admission permits, and nesting them deadlocks tenant admission under load.
 - Fix: Take `session: AsyncSession | None = None` and open through `session_scope(db, session)` (reads) so callers can pass the session they already hold. Only boundary code (endpoints, workers, the turn orchestrator) opens a session for others.
 - Good example in the tree: `framework/utils/db_session.py:1`
@@ -1486,7 +1486,7 @@ async def get_agent_route(agent_id: str):
 - Mode: ratchet
 - Detector: visitor in `rules/qry_3_db_timeout_literal.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/bounded_transaction.py, config/settings.py, config/tenant_database.py
-- Waiver: `# allow[QRY-3/db-timeout-literal]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-3/db-timeout-literal:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely.
 - Fix: Use `bounded_transaction(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile there if none fits.
 - Good example in the tree: `framework/budget/funder_delivery.py:34`
@@ -1525,7 +1525,7 @@ async def f(session):
 - Mode: ratchet
 - Detector: visitor in `rules/qry_3_hnsw_without_timeout.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-3/hnsw-without-timeout]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-3/hnsw-without-timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: Raising ef_search makes one vector query arbitrarily slow; without a bound it holds a connection indefinitely.
 - Fix: Run the search inside `bounded_transaction(session, TimeoutProfile.X)` or set statement_timeout next to the hnsw setting.
 - Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
@@ -1557,7 +1557,7 @@ async def search_inline(session):
 - Mode: ratchet
 - Detector: visitor in `rules/qry_4_list_route_limit.py`
 - Scope: app/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/list-route-limit]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-4/list-route-limit:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: An unbounded list grows with the tenant's history until the response, the query and the client all time out.
 - Fix: Take a capped `limit` and a `cursor`, and return a page with the next cursor. Changing an existing route's response is a behaviour change: its own PR, labelled `behaviour-change`.
 - Good example in the tree: `app/endpoints/conversations.py:1`
@@ -1603,7 +1603,7 @@ async def one():
 - Mode: ratchet
 - Detector: visitor in `rules/qry_4_offset.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/offset]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-4/offset:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: OFFSET makes the database read and discard every earlier row, so page N costs O(N) and grows forever.
 - Fix: Page by a keyset: filter on the last row's sort key (`WHERE (created_at, id) < (:after_ts, :after_id)`), order by the same key and `LIMIT :page_size`; return the last key as the next cursor.
 - Good example in the tree: `framework/agent_mcp/run_service.py:201`
@@ -1640,7 +1640,7 @@ SQL = "SELECT * FROM a WHERE (created_at, id) < (:at, :id) ORDER BY created_at D
 - Mode: ratchet
 - Detector: visitor in `rules/qry_4_per_item_await.py`
 - Scope: app/**, framework/streaming/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/per-item-await]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-4/per-item-await:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: N awaits are N round trips and often N checkouts; asyncio.gather does not fix an N+1.
 - Fix: Read all items with one bulk call on one session (`get_many(ids, session=...)`), then map the results.
 - Good example in the tree: `framework/utils/db_session.py:1`
@@ -1671,7 +1671,7 @@ async def stream(ids, artifact_service):
 - Mode: ratchet
 - Detector: visitor in `rules/qry_4_python_pagination.py`
 - Scope: app/endpoints/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/python-pagination]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[QRY-4/python-pagination:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: Slicing after loading reads every row on every page.
 - Fix: Push the page into SQL with a keyset cursor and `LIMIT`; load only the rows you return.
 - Good example in the tree: `framework/agent_mcp/run_service.py:201`
@@ -1699,7 +1699,7 @@ def head(parts, prefix_end):
 - Mode: ratchet
 - Detector: ruff `S608`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# noqa: S608  # QRY-5: <reason>` (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# noqa: S608  # QRY-5[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: String-built SQL is an injection risk and defeats plan caching; bind parameters are neither.
 - Fix: Make every runtime value a bind parameter (text(...) with :name params). Interpolate identifiers only from a closed allowlist checked at the site. A true false positive (module constant) gets `# noqa: S608  # QRY-5: <reason>`.
 - Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
@@ -1740,7 +1740,7 @@ async def load(session, user_id: str):
 - Mode: ratchet
 - Detector: visitor in `rules/strm_1_streaming_response.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/response.py
-- Waiver: `# allow[STRM-1/streaming-response]: <reason>` on the line or the comment line above (counted in a shrink-only `-waived` ratchet)
+- Waiver: `# allow[STRM-1/streaming-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: Return `create_sse_response(...)` from framework.streaming.response: it holds the SSE slot lease, sets the headers and picks an explicit disconnect mode.
 - Good example in the tree: `framework/streaming/response.py:92`
 

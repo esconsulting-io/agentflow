@@ -28,6 +28,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="DATA-6/table",
     title="SQLAlchemy Table declared outside the model files",
+    mode="ratchet",
     detector=Visitor(check),
     scope=PRODUCTION.but(
         exclude=["framework/database/migration_models.py", "framework/database/sql_managed_schema.py"]

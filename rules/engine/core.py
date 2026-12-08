@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
@@ -72,7 +73,8 @@ def base_rule(rules: dict[str, Rule], rule_id: str) -> Rule | None:
 
 _NOQA = re.compile(r"#\s*noqa:\s*(?P<codes>[A-Z]+[0-9]*(?:\s*,\s*[A-Z]+[0-9]*)*)(?P<rest>.*)$")
 _ALLOW = re.compile(
-    r"#\s*(?:allow\[(?P<id>[^\]]+)\]:?|migration-lint:\s*allow\s+(?P<legacy>[A-Z]+-\d+/[A-Za-z0-9-]+))(?P<reason>.*)$"
+    r"#\s*(?:allow\[(?P<id>[^\]:]+)(?::(?P<case>[a-z0-9-]+))?\]:?"
+    r"|migration-lint:\s*allow\s+(?P<legacy>[A-Z]+-\d+/[A-Za-z0-9-]+))(?P<reason>.*)$"
 )
 
 
@@ -80,9 +82,21 @@ def _reasoned(text: str) -> bool:
     return bool(re.search(r"\w", text.strip(" :-—#")))
 
 
+def _waiver(rule: Rule, path: str, line: int, case: str | None, key: str = "") -> Finding | None:
+    """What a reasoned waiver for ``rule`` becomes: allowed (names a declared case), debt (counted in the ``-waived``
+    twin while the rule is a ratchet), or a violation (a debt waiver on a blocking rule). ``None``: nothing to count."""
+    if case and case in rule.waiver_cases:
+        return Finding(rule.allowed_id, path, line, f"allowed: {case}", key)
+    if rule.counts_waivers:
+        return Finding(rule.waived_id, path, line, "waived with reason", key)
+    cases = ", ".join(sorted(rule.waiver_cases)) or "none declared"
+    named = f"case `{case}` is not one of this rule's cases" if case else "the waiver names no case"
+    return Finding(rule.id, path, line, f"waiver is debt: {named} (allowed cases: {cases})", key)
+
+
 def ruff_waivers(file: SourceFile, rule: Rule) -> list[Finding]:
     """``# noqa: CODE`` comments for a ruff-backed rule. Ruff silences the site, so the engine counts it: with the
-    rule's reason tag it is a waiver, without it the site is still a violation of the rule."""
+    rule's reason tag it is a waiver (``# TAG[case]: why`` names an allowed case), without it a violation."""
     assert isinstance(rule.detector, Ruff)
     prefix, tag = rule.detector.code, rule.tag
     found: list[Finding] = []
@@ -93,17 +107,18 @@ def ruff_waivers(file: SourceFile, rule: Rule) -> list[Finding]:
         waived = [code.strip() for code in match.group("codes").split(",") if code.strip().startswith(prefix)]
         if not waived:
             continue
-        reasoned = re.search(rf"#\s*{re.escape(tag)}:\s*\S", match.group("rest")) is not None
-        if reasoned and rule.waivers != "none":
-            if rule.counts_waivers:
-                found.append(Finding(rule.waived_id, file.path, number, "waived with reason"))
+        reason = re.search(rf"#\s*{re.escape(tag)}(?:\[(?P<case>[a-z0-9-]+)\])?:\s*\S", match.group("rest"))
+        if reason is not None and rule.waivers != "none":
+            finding = _waiver(rule, file.path, number, reason.group("case"))
+            if finding is not None:
+                found.append(finding)
         else:
             found.append(Finding(rule.id, file.path, number, f"noqa {', '.join(waived)} without a `{tag}:` reason"))
     return found
 
 
-def allow_comment(file: SourceFile, line: int, rule_id: str) -> tuple[bool, bool]:
-    """(has an allow comment for ``rule_id`` on ``line`` or a comment line above it, that comment gives a reason)."""
+def allow_comment(file: SourceFile, line: int, rule_id: str) -> tuple[bool, bool, str | None]:
+    """(an allow comment for ``rule_id`` is on ``line`` or a comment line above it, it gives a reason, its case)."""
     candidates = []
     if 0 < line <= len(file.lines):
         candidates.append(file.lines[line - 1])
@@ -115,8 +130,8 @@ def allow_comment(file: SourceFile, line: int, rule_id: str) -> tuple[bool, bool
         for match in _ALLOW.finditer(text):
             named = match.group("id") or match.group("legacy")
             if named and named.strip() == rule_id:
-                return True, _reasoned(match.group("reason"))
-    return False, False
+                return True, _reasoned(match.group("reason")), match.group("case")
+    return False, False, None
 
 
 def apply_allow_comments(findings: list[Finding], rule: Rule, file: SourceFile | None) -> list[Finding]:
@@ -124,13 +139,15 @@ def apply_allow_comments(findings: list[Finding], rule: Rule, file: SourceFile |
         return findings
     kept: list[Finding] = []
     for finding in findings:
-        allowed, reasoned = allow_comment(file, finding.line, rule.id)
+        allowed, reasoned, case = allow_comment(file, finding.line, rule.id)
         if not allowed:
             kept.append(finding)
         elif not reasoned:
             kept.append(replace(finding, message=f"{finding.message} (allow[{rule.id}] needs a reason)"))
-        elif rule.counts_waivers:
-            kept.append(Finding(rule.waived_id, finding.path, finding.line, "waived with reason", finding.key))
+        else:
+            waiver = _waiver(rule, finding.path, finding.line, case, finding.key)
+            if waiver is not None:
+                kept.append(waiver)
     return kept
 
 
@@ -317,6 +334,59 @@ def load_baseline(path: Path) -> Counts:
     return json.loads(path.read_text(encoding="utf-8"))["rules"]
 
 
+def debt(rule: Rule, current: Counts) -> int:
+    """What still stands between the rule and done: violations (keys over the limit, for metric rules)."""
+    values = current.get(rule.id, {}).values()
+    if rule.metric is not None:
+        return sum(1 for value in values if value > rule.metric)
+    return sum(values)
+
+
+def finished_ratchets(rules: dict[str, Rule], current: Counts) -> list[Rule]:
+    """Ratchet rules with no violations and no uncased waivers left: they are done and belong in block mode."""
+    return [
+        rule
+        for rule in rules.values()
+        if rule.mode == "ratchet"
+        and not rule.id.endswith(WAIVED_SUFFIX)
+        and debt(rule, current) == 0
+        and not (rule.counts_waivers and sum(current.get(rule.waived_id, {}).values()))
+    ]
+
+
+def flip_to_block(root: Path, rule: Rule) -> bool:
+    """Rewrite ``mode="ratchet"`` to ``mode="block"`` in the rule's own ``Rule(...)`` call. False if not found."""
+    path = root / rule.source
+    if not rule.source or not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    names = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Rule"):
+            continue
+        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+        rule_id, mode = keywords.get("id"), keywords.get("mode")
+        resolved = rule_id.value if isinstance(rule_id, ast.Constant) else None
+        if isinstance(rule_id, ast.Name):
+            resolved = names.get(rule_id.id)
+        if resolved != rule.id or not (isinstance(mode, ast.Constant) and mode.value == "ratchet"):
+            continue
+        lines = text.splitlines(keepends=True)
+        line = lines[mode.lineno - 1].encode("utf-8")
+        assert mode.end_col_offset is not None
+        lines[mode.lineno - 1] = (line[: mode.col_offset] + b'"block"' + line[mode.end_col_offset :]).decode("utf-8")
+        path.write_text("".join(lines), encoding="utf-8")
+        return True
+    return False
+
+
 def write_baseline(path: Path, counts: Counts, rules: dict[str, Rule]) -> None:
     payload = {
         "_comment": (
@@ -383,7 +453,7 @@ def move_credit(
 
 def allowed(rule: Rule, baseline: Counts, key: str, current: Counts | None = None, moved: Counts | None = None) -> int:
     if rule.mode == "block":
-        return 0
+        return rule.metric or 0
     value = baseline.get(rule.id, {}).get(key, 0)
     if rule.metric is not None:
         return max(value, rule.metric)

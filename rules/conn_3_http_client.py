@@ -26,6 +26,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="CONN-3/http-client",
     title="HTTP or AWS client built outside a factory",
+    mode="ratchet",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/llm/http_client.py", "framework/llm/providers/bedrock_identity.py"]),
     fix=(

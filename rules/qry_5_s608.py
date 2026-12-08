@@ -7,6 +7,7 @@ from rules.engine.api import Ruff, Rule
 RULE = Rule(
     id="QRY-5/S608",
     title="SQL text built from runtime values",
+    mode="ratchet",
     detector=Ruff("S608"),
     fix=(
         "Make every runtime value a bind parameter (text(...) with :name params). Interpolate identifiers only from "

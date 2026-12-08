@@ -8,6 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Scope, Visitor
 RULE = Rule(
     id="QRY-4/list-route-limit",
     title="list route without a limit",
+    mode="ratchet",
     detector=Visitor(_qry.list_routes),
     scope=Scope(include=("app/**",), exclude=PRODUCTION.exclude),
     fix=(

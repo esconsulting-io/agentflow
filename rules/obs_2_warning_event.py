@@ -17,6 +17,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="OBS-2/warning-event",
     title="warning-or-above log call without event=",
+    mode="ratchet",
     detector=Visitor(check),
     fix=(
         'Give the call a stable dotted event name and put identifiers in data=: `logger.warning("Tenant poll timed '

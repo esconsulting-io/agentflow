@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import io
 import json
 from pathlib import Path
@@ -52,15 +53,23 @@ def _baseline(repo: FakeRepo) -> dict:
     return core.load_baseline(repo.root / cli.BASELINE)
 
 
-def _family(*ids: str) -> dict[str, Rule]:
-    return {rule_id: RULES[rule_id] for rule_id in RULES if rule_id.removesuffix("-waived") in ids}
+def _family(*ids: str, ratchet: bool = False) -> dict[str, Rule]:
+    """Real rules by ID, with their waiver twins. ``ratchet=True`` runs a block rule as a ratchet."""
+    family = {rule_id: RULES[rule_id] for rule_id in RULES if rule_id.removesuffix("-waived") in ids}
+    if ratchet:
+        for rule_id in ids:
+            rule = replace(RULES[rule_id], mode="ratchet")
+            family[rule_id] = rule
+            if rule.counts_waivers:
+                family[rule.waived_id] = waived_companion(rule)
+    return family
 
 
 # ------------------------------------------------------------------------------------------------ ratchet
 
 
 def test_ratchet_allows_shrinking_and_rejects_growth(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
-    rules = _family("CFG-1/env-access")
+    rules = _family("CFG-1/env-access", ratchet=True)
     _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
     assert _run(repo, "--regenerate", rules=rules) == 0
     assert _baseline(repo)["CFG-1/env-access"] == {"framework/a.py": 2}
@@ -82,7 +91,7 @@ def test_ratchet_allows_shrinking_and_rejects_growth(repo: FakeRepo, capsys: pyt
 
 
 def test_update_lowers_and_never_raises(repo: FakeRepo) -> None:
-    rules = _family("CFG-1/env-access")
+    rules = _family("CFG-1/env-access", ratchet=True)
     _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
     _write(repo.root, "framework/b.py", "import os\nA = os.getenv('A')\n")
     assert _run(repo, "--regenerate", rules=rules) == 0
@@ -96,7 +105,7 @@ def test_update_lowers_and_never_raises(repo: FakeRepo) -> None:
 
 
 def test_update_seeds_a_rule_the_baseline_has_never_seen(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
-    env = _family("CFG-1/env-access")
+    env = _family("CFG-1/env-access", ratchet=True)
     _write(repo.root, "framework/a.py", "import os\nfrom config import settings\nA = os.getenv('A')\n")
     assert _run(repo, "--regenerate", rules=env) == 0
 
@@ -280,7 +289,7 @@ def test_a_drop_spent_on_a_waiver_is_not_also_move_credit() -> None:
 def test_moving_code_into_a_new_file_passes_and_update_records_it(
     repo: FakeRepo, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rules = _family("CFG-1/env-access")
+    rules = _family("CFG-1/env-access", ratchet=True)
     _write(repo.root, "framework/a.py", "import os\nA = os.getenv('A')\nB = os.getenv('B')\n")
     assert _run(repo, "--regenerate", rules=rules) == 0
 
@@ -338,18 +347,128 @@ def test_block_rule_allows_nothing_and_has_no_baseline(repo: FakeRepo, capsys: p
             )
         ),
         mode="block",
-        waivers="free",
+        waiver_cases={"cli-banner": "the CLI entry point prints its own banner"},
         fix="Log instead.",
     )
     rules = _toy_rules(rule)
-    _write(repo.root, "framework/a.py", "print(1)\nprint(2)  # allow[TEST-9/no-print]: CLI banner\n")
+    _write(
+        repo.root,
+        "framework/a.py",
+        "print(1)\nprint(2)  # allow[TEST-9/no-print:cli-banner]: CLI banner\n"
+        "print(3)  # allow[TEST-9/no-print]: looked fine to me\nprint(4)  # allow[TEST-9/no-print:other]: nope\n",
+    )
     assert _run(repo, "--regenerate", rules=rules) == 0
     assert _baseline(repo) == {}
     assert _run(repo, rules=rules) == 1
     out = capsys.readouterr().out
-    assert "[TEST-9/no-print] print() in production code: 1 violation(s); this rule allows none." in out
+    assert "[TEST-9/no-print] print() in production code: 3 violation(s); this rule allows none." in out
     assert "framework/a.py:1 TEST-9/no-print print(...)" in out
-    assert "framework/a.py:2" not in out  # a free waiver with a reason
+    assert "framework/a.py:2" not in out  # names a case the rule declares: allowed, not debt
+    assert "framework/a.py:3 TEST-9/no-print waiver is debt: the waiver names no case" in out
+    assert "framework/a.py:4 TEST-9/no-print waiver is debt: case `other` is not one of this rule's cases" in out
+
+
+def test_a_ratchet_counts_uncased_waivers_as_debt_and_cased_ones_as_allowed(repo: FakeRepo) -> None:
+    rule = Rule(
+        id="TEST-9/no-print",
+        title="print() in production code",
+        detector=Visitor(
+            lambda file: (
+                (n.lineno, "print(...)")
+                for n in file.of(__import__("ast").Call)
+                if getattr(n.func, "id", "") == "print"
+            )
+        ),
+        mode="ratchet",
+        waiver_cases={"cli-banner": "the CLI entry point prints its own banner"},
+    )
+    rules = _toy_rules(rule)
+    _write(
+        repo.root,
+        "framework/a.py",
+        "print(1)\nprint(2)  # allow[TEST-9/no-print:cli-banner]: banner\nprint(3)  # allow[TEST-9/no-print]: x\n",
+    )
+    findings = core.collect(Repo(repo.root), list(rules.values()))
+    assert sorted((f.rule, f.line) for f in findings) == [
+        ("TEST-9/no-print", 1),
+        ("TEST-9/no-print-allowed", 2),
+        ("TEST-9/no-print-waived", 3),
+    ]
+    assert _run(repo, "--regenerate", rules=rules) == 0
+    assert _baseline(repo) == {
+        "TEST-9/no-print": {"framework/a.py": 1},
+        "TEST-9/no-print-waived": {"framework/a.py": 1},
+    }
+
+
+def _print_rule(**overrides: object) -> Rule:
+    fields: dict = {
+        "id": "TEST-9/no-print",
+        "title": "print() in production code",
+        "detector": Visitor(
+            lambda file: (
+                (n.lineno, "print(...)")
+                for n in file.of(__import__("ast").Call)
+                if getattr(n.func, "id", "") == "print"
+            )
+        ),
+        "mode": "ratchet",
+        "source": "rules/test_9_no_print.py",
+    }
+    return Rule(**{**fields, **overrides})
+
+
+def test_update_flips_a_ratchet_at_zero_to_block_and_drops_its_baseline(
+    repo: FakeRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rule_file = (
+        'from rules.engine.api import Rule\n_ID = "TEST-9/no-print"\n'
+        'RULE = Rule(id=_ID, title="t", detector=None, mode="ratchet", fix="f")\n'
+    )
+    _write(repo.root, "rules/test_9_no_print.py", rule_file)
+    rules = _toy_rules(_print_rule())
+    _write(repo.root, "framework/a.py", "print(1)\nprint(2)  # allow[TEST-9/no-print]: legacy\n")
+    assert _run(repo, "--regenerate", rules=rules) == 0
+    assert _run(repo, "--update", rules=rules) == 0
+    assert 'mode="ratchet"' in (repo.root / "rules/test_9_no_print.py").read_text()  # the waiver is still debt
+
+    _write(repo.root, "framework/a.py", "x = 1\n")
+    assert _run(repo, "--update", rules=rules) == 0
+    assert "TEST-9/no-print is at 0: flipped to block in rules/test_9_no_print.py." in capsys.readouterr().out
+    assert (repo.root / "rules/test_9_no_print.py").read_text() == rule_file.replace('"ratchet"', '"block"')
+    assert _baseline(repo) == {}
+
+
+def test_debt_report_counts_violations_and_uncased_waivers_not_cased_ones(
+    repo: FakeRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules = _toy_rules(_print_rule(waiver_cases={"cli-banner": "the CLI prints its banner"}))
+    _write(
+        repo.root,
+        "framework/a.py",
+        "print(1)\nprint(2)  # allow[TEST-9/no-print:cli-banner]: banner\nprint(3)  # allow[TEST-9/no-print]: x\n",
+    )
+    assert _run(repo, "--debt", rules=rules) == 0
+    out = capsys.readouterr().out
+    assert "TEST-9/no-print  ratchet       1       1        1" in out
+    assert "Debt: 2 (violations plus uncased waivers) in 1 rule(s); 0 at 0." in out
+
+
+def test_no_ratchet_rule_sits_at_zero() -> None:
+    """A ratchet at 0 is done: `make rules-update` flips it to block. Zero-debt rules never stay ratchets."""
+    from rules.engine.repo import ROOT  # noqa: PLC0415 - local to this test
+
+    baseline = core.load_baseline(ROOT / cli.BASELINE)
+    idle = [
+        rule.id
+        for rule in RULES.values()
+        if rule.mode == "ratchet"
+        and not rule.id.endswith("-waived")
+        and rule.id in baseline
+        and not sum(baseline[rule.id].values())
+        and not sum(baseline.get(rule.waived_id, {}).values())
+    ]
+    assert not idle, f"ratchet rules at 0; run `make rules-update` to flip them to block: {idle}"
 
 
 def test_script_rules_key_on_things_that_are_not_files(repo: FakeRepo, capsys: pytest.CaptureFixture[str]) -> None:
@@ -358,6 +477,7 @@ def test_script_rules_key_on_things_that_are_not_files(repo: FakeRepo, capsys: p
         id="DATA-9/toy-columns",
         title="toy column convention",
         detector=Script(lambda _repo: [Finding("", "", 0, "breaks the convention", key=name) for name in offenders]),
+        mode="ratchet",
     )
     rules = _toy_rules(rule)
     assert _run(repo, "--regenerate", rules=rules) == 0

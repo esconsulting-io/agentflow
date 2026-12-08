@@ -34,6 +34,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ORG-1/function-length",
     title=f"function body longer than {MAX_FUNCTION_LINES} lines",
+    mode="ratchet",
     detector=Visitor(check),
     fix=(
         f"Extract cohesive steps into named helpers until the body is at most {MAX_FUNCTION_LINES} lines. The "

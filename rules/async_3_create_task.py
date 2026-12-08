@@ -35,6 +35,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ASYNC-3/create-task",
     title="unowned asyncio task",
+    mode="block",
     detector=Visitor(check),
     fix=(
         "Detached work goes through `fire_and_forget(coro, description=...)` (framework.utils.async_tasks); sibling "

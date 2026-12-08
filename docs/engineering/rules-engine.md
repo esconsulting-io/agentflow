@@ -21,7 +21,7 @@ RULE = Rule(
     id="ERR-4/exception-text",  # <rulebook ID>/<slug>; the rulebook ID is the anchor
     title="raw exception text in an HTTP response",
     detector=AstGrep({"pattern": "HTTPException($$$, detail=str($E), $$$)"}, message="detail=str($E)"),
-    mode="ratchet",  # block | ratchet | external
+    mode="block",  # block (the default and the target) | ratchet (scaffolding while violations remain) | external
     scope=PRODUCTION,  # include/exclude globs; owner exemptions are excludes
     fix="Return a fixed public message and log the exception with its traceback.",
     example="app/api_errors.py:58",  # a good example in the tree
@@ -30,7 +30,7 @@ RULE = Rule(
 ```
 
 Fields: `id`, `title`, `detector`, `mode`, `scope`, `fix`, `example`, `rationale`, and optionally `metric` (a ratchet
-over a measured value such as module length), `waivers` (`counted`, `free` or `none`), `waiver_tag` and `fixtures`.
+over a measured value such as module length), `waivers` (`counted` or `none`), `waiver_cases`, `waiver_tag` and `fixtures`.
 The engine loads every `rules/*.py` whose name does not start with `_`; `rules/_ast.py` holds shared AST helpers and
 `rules/engine/` is the runner.
 
@@ -56,15 +56,19 @@ and raw `ast` visitors are verbose for simple shapes, so `Visitor` stays for the
 
 ## Modes
 
-- **block**: no violation allowed. Nothing is baselined.
+- **block** (the default): no violation allowed. Nothing is baselined. A rule is done when it is here.
 - **ratchet**: `verification/rules_baseline.json` holds today's count per rule per key (usually a file). A key may stay
   at or below its count; a key without an entry may have none. Fixing never fails; `make rules-update` then lowers the
   count to lock the gain in. A **metric** ratchet (module size) holds a value per key and allows `max(baseline,
   limit)`.
 - **external**: runs as its own CI job. The engine lists and explains it; `af_rules.py --rule ID` runs its command.
 
-New debt is ratcheted, not blocked, when the code already has it: the rule lands with today's count, so new code
-cannot add to it and every fix is locked in.
+A ratchet is temporary scaffolding, not a resting state. A rule lands as a ratchet only when the code already has
+violations: it starts at today's count, new code cannot add to it and every fix is locked in. When the count and its
+uncased waivers both reach 0, `make rules-update` rewrites `mode="ratchet"` to `mode="block"` in the rule file and drops
+its baseline entries, and `tests/unit/rules/test_engine.py::test_no_ratchet_rule_sits_at_zero` fails if a ratchet is
+left at 0. `python scripts/af_rules.py --debt` lists what is left per rule: violations, uncased waivers (debt) and
+cased waivers (allowed, not debt).
 
 ## One baseline
 
@@ -97,9 +101,14 @@ A waiver silences one site and must say why that site is safe:
   line directly above it. Without a reason it does not waive. The migration linter's
   `# migration-lint: allow MIG-4/timeout <reason>` is read as the same thing.
 
-With `waivers="counted"` (the default for ratchets) reasoned waivers are counted in a shrink-only `<id>-waived` rule,
-so waivers are visible and cannot multiply. `free` accepts a reasoned waiver without counting it (for block rules
-whose review is the waiver); `none` accepts no waiver.
+A waiver is debt unless the rule declares the case. A rule lists its legitimate exceptions in
+`waiver_cases={"cli-banner": "the CLI entry point prints its own banner"}`, and a waiver that names one is allowed:
+`# allow[TEST-9/no-print:cli-banner]: <why>`, or `# noqa: S608  # QRY-5[fixed-columns]: <why>` for ruff rules. Cased
+waivers are reported (`<id>-allowed`, shown by `--debt`), never baselined and never debt.
+
+An uncased waiver is debt. On a ratchet with `waivers="counted"` (the default) it is counted in the shrink-only
+`<id>-waived` twin, so existing waivers do not break the build but cannot multiply; on a block rule it is a violation
+whose message lists the rule's allowed cases. `waivers="none"` accepts no waiver at all.
 
 ## Fixtures are the examples
 

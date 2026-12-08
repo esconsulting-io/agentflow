@@ -17,6 +17,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ERR-1/HTTPException",
     title="new HTTPException",
+    mode="ratchet",
     detector=Visitor(check),
     fix=(
         "Do not add HTTPException. Raise `ApiError(status_code, code, message, details)` from app.api_errors. "

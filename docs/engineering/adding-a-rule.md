@@ -46,7 +46,10 @@ RULE = Rule(
 
 - `scope` defaults to production code (`PRODUCTION`). Exempt the module that legitimately owns the construct with
   `scope=PRODUCTION.but(exclude=["framework/x/owner.py"])` rather than with a waiver.
-- `mode="ratchet"` if the code already has violations (most new rules); `mode="block"` if it has none.
+- `mode="block"` is the default and the target. Use `mode="ratchet"` only while the code still has violations: it
+  freezes today's count, and `make rules-update` flips the rule back to block when the count reaches 0.
+- If some sites are legitimately exempt, declare the cases: `waiver_cases={"case-slug": "when it applies"}`. Prefer a
+  scope exclude when the exemption is a whole module.
 - `fix` is what the author should write instead, concretely; `example` points at a good site in the tree.
 
 ## 3. Write the examples
@@ -87,9 +90,11 @@ seeded count in the PR body.
 
 - A violation prints as `file:line RULE-ID message` with the fix and example, in CI (`rules` job), pre-commit and the
   Claude Code hook.
-- A site that really is fine gets a reasoned waiver: `# allow[QRY-4/offset-pagination]: <why this site is safe>`
-  (ruff-backed rules keep `# noqa: CODE  # TAG: <why>`). Waivers are counted and only shrink.
-- Whoever fixes violations runs `make rules-update` to lock the lower count in.
+- A site that really is fine names a case the rule declares: `# allow[QRY-4/offset-pagination:<case>]: <why>` (ruff
+  rules: `# noqa: CODE  # TAG[<case>]: <why>`). A waiver without a declared case is debt: counted and shrink-only on a
+  ratchet, a violation on a block rule. If the site is fine but no case fits, add the case to the rule in review.
+- Whoever fixes violations runs `make rules-update` to lock the lower count in; at 0 it flips the rule to block.
+- `python scripts/af_rules.py --debt` shows what is left per rule.
 
 ## Changing or removing a rule
 

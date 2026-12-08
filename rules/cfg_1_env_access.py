@@ -28,6 +28,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="CFG-1/env-access",
     title="process environment read outside config/",
+    mode="block",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["config/**", "framework/tenant_discovery.py"]),
     fix=(

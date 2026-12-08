@@ -20,6 +20,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="CONN-2/redis-client",
     title="Redis client or pool built outside the factories",
+    mode="block",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/utils/redis_pool.py", "framework/budget/**"]),
     fix=(

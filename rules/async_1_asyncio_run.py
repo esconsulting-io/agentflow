@@ -17,6 +17,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ASYNC-1/asyncio-run",
     title="asyncio.run outside a process entrypoint",
+    mode="ratchet",
     detector=Visitor(check),
     scope=PRODUCTION.but(
         exclude=["framework/database/tenant_provisioning*", "framework/document_parsing/parser_worker.py"]

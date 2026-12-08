@@ -8,6 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Visitor
 RULE = Rule(
     id="QRY-4/offset",
     title="OFFSET pagination",
+    mode="ratchet",
     detector=Visitor(_qry.offsets),
     scope=PRODUCTION,
     fix=(

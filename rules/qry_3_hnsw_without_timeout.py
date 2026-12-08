@@ -8,6 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Visitor
 RULE = Rule(
     id="QRY-3/hnsw-without-timeout",
     title="hnsw search without a statement bound",
+    mode="ratchet",
     detector=Visitor(_qry.hnsw_without_timeout),
     scope=PRODUCTION,
     fix=(

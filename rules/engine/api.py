@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 NodeT = TypeVar("NodeT", bound=ast.AST)
 Mode = Literal["block", "ratchet", "external"]
-WaiverPolicy = Literal["counted", "free", "none"]
+WaiverPolicy = Literal["counted", "none"]
 
 
 @dataclass(frozen=True)
@@ -244,22 +244,26 @@ class Rule:
       ``external`` (its own CI job; see ``External``).
     - ``metric``: for a ratchet over a measured value (module length) instead of a count; a key passes while its value
       is at most ``max(baseline, metric)``.
-    - ``waivers``: ``counted`` (default) puts reasoned waivers in a shrink-only ``<id>-waived`` ratchet, ``free``
-      accepts a reasoned waiver without counting it, ``none`` accepts no waiver.
-    - ``waiver_tag``: the reason tag a waiver must carry; defaults to the rulebook ID (``# QRY-5: <why>``).
+    - ``waiver_cases``: the cases in which this rule allows a waiver, ``{"case-slug": "when it applies"}``. A waiver
+      that names one (``# allow[ID:case]: reason``; ruff: ``# noqa: CODE  # TAG[case]: reason``) is allowed and is not
+      debt. Any other reasoned waiver is debt: counted in the shrink-only ``<id>-waived`` twin while the rule is a
+      ratchet, and a violation once it blocks. The target for every rule is count 0, no debt waivers, ``block``.
+    - ``waivers``: ``counted`` (default) counts debt waivers as above; ``none`` accepts no waiver at all.
+    - ``waiver_tag``: the reason tag a ruff waiver must carry; defaults to the rulebook ID (``# QRY-5: <why>``).
     - ``fixtures``: the slug of ``rules/fixtures/<slug>/``; defaults to the rule file's name.
     """
 
     id: str
     title: str
     detector: Detector
-    mode: Mode = "ratchet"
+    mode: Mode = "block"
     scope: Scope = PRODUCTION
     fix: str = ""
     example: str = ""
     rationale: str = ""
     metric: int | None = None
     waivers: WaiverPolicy = "counted"
+    waiver_cases: dict[str, str] = field(default_factory=dict, compare=False)
     waiver_tag: str = ""
     fixtures: str = ""
     source: str = field(default="", compare=False)  # set by the loader: the rule file
@@ -281,20 +285,25 @@ class Rule:
         return self.mode == "ratchet" and self.waivers == "counted" and self.metric is None
 
     @property
+    def allowed_id(self) -> str:
+        return f"{self.id}{ALLOWED_SUFFIX}"
+
+    @property
     def per_file(self) -> bool:
         return isinstance(self.detector, (Ruff, AstGrep, Visitor))
 
 
 WAIVED_SUFFIX = "-waived"
+ALLOWED_SUFFIX = "-allowed"  # reporting only: waivers that name a case the rule declares; never baselined
 
 
 def waived_companion(rule: Rule) -> Rule:
     """The shrink-only count of reasoned waivers for ``rule``: it grows only by converting a counted violation."""
     code = rule.detector.code if isinstance(rule.detector, Ruff) else rule.id
     form = (
-        f"`# noqa: {code}  # {rule.tag}: <why this site is safe>`"
+        f"`# noqa: {code}  # {rule.tag}[<case>]: <why this site is safe>`"
         if isinstance(rule.detector, Ruff)
-        else f"`# allow[{rule.id}]: <why this site is safe>`"
+        else f"`# allow[{rule.id}:<case>]: <why this site is safe>`"
     )
     return Rule(
         id=rule.waived_id,
@@ -303,8 +312,8 @@ def waived_companion(rule: Rule) -> Rule:
         mode="ratchet",
         scope=rule.scope,
         fix=(
-            f"A waiver is not a fix. Prefer the real fix for {rule.id}. A -waived count grows only by converting a "
-            f"counted {rule.id} violation in the same file. Each waiver names the site's own reason: {form}."
+            f"A waiver without an allowed case is debt. Fix the site for {rule.id}, or, if the rule declares a "
+            f"case that fits, name it: {form}. This count only shrinks."
         ),
         example=rule.example,
         waivers="none",

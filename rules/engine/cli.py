@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ import subprocess
 import sys
 
 from rules.engine import core, docs
-from rules.engine.api import WAIVED_SUFFIX, Finding, Rule
+from rules.engine.api import ALLOWED_SUFFIX, WAIVED_SUFFIX, Finding, Rule
 from rules.engine.repo import Repo
 
 BASELINE = Path("verification") / "rules_baseline.json"
@@ -128,6 +129,27 @@ def _report(current: core.Counts, selected: list[Rule]) -> None:
             print(f"    {directory}: {value}")
 
 
+def _debt(current: core.Counts, selected: list[Rule], findings: list[Finding]) -> None:
+    """Zero debt is the target: a rule is done at count 0 in block mode. Allowed (cased) waivers are not debt."""
+    allowed = Counter(f.rule.removesuffix(ALLOWED_SUFFIX) for f in findings if f.rule.endswith(ALLOWED_SUFFIX))
+    rows = []
+    for rule in selected:
+        if rule.mode == "external" or rule.id.endswith(WAIVED_SUFFIX):
+            continue
+        waived = sum(current.get(rule.waived_id, {}).values()) if rule.counts_waivers else 0
+        rows.append((rule.id, rule.mode, core.debt(rule, current), waived, allowed.get(rule.id, 0)))
+    rows.sort(key=lambda row: (-(row[2] + row[3]), row[0]))
+    width = max((len(row[0]) for row in rows), default=4)
+    print(f"{'Rule':<{width}}  {'Mode':<7}  {'Debt':>6}  {'Waived':>6}  {'Allowed':>7}  Status")
+    for rule_id, mode, count, waived, cased in rows:
+        status = "done" if mode == "block" and not count else ("flip: make rules-update" if not count + waived else "")
+        print(f"{rule_id:<{width}}  {mode:<7}  {count:>6}  {waived:>6}  {cased:>7}  {status}")
+    open_rows = [row for row in rows if row[2] + row[3]]
+    total = sum(row[2] + row[3] for row in open_rows)
+    done = len(rows) - len(open_rows)
+    print(f"\nDebt: {total} (violations plus uncased waivers) in {len(open_rows)} rule(s); {done} at 0.")
+
+
 def _run_external(repo: Repo, rule: Rule) -> int:
     command = rule.detector.command  # type: ignore[union-attr]
     print(f"[{rule.id}] runs in CI job `{rule.detector.job}`: {command}")  # type: ignore[union-attr]
@@ -139,6 +161,7 @@ def main(argv: list[str] | None = None, *, repo: Repo | None = None, rules: dict
     parser.add_argument("--paths", nargs="*", help="limit the check to these files or directories")
     parser.add_argument("--rule", action="append", help="a rule ID or a rulebook ID (all its rules); repeatable")
     parser.add_argument("--report", action="store_true", help="print current counts and exit 0")
+    parser.add_argument("--debt", action="store_true", help="per rule: what is left before it is done; exit 0")
     parser.add_argument("--update", action="store_true", help="lower counts to current; seed new ratchet rules")
     parser.add_argument("--regenerate", action="store_true", help="rewrite the baseline from scratch (owner only)")
     parser.add_argument("--hook", action="store_true", help="Claude Code PostToolUse hook: edited file from stdin")
@@ -198,6 +221,9 @@ def main(argv: list[str] | None = None, *, repo: Repo | None = None, rules: dict
     if args.report:
         _report(current, selected)
         return 0
+    if args.debt:
+        _debt(current, selected, findings)
+        return 0
     if args.regenerate:
         if not full_tree or explicit or not scripts:
             parser.error("--regenerate runs on the whole tree and every rule")
@@ -223,6 +249,16 @@ def main(argv: list[str] | None = None, *, repo: Repo | None = None, rules: dict
         if not full_tree or explicit or not scripts:
             parser.error("--update runs on the whole tree and every rule")
         updated, changed, seeded = core.updated_baseline(rules, baseline, current, moved)
+        for rule in core.finished_ratchets(rules, current):
+            if not core.flip_to_block(repo.root, rule):
+                print(f'{rule.id} is at 0: set mode="block" in {rule.source or "its rule file"}.')
+                continue
+            print(f"{rule.id} is at 0: flipped to block in {rule.source}.")
+            rules[rule.id] = replace(rule, mode="block")
+            rules.pop(rule.waived_id, None)
+            for rule_id in (rule.id, rule.waived_id):
+                changed += len(updated.pop(rule_id, {}))
+        selected = [rules[rule.id] for rule in selected if rule.id in rules]
         core.write_baseline(baseline_path, updated, rules)
         print(f"Updated {changed} baseline entries.")
         for rule_id in seeded:

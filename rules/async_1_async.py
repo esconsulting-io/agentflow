@@ -7,6 +7,7 @@ from rules.engine.api import Ruff, Rule
 RULE = Rule(
     id="ASYNC-1/ASYNC",
     title="blocking call in async code",
+    mode="ratchet",
     detector=Ruff("ASYNC"),
     fix=(
         "Keep the event loop free: `await asyncio.to_thread(...)` for blocking file/SDK work, async clients for "

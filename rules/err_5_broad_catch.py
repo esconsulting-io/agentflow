@@ -57,6 +57,7 @@ RULES = [
     Rule(
         id="ERR-5/broad-catch-4xx",
         title="broad except turns any failure into a 4xx",
+        mode="block",
         detector=Visitor(check_4xx),
         fix=(
             "Catch the specific exceptions that mean the client is wrong and map only those to 4xx. An outage or bug "
@@ -69,6 +70,7 @@ RULES = [
     Rule(
         id="ERR-5/broad-catch-no-traceback",
         title="broad except that neither re-raises nor logs a traceback",
+        mode="ratchet",
         detector=Visitor(check_traceback),
         fix=(
             "A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or "

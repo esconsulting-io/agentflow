@@ -15,6 +15,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ORG-1/module-size",
     title=f"module longer than {MAX_MODULE_LINES} lines",
+    mode="ratchet",
     detector=Visitor(check),
     metric=MAX_MODULE_LINES,
     # The ORM schema mirror grows with every table, column and index the migrations add, and the schema-drift gate

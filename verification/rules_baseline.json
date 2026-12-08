@@ -31,10 +31,6 @@
       "framework/utils/redis_pool.py": 1
     },
     "ASYNC-1/asyncio-run-waived": {},
-    "ASYNC-3/create-task": {},
-    "ASYNC-3/create-task-waived": {},
-    "CFG-1/env-access": {},
-    "CFG-1/env-access-waived": {},
     "CFG-1/settings-module-import": {
       "app/agent_start_service.py": 1,
       "app/endpoints/admin_scopes.py": 1,
@@ -88,8 +84,6 @@
       "framework/workers/scheduled_job_handlers.py": 1
     },
     "CFG-1/settings-module-import-waived": {},
-    "CONN-2/redis-client": {},
-    "CONN-2/redis-client-waived": {},
     "CONN-2/redis-eval": {
       "framework/budget/funder_first_use.py": 1,
       "framework/budget/funder_rebuild.py": 1,
@@ -254,8 +248,6 @@
       "framework/services/timeline_service.py": 1
     },
     "ERR-2/error-frame-waived": {},
-    "ERR-5/broad-catch-4xx": {},
-    "ERR-5/broad-catch-4xx-waived": {},
     "ERR-5/broad-catch-no-traceback": {
       "app/agent_lab_lane_runtime.py": 2,
       "app/agent_start_service.py": 2,

@@ -7,6 +7,7 @@ from rules.engine.api import Ruff, Rule
 RULE = Rule(
     id="LAYER-1/PLC0415",
     title="import inside a function",
+    mode="ratchet",
     detector=Ruff("PLC0415"),
     fix=(
         "Move the import to module top. Type-only use goes under `if TYPE_CHECKING:`. A cycle inside your area is "

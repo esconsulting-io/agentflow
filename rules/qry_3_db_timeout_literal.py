@@ -8,6 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Visitor
 RULE = Rule(
     id="QRY-3/db-timeout-literal",
     title="hand-set database timeout",
+    mode="ratchet",
     detector=Visitor(_qry.db_timeout_literals),
     scope=PRODUCTION.but(
         # The timeout profiles and the engine defaults own these settings.
