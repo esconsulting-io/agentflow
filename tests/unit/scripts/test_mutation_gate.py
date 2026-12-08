@@ -157,3 +157,14 @@ def test_guarded_paths_cover_every_mutation_and_exist():
         assert mutation.path in paths
         assert {test.split("::", 1)[0] for test in mutation.tests} <= set(paths)
     assert [path for path in paths if not Path(path).exists()] == []
+
+
+def test_every_mutation_still_targets_exactly_one_expression_in_its_source():
+    # A refactor that rewrites a mutation's target (renamed or hoisted imports) leaves the mutant unapplied,
+    # and the gate then reports it as surviving on every pull request that runs the shard.
+    unmatched = [
+        mutation.id
+        for mutation in mutation_gate.MUTATIONS
+        if mutation_gate.mutated_source(mutation, Path(mutation.path).read_bytes()) is None
+    ]
+    assert unmatched == []

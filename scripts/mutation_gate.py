@@ -582,8 +582,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M91-rejected-artifact-aborts-remaining-cleanup",
         "framework/services/artifact_service.py",
-        "(OSError, sa.exc.DBAPIError, sa.exc.TimeoutError)",
-        "(sa.exc.DBAPIError, sa.exc.TimeoutError)",
+        "(OSError, DBAPIError, SQLAlchemyTimeoutError)",
+        "(DBAPIError, SQLAlchemyTimeoutError)",
         "A database I/O failure leaves later rejected artifacts actionable because cleanup stops at the failed row.",
         (
             "tests/integration/test_rejected_artifact_cleanup.py::"
@@ -595,7 +595,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M92-rejected-artifact-swallows-cancellation",
         "framework/services/artifact_service.py",
-        "(OSError, sa.exc.DBAPIError, sa.exc.TimeoutError)",
+        "(OSError, DBAPIError, SQLAlchemyTimeoutError)",
         "(BaseException,)",
         "Rejected artifact cleanup ignores an operation cancellation and continues changing later rows.",
         (
