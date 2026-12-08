@@ -1771,7 +1771,7 @@ async def _assign_tool(
         )
     db = await get_database()
     try:
-        async with db.async_session_factory() as session:
+        async with db.async_session_factory() as session, session.begin():
             overrides = None if body is None else _assignment_overrides(body)
             await db.assign_tool_to_agent(agent.id, tool.id, overrides, session=session)
             await record_catalog_mutation(
@@ -1783,7 +1783,6 @@ async def _assign_tool(
                 before=None,
                 after={"name": tool.name, "agent_ids": [agent.id], "overrides": overrides},
             )
-            await session.commit()
     except ValueError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.TOOL_ASSIGNMENT_CONFLICT, str(exc)) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="tool assignment")
@@ -1795,7 +1794,7 @@ async def _unassign_tool(agent: AgentRef, tool_id: UUID, current_user: Authentic
     tool = await _require_tool(tool_id)
     db = await get_database()
     try:
-        async with db.async_session_factory() as session:
+        async with db.async_session_factory() as session, session.begin():
             await db.unassign_tool_from_agent(agent.id, tool.id, session=session)
             await record_catalog_mutation(
                 session,
@@ -1806,7 +1805,6 @@ async def _unassign_tool(agent: AgentRef, tool_id: UUID, current_user: Authentic
                 before={"name": tool.name, "agent_ids": [agent.id]},
                 after=None,
             )
-            await session.commit()
     except RequiredToolError as exc:
         raise _tool_required(exc) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="tool unassignment")

@@ -58,6 +58,8 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     db.create_db_skill.return_value = {"id": created.id}
     session = AsyncMock()
     session.__aenter__.return_value = session
+    transaction = AsyncMock()
+    session.begin = Mock(return_value=transaction)
     db.async_session_factory = Mock(return_value=session)
     selection = AsyncMock(return_value=("external", path))
     monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", selection)
@@ -83,7 +85,8 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     assert selection.await_args.args[1] == principal
     assert db.create_db_skill.await_args.kwargs["creation_scope_path"] == (root, leaf)
     assert db.create_db_skill.await_args.kwargs["session"] is session
-    session.commit.assert_awaited_once()
+    session.begin.assert_called_once_with()
+    transaction.__aexit__.assert_awaited_once()
 
 
 async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):

@@ -366,6 +366,7 @@ async def test_kb_removal_waits_for_new_assignment_before_revoking_tools(lifecyc
     task = None
     try:
         async with db.async_session_factory() as writer:
+            await writer.begin()
             await db.assign_knowledge_base(state.agent_id, state.kb_id, session=writer)
             removal = (
                 db.set_db_knowledge_base_available(state.kb_id, False)

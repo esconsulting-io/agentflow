@@ -1423,7 +1423,6 @@
       "app/endpoints/skills.py": 1,
       "app/endpoints/tools.py": 1,
       "framework/agents/configuration_service.py": 1,
-      "framework/database/_agent_catalog_mixin.py": 1,
       "framework/database/_conversation_parts_mixin.py": 1,
       "framework/database/postgresql.py": 1,
       "framework/knowledge/catalog.py": 1,

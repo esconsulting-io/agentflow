@@ -536,6 +536,7 @@ async def test_catalog_removal_waits_for_inflight_new_assignment_before_releasin
     task = None
     try:
         async with db.async_session_factory() as writer:
+            await writer.begin()
             if kind == "skill":
                 await db.assign_skill(root, str(resource_id), session=writer)
                 remove = db.delete_db_skill(str(resource_id))
@@ -761,6 +762,7 @@ async def test_requirement_edit_waits_for_new_creator_and_reconciles_its_committ
     task = None
     try:
         async with db.async_session_factory() as writer:
+            await writer.begin()
             await db.assign_tool_to_agent(root, await tool_id(db, "planning"), session=writer)
             task = asyncio.create_task(db.update_db_skill(row.id, required_tools=[*row.required_tools, "search_web"]))
             await asyncio.wait_for(requested.wait(), timeout=5)

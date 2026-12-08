@@ -13,6 +13,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio.session import AsyncSessionTransaction
 
 from framework.database.connection import tenant_context
 from framework.database.migration_models import (
@@ -424,13 +425,26 @@ async def test_guard_remains_until_the_owning_write_commits(
 ) -> None:
     committing, commit_allowed = asyncio.Event(), asyncio.Event()
 
+    async def hold_commit(session: AsyncSession) -> None:
+        await session.flush()
+        if await store.has_reference(session):
+            committing.set()
+            await commit_allowed.wait()
+
+    class PendingWriteTransaction(AsyncSessionTransaction):
+        # write_scope's owned transaction commits by exiting session.begin(), not through session.commit().
+        async def __aexit__(self, type_, value, traceback) -> None:
+            if type_ is None:
+                await hold_commit(self.session)
+            await super().__aexit__(type_, value, traceback)
+
     class PendingWriteSession(AsyncSession):
         async def commit(self) -> None:
-            await self.flush()
-            if await store.has_reference(self):
-                committing.set()
-                await commit_allowed.wait()
+            await hold_commit(self)
             await super().commit()
+
+        def begin(self) -> AsyncSessionTransaction:
+            return PendingWriteTransaction(self)
 
     observer_sessions = store.sessions
     monkeypatch.setattr(

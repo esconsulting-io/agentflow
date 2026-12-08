@@ -422,9 +422,8 @@ class _ContentCatalogMixin(ContentCatalogHost):
         nothing) when any of ``agent_ids`` is not an active agent.
         """
         owner_path = catalog_owner_path(creation_scope_path)
-        owns_session = session is None
         try:
-            async with session_scope(self, session) as session:
+            async with write_scope(self, session) as session:
                 await guard_owned_catalog_write(
                     session, "skill", id, owner_scope=owner_path[-1] if owner_path else None
                 )
@@ -531,8 +530,6 @@ class _ContentCatalogMixin(ContentCatalogHost):
                 if agent_ids:
                     await self.assign_skill_to_agents(agent_ids, id, session=session)
                 await sync_agents_for_tool_skill(self, name, session=session)
-                if owns_session:
-                    await session.commit()
                 return await self.get_db_skill(id=id, include_unavailable=True, session=session) or {}
         except SQLAlchemyError as e:
             e.add_note(f"Failed to upsert skill {id!r}")
@@ -683,9 +680,8 @@ class _ContentCatalogMixin(ContentCatalogHost):
         if not sets and upsert_files is None and delete_file_paths is None:
             return await self.get_db_skill(id=skill_id, include_unavailable=True, session=session)
 
-        owns_session = session is None
         try:
-            async with session_scope(self, session) as session:
+            async with write_scope(self, session) as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
                 if changes_requirements or available is not None:
                     await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
@@ -703,8 +699,6 @@ class _ContentCatalogMixin(ContentCatalogHost):
                 )
                 current = lock.first()
                 if current is None or (expected_revision is not None and current.revision != expected_revision):
-                    if owns_session:
-                        await session.rollback()
                     return None
                 if changes_definition and not current.is_system_skill:
                     await archive_skill_definition(session, skill_id, actor_user_id)
@@ -747,17 +741,14 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     await sync_agents_for_tool_skill(self, current.name, session=session)
                 if available is not None:
                     await sync_agent_tool_requirements(self, agent_ids=consumer_agent_ids, session=session)
-                if owns_session:
-                    await session.commit()
                 return await self.get_db_skill(id=skill_id, include_unavailable=True, session=session)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update skill {skill_id!r}")
             raise
 
     async def delete_db_skill(self, skill_id: str, *, session: AsyncSession | None = None) -> bool:
-        owns_session = session is None
         try:
-            async with session_scope(self, session) as session:
+            async with write_scope(self, session) as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
@@ -769,8 +760,6 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     {"id": skill_id},
                 )
                 await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
-                if owns_session:
-                    await session.commit()
                 return cast(CursorResult[Any], result).rowcount > 0  # stubs type DML execute() as Result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete skill {skill_id!r}")
@@ -802,9 +791,8 @@ class _ContentCatalogMixin(ContentCatalogHost):
         session: AsyncSession | None = None,
     ) -> dict[str, Any]:
         """Idempotent upsert of an artifact catalog row, assigned to ``agent_ids`` in the same transaction."""
-        owns_session = session is None
         try:
-            async with session_scope(self, session) as session:
+            async with write_scope(self, session) as session:
                 if owner_scope is not None:
                     await validate_scope_writes_in_session(session, (ScopeWriteRequest(scope=owner_scope),))
                 await guard_owned_catalog_write(session, "artifact_type", id, owner_scope=owner_scope)
@@ -884,8 +872,6 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     await self.lock_active_agents_in_session(session, agent_ids)
                     for agent_id in agent_ids:
                         await self.assign_artifact(agent_id, id, session=session)
-                if owns_session:
-                    await session.commit()
                 artifact = await self.get_db_artifact(id=id, include_unavailable=True, session=session)
             if artifact is None:
                 raise RuntimeError(f"Upserted artifact {id!r} not found")

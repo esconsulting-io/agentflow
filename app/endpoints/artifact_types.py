@@ -672,7 +672,7 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
         body = request.body
     _require_loadable_spec_body(body)
     try:
-        async with db.async_session_factory() as session:
+        async with db.async_session_factory() as session, session.begin():
             row = await db.create_db_artifact(
                 name=request.name,
                 description=request.description,
@@ -704,7 +704,6 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
                 before=None,
                 after={**row, "agent_ids": list(request.agent_ids)},
             )
-            await session.commit()
     except AgentsNotFoundError as exc:
         raise _agents_not_found(exc) from exc
     except IntegrityError as exc:
@@ -1049,7 +1048,7 @@ async def _unassign_artifact_type(
     db = await get_database()
     spec = await _require_artifact_type(db, artifact_type_id)
     try:
-        async with db.async_session_factory() as session:
+        async with db.async_session_factory() as session, session.begin():
             removed = await db.unassign_artifact(agent.id, spec.id, session=session)
             if removed:
                 await record_catalog_mutation(
@@ -1061,7 +1060,6 @@ async def _unassign_artifact_type(
                     before={"name": spec.name, "agent_ids": [agent.id]},
                     after=None,
                 )
-            await session.commit()
     except RequiredResourceError as exc:
         raise _assignment_conflict(exc) from exc
     if removed:

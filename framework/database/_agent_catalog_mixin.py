@@ -744,13 +744,8 @@ class _AgentCatalogMixin(AgentCatalogHost):
         """
 
         try:
-            if session is not None:
+            async with write_scope(self, session) as session:
                 return await self._assign_tool_to_agent_in_session(session, agent_id, tool_id, overrides)
-
-            async with self.async_session_factory() as owned_session:
-                result = await self._assign_tool_to_agent_in_session(owned_session, agent_id, tool_id, overrides)
-                await owned_session.commit()
-                return result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to assign tool '{tool_id}' to agent {agent_id}")
             raise
@@ -831,9 +826,8 @@ class _AgentCatalogMixin(AgentCatalogHost):
         self, agent_id: str, tool_id: str, *, session: AsyncSession | None = None
     ) -> bool:
         """Persist a user-owned inactive tool assignment."""
-        owns_session = session is None
         try:
-            async with session_scope(self, session) as session:
+            async with write_scope(self, session) as session:
                 await acquire_locks(
                     session,
                     [agent_lock_key(agent_id), tool_lock_key(tool_id)],
@@ -876,8 +870,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         f"Cannot unassign tool '{tool_id}' from agent '{agent_id}': tool or active agent not found"
                     )
                 await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-                if owns_session:
-                    await session.commit()
                 logger.debug(f"Unassigned tool '{tool_id}' from agent {agent_id}")
                 return True
         except SQLAlchemyError as e:
@@ -1482,9 +1474,8 @@ class _AgentCatalogMixin(AgentCatalogHost):
         source_column = ", assignment_source" if assignment_source is not None else ""
         source_value = ", :assignment_source" if assignment_source is not None else ""
         source_update = ", assignment_source = EXCLUDED.assignment_source" if assignment_source is not None else ""
-        owns_session = session is None
         try:
-            async with session_scope(self, session) as session:
+            async with write_scope(self, session) as session:
                 await lock_catalog_resource_assignments(
                     session,
                     knowledge_base_ids=[resource_id] if table == "agent_knowledge_bases" else None,
@@ -1507,8 +1498,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     },
                 )
                 await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
-                if owns_session:
-                    await session.commit()
                 return True
         except SQLAlchemyError as e:
             e.add_note(f"Failed to assign {resource_col}={resource_id!r} to {len(agent_ids)} agent(s)")
@@ -1526,9 +1515,8 @@ class _AgentCatalogMixin(AgentCatalogHost):
     ) -> bool:
         table, resource_col = _assignment_identifiers(table, resource_col)
         source_update = ", assignment_source = :assignment_source" if assignment_source is not None else ""
-        owns_session = session is None
         try:
-            async with session_scope(self, session) as session:
+            async with write_scope(self, session) as session:
                 await acquire_locks(session, [agent_lock_key(agent_id)])
                 if table in {"agent_skills", "agent_artifacts"}:
                     catalog_table = "skills" if table == "agent_skills" else "artifacts"
@@ -1552,8 +1540,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     },
                 )
                 await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-                if owns_session:
-                    await session.commit()
                 return cast(CursorResult[Any], result).rowcount > 0  # stubs type DML execute() as Result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}")

@@ -740,7 +740,7 @@ async def _create_skill(
         )
     db = await get_database()
     try:
-        async with db.async_session_factory() as session:
+        async with db.async_session_factory() as session, session.begin():
             draft = None
             if draft_id is not None:
                 if draft_content is None:
@@ -779,7 +779,6 @@ async def _create_skill(
                 skill_text_flags=skill_review_flags((request.description, request.body, *request.files.values())),
                 origin_draft=draft,
             )
-            await session.commit()
     except CatalogDraftAlreadyFinalized as finalized:
         return await _written_skill_detail(db, UUID(finalized.resource_id), current_user=current_user)
     except AgentsNotFoundError as exc:
@@ -871,7 +870,7 @@ async def _update_skill(
     if request.expected_revision is not None and skill.revision != request.expected_revision:
         raise _revision_conflict(skill.revision)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
-    async with db.async_session_factory() as session:
+    async with db.async_session_factory() as session, session.begin():
         ToolGrantChanges.track(session)
         updated = await db.update_db_skill(
             skill.id,
@@ -907,7 +906,6 @@ async def _update_skill(
                     (request.description or "", request.body or "", *(request.files or {}).values())
                 ),
             )
-            await session.commit()
     if updated is None:
         current = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=False)
         if current is None:
@@ -943,7 +941,7 @@ async def delete_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> Resp
     skill = await _require_any_skill(db, skill_id)
     _guard_editable_definition(skill)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
-    async with db.async_session_factory() as session:
+    async with db.async_session_factory() as session, session.begin():
         ToolGrantChanges.track(session)
         await db.delete_db_skill(skill.id, session=session)
         await record_catalog_mutation(
@@ -955,7 +953,6 @@ async def delete_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> Resp
             before=before.model_dump(mode="json"),
             after=None,
         )
-        await session.commit()
     await invalidate_tenant_runtime_caches(tools=True, operation="skill deletion")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -1026,7 +1023,7 @@ async def _unassign_skill(agent: AgentRef, skill_id: UUID, current_user: Authent
     db = await get_database()
     skill = await _require_any_skill(db, skill_id)
     try:
-        async with db.async_session_factory() as session:
+        async with db.async_session_factory() as session, session.begin():
             ToolGrantChanges.track(session)
             removed = await db.unassign_skill(agent.id, skill.id, session=session)
             if removed:
@@ -1039,7 +1036,6 @@ async def _unassign_skill(agent: AgentRef, skill_id: UUID, current_user: Authent
                     before={"name": skill.name, "agent_ids": [agent.id]},
                     after=None,
                 )
-            await session.commit()
     except RequiredResourceError as exc:
         raise _assignment_conflict(exc) from exc
     if removed:
