@@ -45,6 +45,7 @@ from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -131,7 +132,7 @@ def to_artifact_action_http_error(exc: Exception) -> HTTPException:
 
 def require_exact_tool_result_string(value: Any, *, field_name: str) -> str:
     """Return one required exact string from a tool result."""
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ArtifactToolExecutionError(
             f"Tool result is missing {field_name}.",
             error_type="INVALID_RESULT",

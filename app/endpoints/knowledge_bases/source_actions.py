@@ -19,6 +19,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion
 from framework.knowledge.source_jobs import submit_failed_source_retry_job
+from framework.utils.validation import is_unpadded_str
 
 
 class SourceRetryTarget(BaseModel):
@@ -30,7 +31,7 @@ class SourceRetryTarget(BaseModel):
     @field_validator("document_id")
     @classmethod
     def exact_document_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("document_id must be an exact non-empty identifier")
         return value
 

@@ -36,6 +36,7 @@ from framework.goals.models import (
 from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
 from framework.services.goal_service import ActiveGoalConflictError, GoalNotFoundError, GoalService, GoalServiceError
 from framework.tools.clean_validation import AppliesWhen
+from framework.utils.validation import is_exact_str
 from tools.goals._tool_helpers import _active_goal_context, _json_object, _runtime_id, _tool_error
 
 ObjectiveInput = Annotated[str, Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)]
@@ -211,7 +212,7 @@ def _checkpoint_criterion_updates(
 def _optional_summary(value: str | None, *, field_name: str, tool_name: str) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or not value or value.strip() != value:
+    if not is_exact_str(value):
         raise _tool_error(tool_name, f"{field_name} must be a non-empty exact string")
     if len(value) > SUMMARY_MAX_CHARS:
         raise _tool_error(tool_name, f"{field_name} cannot exceed {SUMMARY_MAX_CHARS} characters")

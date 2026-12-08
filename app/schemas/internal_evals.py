@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from framework.database.base import ConversationPartData
 from framework.goals.models import SUMMARY_MAX_CHARS, GoalContinuationData, GoalContinuationRequest, GoalSnapshot
+from framework.utils.validation import is_unpadded_str
 
 
 class EvalGoalStartTurnRequest(BaseModel):
@@ -21,7 +22,7 @@ class EvalGoalStartTurnRequest(BaseModel):
     @field_validator("conversation_id")
     @classmethod
     def _validate_conversation_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("conversation_id cannot include leading or trailing whitespace")
         return value
 
@@ -64,7 +65,7 @@ class EvalGoalContinuationTurnRequest(BaseModel):
     @field_validator("conversation_id")
     @classmethod
     def _validate_conversation_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("conversation_id cannot include leading or trailing whitespace")
         return value
 
@@ -81,7 +82,7 @@ class EvalGoalTimerTurnRequest(BaseModel):
     @field_validator("conversation_id", "branch_id")
     @classmethod
     def _validate_exact_string(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("value cannot include leading or trailing whitespace")
         return value
 

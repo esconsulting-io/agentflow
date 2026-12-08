@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, m
 
 from framework.llm.model_registry import JsonSchemaModelId, SupportedModelId, get_model_spec
 from framework.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, resolve_reasoning
+from framework.utils.validation import is_exact_str
 
 
 class EvaluationCandidateCreateRequest(BaseModel):
@@ -84,7 +85,7 @@ class EvaluationRunCreateRequest(BaseModel):
     @field_validator("agent_id")
     @classmethod
     def validate_agent_id(cls, value: str) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError("agent_id must be a non-empty string without surrounding whitespace")
         return value
 

@@ -249,7 +249,7 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.redis_pool import get_shared_redis
-from framework.utils.validation import exact_str_or_none
+from framework.utils.validation import exact_str_or_none, is_exact_str, is_unpadded_str
 
 logger = get_logger()
 _T = TypeVar("_T")
@@ -368,7 +368,7 @@ def _validate_context_ref_filter_value(
         return None
     if not value:
         raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} cannot be empty.")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} cannot include leading or trailing whitespace.")
     if len(value) > max_chars:
         raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} is too long.")
@@ -525,7 +525,7 @@ class ConversationCreateRequest(BaseModel):
     def validate_agent_id(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if not isinstance(value, str) or not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError("'agent_id' must be a non-empty canonical id")
         return value
 

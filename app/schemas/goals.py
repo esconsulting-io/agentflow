@@ -40,6 +40,7 @@ from framework.goals.models import (
 )
 from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
 from framework.utils.datetime_utils import as_utc_aware, iso_or_none, seconds_between
+from framework.utils.validation import is_unpadded_str
 
 _MISSING = object()
 _VALIDATION_CONVERSATION_ID = "conversation_validation"
@@ -77,7 +78,7 @@ class GoalStartRequest(BaseModel):
     def _validate_operating_boundaries(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("operating_boundaries cannot include leading or trailing whitespace")
         return value
 
@@ -128,7 +129,7 @@ class GoalActionRequest(BaseModel):
     def _validate_status_message(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("status_message cannot include leading or trailing whitespace")
         return value
 
@@ -151,7 +152,7 @@ class GoalUpdateRequest(BaseModel):
     def _validate_exact_strings(cls, value: str | None, info) -> str | None:
         if value is None:
             return None
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError(f"{info.field_name} cannot include leading or trailing whitespace")
         return value
 

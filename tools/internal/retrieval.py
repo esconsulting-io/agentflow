@@ -45,6 +45,7 @@ from framework.models.kb_retrieval_options import (
 )
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
+from framework.utils.validation import is_unpadded_str
 
 SearchType = Literal["semantic", "keyword", "hybrid"]
 RetrievalQuery = Annotated[str, Field(min_length=1, max_length=1000)]
@@ -105,7 +106,7 @@ async def _agent_retrieval_defaults(agent_id: str | None) -> KBRetrievalOptions:
 
 
 def _require_query(query: str) -> str:
-    if query != query.strip():
+    if not is_unpadded_str(query):
         raise ToolValidationError("query cannot be blank or contain surrounding whitespace.", tool_name="retrieval")
     return query
 

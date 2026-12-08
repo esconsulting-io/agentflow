@@ -26,6 +26,7 @@ from framework.services.settings_service import (
     get_settings_service,
 )
 from framework.tools.clean_validation import AppliesWhen
+from framework.utils.validation import is_exact_str
 from tools.settings._agent_values import agent_base_values
 
 if TYPE_CHECKING:
@@ -215,7 +216,7 @@ ReadSettingsResult = (
 
 
 def _validate_agent_id(agent_id: str) -> str:
-    if not agent_id or agent_id != agent_id.strip():
+    if not is_exact_str(agent_id):
         raise ToolError("agent_id must be an exact non-blank identifier.", tool_name=_TOOL_NAME)
     return agent_id
 

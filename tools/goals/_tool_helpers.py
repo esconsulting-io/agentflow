@@ -7,6 +7,7 @@ from typing import Any
 from framework import ToolRuntimeContext
 from framework.exceptions import ToolError
 from framework.services.goal_service import GoalService
+from framework.utils.validation import is_exact_str
 
 
 def _tool_error(tool_name: str, message: str) -> ToolError:
@@ -14,7 +15,7 @@ def _tool_error(tool_name: str, message: str) -> ToolError:
 
 
 def _runtime_id(value: Any, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
+    if not is_exact_str(value):
         raise _tool_error(tool_name, f"{field_name} is required")
     return value
 

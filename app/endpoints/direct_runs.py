@@ -96,6 +96,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_serialize
+from framework.utils.validation import is_unpadded_str
 
 
 def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_header: str | None) -> str | None:
@@ -105,7 +106,7 @@ def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_heade
         return None
     if not idempotency_key_header:
         raise HTTPException(status_code=422, detail="Idempotency-Key must be a non-empty string")
-    if idempotency_key_header != idempotency_key_header.strip():
+    if not is_unpadded_str(idempotency_key_header):
         raise HTTPException(status_code=422, detail="Idempotency-Key cannot include leading or trailing whitespace")
     return idempotency_key_header
 

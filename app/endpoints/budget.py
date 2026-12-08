@@ -66,6 +66,7 @@ from framework.plugins.contracts import (
     ScopeRef,
 )
 from framework.plugins.principal_adapter import to_plugin_auth_principal
+from framework.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
 
@@ -296,7 +297,7 @@ class UserBudgetUpdateRequest(BaseModel):
 def _validate_user_id_for_request(user_id: str) -> str:
     if not user_id:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "user_id is required.")
-    if user_id != user_id.strip():
+    if not is_unpadded_str(user_id):
         raise ApiError(400, ErrorCode.BAD_REQUEST, "user_id must not contain leading or trailing whitespace.")
     return user_id
 

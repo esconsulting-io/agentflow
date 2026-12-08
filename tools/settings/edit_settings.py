@@ -64,6 +64,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 from framework.tools.clean_validation import AppliesWhen
+from framework.utils.validation import is_exact_str
 from tools.settings._agent_values import agent_base_values
 
 if TYPE_CHECKING:
@@ -182,7 +183,7 @@ def _error(message: str, error_type: str, *, retryable: bool = False) -> ToolErr
 
 
 def _validate_agent_id(agent_id: str) -> str:
-    if not agent_id or agent_id != agent_id.strip():
+    if not is_exact_str(agent_id):
         raise _error("agent_id must be an exact non-blank identifier.", "INVALID_ARGUMENTS")
     return agent_id
 

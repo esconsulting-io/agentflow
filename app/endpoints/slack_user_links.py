@@ -21,6 +21,7 @@ from framework.slack.user_links import (
     SlackUserLinkVerificationError,
     get_slack_user_link_service,
 )
+from framework.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/slack/user-link", tags=["slack-user-link"])
 
@@ -58,7 +59,7 @@ class SlackUserLinkStartRequest(_StrictModel):
     @field_validator("slack_team_id", "redirect_uri")
     @classmethod
     def _require_exact_text(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("value must not include leading or trailing whitespace")
         return value
 
@@ -76,7 +77,7 @@ class SlackUserLinkCompleteRequest(_StrictModel):
     @field_validator("code", "state", "redirect_uri")
     @classmethod
     def _require_exact_text(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("value must not include leading or trailing whitespace")
         return value
 

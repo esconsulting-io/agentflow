@@ -16,6 +16,7 @@ from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.evaluation_dataset_sources import DatasetQuestionSource
+from framework.utils.validation import is_exact_str
 
 
 class EvaluationQuestionTurn(QuestionTurn):
@@ -29,7 +30,7 @@ class EvaluationQuestionTurn(QuestionTurn):
     @field_validator("question", "expected_answer")
     @classmethod
     def validate_text(cls, value: str) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
         if len(value) > AGENT_REQUEST_MESSAGE_MAX_CHARS:
             raise ValueError(f"question and expected_answer cannot exceed {AGENT_REQUEST_MESSAGE_MAX_CHARS} characters")
@@ -138,7 +139,7 @@ class EvaluationQuestionSetRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError("name must be a non-empty string without surrounding whitespace")
         if len(value) > 255:
             raise ValueError("name cannot exceed 255 characters")

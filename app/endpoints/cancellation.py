@@ -70,6 +70,7 @@ from framework.services.execution_service import ExecutionService
 from framework.services.retained_run_cancellation import stop_retained_run
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 
@@ -281,7 +282,7 @@ class CancelConversationMessageRequest(BaseModel):
     @field_validator("conversation_id", "message_id", "run_id")
     @classmethod
     def exact_run_selector(cls, value: str | None) -> str | None:
-        if value is not None and value != value.strip():
+        if value is not None and not is_unpadded_str(value):
             raise ValueError("Conversation run selectors must be exact identities")
         return value
 
@@ -302,7 +303,7 @@ class PrepareClientRequest(BaseModel):
     @field_validator("client_call_id")
     @classmethod
     def exact_correlation(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("client_call_id must be an exact identity")
         return value
 

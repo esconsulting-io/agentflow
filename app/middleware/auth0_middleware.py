@@ -76,6 +76,7 @@ from framework.plugins.registry import (
 )
 from framework.services.tenant_config_service import get_tenant_service_tier
 from framework.utils.timeout_utils import run_with_timeout
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -152,7 +153,7 @@ def _claim_prefixes() -> tuple[str, ...]:
 
 def _require_unpadded_header(value: str | None, *, header_name: str) -> str:
     """Require a non-empty header without repairing its identity."""
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"{header_name} header must be a non-empty string without padding.",
@@ -835,7 +836,7 @@ def _principal_ref(*, claims: dict, provider: str, subject: str, kind: Literal["
 
 def _require_authenticated_principal_id(value: object, *, invalid_detail: str) -> str:
     """Validate an auth-boundary principal ID without repairing it."""
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=invalid_detail,

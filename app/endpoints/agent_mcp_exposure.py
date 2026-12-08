@@ -34,6 +34,7 @@ from framework.agent_mcp.grant_service import list_user_connected_apps, revoke_u
 from framework.error_codes import ErrorCode
 from framework.identity.principal import normalize_issuer
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.utils.validation import is_exact_str
 
 _ADMIN_MESSAGE = "Tenant admin permission required for agent changes."
 
@@ -63,7 +64,7 @@ class AgentMcpExposureUpdate(BaseModel):
     @field_validator("instructions")
     @classmethod
     def _validate_instructions(cls, value: str | None) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError("instructions must be non-empty without leading or trailing whitespace, or null")
         return value
 

@@ -113,6 +113,7 @@ from framework.services.prompt_composition_service import prompt_composition_que
 from framework.services.usage_reporting import agent_usage_select
 from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE
+from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 
@@ -400,9 +401,7 @@ def _usage_user_id(value: object) -> str | None:
 
 
 def _user_budget_lookup_id(user_id: str | None) -> str | None:
-    if user_id is None or user_id != user_id.strip():
-        return None
-    return user_id
+    return user_id if user_id is not None and is_unpadded_str(user_id) else None
 
 
 class UsageTotals(DecimalCompatibilityResponse):

@@ -67,6 +67,7 @@ from framework.services.catalog_scope_policy import (
     can_read_catalog_owner,
     catalog_creation_owner,
 )
+from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 router = APIRouter(tags=["prompt-blocks"])
@@ -240,7 +241,7 @@ class PromptBlockPreviewRequest(BaseModel):
             raise ValueError("agent_name must be a string")
         if not value or not value.strip():
             raise ValueError("agent_name cannot be blank")
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("agent_name cannot contain leading or trailing whitespace")
         return value
 

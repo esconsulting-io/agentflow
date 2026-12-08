@@ -45,6 +45,7 @@ from framework.knowledge.upload_staging import MAX_FILE_SIZE
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 from framework.tools.line_pages import select_line_page, split_page_lines
+from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 
@@ -289,7 +290,7 @@ async def get_slide_preview(
 def _validate_query_value(value: str | None, name: str) -> str | None:
     if value is None or value == "":
         return None
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             ErrorCode.DOCUMENT_QUERY_INVALID,

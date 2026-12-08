@@ -72,6 +72,11 @@ def is_exact_str(value: object, *, max_length: int | None = None) -> TypeGuard[s
     )
 
 
+def is_unpadded_str(value: object) -> bool:
+    """Whether ``value`` is a string without surrounding whitespace; the empty string counts as unpadded."""
+    return isinstance(value, str) and value == value.strip()
+
+
 def exact_str_or_none(value: object) -> str | None:
     """``value`` when it is a non-empty string without surrounding whitespace, else ``None``."""
     return value if isinstance(value, str) and value and value == value.strip() else None

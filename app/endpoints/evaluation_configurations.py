@@ -25,6 +25,7 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
 )
+from framework.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 
@@ -38,7 +39,7 @@ class EvaluationConfigurationAdoptionRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def exact_name(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("Agent name must not contain surrounding whitespace")
         return value
 

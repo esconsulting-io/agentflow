@@ -26,6 +26,7 @@ from framework.services.delegation_events import (
     deliver_delegation_event,
     inspect_delegation_event_target,
 )
+from framework.utils.validation import is_unpadded_str
 
 router = APIRouter(
     prefix="/delegation-events",
@@ -58,7 +59,7 @@ class DelegationEventDeliveryRequest(BaseModel):
     @field_validator("delivery_id")
     @classmethod
     def exact_delivery_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("delivery_id must be an exact identifier")
         return value
 

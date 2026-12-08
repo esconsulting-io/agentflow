@@ -48,6 +48,7 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
+from framework.utils.validation import is_exact_str
 
 
 def _canonical_website_url_for_compare(value: str) -> tuple[str, str, int | None, str, str] | None:
@@ -126,7 +127,7 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     @field_validator("website_url", mode="after")
     @classmethod
     def _website_url_is_exact(cls, value: str | None) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError("website_url must be a non-empty URL without surrounding whitespace")
         return value
 
