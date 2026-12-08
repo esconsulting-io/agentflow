@@ -220,7 +220,7 @@ class TestPromptBlockRegistryConcurrentEviction:
 # ---------------------------------------------------------------------------
 #
 # Invariant: ``try_acquire_sse_slot`` is a non-blocking acquire on the
-# process-wide ``_sse_semaphore`` capped at ``MAX_SSE_CONNECTIONS``. Under N
+# process-wide ``_sse_semaphore`` capped at ``MAX_SSE_CONNECTIONS_PER_REPLICA``. Under N
 # concurrent callers with N > cap, exactly ``cap`` must return leases and the
 # rest must return None. A regression that races the semaphore (or leaks
 # slots on a failed acquire) would let more than ``cap`` streams open and

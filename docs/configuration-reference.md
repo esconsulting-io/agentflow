@@ -210,9 +210,11 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `LLM_STREAM_RETRY_MAX_DELAY` | positive float | `"8.0"` |  |  |
 | `LLM_STREAM_RETRY_MAX_TOTAL` | positive float | `"30.0"` |  |  |
 | `LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT` | positive float | `"5"` |  | Total receipt collection after a consumer exits; a chatty provider cannot renew this deadline. |
-| `MAX_SSE_CONNECTIONS` | string | `"200"` |  | Concurrent SSE stream caps: per replica and fleet-wide (Redis) for the global cap, fleet-wide only for the per-tenant and per-user caps. |
-| `MAX_SSE_CONNECTIONS_PER_TENANT` | string | `"50"` |  |  |
-| `MAX_SSE_CONNECTIONS_PER_USER` | string | `"10"` |  |  |
+| `MAX_SSE_CONNECTIONS` | string | `unset` |  | Deprecated alias: the value of MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET when either is unset. Honoured for one release; startup logs a warning while it is set. |
+| `MAX_SSE_CONNECTIONS_FLEET` | string | `LEGACY_MAX_SSE_CONNECTIONS or "200"` |  | Concurrent SSE streams across every replica (Redis sorted set agentflow:sse:active_connections). 0 refuses every stream. Without reachable Redis, production-like environments refuse new streams. |
+| `MAX_SSE_CONNECTIONS_PER_REPLICA` | string | `LEGACY_MAX_SSE_CONNECTIONS or "200"` |  | Concurrent SSE streams in one API process (local semaphore; applies with or without Redis). 0 refuses every stream. |
+| `MAX_SSE_CONNECTIONS_PER_TENANT` | string | `"50"` |  | Concurrent SSE streams per tenant, fleet-wide (Redis). |
+| `MAX_SSE_CONNECTIONS_PER_USER` | string | `"10"` |  | Concurrent SSE streams per user, fleet-wide (Redis). |
 | `MCP_CATALOG_MAX_CACHE_SECONDS` | positive int | `"3600"` |  | Server freshness hints control refresh scheduling, independently of authorization staleness. |
 | `MCP_TOKEN_REFRESH_LEAD_SECONDS` | positive int | `"600"` |  | Refresh credentials that expire within this lead time on each scan. |
 | `MCP_TOKEN_REFRESH_WORKER_ENABLED` | bool | `True` | operational | Background MCP OAuth token refresh worker. Proactively refreshes active, refreshable oauth credentials before they expire so the request path rarely pays the refresh round trip. Enabled by default; set to false to disable on replicas that should not run it. |

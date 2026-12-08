@@ -278,11 +278,26 @@ SSE_HEARTBEAT_INTERVAL_SECONDS = _positive_finite_float_env("SSE_HEARTBEAT_INTER
 # Age after which a distributed SSE slot lease counts as stale: the 30-minute
 # SSE connection timeout plus a 5-minute margin.
 SSE_CONNECTION_SLOT_TTL_SECONDS = _positive_int_env("SSE_CONNECTION_SLOT_TTL_SECONDS", str(30 * 60 + 5 * 60))
-# Concurrent SSE stream caps: per replica and fleet-wide (Redis) for the global
-# cap, fleet-wide only for the per-tenant and per-user caps.
-MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
+# Deprecated alias: the value of MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET when either is unset.
+# Honoured for one release; startup logs a warning while it is set.
+LEGACY_MAX_SSE_CONNECTIONS = os.getenv("MAX_SSE_CONNECTIONS")
+# Concurrent SSE streams in one API process (local semaphore; applies with or without Redis). 0 refuses every stream.
+MAX_SSE_CONNECTIONS_PER_REPLICA = int(os.getenv("MAX_SSE_CONNECTIONS_PER_REPLICA", LEGACY_MAX_SSE_CONNECTIONS or "200"))
+# Concurrent SSE streams across every replica (Redis sorted set agentflow:sse:active_connections). 0 refuses every
+# stream. Without reachable Redis, production-like environments refuse new streams.
+MAX_SSE_CONNECTIONS_FLEET = int(os.getenv("MAX_SSE_CONNECTIONS_FLEET", LEGACY_MAX_SSE_CONNECTIONS or "200"))
+# Concurrent SSE streams per tenant, fleet-wide (Redis).
 MAX_SSE_CONNECTIONS_PER_TENANT = int(os.getenv("MAX_SSE_CONNECTIONS_PER_TENANT", "50"))
+# Concurrent SSE streams per user, fleet-wide (Redis).
 MAX_SSE_CONNECTIONS_PER_USER = int(os.getenv("MAX_SSE_CONNECTIONS_PER_USER", "10"))
+for _sse_cap_name, _sse_cap in (
+    ("MAX_SSE_CONNECTIONS_PER_REPLICA", MAX_SSE_CONNECTIONS_PER_REPLICA),
+    ("MAX_SSE_CONNECTIONS_FLEET", MAX_SSE_CONNECTIONS_FLEET),
+    ("MAX_SSE_CONNECTIONS_PER_TENANT", MAX_SSE_CONNECTIONS_PER_TENANT),
+    ("MAX_SSE_CONNECTIONS_PER_USER", MAX_SSE_CONNECTIONS_PER_USER),
+):
+    if _sse_cap < 0:
+        raise ValueError(f"{_sse_cap_name} must be zero or a positive integer")
 
 # ============ UNATTENDED APPROVALS ============
 # An approval requested by an automated (workflow) run waits this long for the
@@ -1588,6 +1603,17 @@ def production_like_environment() -> bool:
 
 # Invalid installation configuration must fail startup in every environment.
 settings = Settings()
+if LEGACY_MAX_SSE_CONNECTIONS is not None:
+    logger.warning(
+        "MAX_SSE_CONNECTIONS is deprecated; set MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET",
+        event="config.deprecated_setting",
+        data={
+            "setting": "MAX_SSE_CONNECTIONS",
+            "replacements": ["MAX_SSE_CONNECTIONS_PER_REPLICA", "MAX_SSE_CONNECTIONS_FLEET"],
+            "per_replica": MAX_SSE_CONNECTIONS_PER_REPLICA,
+            "fleet": MAX_SSE_CONNECTIONS_FLEET,
+        },
+    )
 logger.info("Settings loaded successfully")
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production

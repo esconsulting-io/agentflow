@@ -527,17 +527,56 @@ def test_invalid_sse_timers_refuse_stream_startup(name, value):
     assert name in result.stderr
 
 
+_SSE_CAPS = (
+    "from framework.streaming.capacity import _MAX_SSE_CONNECTIONS_PER_REPLICA,_MAX_SSE_CONNECTIONS_FLEET; "
+    "print(_MAX_SSE_CONNECTIONS_PER_REPLICA,_MAX_SSE_CONNECTIONS_FLEET)"
+)
+
+
 def test_sse_timer_overrides_and_zero_capacity_keep_their_existing_contract():
     result = _import_with_env(
         "from framework.streaming.response import DEFAULT_SSE_HEARTBEAT_INTERVAL; "
-        "from framework.streaming.capacity import _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS; "
-        "print(DEFAULT_SSE_HEARTBEAT_INTERVAL,_DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS)",
+        "from framework.streaming.capacity import _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS_PER_REPLICA; "
+        "print(DEFAULT_SSE_HEARTBEAT_INTERVAL,_DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS_PER_REPLICA)",
         SSE_HEARTBEAT_INTERVAL_SECONDS="0.125",
         SSE_CONNECTION_SLOT_TTL_SECONDS="2100",
-        MAX_SSE_CONNECTIONS="0",
+        MAX_SSE_CONNECTIONS=None,
+        MAX_SSE_CONNECTIONS_PER_REPLICA="0",
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines()[-1] == "0.125 2100 0"
+
+
+def test_sse_caps_default_to_two_hundred_per_replica_and_fleet():
+    result = _import_with_env(
+        _SSE_CAPS, MAX_SSE_CONNECTIONS=None, MAX_SSE_CONNECTIONS_PER_REPLICA=None, MAX_SSE_CONNECTIONS_FLEET=None
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "200 200"
+    assert "config.deprecated_setting" not in result.stdout + result.stderr
+
+
+def test_deprecated_max_sse_connections_sets_both_caps_and_warns():
+    result = _import_with_env(
+        _SSE_CAPS, MAX_SSE_CONNECTIONS="7", MAX_SSE_CONNECTIONS_PER_REPLICA=None, MAX_SSE_CONNECTIONS_FLEET=None
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "7 7"
+    assert "MAX_SSE_CONNECTIONS is deprecated" in result.stdout + result.stderr
+
+
+def test_split_sse_caps_override_the_deprecated_alias():
+    result = _import_with_env(
+        _SSE_CAPS, MAX_SSE_CONNECTIONS="7", MAX_SSE_CONNECTIONS_PER_REPLICA="40", MAX_SSE_CONNECTIONS_FLEET="400"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "40 400"
+
+
+def test_negative_sse_cap_refuses_startup():
+    result = _import_with_env("import config.settings", MAX_SSE_CONNECTIONS_FLEET="-1")
+    assert result.returncode == 1
+    assert "MAX_SSE_CONNECTIONS_FLEET must be zero or a positive integer" in result.stderr
 
 
 @pytest.mark.parametrize(

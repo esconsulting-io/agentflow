@@ -24,7 +24,8 @@ _DISTRIBUTED_SSE_SLOT_TTL_SECONDS = settings.SSE_CONNECTION_SLOT_TTL_SECONDS
 # The local semaphore always bounds this replica. Production-like deployments
 # also require the fleet-wide Redis admission; local environments may operate
 # with only the per-replica limit when Redis is unavailable.
-_MAX_SSE_CONNECTIONS = settings.MAX_SSE_CONNECTIONS
+_MAX_SSE_CONNECTIONS_PER_REPLICA = settings.MAX_SSE_CONNECTIONS_PER_REPLICA
+_MAX_SSE_CONNECTIONS_FLEET = settings.MAX_SSE_CONNECTIONS_FLEET
 _MAX_SSE_CONNECTIONS_PER_TENANT = settings.MAX_SSE_CONNECTIONS_PER_TENANT
 _MAX_SSE_CONNECTIONS_PER_USER = settings.MAX_SSE_CONNECTIONS_PER_USER
 
@@ -41,7 +42,7 @@ def _record_sse_rejection(
         metrics.safe_increment("sse.capacity_rejected", tags=[f"reason:{reason}"], include_tenant=False)
 
 
-_sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
+_sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS_PER_REPLICA)
 _SSELeaseToken = tuple[str, str]
 _SSELeaseGroup = tuple[_SSELeaseToken, ...]
 _DISTRIBUTED_SSE_RELEASE_TIMEOUT_SECONDS = 1.0
@@ -120,7 +121,7 @@ async def _try_acquire_distributed_sse_slot(
     slot, and ``tenant_id`` with ``user_id`` adds the per-user slot; ``None``
     skips that scope.
     """
-    keys_and_limits: list[tuple[str, int]] = [(_DISTRIBUTED_SSE_SLOT_KEY, _MAX_SSE_CONNECTIONS)]
+    keys_and_limits: list[tuple[str, int]] = [(_DISTRIBUTED_SSE_SLOT_KEY, _MAX_SSE_CONNECTIONS_FLEET)]
     if tenant_id:
         keys_and_limits.append((f"{_DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}", _MAX_SSE_CONNECTIONS_PER_TENANT))
     if tenant_id and user_id:
@@ -268,7 +269,7 @@ async def try_acquire_sse_slot(
         acquired_semaphore = _sse_semaphore
         await asyncio.wait_for(acquired_semaphore.acquire(), timeout=0.01)
     except asyncio.TimeoutError:
-        _record_sse_rejection("local_capacity", limit=_MAX_SSE_CONNECTIONS, tenant_id=tenant_id)
+        _record_sse_rejection("local_capacity", limit=_MAX_SSE_CONNECTIONS_PER_REPLICA, tenant_id=tenant_id)
         return None
     try:
         allowed, lease_ids = await _try_acquire_distributed_sse_slot(tenant_id=tenant_id, user_id=user_id)

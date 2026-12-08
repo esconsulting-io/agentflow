@@ -310,11 +310,10 @@ not leave the DB inconsistent with what the user saw.
   The batch worker processes that job if the post-commit dispatch never
   ran or the process died.
 - **SSE lifecycle.** `create_sse_response` in `framework/streaming/response.py`
-  (slot admission in `framework/streaming/capacity.py`) enforces a per-replica SSE semaphore (`MAX_SSE_CONNECTIONS`, default
-  200, 503 when full), a 30-minute connection timeout, and graceful
+  (slot admission in `framework/streaming/capacity.py`) enforces SSE connection caps, a 30-minute connection timeout, and graceful
   disconnect handling: on `CancelledError` or `GeneratorExit` the
   handler calls `cancel_call(root_call_id)` and releases the slot
-  exactly once.
+  exactly once. Caps: `MAX_SSE_CONNECTIONS_PER_REPLICA` (default 200) caps concurrent SSE streams in one API process with a local semaphore. `MAX_SSE_CONNECTIONS_FLEET` (default 200) caps them across every replica through the Redis sorted set `agentflow:sse:active_connections`; `MAX_SSE_CONNECTIONS_PER_TENANT` (default 50) and `MAX_SSE_CONNECTIONS_PER_USER` (default 10) are also fleet-wide Redis caps. A stream needs a slot at every level, and a full level returns 503 with `Retry-After: 1`. Zero refuses every new stream. Without reachable Redis, production-like environments refuse new streams (fail closed) and local environments apply only the per-replica cap. `MAX_SSE_CONNECTIONS` is a deprecated alias that sets both the per-replica and the fleet cap; it is honoured for one release and logs a startup warning.
 - **Graceful shutdown.** The lifespan teardown calls
   `mark_sse_shutting_down()` first (new slot acquires get 503
   immediately), cancels worker tasks with a 5s per-task timeout,

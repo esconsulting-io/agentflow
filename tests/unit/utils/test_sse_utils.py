@@ -115,7 +115,7 @@ async def test_try_acquire_sse_slot_respects_distributed_capacity(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(2)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 1)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 1)
 
     async def _get_shared_redis():
         return redis
@@ -149,7 +149,7 @@ async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 5)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 5)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
     # Deliberately NOT calling ```` — the regression
@@ -183,7 +183,7 @@ async def test_sse_lease_releases_all_scoped_distributed_tokens(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 5)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 5)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
 
@@ -233,7 +233,7 @@ async def test_sse_leases_released_out_of_order_remove_only_their_redis_tokens(m
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(2)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 2)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 2)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 2)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 2)
 
@@ -298,7 +298,7 @@ async def test_copied_contexts_cannot_change_sse_lease_identity(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(2)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 2)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 2)
 
     async def _get_shared_redis():
         return redis
@@ -328,7 +328,7 @@ async def test_tenant_and_user_distributed_capacity_limits_remain_exact(monkeypa
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(5)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 5)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 5)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 2)
     monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 1)
 
@@ -405,7 +405,7 @@ async def test_try_acquire_sse_slot_uses_local_capacity_when_distributed_capacit
     redis.raise_on_expire = True
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 1)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 1)
     redis.zsets[capacity._DISTRIBUTED_SSE_SLOT_KEY] = {"existing": capacity.time.time()}
 
     async def _get_shared_redis():
@@ -441,7 +441,7 @@ async def test_try_acquire_sse_slot_removes_stale_distributed_leases(monkeypatch
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS", 1)
+    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 1)
     redis.zsets[capacity._DISTRIBUTED_SSE_SLOT_KEY] = {
         "stale": capacity.time.time() - capacity._DISTRIBUTED_SSE_SLOT_TTL_SECONDS - 1
     }

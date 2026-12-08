@@ -22,7 +22,7 @@ async def test_redis_capacity_diagnostic_and_rollback(monkeypatch, scope):
     monkeypatch.setattr(capacity, "_DISTRIBUTED_SSE_SLOT_KEY", prefix)
     monkeypatch.setattr(capacity, "get_shared_redis", AsyncMock(return_value=redis))
     for name, dimension in (
-        ("_MAX_SSE_CONNECTIONS", "global"),
+        ("_MAX_SSE_CONNECTIONS_FLEET", "global"),
         ("_MAX_SSE_CONNECTIONS_PER_TENANT", "tenant"),
         ("_MAX_SSE_CONNECTIONS_PER_USER", "user"),
     ):
