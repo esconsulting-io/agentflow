@@ -10,16 +10,19 @@ from uuid import UUID
 
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize
 from app.endpoints import artifact_types as types
 from framework.artifacts.history import ARTIFACT_DEFINITION_FIELDS, artifact_definition_document
 from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactDefinitionVersion
+from framework.database.definition_versions import (
+    list_definition_versions,
+    read_definition_document,
+    use_repeatable_read,
+)
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.session import DbSession
 
 router = APIRouter(prefix="/artifact-types", tags=["Artifact Types"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]
@@ -70,7 +73,7 @@ class RestoreArtifactVersionRequest(BaseModel):
     expected_revision: int = Field(strict=True, ge=1, le=2_147_483_647)
 
 
-async def _current(session: AsyncSession, db: PostgreSQLDatabase, artifact_type_id: UUID) -> dict[str, Any]:
+async def _current(session: DbSession, db: PostgreSQLDatabase, artifact_type_id: UUID) -> dict[str, Any]:
     spec = await types._require_artifact_type(db, artifact_type_id, session=session)
     types._guard_editable_definition(spec)
     row = await db.get_db_artifact(id=str(artifact_type_id), include_unavailable=True, session=session)
@@ -79,13 +82,8 @@ async def _current(session: AsyncSession, db: PostgreSQLDatabase, artifact_type_
     return row
 
 
-async def _read(session: AsyncSession, artifact_type_id: UUID, revision: int) -> ArtifactDefinitionDocument:
-    document = await session.scalar(
-        select(ArtifactDefinitionVersion.document).where(
-            ArtifactDefinitionVersion.artifact_type_id == artifact_type_id,
-            ArtifactDefinitionVersion.revision == revision,
-        )
-    )
+async def _read(session: DbSession, artifact_type_id: UUID, revision: int) -> ArtifactDefinitionDocument:
+    document = await read_definition_document(session, "artifact_type", artifact_type_id, revision)
     if document is None:
         raise ApiError(
             404, "artifact_type_version_not_found", f"No stored artifact definition for revision {revision}."
@@ -111,14 +109,10 @@ async def list_artifact_versions(
     db = await get_database()
     async with db.async_session_factory() as session:
         await _current(session, db, artifact_type_id)
-        version = ArtifactDefinitionVersion
-        query = select(version.revision, version.superseded_at, version.superseded_by_user_id).where(
-            version.artifact_type_id == artifact_type_id
+        rows = await list_definition_versions(
+            session, "artifact_type", artifact_type_id, before_revision=before_revision, limit=limit
         )
-        if before_revision is not None:
-            query = query.where(version.revision < before_revision)
-        rows = await session.execute(query.order_by(version.revision.desc()).limit(limit))
-        return [ArtifactVersionSummary.model_validate(row) for row in rows.mappings()]
+        return [ArtifactVersionSummary.model_validate(row) for row in rows]
 
 
 @router.get(
@@ -147,7 +141,7 @@ async def compare_artifact_version(
     await types._require_artifact_type_write(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         row = await _current(session, db, artifact_type_id)
         previous = (await _read(session, artifact_type_id, revision)).definition.model_dump(mode="json")
         current = artifact_definition_document(row)["definition"]
@@ -175,7 +169,7 @@ async def restore_artifact_version(
 ) -> types.ArtifactTypeDetail:
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         current = await _current(session, db, artifact_type_id)
         historical = (await _read(session, artifact_type_id, revision)).definition.model_dump(mode="json")
     allowed = types._DEFINITION_FIELDS

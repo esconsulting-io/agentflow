@@ -24,9 +24,6 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentId, agent_assignment_router
@@ -49,9 +46,15 @@ from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
-from framework.database.errors import AgentsNotFoundError
-from framework.database.migration_models import SkillDefinitionVersion
+from framework.database.definition_versions import (
+    list_definition_versions,
+    read_definition_document,
+    set_read_only_snapshot,
+    use_repeatable_read,
+)
+from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.session import DbSession
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -252,7 +255,7 @@ async def _require_visible_skill(
     *,
     current_user: AuthenticatedPrincipal,
     include_body: bool,
-    session: AsyncSession,
+    session: DbSession,
 ) -> Skill:
     """A skill the caller may read: unavailable skills are visible to skill admins only."""
     skill = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=include_body, session=session)
@@ -337,7 +340,7 @@ async def _load_summaries(
     agent_id: str | None = None,
     include_unavailable: bool,
     name: str | None = None,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> list[SkillSummary]:
     """Catalog or agent-assigned summaries with their agents (and support files), in one session."""
     async with session_scope(db, session) as session:
@@ -368,7 +371,7 @@ async def _load_summaries(
 
 
 async def _load_detail_parts(
-    db: PostgreSQLDatabase, skill: Skill, *, session: AsyncSession | None = None
+    db: PostgreSQLDatabase, skill: Skill, *, session: DbSession | None = None
 ) -> tuple[list[AgentRef], list[SkillFileEntry]]:
     """The assigned agents (before visibility filtering) and support-file listing of one skill."""
     agents = (await db.get_agent_refs_by_skill([skill.id], session=session))[skill.id]
@@ -497,13 +500,13 @@ async def export_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> Skil
     db = await get_database()
     async with db.async_session_factory() as session:
         # Export definition and file bodies from one revision, even during a concurrent edit.
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         document, _ = await _read_skill_document(db, skill_id, include_unavailable, session)
     return document
 
 
 async def _read_skill_document(
-    db: PostgreSQLDatabase, skill_id: UUID, include_unavailable: bool, session: AsyncSession
+    db: PostgreSQLDatabase, skill_id: UUID, include_unavailable: bool, session: DbSession
 ) -> tuple[SkillDraftContent, int]:
     skill = await get_skill_by_id(db, skill_id, include_unavailable=include_unavailable, session=session)
     if skill is None:
@@ -553,15 +556,9 @@ async def list_skill_versions(
 ) -> list[SkillVersionSummary]:
     db = await get_database()
     await _require_skill_history_access(db, skill_id, current_user)
-    version = SkillDefinitionVersion
-    query = select(version.revision, version.superseded_at, version.superseded_by_user_id).where(
-        version.skill_id == skill_id
-    )
-    if before_revision is not None:
-        query = query.where(version.revision < before_revision)
     async with db.async_session_factory() as session:
-        rows = await session.execute(query.order_by(version.revision.desc()).limit(limit))
-        return [SkillVersionSummary.model_validate(row) for row in rows.mappings()]
+        rows = await list_definition_versions(session, "skill", skill_id, before_revision=before_revision, limit=limit)
+        return [SkillVersionSummary.model_validate(row) for row in rows]
 
 
 @router.get("/skills/{skill_id}/versions/{revision}", responses=api_error_responses(403, 404, 409))
@@ -571,11 +568,7 @@ async def get_skill_version(
     db = await get_database()
     await _require_skill_history_access(db, skill_id, current_user)
     async with db.async_session_factory() as session:
-        document = await session.scalar(
-            select(SkillDefinitionVersion.document).where(
-                SkillDefinitionVersion.skill_id == skill_id, SkillDefinitionVersion.revision == revision
-            )
-        )
+        document = await read_definition_document(session, "skill", skill_id, revision)
     if document is None:
         raise ApiError(404, "skill_version_not_found", f"No stored definition for skill revision {revision}.")
     return SkillDraftContent.model_validate(document)
@@ -600,7 +593,7 @@ async def compare_skill_version(
     previous = await get_skill_version(skill_id, revision, current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         current, current_revision = await _read_skill_document(db, skill_id, True, session)
     changes = []
     for field in SkillDraftContent.model_fields:
@@ -785,7 +778,7 @@ async def _create_skill(
             f"Agents not found: {', '.join(exc.agent_ids)}.",
             {"agent_ids": list(exc.agent_ids)},
         ) from exc
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
         raise ApiError(status.HTTP_409_CONFLICT, "skill_name_taken", f"Skill '{request.name}' already exists.") from exc
@@ -820,7 +813,7 @@ async def preview_skill_grants(
     await _require_skill_write(current_user)
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
-        await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        await set_read_only_snapshot(session)
         skill = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=False, session=session)
         if skill is None:
             raise _skill_not_found(skill_id)
@@ -960,7 +953,7 @@ async def _authorize_assignment_read(current_user: AuthenticatedPrincipal, inclu
 
 
 async def _list_agent_skills(
-    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
+    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[SkillSummary]:
     return await _load_summaries(
         await get_database(),

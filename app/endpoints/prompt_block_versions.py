@@ -9,16 +9,19 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints import prompt_blocks as blocks
 from framework.database.base import PromptBlockData
 from framework.database.connection import get_database
-from framework.database.migration_models import PromptBlockDefinitionVersion
+from framework.database.definition_versions import (
+    list_definition_versions,
+    read_definition_document,
+    use_repeatable_read,
+)
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.prompt_block_history import PROMPT_DEFINITION_FIELDS, prompt_definition_document
+from framework.database.session import DbSession
 from framework.services.catalog_audit_service import record_catalog_mutation
 
 router = APIRouter(prefix="/prompt-blocks", tags=["prompt-blocks"])
@@ -80,7 +83,7 @@ class RestorePromptVersionRequest(BaseModel):
 
 async def _current(
     db: PostgreSQLDatabase,
-    session: AsyncSession,
+    session: DbSession,
     name: str,
     owner_agent_id: str | None,
     principal: blocks.AuthenticatedPrincipal,
@@ -94,12 +97,8 @@ async def _current(
     return row
 
 
-async def _read(session: AsyncSession, row: PromptBlockData, revision: int) -> PromptDefinitionDocument:
-    document = await session.scalar(
-        select(PromptBlockDefinitionVersion.document).where(
-            PromptBlockDefinitionVersion.prompt_block_id == row.id, PromptBlockDefinitionVersion.revision == revision
-        )
-    )
+async def _read(session: DbSession, row: PromptBlockData, revision: int) -> PromptDefinitionDocument:
+    document = await read_definition_document(session, "prompt_block", row.id, revision)
     if document is None:
         raise ApiError(404, "prompt_block_version_not_found", f"No stored prompt definition for revision {revision}.")
     try:
@@ -121,14 +120,10 @@ async def list_prompt_versions(
     db = await get_database()
     async with db.async_session_factory() as session:
         row = await _current(db, session, prompt_block_id, owner_agent_id, current_user)
-        version = PromptBlockDefinitionVersion
-        query = select(version.revision, version.superseded_at, version.superseded_by_user_id).where(
-            version.prompt_block_id == row.id
+        result = await list_definition_versions(
+            session, "prompt_block", row.id, before_revision=before_revision, limit=limit
         )
-        if before_revision is not None:
-            query = query.where(version.revision < before_revision)
-        result = await session.execute(query.order_by(version.revision.desc()).limit(limit))
-        return [PromptVersionSummary.model_validate(item) for item in result.mappings()]
+        return [PromptVersionSummary.model_validate(item) for item in result]
 
 
 @router.get(
@@ -161,7 +156,7 @@ async def compare_prompt_version(
 ) -> PromptVersionComparison:
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         row = await _current(db, session, prompt_block_id, owner_agent_id, current_user)
         prior = (await _read(session, row, revision)).definition.model_dump(mode="json")
         current = prompt_definition_document(row.name, row.model_dump(mode="json"))["definition"]

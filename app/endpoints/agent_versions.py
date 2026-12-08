@@ -9,8 +9,6 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints import agents
@@ -18,10 +16,16 @@ from framework.database.agent_definition_history import (
     AGENT_DEFINITION_FIELDS,
     AGENT_NULLABLE_DEFINITION_FIELDS,
     AGENT_PRESENTATION_FIELDS,
-    agent_definition_document,
 )
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentDefinitionVersion
+from framework.database.definition_versions import (
+    AuthoredAgent,
+    get_authored_agent,
+    list_definition_versions,
+    read_definition_document,
+    use_repeatable_read,
+)
+from framework.database.session import DbSession
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]
@@ -67,22 +71,18 @@ class RestoreAgentVersionRequest(BaseModel):
     expected_revision: int = Field(strict=True, ge=1, le=2_147_483_647)
 
 
-async def _current(session: AsyncSession, agent_id: str, principal: agents.AuthenticatedPrincipal) -> Agent:
+async def _current(session: DbSession, agent_id: str, principal: agents.AuthenticatedPrincipal) -> AuthoredAgent:
     await agents.load_assignment_agent(agent_id, principal, session=session)
-    row = await session.get(Agent, agent_id)
-    if row is None or not cast(bool, row.is_active):
+    row = await get_authored_agent(session, agent_id)
+    if row is None or not row.is_active:
         raise agents._not_found(agent_id)
-    if cast(bool, row.is_system_agent):
+    if row.is_system_agent:
         raise ApiError(409, "agent_system_readonly", "Code-defined agents have no authored definition history.")
     return row
 
 
-async def _read(session: AsyncSession, agent_id: str, revision: int) -> AgentDefinitionDocument:
-    document = await session.scalar(
-        select(AgentDefinitionVersion.document).where(
-            AgentDefinitionVersion.agent_id == agent_id, AgentDefinitionVersion.revision == revision
-        )
-    )
+async def _read(session: DbSession, agent_id: str, revision: int) -> AgentDefinitionDocument:
+    document = await read_definition_document(session, "agent", agent_id, revision)
     if document is None:
         raise ApiError(404, "agent_version_not_found", f"No stored agent definition for revision {revision}.")
     try:
@@ -104,14 +104,10 @@ async def list_agent_versions(
     db = await get_database()
     async with db.async_session_factory() as session:
         await _current(session, agent_id, current_user)
-        version = AgentDefinitionVersion
-        query = select(version.revision, version.superseded_at, version.superseded_by_user_id).where(
-            version.agent_id == agent_id
+        result = await list_definition_versions(
+            session, "agent", agent_id, before_revision=before_revision, limit=limit
         )
-        if before_revision is not None:
-            query = query.where(version.revision < before_revision)
-        result = await session.execute(query.order_by(version.revision.desc()).limit(limit))
-        return [AgentVersionSummary.model_validate(row) for row in result.mappings()]
+        return [AgentVersionSummary.model_validate(row) for row in result]
 
 
 @router.get(
@@ -140,12 +136,12 @@ async def compare_agent_version(
     await agents._require_admin(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         row = await _current(session, agent_id, current_user)
         prior = (await _read(session, agent_id, revision)).definition
-        current = agent_definition_document(row)["definition"]
+        current = row.definition()
         return AgentVersionComparison(
-            current_revision=cast(int, row.revision),
+            current_revision=row.revision,
             changes=[
                 AgentDefinitionChange(field=key, current=current[key], previous=prior[key])
                 for key in current
@@ -168,7 +164,7 @@ async def restore_agent_version(
     await agents._require_admin(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         row = await _current(session, agent_id, current_user)
         definition = (await _read(session, agent_id, revision)).definition
         current_llm_config = dict(cast(dict[str, JsonValue], row.llm_config))

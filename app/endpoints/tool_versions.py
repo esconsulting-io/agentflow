@@ -8,14 +8,17 @@ from uuid import UUID
 
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, resource_writer
 from app.endpoints import tools
 from framework.database.connection import get_database
-from framework.database.migration_models import ToolDefinitionVersion
+from framework.database.definition_versions import (
+    list_definition_versions,
+    read_definition_document,
+    use_repeatable_read,
+)
+from framework.database.session import DbSession
 from framework.services.tool_service import ToolData
 from framework.tools.history import MAX_TOOL_DEFINITION_REVISION, ToolDefinitionDocument, tool_definition_document
 
@@ -44,20 +47,15 @@ async def _history_database(current_user: tools.AuthenticatedPrincipal) -> Postg
     return await get_database()
 
 
-async def _require_history_tool(session: AsyncSession, tool_id: UUID) -> ToolData:
+async def _require_history_tool(session: DbSession, tool_id: UUID) -> ToolData:
     tool = await tools._require_tool(tool_id, session=session)
     if not tools._is_editable_kind(tool):
         raise ApiError(409, "tool_not_editable", "Only authored custom tools have restorable definition history.")
     return tool
 
 
-async def _read_version(session: AsyncSession, tool_id: UUID, revision: int) -> ToolDefinitionDocument:
-    document = await session.scalar(
-        select(ToolDefinitionVersion.document).where(
-            ToolDefinitionVersion.tool_id == tool_id,
-            ToolDefinitionVersion.revision == revision,
-        )
-    )
+async def _read_version(session: DbSession, tool_id: UUID, revision: int) -> ToolDefinitionDocument:
+    document = await read_definition_document(session, "tool", tool_id, revision)
     if document is None:
         raise ApiError(404, "tool_version_not_found", f"No stored definition for tool revision {revision}.")
     try:
@@ -78,14 +76,8 @@ async def list_tool_versions(
     db = await _history_database(current_user)
     async with db.async_session_factory() as session:
         await _require_history_tool(session, tool_id)
-        version = ToolDefinitionVersion
-        query = select(version.revision, version.superseded_at, version.superseded_by_user_id).where(
-            version.tool_id == tool_id
-        )
-        if before_revision is not None:
-            query = query.where(version.revision < before_revision)
-        rows = await session.execute(query.order_by(version.revision.desc()).limit(limit))
-        return [ToolVersionSummary.model_validate(row) for row in rows.mappings()]
+        rows = await list_definition_versions(session, "tool", tool_id, before_revision=before_revision, limit=limit)
+        return [ToolVersionSummary.model_validate(row) for row in rows]
 
 
 @router.get(
@@ -125,7 +117,7 @@ async def compare_tool_version(
 ) -> ToolVersionComparison:
     db = await _history_database(current_user)
     async with db.async_session_factory() as session:
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        await use_repeatable_read(session)
         tool = await _require_history_tool(session, tool_id)
         previous = (await _read_version(session, tool_id, revision)).model_dump(mode="json")
         current = tool_definition_document(tool).model_dump(mode="json")
