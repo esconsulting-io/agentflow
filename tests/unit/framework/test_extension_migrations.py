@@ -126,7 +126,7 @@ def _single_extension_target(module_name: str, extension_id: str, versions_root:
         sys.modules.pop(module_name, None)
 
 
-def test_pending_revisions_follow_upgrade_order_with_declared_compatibility(tmp_path: Path) -> None:
+def test_pending_extension_revisions_follow_upgrade_order_and_are_never_backward_compatible(tmp_path: Path) -> None:
     root = tmp_path / "lineage"
     _write_revision(root, "lineage_0001")
     _write_revision(root, "lineage_0002", down_revision="lineage_0001")
@@ -139,7 +139,7 @@ def test_pending_revisions_follow_upgrade_order_with_declared_compatibility(tmp_
     target = _single_extension_target("migration_lineage", "lineage", root)
 
     assert pending_revisions(target, ["lineage_0001"]) == (
-        PendingRevision(revision="lineage_0002", backward_compatible=True),
+        PendingRevision(revision="lineage_0002", backward_compatible=False),
         PendingRevision(revision="lineage_0003", backward_compatible=False),
     )
     assert [pending.revision for pending in pending_revisions(target, [])] == [
@@ -150,20 +150,17 @@ def test_pending_revisions_follow_upgrade_order_with_declared_compatibility(tmp_
     assert pending_revisions(target, ["lineage_0003"]) == ()
 
 
-@pytest.mark.parametrize(
-    ("declaration", "found"),
-    [("", "None"), ("backward_compatible = 1\n", "1"), ("backward_compatible = None\n", "None")],
-)
-def test_pending_revisions_reject_a_revision_without_a_boolean_declaration(
-    tmp_path: Path, declaration: str, found: str
-) -> None:
+@pytest.mark.parametrize("declaration", ["", "backward_compatible = 1\n", "backward_compatible = True\n"])
+def test_extension_revisions_need_no_compatibility_declaration(tmp_path: Path, declaration: str) -> None:
+    """Extension lineages always run in strict maintenance, so their declaration is neither required nor trusted."""
     root = tmp_path / "undeclared"
     _write_revision(root, "undeclared_0001")
     _write_revision(root, "undeclared_0002", down_revision="undeclared_0001", compatibility_declaration=declaration)
     target = _single_extension_target("migration_undeclared", "undeclared", root)
 
-    with pytest.raises(ExtensionMigrationError, match=f"'undeclared_0002' must declare .*found {found}"):
-        pending_revisions(target, ["undeclared_0001"])
+    assert pending_revisions(target, ["undeclared_0001"]) == (
+        PendingRevision(revision="undeclared_0002", backward_compatible=False),
+    )
 
 
 def test_pending_revisions_reject_a_recorded_revision_the_image_does_not_know(tmp_path: Path) -> None:

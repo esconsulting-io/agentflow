@@ -18,6 +18,7 @@ from framework.extensions.migrations import (
     extension_migration_schema,
     run_migration_plan,
 )
+from framework.extensions.public_ddl_guard import PublicSchemaChangedError
 from migrations.schema_contract import get_database_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -92,6 +93,69 @@ def test_extension_lineage_upgrades_downgrades_and_preserves_core_version(tmp_pa
     finally:
         with engine.begin() as connection:
             connection.execute(sa.text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        engine.dispose()
+        sys.modules.pop(module_name, None)
+        _build_migration_plan.cache_clear()
+
+
+def test_extension_revision_that_alters_public_ddl_fails_and_rolls_back(tmp_path: Path) -> None:
+    """MIG-4/CQ-092: the public-schema DDL guard rejects the offending revision inside its own transaction."""
+    token = uuid4().hex[:12]
+    extension_id = f"migration-{token}"
+    module_name = f"extension_migration_{token}"
+    first, second = f"migration_{token}_0001", f"migration_{token}_0002"
+    probe_table = f"public_probe_{token}"
+    versions_root = tmp_path / "versions"
+    versions_root.mkdir()
+    (versions_root / f"{first}.py").write_text(
+        "from alembic import op\n"
+        "import sqlalchemy as sa\n\n"
+        f'revision = "{first}"\n'
+        "down_revision = None\n"
+        "branch_labels = None\n"
+        "depends_on = None\n\n"
+        "def upgrade():\n"
+        '    op.create_table("owned", sa.Column("id", sa.Integer(), primary_key=True))\n\n'
+        "def downgrade():\n"
+        '    op.drop_table("owned")\n',
+        encoding="utf-8",
+    )
+    (versions_root / f"{second}.py").write_text(
+        "from alembic import op\n"
+        "import sqlalchemy as sa\n\n"
+        f'revision = "{second}"\n'
+        f'down_revision = "{first}"\n'
+        "branch_labels = None\n"
+        "depends_on = None\n\n"
+        "def upgrade():\n"
+        f'    op.execute("CREATE TABLE public.{probe_table} (id integer)")\n\n'
+        "def downgrade():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    module = ModuleType(module_name)
+    module.extension = AgentFlowExtension(
+        id=extension_id,
+        version="1.0.0",
+        migrations=ExtensionMigrationSet(versions_root=versions_root.resolve()),
+    )
+    sys.modules[module_name] = module
+    schema = extension_migration_schema(extension_id)
+    database_url = _database_url()
+    engine = sa.create_engine(database_url)
+
+    try:
+        with pytest.raises(PublicSchemaChangedError, match=probe_table):
+            run_migration_plan(database_url=database_url, module_names=[module_name])
+        with engine.begin() as connection:
+            assert connection.scalar(sa.text("SELECT to_regclass(:name)"), {"name": f"public.{probe_table}"}) is None
+            # One transaction per revision: the first revision committed, the offending one rolled back.
+            assert connection.scalar(sa.text("SELECT to_regclass(:name)"), {"name": f"{schema}.owned"})
+            assert connection.scalar(sa.text(f'SELECT version_num FROM "{schema}"."alembic_version"')) == first
+    finally:
+        with engine.begin() as connection:
+            connection.execute(sa.text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            connection.execute(sa.text(f'DROP TABLE IF EXISTS "public"."{probe_table}"'))
         engine.dispose()
         sys.modules.pop(module_name, None)
         _build_migration_plan.cache_clear()

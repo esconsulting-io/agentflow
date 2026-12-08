@@ -1136,6 +1136,29 @@ migrations must not alter core-owned `public` DDL; a documented data transform
 may update extension-owned rows in a generic public table. Never move, edit, or
 delete historical core migrations when extracting an extension.
 
+Every lineage, core or extension, runs inside the same connection envelope
+(`migrations/connection_envelope.py`): the operator's
+`AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` and
+`AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS`, UTC, and one transaction per
+revision, so a failed revision rolls back alone and the version table names the
+last revision that committed. The extension's schema comes first on the
+`search_path`, then `public`.
+
+The `public` DDL rule is enforced at migration time. Before a lineage runs,
+AgentFlow snapshots the `public` schema's relations, columns, indexes and
+constraints from `pg_catalog`; after each extension revision, inside that
+revision's transaction, it compares again. Any difference fails the revision
+with `PublicSchemaChangedError` and rolls it back. Inserting or updating rows
+in public tables, and foreign keys from extension tables to public tables, are
+not DDL on `public` and remain allowed.
+
+Extension revisions do not declare `backward_compatible`. Core revisions must
+declare it, and the release rehearsal uses it to decide whether the previous
+release can keep serving during an upgrade. Extension lineages are never
+treated as rolling-compatible (`pending_revisions` reports `False` for every
+extension revision, whatever the file says), so a release that applies an
+extension revision always needs the strict maintenance procedure below.
+
 Removing an extension stops checking and advancing its lineage but preserves
 its schema, version row, and data so reinstalling can resume safely. Deployment
 does not automatically downgrade. Rollback code must tolerate forward schema;

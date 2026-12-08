@@ -197,7 +197,7 @@ def build_migration_plan(module_names: tuple[str, ...] | list[str] | None = None
 
 @dataclass(frozen=True, slots=True)
 class PendingRevision:
-    """One revision an upgrade to the target head would apply, with its declared compatibility."""
+    """One revision an upgrade to the target head would apply, with its compatibility (always False for extensions)."""
 
     revision: str
     backward_compatible: bool
@@ -239,6 +239,9 @@ def _target_script_directory(target: MigrationTarget) -> ScriptDirectory:
 def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]) -> tuple[PendingRevision, ...]:
     """List the revisions ``alembic upgrade head`` applies from the recorded version rows, in upgrade order.
 
+    Core revisions report their required ``backward_compatible`` declaration. Extension revisions always report
+    ``False``: an extension lineage is never assumed rolling-compatible, so it always runs in strict maintenance.
+
     An empty ``recorded_revisions`` means the lineage has never been applied. A recorded revision this
     image does not know raises, because the upgrade itself would fail.
     """
@@ -252,7 +255,10 @@ def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]
         ) from exc
     return tuple(
         PendingRevision(
-            revision=step.revision.revision, backward_compatible=revision_backward_compatible(step.revision)
+            revision=step.revision.revision,
+            # Extension lineages always need strict maintenance (docs/extending.md): their revisions declare nothing
+            # and are never treated as safe to run under the previous release's traffic.
+            backward_compatible=target.is_core and revision_backward_compatible(step.revision),
         )
         for step in steps
     )
