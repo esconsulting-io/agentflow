@@ -250,12 +250,12 @@ def test_manifest_agent_bindings_reference_registered_agents() -> None:
 
     original_implementations = AgentFactory.list_implementations()
     try:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         register_agent_implementations()
 
         validate_integration_manifest_agent_bindings(AgentFactory.list_implementations().keys())
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, implementation in original_implementations.items():
             AgentFactory.register_implementation(name, implementation)
 

@@ -42,7 +42,7 @@ class FactoryGateAgent(Agent):
 async def test_create_from_db_raises_on_missing_system_agent_implementation():
     original_implementations = AgentFactory.list_implementations()
     try:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         agent_data = SimpleNamespace(
             name="UnknownSystemAgent",
             is_system_agent=True,
@@ -59,7 +59,7 @@ async def test_create_from_db_raises_on_missing_system_agent_implementation():
         ):
             await AgentFactory.create_from_db("agent_123")
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
 
@@ -70,14 +70,14 @@ def test_register_agent_implementations_uses_decorator_names():
 
     original_implementations = AgentFactory.list_implementations()
     try:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         register_agent_implementations()
 
         implementations = AgentFactory.list_implementations()
         assert implementations["MainAgent"] is MainAgent
         assert "ModelCouncilAgent" not in implementations
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
 
@@ -172,7 +172,7 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
 
     original_implementations = AgentFactory.list_implementations()
     try:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         register_agent_implementations()
 
         registered_names = list(AgentFactory.list_implementations().keys())
@@ -190,7 +190,7 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
             f"root agents and sub-agents interleaved: {registered_names}"
         )
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
 
@@ -209,7 +209,7 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
     original_implementations = AgentFactory.list_implementations()
 
     try:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
 
         monkeypatch.setattr(
@@ -258,7 +258,7 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
         assert agent.tool_manager.get_tool("normal_tool") is normal_tool
         assert agent.tool_manager.get_tool("reflection") is None
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
 
@@ -432,7 +432,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
     original_implementations = AgentFactory.list_implementations()
 
     try:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
 
         monkeypatch.setattr(
@@ -486,6 +486,6 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         assert "customer_lookup" in agent.resolve_selected_tool_names(None)
         assert agent.resolve_selected_tool_names(["tool-new-customer"]) == {"customer_lookup"}
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)

@@ -17,8 +17,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
-_TRUNCATION_MARKER = "\n\n[truncated]"
-MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT = len(_TRUNCATION_MARKER)
 ARTIFACT_PROGRESS_CONTENT_TYPE = "artifact_progress"
 ARTIFACT_RESULT_DELTA_CONTENT_TYPE = "artifact_result_delta"
 # Stands in for a sub-agent's unpublished draft on every user-visible channel.
@@ -187,24 +185,6 @@ def artifact_progress_state_from_updates(
     }
 
 
-def artifact_progress_payload_from_updates(
-    artifact_id: str,
-    artifact_type: str,
-    progress_updates: Sequence[ProgressPhrase],
-    *,
-    index: int = 0,
-    owner_label: str = "Artifact producer",
-) -> dict[str, Any]:
-    """Build an ``ArtifactProgress`` payload from an explicit tool-owned progress sequence."""
-    state = artifact_progress_state_from_updates(progress_updates, index=index, owner_label=owner_label)
-    return ArtifactProgress(
-        artifact_id=artifact_id,
-        artifact_type=artifact_type,
-        phase=state["progress_phase"],
-        status=state["status_label"],
-    ).model_dump(exclude_none=True)
-
-
 def _require_progress_updates(
     name: str, progress_updates: Sequence[ProgressPhrase] | None, *, owner_label: str
 ) -> Sequence[ProgressPhrase]:
@@ -232,55 +212,6 @@ def require_artifact_progress_state(
     )
 
 
-def require_artifact_progress_payload(
-    artifact_id: str,
-    name: str,
-    *,
-    index: int,
-    progress_updates: Sequence[ProgressPhrase] | None = None,
-    owner_label: str = "Artifact producer",
-) -> dict[str, Any]:
-    """Build an artifact progress payload, requiring registered artifact progress metadata."""
-    return artifact_progress_payload_from_updates(
-        artifact_id,
-        name,
-        _require_progress_updates(name, progress_updates, owner_label=owner_label),
-        index=index,
-        owner_label=owner_label,
-    )
-
-
-async def advance_artifact_progress(
-    artifact_id: str,
-    name: str,
-    index: int,
-    progress_updates: Sequence[ProgressPhrase] | None = None,
-    owner_label: str = "Artifact producer",
-) -> dict[str, Any]:
-    """Persist and emit the next artifact progress state."""
-    from framework.services.artifact_service import ArtifactService
-
-    state_update = {
-        "stream_status": "executing",
-        **require_artifact_progress_state(
-            name,
-            index=index,
-            progress_updates=progress_updates,
-            owner_label=owner_label,
-        ),
-    }
-    artifact = await ArtifactService.update_artifact_state(artifact_id, state_update)
-    if artifact is None:
-        raise RuntimeError(f"Artifact {artifact_id} disappeared while advancing progress")
-    return require_artifact_progress_payload(
-        artifact_id,
-        name,
-        index=index,
-        progress_updates=progress_updates,
-        owner_label=owner_label,
-    )
-
-
 async def mark_artifact_cancelled(artifact_id: str) -> None:
     """Persist the shared cancelled state for streaming artifact tools."""
     from framework.services.artifact_service import ArtifactService
@@ -289,30 +220,6 @@ async def mark_artifact_cancelled(artifact_id: str) -> None:
         artifact_id,
         {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
     )
-
-
-def truncate_artifact_text(value: str | None, limit: int) -> str:
-    """Strip and truncate optional artifact helper text.
-
-    ``None`` means the optional text was omitted; any other non-string value is a caller contract bug and raises.
-    ``limit`` is the returned string cap, including the truncation marker when one is appended.
-    """
-    validate_artifact_text_limit(limit, owner_label="artifact helper text")
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise ArtifactProgressContractError("artifact helper text must be a string or None.")
-    text = value.strip()
-    if len(text) <= limit:
-        return text
-    return text[: limit - MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT] + _TRUNCATION_MARKER
-
-
-def validate_artifact_text_limit(limit: int, *, owner_label: str) -> None:
-    if limit < MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT:
-        raise ArtifactProgressContractError(
-            f"{owner_label} limit {limit} must fit the truncation marker length {MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT}."
-        )
 
 
 def _artifact_string_attr(artifact: Any | None, name: str) -> str | None:

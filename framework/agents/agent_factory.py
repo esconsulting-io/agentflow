@@ -713,7 +713,7 @@ class AgentFactory:
         return implementation is not None and implementation._agent_definition.admin_only
 
     @classmethod
-    def clear_registrations(cls) -> None:
+    def clear_registrations_for_testing(cls) -> None:
         """
         Clear all registered implementations.
 

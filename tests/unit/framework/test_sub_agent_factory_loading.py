@@ -295,7 +295,7 @@ async def test_system_sub_agent_approval_override_is_reported_and_enforced(
 
         assert agents._requires_delegation_approval(db.agents["child"]) is expected
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, implementation in original_implementations.items():
             AgentFactory.register_implementation(name, implementation)
 
@@ -336,7 +336,7 @@ async def test_system_sub_agent_approval_override_keeps_the_decorator_timeout(mo
         assert effective.enabled is True
         assert effective.timeout_seconds == 120
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, implementation in original_implementations.items():
             AgentFactory.register_implementation(name, implementation)
 

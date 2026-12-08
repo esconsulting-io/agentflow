@@ -32,7 +32,6 @@ class BaseClientSingleton(Generic[T]):
     """
 
     def __init__(self, client_class: type[T], name: str | None = None):
-        self._client_class = client_class
         self._instance: T | None = None
         self._is_initialized = False
         self._name = name or client_class.__name__.lower()

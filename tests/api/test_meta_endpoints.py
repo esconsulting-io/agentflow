@@ -55,9 +55,6 @@ class _StubRegistry:
     async def get_agent_count(self) -> int:
         return 0
 
-    def get_cache_stats(self) -> dict:
-        return {"hits": 0, "misses": 0}
-
     async def get_agent_by_id(self, *args, **kwargs):  # noqa: ARG002
         return None
 

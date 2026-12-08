@@ -246,7 +246,7 @@ def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() ->
         prompt = build_prompt(agent_name="RoleTargetProbeAgent", role=ExecutionType.SUB_AGENT).prompt
         tools = {tool.name for tool in code_tools_for_agent("RoleTargetProbeAgent")}
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, implementation in original_implementations.items():
             AgentFactory.register_implementation(name, implementation)
 

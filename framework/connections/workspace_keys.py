@@ -68,7 +68,6 @@ INTEGRATION_STATUS_ERROR = "error"
 
 PLATFORM_KEY_CREATOR = "agentflow:platform"
 PROBE_FAILED_ERROR_CODE = "probe_failed"
-INCOMPLETE_CREDENTIALS_ERROR_CODE = "incomplete_credentials"
 CUSTOM_API_KEY_FIELD = "api_key"
 
 ApiKeySource = Literal["tenant", "platform"]

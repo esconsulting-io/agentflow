@@ -140,10 +140,6 @@ class BudgetGuardrailIdentity(BaseModel):
     def unavailable(cls, primary_subject: BudgetSubject) -> BudgetGuardrailIdentity:
         return cls(status=BudgetGuardrailResolutionStatus.UNAVAILABLE, primary_subject=primary_subject)
 
-    @classmethod
-    def over_k(cls, primary_subject: BudgetSubject) -> BudgetGuardrailIdentity:
-        return cls(status=BudgetGuardrailResolutionStatus.OVER_K, primary_subject=primary_subject)
-
 
 class BudgetContext(BaseModel):
     """Trusted immutable funding, actor, and attribution snapshot for one operation.

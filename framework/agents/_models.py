@@ -188,7 +188,6 @@ class TurnState:
     # assistant text escaped. Refunded like empty responses because the failed
     # turn made no user-visible progress.
     turn_stream_retries: int = 0
-    total_turn_stream_retries: int = 0
     turn_stream_started_at: float | None = None
     turn_stream_retry_started_at: float | None = None
     # A reply that presents an artifact the run cannot resolve gets one repair

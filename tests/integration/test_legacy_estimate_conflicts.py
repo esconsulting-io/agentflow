@@ -14,7 +14,6 @@ from config import settings as config
 from framework.billing.execution_charges import request_ceiling_charge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
-from framework.budget.deployment_activation import provision_deployment_recovery_role
 from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
@@ -114,7 +113,6 @@ async def seed_conflict(sessions):
 async def test_parked_estimate_no_longer_blocks_enrollment_and_saved_outcome_is_unchanged(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test-" + uuid.uuid4().hex)
     async with enrollment_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, _, authority):
-        await provision_deployment_recovery_role(sessions)
         row_id, _ = await seed_conflict(sessions)
         async with sessions() as session:
             before = await session.scalar(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u"))

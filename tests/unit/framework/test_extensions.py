@@ -708,7 +708,7 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
         )
         assert repeated.loaded_extensions == result.loaded_extensions
     finally:
-        AgentFactory.clear_registrations()
+        AgentFactory.clear_registrations_for_testing()
         for name, implementation in agent_snapshot.items():
             AgentFactory.register_implementation(name, implementation)
         tool_registry.clear()

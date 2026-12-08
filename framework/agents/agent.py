@@ -6512,7 +6512,6 @@ class Agent(PromptMixin, Executable):
             )
             raise exc
         ts.turn_stream_retries += 1
-        ts.total_turn_stream_retries += 1
         logger.warning(
             f"LLM stream failed before visible content on turn {ts.turn}, retrying (attempt {ts.turn_stream_retries})",
             event="agent.turn_stream_retry",

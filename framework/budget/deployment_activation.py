@@ -63,31 +63,6 @@ async def pending_usage_diagnostics(
     }
 
 
-async def provision_deployment_recovery_role(sessions: SessionFactory) -> None:
-    """Provision only the deployment database principal, using its existing DDL privileges.
-
-    This is never called by web startup or a request. An unprivileged deployment
-    fails explicitly; it cannot grant itself privilege or weaken recovery checks.
-    """
-    async with bounded_session(sessions) as session:
-        await session.execute(sa.text("SELECT pg_advisory_xact_lock(hashtext('agentflow_budget_recovery'))"))
-        await session.execute(
-            sa.text("""
-            DO $role$
-            BEGIN
-                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='agentflow_budget_recovery') THEN
-                    CREATE ROLE agentflow_budget_recovery NOLOGIN;
-                END IF;
-                IF NOT pg_has_role(session_user, 'agentflow_budget_recovery', 'MEMBER') THEN
-                    EXECUTE format('GRANT agentflow_budget_recovery TO %I', session_user);
-                END IF;
-            END $role$;
-        """)
-        )
-        await require_recovery_role(session)
-        await session.commit()
-
-
 async def inspect_tenant_activation(
     sessions: SessionFactory,
     *,

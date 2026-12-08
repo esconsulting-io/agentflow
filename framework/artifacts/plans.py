@@ -24,7 +24,6 @@ MAX_PLAN_TITLE_CHARS = 80
 MIN_PLAN_STEPS = 1
 MAX_PLAN_STEPS = 20
 PLAN_STEP_ID_PATTERN = r"^step_\d+$"
-PLAN_STEP_KEYS = frozenset({"id", "content", "status", "order"})
 
 # How much of a step's body to show in an edit-delta clause before eliding.
 PLAN_DELTA_CONTENT_PREVIEW_CHARS = 60

@@ -198,7 +198,6 @@ class DatabaseBackedRegistry:
         self._cache_enabled = cache_enabled
         # Tenant-keyed name-to-id mappings: {tenant_key: {name: agent_id}}
         self._name_to_id_cache: dict[str, dict[str, str]] = {}
-        self._db = None
         self._llm_service = llm_service
         self._bootstrapped_tenants: set[str] = set()
         self._bootstrap_deferred_tenants: set[str] = set()
@@ -359,7 +358,7 @@ class DatabaseBackedRegistry:
         Raises:
             TenantRegistryUnavailable: If database is unavailable or not configured
         """
-        self._db = await self._require_database(
+        await self._require_database(
             operation="initialize",
             message="Agent registry initialization failed because the database is unavailable.",
             tenant_initialization=True,
@@ -832,22 +831,3 @@ class DatabaseBackedRegistry:
                 tenant_key=self._tenant_key(),
                 operation="get_agent_count",
             ) from exc
-
-    def get_cache_stats(self) -> dict[str, Any]:
-        """
-        Get statistics about the cache for the current tenant.
-
-        Returns:
-            Dictionary with cache statistics
-        """
-        tenant_key = self._tenant_key()
-        tenant_cache = self._cache.get(tenant_key, {})
-        tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
-
-        return {
-            "tenant": tenant_key,
-            "total_cached": len(tenant_cache),
-            "cache_enabled": self._cache_enabled,
-            "name_cache_size": len(tenant_name_cache),
-            "total_tenants_cached": len(self._cache),
-        }

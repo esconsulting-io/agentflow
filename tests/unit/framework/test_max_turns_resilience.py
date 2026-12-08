@@ -1889,7 +1889,7 @@ async def test_forced_final_retries_only_before_visible_output(monkeypatch, capt
         assert attempts == 1 and captured_persist == []
     else:
         _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
-        assert attempts == 2 and state.turn_state.total_turn_stream_retries == 1
+        assert attempts == 2
         assert state.turn_state.forced_final_attempts == 1
         assert captured_persist == [("final_no_tools", "Finished")]
     assert closed == list(range(1, attempts + 1))
@@ -2174,7 +2174,6 @@ async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(
     assert run_state.turn_state.completed is True
     assert run_state.turn_state.turn == 1
     assert run_state.turn_state.turn_stream_retries == 0
-    assert run_state.turn_state.total_turn_stream_retries == 1
     assert run_state.turn_budget.remaining_turns(run_state.turn_state.turn) == 1
 
 
@@ -2224,7 +2223,6 @@ async def test_third_consecutive_stream_timeout_is_terminal_original_error(monke
     assert len(retry_events) == 2
     assert terminal_errors[-1].content["error_type"] == "StreamIdleTimeout"
     assert run_state.turn_state.turn_stream_retries == 2
-    assert run_state.turn_state.total_turn_stream_retries == 2
 
 
 @pytest.mark.asyncio
@@ -2274,7 +2272,6 @@ async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatc
     assert all(0.25 <= delay <= 0.5 for delay in backoffs)
     assert run_state.turn_state.completed is True
     assert run_state.turn_state.turn_stream_retries == 0
-    assert run_state.turn_state.total_turn_stream_retries == 2
     assert scripted == []
 
 

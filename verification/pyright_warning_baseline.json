@@ -21,7 +21,7 @@
     "message": "Argument missing for parameter \"primarySubject\"",
     "path": "framework/budget/context.py",
     "rule": "reportCallIssue",
-    "count": 4
+    "count": 3
   },
   {
     "message": "Argument missing for parameter \"tenant_cap_usd_exact\"",
@@ -1779,7 +1779,7 @@
     "message": "No parameter named \"primary_subject\"",
     "path": "framework/budget/context.py",
     "rule": "reportCallIssue",
-    "count": 4
+    "count": 3
   },
   {
     "message": "No parameter named \"source_version\"",

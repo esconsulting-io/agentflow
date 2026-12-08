@@ -72,9 +72,6 @@ class ConnectionSecretContext:
 class KeyProvider(Protocol):
     """Encrypts and decrypts connection secrets under named keys."""
 
-    @property
-    def active_key_id(self) -> str: ...
-
     def encrypt(self, plaintext: bytes, *, associated_data: bytes) -> EncryptedSecret: ...
 
     def decrypt(self, secret: EncryptedSecret, *, associated_data: bytes) -> bytes: ...
@@ -98,10 +95,6 @@ class EnvironmentKeyProvider:
             raise ValueError("ENCRYPTION_KEY must be 32 bytes (64 hex characters)")
         derived = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_ENVIRONMENT_KEY_INFO).derive(master_key)
         self._aesgcm = AESGCM(derived)
-
-    @property
-    def active_key_id(self) -> str:
-        return ENVIRONMENT_KEY_ID
 
     def encrypt(self, plaintext: bytes, *, associated_data: bytes) -> EncryptedSecret:
         if not isinstance(plaintext, bytes) or not plaintext:

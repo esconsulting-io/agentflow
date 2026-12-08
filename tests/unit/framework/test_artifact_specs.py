@@ -1,24 +1,18 @@
 """Tests for artifact type specs: summarizers."""
 
 import json
-from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.artifacts.defaults import ProgressPhrase, get_artifact_default, load_artifact_defaults
 from framework.artifacts.progress import (
-    MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT,
     ArtifactProgressContractError,
     ArtifactResultDelta,
-    advance_artifact_progress,
     artifact_progress_payload,
-    artifact_progress_payload_from_updates,
     artifact_progress_state,
     artifact_progress_state_from_updates,
     artifact_result_delta_payload,
-    require_artifact_progress_payload,
     require_artifact_progress_state,
-    truncate_artifact_text,
 )
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -661,19 +655,10 @@ class TestArtifactDefaults:
             "progress_phase": "composition",
             "status_label": "Designing the canvas...",
         }
-        assert require_artifact_progress_payload("art_1", "motion_html_canvas", index=2) == {
-            "type": "artifact_progress",
-            "artifact_id": "art_1",
-            "artifact_type": "motion_html_canvas",
-            "phase": "motion",
-            "status": "Tuning the motion...",
-        }
 
     def test_artifact_progress_contract_is_required_for_producing_tools(self):
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
             require_artifact_progress_state("report", index=0)
-        with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_payload("art_1", "report", index=0)
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             require_artifact_progress_state("html_canvas", index=-1)
         with pytest.raises(ArtifactProgressContractError, match="progress index 99 is outside"):
@@ -689,57 +674,12 @@ class TestArtifactDefaults:
             "progress_phase": "composition",
             "status_label": "Designing the canvas...",
         }
-        assert artifact_progress_payload_from_updates(
-            "art_1",
-            "html_canvas",
-            progress_updates,
-            index=0,
-            owner_label="create_html_canvas",
-        ) == {
-            "type": "artifact_progress",
-            "artifact_id": "art_1",
-            "artifact_type": "html_canvas",
-            "phase": "brief",
-            "status": "Starting the canvas...",
-        }
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             artifact_progress_state_from_updates(progress_updates, index=-1, owner_label="create_html_canvas")
         with pytest.raises(ArtifactProgressContractError, match="progress index 9 is outside"):
             artifact_progress_state_from_updates(progress_updates, index=9, owner_label="create_html_canvas")
         with pytest.raises(ArtifactProgressContractError, match="create_html_canvas must declare progress_updates"):
             artifact_progress_state_from_updates((), index=0, owner_label="create_html_canvas")
-
-    async def test_advance_artifact_progress_requires_persisted_state(self, monkeypatch):
-        monkeypatch.setattr(
-            "framework.services.artifact_service.ArtifactService.update_artifact_state",
-            AsyncMock(return_value=None),
-        )
-
-        with pytest.raises(RuntimeError, match="disappeared while advancing progress"):
-            await advance_artifact_progress(
-                "art_1",
-                "html_canvas",
-                0,
-                progress_updates=(ProgressPhrase(phase="brief", status="Starting"),),
-                owner_label="create_html_canvas",
-            )
-
-    def test_truncate_artifact_text_rejects_non_string_values(self):
-        assert truncate_artifact_text(None, 20) == ""
-        assert truncate_artifact_text(" abc ", 20) == "abc"
-        with pytest.raises(ArtifactProgressContractError, match="string or None"):
-            truncate_artifact_text({"text": "abc"}, 20)  # type: ignore[arg-type]
-
-    def test_truncate_artifact_text_includes_marker_inside_limit(self):
-        truncated = truncate_artifact_text("x" * 30, 20)
-
-        assert len(truncated) == 20
-        assert truncated == "x" * 7 + "\n\n[truncated]"
-        assert truncate_artifact_text("x" * 30, MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT) == "\n\n[truncated]"
-
-    def test_truncate_artifact_text_rejects_limits_too_small_for_marker(self):
-        with pytest.raises(ArtifactProgressContractError, match="limit 12 must fit"):
-            truncate_artifact_text("x" * 30, MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT - 1)
 
     def test_podcast_episode_declares_progress_updates(self):
         podcast = _by_name()["podcast_episode"]
