@@ -29,6 +29,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
+| [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | ratchet | visitor |
 | [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
@@ -1415,6 +1416,62 @@ class Tool:
 
     def validate(self, args: dict) -> None:
         self._validator.validate(args)
+```
+
+<a id="data_2_naive_clock"></a>
+
+## DATA-2/naive-clock: UTC-naive clock helper
+
+- Mode: ratchet
+- Detector: visitor in `rules/data_2_naive_clock.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/clock.py, framework/utils/datetime_utils.py
+- Waiver: `# allow[DATA-2/naive-clock:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host.
+- Fix: Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / `as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another.
+- Good example in the tree: `framework/services/outbox_handlers.py:220`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from framework.database import clock as database_clock
+from framework.utils.datetime_utils import as_utc_naive, utc_now_naive
+
+
+async def stamp(row, session, value):
+    row.updated_at = utc_now_naive()
+    row.seen_at = as_utc_naive(value)
+    row.fire_at = await database_clock.now_naive(session)
+```
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from datetime import datetime, timezone
+
+
+def utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+
+
+def stamp(row, value):
+    row.updated_at = utc_now_aware()
+    row.seen_at = as_utc_aware(value)
+```
+
+Compliant (`framework/utils/datetime_utils.py`):
+
+```python
+from datetime import datetime, timezone
+
+
+def utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 ```
 
 <a id="data_5_raw_liveness_predicate"></a>

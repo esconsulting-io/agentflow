@@ -221,7 +221,7 @@ async def _run_wake(
 async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: int) -> list[GoalContinuationData]:
     db = await get_database()
     async with db.async_session_factory() as session:
-        now = await database_clock.utc_now_naive(session)
+        now = await database_clock.now_naive(session)
         legacy_cutoff = now - timedelta(seconds=stale_after_seconds)
         result = await session.execute(
             sa.text(
@@ -253,7 +253,7 @@ async def _list_overdue_goal_ids(*, limit: int) -> list[str]:
         return []
     db = await get_database()
     async with db.async_session_factory() as session:
-        now = await database_clock.utc_now_naive(session)
+        now = await database_clock.now_naive(session)
         result = await session.execute(
             sa.text(
                 f"""
@@ -285,7 +285,7 @@ async def _list_waiting_goals_without_active_continuations(
         return []
     db = await get_database()
     async with db.async_session_factory() as session:
-        cutoff = await database_clock.utc_now_naive(session) - timedelta(seconds=attention_nudge_after_seconds)
+        cutoff = await database_clock.now_naive(session) - timedelta(seconds=attention_nudge_after_seconds)
         result = await session.execute(
             sa.text(
                 """
@@ -335,7 +335,7 @@ async def _list_attention_reminder_goal_ids(
         return []
     db = await get_database()
     async with db.async_session_factory() as session:
-        cutoff = await database_clock.utc_now_naive(session) - timedelta(seconds=attention_reminder_after_seconds)
+        cutoff = await database_clock.now_naive(session) - timedelta(seconds=attention_reminder_after_seconds)
         result = await session.execute(
             sa.text(
                 f"""
@@ -381,7 +381,7 @@ async def _record_attention_reminder(
     *,
     attention_reminder_after_seconds: int,
 ) -> None:
-    now = await database_clock.utc_now_naive()
+    now = await database_clock.now_naive()
     snapshot = await GoalService.get_goal(goal_id)
     if snapshot is None or snapshot.goal.status != "waiting" or snapshot.goal.archived_at is not None:
         return

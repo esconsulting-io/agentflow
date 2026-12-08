@@ -226,7 +226,7 @@ async def test_relative_goal_waits_use_database_time_despite_application_clock_s
             async with db.async_session_factory() as session:
                 await session.execute(sa.text("SET LOCAL TIME ZONE 'America/New_York'"))
                 before = await session.scalar(sa.text("SELECT clock_timestamp() AT TIME ZONE 'UTC'"))
-                canonical = await database_clock.utc_now_naive(session)
+                canonical = await database_clock.now_naive(session)
                 assert canonical.tzinfo is None and abs((canonical - before).total_seconds()) < 1
             config = {"durationMs": 60000}
             prepared = await goal_workflow_primitives.request_goal_workflow_primitive(
@@ -512,7 +512,7 @@ async def test_daily_goal_budget_uses_database_window_despite_application_clock_
     from framework.services.goal_background_run_guard import enforce_goal_background_turn_budget
 
     db, owner, initial = timer_goal
-    now = await database_clock.utc_now_naive()
+    now = await database_clock.now_naive()
     async with db.async_session_factory() as session:
         for hours in (1, 2, 25, 26):
             root = f"goal_progress_{uuid4().hex}"

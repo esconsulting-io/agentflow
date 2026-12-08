@@ -1,4 +1,8 @@
-"""Database-authoritative UTC time for persisted scheduling and age decisions."""
+"""Database-authoritative UTC time for persisted scheduling and age decisions.
+
+The process-local clock helpers live in ``framework.utils.datetime_utils``; this module only reads the
+database server clock, so every replica decides ages and deadlines against one clock.
+"""
 
 from datetime import datetime
 
@@ -8,10 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_database
 
 
-async def utc_now_naive(session: AsyncSession | None = None) -> datetime:
-    """Read the server clock in the existing UTC-naive storage representation."""
+async def now_naive(session: AsyncSession | None = None) -> datetime:
+    """Read the database server clock as a UTC-naive datetime (DATA-2: naive columns only)."""
     if session is None:
         db = await get_database()
         async with db.async_session_factory() as owned_session:
-            return await utc_now_naive(owned_session)
+            return await now_naive(owned_session)
     return (await session.execute(text("SELECT clock_timestamp() AT TIME ZONE 'UTC'"))).scalar_one()

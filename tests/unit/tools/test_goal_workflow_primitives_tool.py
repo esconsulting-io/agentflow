@@ -209,7 +209,7 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_active_continuations(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(primitives.GoalService, "list_continuations", AsyncMock(return_value=[]))
 
 

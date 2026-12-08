@@ -408,7 +408,7 @@ async def test_wait_primitive_translates_reserved_autonomy_rejection(
 ) -> None:
     from tools.goals import primitives
 
-    monkeypatch.setattr(primitives.database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(primitives.database_clock, "now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(primitives.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(

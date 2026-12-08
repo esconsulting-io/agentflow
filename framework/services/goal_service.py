@@ -346,7 +346,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 if payload.deadline_at is not None and payload.deadline_at <= now:
                     raise GoalDeadlineNotFutureError()
                 existing = await session.execute(
@@ -604,7 +604,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 goal = await GoalService._fetch_latest_unarchived_goal_for_update(session, conversation_id)
                 next_version = goal.version + 1
                 archived_goal = await GoalService._archive_goal_run(
@@ -691,7 +691,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 goal = await GoalService._fetch_latest_unarchived_goal_for_update(session, conversation_id)
                 if goal.status not in GOAL_TERMINAL_STATUSES:
                     raise GoalServiceError(f"Cannot reopen goal {goal.id} while it is {goal.status}")
@@ -789,7 +789,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 goal = await GoalService._fetch_goal_for_update(session, goal_id)
                 if goal.archived_at is not None:
                     raise GoalServiceError("Archived goals cannot be updated")
@@ -924,7 +924,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 if payload.deadline_at is not None and payload.deadline_at <= now:
                     raise GoalDeadlineNotFutureError()
                 goal = await GoalService._fetch_goal_for_update(session, goal_id)
@@ -1068,7 +1068,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 goal = await GoalService._fetch_goal_for_update(session, goal_id)
                 if goal.archived_at is not None:
                     raise GoalServiceError("Archived goals cannot update journal")
@@ -1180,7 +1180,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 goal = await GoalService._fetch_current_open_goal_for_update(session, conversation_id)
                 if goal.status not in allowed_statuses:
                     raise GoalServiceError(f"Cannot {event_type} goal {goal.id} while it is {goal.status}")
@@ -1291,7 +1291,7 @@ class GoalService:
     ) -> _GoalContinuationMutation:
         """Apply the mutation in the caller's transaction; publish after its commit."""
         reject_reserved_goal_autonomy_metadata(payload.metadata)
-        now = await database_clock.utc_now_naive(session)
+        now = await database_clock.now_naive(session)
         continuation_id = _new_id(_CONTINUATION_ID_PREFIX)
         goal = await GoalService._fetch_goal_for_update(session, payload.goal_id)
         if goal.archived_at is not None or goal.status not in GOAL_ACTIVE_STATUSES:
@@ -1516,7 +1516,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 existing = await GoalService._fetch_continuation_for_update(session, continuation_id)
                 after_state: GoalTransitionState | None = None
                 continuation = await GoalService._close_continuation(
@@ -1594,7 +1594,7 @@ class GoalService:
         if not isinstance(workflow_run_id, str) or not workflow_run_id or workflow_run_id != workflow_run_id.strip():
             raise GoalServiceError("workflow_run_id must be a non-empty exact string")
         if session is not None:
-            now = await database_clock.utc_now_naive(session)
+            now = await database_clock.now_naive(session)
             result = await session.execute(
                 sa.text(
                     f"""
@@ -1642,7 +1642,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 mutation = await GoalService._record_continuation_request_in_session(
                     session,
                     continuation_id=continuation_id,
@@ -1680,7 +1680,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 try:
                     mutation = await GoalService._record_continuation_request_in_session(
                         session,
@@ -1984,7 +1984,7 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                now = await database_clock.utc_now_naive(session)
+                now = await database_clock.now_naive(session)
                 existing = await GoalService._fetch_continuation_for_update(session, continuation_id)
                 after_state: GoalTransitionState | None = None
                 continuation = await GoalService._mark_continuation_completed(
@@ -2082,7 +2082,7 @@ class GoalService:
             _reject_attention_reminder_metadata(payload.metadata)
         if is_attention_reminder != (expected_attention_episode_started_at is not None):
             raise GoalServiceError("System reminders require an expected attention episode")
-        now = await database_clock.utc_now_naive(session)
+        now = await database_clock.now_naive(session)
         closed_continuations: list[GoalContinuationData] = []
         goal = await GoalService._fetch_goal_for_update(session, goal_id)
         if goal.archived_at is not None:

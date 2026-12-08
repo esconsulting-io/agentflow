@@ -27,7 +27,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 @pytest.fixture(autouse=True)
 def _continuation_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(
         goal_continuations.GoalService,
         "get_continuation",

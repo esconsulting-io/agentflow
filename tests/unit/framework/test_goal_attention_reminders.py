@@ -72,7 +72,7 @@ async def _reconcile() -> reconciliation.GoalContinuationReconciliationResult:
 
 @pytest.fixture
 def isolated_reconciler(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(reconciliation, "_list_overdue_goal_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(

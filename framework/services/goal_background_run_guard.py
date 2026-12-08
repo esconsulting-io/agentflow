@@ -49,7 +49,7 @@ async def enforce_goal_background_turn_budget(
     """Return a waiting checkpoint when a hidden turn would exceed either limit."""
     counts = await ConversationService.count_goal_background_turns(
         snapshot.goal.conversation_id,
-        since=await database_clock.utc_now_naive() - timedelta(hours=24),
+        since=await database_clock.now_naive() - timedelta(hours=24),
         exclude_root_call_id=root_call_id,
         exclude_seed_part_id=seed_part_id,
     )

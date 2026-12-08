@@ -1029,7 +1029,7 @@ async def _goal_overview_for_snapshot(
         GoalService.list_recent_events(snapshot.goal.id, limit=20),
         GoalService.list_continuations(snapshot.goal.id, limit=20),
         ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
-        database_clock.utc_now_naive(),
+        database_clock.now_naive(),
     )
     timeline_total = events[-1].sequence
     marker = visible_goal_attention_marker(

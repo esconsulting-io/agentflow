@@ -86,7 +86,7 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
     async def controlled_database_clock(_session=None):
         return clock["now"]
 
-    monkeypatch.setattr(database_clock, "utc_now_naive", controlled_database_clock)
+    monkeypatch.setattr(database_clock, "now_naive", controlled_database_clock)
     monkeypatch.setattr("framework.database.postgresql.utc_now_naive", lambda: clock["now"])
 
     async with _goal_database(monkeypatch) as (database, conversation_id):

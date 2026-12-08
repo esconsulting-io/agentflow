@@ -24,7 +24,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 @pytest.fixture(autouse=True)
 def _goals_enabled_for_contoso(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
 
 

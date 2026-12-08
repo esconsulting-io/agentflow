@@ -624,7 +624,7 @@ async def _request_primitive(
     expected_event: dict[str, Any] | None = None,
     notices: list[str] | None = None,
 ) -> dict[str, Any]:
-    now = await database_clock.utc_now_naive()
+    now = await database_clock.now_naive()
     wait_configs = config["branches"] if primitive == "wait_for_any" else [config]
     for index, wait_config in enumerate(wait_configs):
         if wait_config.get("waitType") == "date" and _datetime_from_rfc3339(wait_config["targetDate"]) <= now:

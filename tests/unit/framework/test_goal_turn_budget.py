@@ -30,7 +30,7 @@ _USER_ID = canonical_test_user_id(RealTestDataFactory.create_unique_id("auth0"))
 
 @pytest.fixture(autouse=True)
 def _database_clock(monkeypatch):
-    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_NOW))
+    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_NOW))
 
 
 def _snapshot(*, status: str = "in_progress", version: int = 4) -> GoalSnapshot:

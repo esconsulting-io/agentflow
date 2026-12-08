@@ -63,7 +63,7 @@ def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
 def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Keep orchestration tests independent of PostgreSQL while exercising the real renderer."""
     recorded: list[dict[str, Any]] = []
-    monkeypatch.setattr(database_clock, "utc_now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
 
     async def _capture_transition_state(
         _session: Any,
