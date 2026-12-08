@@ -15,10 +15,12 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services import xai_tts_service
+from framework.utils.local_ttl_cache import MISSING
+from framework.utils.lru_cache import LruCache
 
 logger = get_logger()
 
-_preview_cache: dict[tuple[str, str], bytes] = {}
+_preview_cache: LruCache[tuple[str, str], bytes] = LruCache(max_weight=64)
 
 
 class PodcastVoice(BaseModel):
@@ -63,7 +65,7 @@ async def preview_podcast_voice(*, voice_id: str, current_user: AuthenticatedPri
     cache_key = (voice.id, language)
 
     cached = _preview_cache.get(cache_key)
-    if cached is not None:
+    if cached is not MISSING:
         return Response(content=cached, media_type=podcast_audio.MP3_CONTENT_TYPE)
 
     try:
@@ -86,7 +88,7 @@ async def preview_podcast_voice(*, voice_id: str, current_user: AuthenticatedPri
         )
         raise HTTPException(status_code=_tool_error_status(exc), detail=message) from exc
 
-    _preview_cache[cache_key] = audio
+    _preview_cache.set(cache_key, audio)
     return Response(content=audio, media_type=podcast_audio.MP3_CONTENT_TYPE)
 
 

@@ -12,6 +12,7 @@ from config.settings import settings
 
 _DEFAULT_PYODIDE_DIR = "/opt/agentflow/pyodide"
 _MANIFEST_PATH = Path(__file__).resolve().parents[3] / "sandbox" / "pyodide" / "assets.json"
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: under _VERIFY_LOCK; one entry per configured dir
 _VERIFIED_DIRS: set[str] = set()
 _VERIFY_LOCK = threading.Lock()
 

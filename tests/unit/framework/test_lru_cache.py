@@ -87,3 +87,16 @@ def test_concurrent_writers_never_exceed_the_budget() -> None:
 
     assert len(cache) == 50
     assert cache.weight == 50
+
+
+def test_add_stores_only_the_first_value_for_a_key_and_still_bounds_the_cache() -> None:
+    cache: LruCache[str, int] = LruCache(max_weight=2)
+
+    assert cache.add("a", 1) is True
+    assert cache.add("a", 2) is False
+    assert cache.get("a") == 1
+
+    assert cache.add("b", 3) is True
+    assert cache.add("a", 4) is False  # refreshes "a", so "b" is now least recently used
+    assert cache.add("c", 5) is True
+    assert list(cache) == ["a", "c"]

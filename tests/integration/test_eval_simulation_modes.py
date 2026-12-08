@@ -77,7 +77,7 @@ async def test_persisted_fixture_mode_preserves_legacy_and_isolates_generic_simu
     if mode == "custom":
         options["interaction_handler"] = custom
     monkeypatch.setattr(eval_environment_registry, "_environments", dict(eval_environment_registry._environments))
-    monkeypatch.setattr(dispatcher, "_environment_cache", dict(dispatcher._environment_cache))
+    monkeypatch.setattr(dispatcher, "_environment_cache", dispatcher.LruCache(max_weight=256))
     eval_environment_registry.register(EvalEnvironmentContribution(name=name, environment_root=root, **options))
     conversation = await ConversationService.create_conversation(
         owner_user_id=canonical_test_user_id("simulation-owner"), title="Simulation modes"

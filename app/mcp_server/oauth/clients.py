@@ -19,13 +19,13 @@ from dataclasses import dataclass
 import ipaddress
 import json
 import socket
-import time
 from typing import Any, Final, Literal
 from urllib.parse import SplitResult, urlsplit
 
 import httpx
 
 from app.mcp_server.oauth.tickets import TicketError, sign_ticket, verify_ticket
+from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 DCR_CLIENT_ID_PREFIX: Final = "mcpc_"
 CLAUDE_CODE_CLIENT_ID: Final = "https://claude.ai/oauth/claude-code-client-metadata"
@@ -46,7 +46,9 @@ _KNOWN_DESTINATIONS: Final = {
 
 # Test seam: an ``httpx`` transport used for CIMD fetches instead of the network.
 _cimd_transport: httpx.AsyncBaseTransport | None = None
-_cimd_cache: dict[str, tuple[float, ClientRegistration]] = {}
+_cimd_cache: TtlLruCache[str, ClientRegistration] = TtlLruCache(
+    max_entries=CIMD_CACHE_MAX_ENTRIES, ttl_seconds=CIMD_CACHE_TTL_SECONDS
+)
 
 
 class ClientError(Exception):
@@ -281,10 +283,9 @@ async def _fetch_cimd_document(url: str) -> Any:
 
 
 async def _cimd_client(client_id: str, allowed_redirect_uris: frozenset[str]) -> ClientRegistration:
-    now = time.monotonic()
     cached = _cimd_cache.get(client_id)
-    if cached is not None and cached[0] > now:
-        return cached[1]
+    if cached is not MISSING:
+        return cached
     document = await _fetch_cimd_document(client_id)
     if not isinstance(document, dict) or document.get("client_id") != client_id:
         raise ClientError("The client metadata document does not match its client_id URL.")
@@ -295,9 +296,7 @@ async def _cimd_client(client_id: str, allowed_redirect_uris: frozenset[str]) ->
     registration = ClientRegistration(
         client_id=client_id, client_name=client_name, redirect_uris=redirect_uris, kind="cimd"
     )
-    if len(_cimd_cache) >= CIMD_CACHE_MAX_ENTRIES:
-        _cimd_cache.pop(next(iter(_cimd_cache)))
-    _cimd_cache[client_id] = (now + CIMD_CACHE_TTL_SECONDS, registration)
+    _cimd_cache.set(client_id, registration)
     return registration
 
 

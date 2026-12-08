@@ -8,6 +8,7 @@ from typing import Literal, cast
 from config.settings import settings
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.lru_cache import LruCache
 
 logger = get_logger()
 
@@ -17,7 +18,7 @@ _VALID_SERVICE_TIERS: frozenset[ServiceTier] = frozenset({"auto", "default", "fl
 # Providers that accept the ``service_tier`` request parameter.
 _SERVICE_TIER_PROVIDERS = frozenset({"google", "openai", "xai"})
 _XAI_SERVICE_TIERS = frozenset({"auto", "default", "priority"})
-_LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: set[str] = set()
+_LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: LruCache[str, bool] = LruCache(max_weight=256)
 _tenant_service_tier: ContextVar[ServiceTier | None] = ContextVar("tenant_service_tier", default=None)
 
 
@@ -66,22 +67,20 @@ def service_tier_for_model(service_tier: str | None, model: str) -> ServiceTier 
     provider = get_model_provider(model, default=None)
     if provider == "xai" and service_tier not in _XAI_SERVICE_TIERS:
         provider_key = f"{provider}:{service_tier}"
-        if provider_key not in _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS:
+        if _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key, True):
             logger.warning(
                 f"service_tier={service_tier!r} is configured but provider {provider!r} "
                 "does not support that AgentFlow tier; leaving provider default"
             )
-            _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key)
         return None
 
     if provider in _SERVICE_TIER_PROVIDERS:
         return cast(ServiceTier, service_tier)
 
     provider_key = provider or "unknown"
-    if provider_key not in _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS:
+    if _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key, True):
         logger.warning(
             f"service_tier={service_tier!r} is configured but provider {provider_key!r} "
             "does not support AgentFlow service tiers; leaving provider default"
         )
-        _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key)
     return None

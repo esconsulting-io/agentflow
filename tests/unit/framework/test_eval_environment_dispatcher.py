@@ -242,12 +242,15 @@ async def test_argument_mismatch_and_exhaustion_fail_closed():
     )
     assert mismatch[-1].content["error_type"] == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
 
-    dispatcher._environment_cache["ordered-test"] = dispatcher.EvalEnvironment(
-        eval_environment="ordered-test",
-        format_version=1,
-        initial_state={},
-        interactions=(dispatcher.EvalInteraction(tool="read_status", arguments={}, result="ok", access="read"),),
-        known_tools=frozenset({"read_status"}),
+    dispatcher._environment_cache.set(
+        "ordered-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="ordered-test",
+            format_version=1,
+            initial_state={},
+            interactions=(dispatcher.EvalInteraction(tool="read_status", arguments={}, result="ok", access="read"),),
+            known_tools=frozenset({"read_status"}),
+        ),
     )
     ordered_call = {
         "eval_environment": "ordered-test",
@@ -306,12 +309,15 @@ async def test_environment_write_updates_session_state_and_unsupported_write_is_
         access="write",
         data_updates={"status": "done"},
     )
-    dispatcher._environment_cache["state-test"] = dispatcher.EvalEnvironment(
-        eval_environment="state-test",
-        format_version=1,
-        initial_state={"status": "pending"},
-        interactions=(interaction,),
-        known_tools=frozenset({"environment_write"}),
+    dispatcher._environment_cache.set(
+        "state-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="state-test",
+            format_version=1,
+            initial_state={"status": "pending"},
+            interactions=(interaction,),
+            known_tools=frozenset({"environment_write"}),
+        ),
     )
 
     result = await dispatcher.dispatch_eval_environment_tool(
@@ -323,10 +329,15 @@ async def test_environment_write_updates_session_state_and_unsupported_write_is_
     assert result == {"ok": True}
     assert await dispatcher.eval_environment_state_snapshot("state-test", "state-conversation") == {"status": "done"}
 
-    dispatcher._environment_cache["bad-write"] = replace(
-        dispatcher._environment_cache["state-test"],
-        eval_environment="bad-write",
-        interactions=(replace(interaction, data_updates={}),),
+    state_test = dispatcher._environment_cache.get("state-test")
+    assert isinstance(state_test, dispatcher.EvalEnvironment)
+    dispatcher._environment_cache.set(
+        "bad-write",
+        replace(
+            state_test,
+            eval_environment="bad-write",
+            interactions=(replace(interaction, data_updates={}),),
+        ),
     )
     with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
         await dispatcher.dispatch_eval_environment_tool(
@@ -363,12 +374,15 @@ async def test_lookup_environment_matches_by_default_and_query():
         match_query_contains="acme",
         match_arguments={"objects": ["accounts"]},
     )
-    dispatcher._environment_cache["lookup-test"] = dispatcher.EvalEnvironment(
-        eval_environment="lookup-test",
-        format_version=2,
-        initial_state={},
-        interactions=(specific, accounts_default, contacts_default),
-        known_tools=frozenset({"search_records"}),
+    dispatcher._environment_cache.set(
+        "lookup-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="lookup-test",
+            format_version=2,
+            initial_state={},
+            interactions=(specific, accounts_default, contacts_default),
+            known_tools=frozenset({"search_records"}),
+        ),
     )
 
     exact = await dispatcher.dispatch_eval_environment_tool(
@@ -418,12 +432,15 @@ async def test_lookup_environment_matches_query_only_without_match_arguments():
         access="read",
         is_default=True,
     )
-    dispatcher._environment_cache["query-only-test"] = dispatcher.EvalEnvironment(
-        eval_environment="query-only-test",
-        format_version=2,
-        initial_state={},
-        interactions=(henderson, not_found, fallback),
-        known_tools=frozenset({"search_records"}),
+    dispatcher._environment_cache.set(
+        "query-only-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="query-only-test",
+            format_version=2,
+            initial_state={},
+            interactions=(henderson, not_found, fallback),
+            known_tools=frozenset({"search_records"}),
+        ),
     )
 
     henderson_result = await dispatcher.dispatch_eval_environment_tool(
@@ -476,12 +493,15 @@ async def test_lookup_environment_rejects_ambiguous_partial_matches():
         access="read",
         match_query_contains="corp",
     )
-    dispatcher._environment_cache["ambiguous-test"] = dispatcher.EvalEnvironment(
-        eval_environment="ambiguous-test",
-        format_version=2,
-        initial_state={},
-        interactions=(acme_rule, corp_rule),
-        known_tools=frozenset({"search_records"}),
+    dispatcher._environment_cache.set(
+        "ambiguous-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="ambiguous-test",
+            format_version=2,
+            initial_state={},
+            interactions=(acme_rule, corp_rule),
+            known_tools=frozenset({"search_records"}),
+        ),
     )
 
     with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
@@ -509,12 +529,15 @@ async def test_lookup_environment_prefers_more_specific_partial_match():
         access="read",
         match_query_contains="last meeting with globex",
     )
-    dispatcher._environment_cache["specificity-test"] = dispatcher.EvalEnvironment(
-        eval_environment="specificity-test",
-        format_version=2,
-        initial_state={},
-        interactions=(broad_rule, specific_rule),
-        known_tools=frozenset({"search_meetings"}),
+    dispatcher._environment_cache.set(
+        "specificity-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="specificity-test",
+            format_version=2,
+            initial_state={},
+            interactions=(broad_rule, specific_rule),
+            known_tools=frozenset({"search_meetings"}),
+        ),
     )
 
     result = await dispatcher.dispatch_eval_environment_tool(
@@ -541,12 +564,15 @@ async def test_lookup_environment_prefers_empty_history_over_longer_unrelated_ke
         access="read",
         match_query_contains="budget proposal",
     )
-    dispatcher._environment_cache["empty-history-specificity-test"] = dispatcher.EvalEnvironment(
-        eval_environment="empty-history-specificity-test",
-        format_version=2,
-        initial_state={},
-        interactions=(empty_rule, populated_rule),
-        known_tools=frozenset({"emails"}),
+    dispatcher._environment_cache.set(
+        "empty-history-specificity-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="empty-history-specificity-test",
+            format_version=2,
+            initial_state={},
+            interactions=(empty_rule, populated_rule),
+            known_tools=frozenset({"emails"}),
+        ),
     )
 
     result = await dispatcher.dispatch_eval_environment_tool(
@@ -622,12 +648,15 @@ async def test_lookup_environment_selects_object_scoped_default():
         access="read",
         is_default=True,
     )
-    dispatcher._environment_cache["scoped-default-test"] = dispatcher.EvalEnvironment(
-        eval_environment="scoped-default-test",
-        format_version=2,
-        initial_state={},
-        interactions=(contacts_default, accounts_default, global_default),
-        known_tools=frozenset({"search_records"}),
+    dispatcher._environment_cache.set(
+        "scoped-default-test",
+        dispatcher.EvalEnvironment(
+            eval_environment="scoped-default-test",
+            format_version=2,
+            initial_state={},
+            interactions=(contacts_default, accounts_default, global_default),
+            known_tools=frozenset({"search_records"}),
+        ),
     )
 
     contacts = await dispatcher.dispatch_eval_environment_tool(

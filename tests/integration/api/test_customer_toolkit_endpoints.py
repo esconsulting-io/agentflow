@@ -97,7 +97,7 @@ def toolkit_s3_objects(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
     def _factory(_tenant: str) -> _InMemoryS3:
         return _InMemoryS3()
 
-    monkeypatch.setattr(s3_service_module, "_tenant_s3_services", {})
+    monkeypatch.setattr(s3_service_module, "_tenant_s3_services", s3_service_module.LruCache(max_weight=256))
     monkeypatch.setattr(s3_service_module, "get_s3_service", _factory)
     monkeypatch.setattr(toolkit_service_module, "get_s3_service", _factory)
     monkeypatch.setattr(module_source_module, "get_s3_service", _factory)

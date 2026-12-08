@@ -30,6 +30,7 @@ from framework.knowledge.source_files import SourceGenerationConflict, SourceRem
 from framework.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.lru_cache import LruCache
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
@@ -69,7 +70,7 @@ class _PreparedDocumentChunkBatch:
 # HNSW probe stops after ``ef_search`` neighbours from every KB in the shared
 # table, so a small KB gets only the few of them that are its own rows.
 _MIN_PGVECTOR_VERSION = (0, 8, 0)
-_iterative_scan_verified_tenants: set[str | None] = set()
+_iterative_scan_verified_tenants: LruCache[str | None, bool] = LruCache(max_weight=1024)
 
 
 def _parse_command_tag_count(result: str | None, command: str) -> int:
@@ -116,7 +117,7 @@ async def _require_iterative_index_scan(conn: asyncpg.Connection) -> None:
             details={"installed_version": installed, "required_version": required},
             retryable=False,
         )
-    _iterative_scan_verified_tenants.add(tenant)
+    _iterative_scan_verified_tenants.set(tenant, True)
 
 
 def _document_uuid(*, kb_id: str, source_file: str) -> str:

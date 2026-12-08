@@ -63,6 +63,22 @@ class LruCache(Generic[K, V]):
                 _old_key, (_old_value, old_weight) = self._entries.popitem(last=False)
                 self._weight -= old_weight
 
+    def add(self, key: K, value: V) -> bool:
+        """Store ``value`` unless ``key`` is already stored; ``True`` when this call stored it (a once-per-key gate)."""
+        weight = self._weigh(key, value)
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+                return False
+            if weight > self._max_weight:
+                return True
+            self._entries[key] = (value, weight)
+            self._weight += weight
+            while self._weight > self._max_weight:
+                _old_key, (_old_value, old_weight) = self._entries.popitem(last=False)
+                self._weight -= old_weight
+            return True
+
     def delete(self, key: K) -> None:
         """Drop ``key`` if present."""
         with self._lock:

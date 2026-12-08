@@ -35,11 +35,13 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentInteractionOutcome,
     EvalEnvironmentInteractionRequest,
 )
+from framework.utils.local_ttl_cache import MISSING
+from framework.utils.lru_cache import LruCache
 
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
 _OPTIONAL_ENVIRONMENT_KEYS = frozenset({"live_tools", "tool_alternatives"})
-_environment_cache: dict[str, EvalEnvironment] = {}
+_environment_cache: LruCache[str, EvalEnvironment] = LruCache(max_weight=256)
 
 
 def _argument_differences(expected: dict[str, Any], actual: dict[str, Any]) -> str:
@@ -466,7 +468,7 @@ def _validate_environment_shape(raw: Any, *, path: Path) -> None:
 
 def _load_environment(eval_environment: str) -> EvalEnvironment:
     cached = _environment_cache.get(eval_environment)
-    if cached is not None:
+    if cached is not MISSING:
         return cached
     contribution = eval_environment_registry.get(eval_environment)
     if contribution is None:
@@ -501,7 +503,7 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
         live_tools=live_tools,
         tool_alternatives=_parse_tool_alternatives(raw, path=path, mocked_tools=known_tools, live_tools=live_tools),
     )
-    _environment_cache[eval_environment] = environment
+    _environment_cache.set(eval_environment, environment)
     return environment
 
 

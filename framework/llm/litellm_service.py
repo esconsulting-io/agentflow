@@ -268,6 +268,7 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_model,
 )
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
+from framework.utils.lru_cache import LruCache
 from framework.utils.rate_limit import increment_window_counter
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
@@ -2168,7 +2169,7 @@ def _provider_tag_for_model(model_name: str) -> str:
     return provider or "unknown"
 
 
-_LOGGED_UNSUPPORTED_PARAMS: set[tuple[str, str, str]] = set()
+_LOGGED_UNSUPPORTED_PARAMS: LruCache[tuple[str, str, str], bool] = LruCache(max_weight=1024)
 
 _REASONING_REPLAY_SUPPRESSED_METRIC = "reasoning_blocks_replay_suppressed"
 
@@ -2182,8 +2183,7 @@ def _record_sampling_param_omission(
     """Record a supplied sampling parameter that was safely omitted at dispatch."""
     provider = _provider_tag_for_model(model_name)
     key = (provider, param_name, "model_capability")
-    if key not in _LOGGED_UNSUPPORTED_PARAMS:
-        _LOGGED_UNSUPPORTED_PARAMS.add(key)
+    if _LOGGED_UNSUPPORTED_PARAMS.add(key, True):
         logger.warning(
             f"Sampling parameter '{param_name}' is not supported by the AgentFlow capability contract for "
             f"model '{model_name}'; omitting it before provider dispatch.",

@@ -33,6 +33,8 @@ from framework.database.connection import validate_tenant_name
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.local_ttl_cache import MISSING
+from framework.utils.lru_cache import LruCache
 from framework.utils.timeout_utils import DEFAULT_TIMEOUTS, run_with_timeout
 
 logger = get_logger()
@@ -1015,7 +1017,7 @@ class S3Service:
 
 
 # Tenant-scoped service cache
-_tenant_s3_services: dict[str, S3Service] = {}
+_tenant_s3_services: LruCache[str, S3Service] = LruCache(max_weight=256)
 
 
 def get_s3_service(tenant: str) -> S3Service:
@@ -1028,6 +1030,8 @@ def get_s3_service(tenant: str) -> S3Service:
         S3Service instance for the specified tenant
     """
     tenant = validate_tenant_name(tenant)
-    if tenant not in _tenant_s3_services:
-        _tenant_s3_services[tenant] = S3Service(tenant)
-    return _tenant_s3_services[tenant]
+    service = _tenant_s3_services.get(tenant)
+    if service is MISSING:
+        service = S3Service(tenant)
+        _tenant_s3_services.set(tenant, service)
+    return service
