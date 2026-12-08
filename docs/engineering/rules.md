@@ -17,7 +17,9 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-2/cancelled-with-others](#async_2_cancelled_with_others) | cancellation caught with ordinary errors and not re-raised | block | visitor |
 | [ASYNC-2/suppressed-cancellation](#async_2_suppressed_cancellation) | streaming cleanup swallows cancellation | block | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
+| [ASYNC-3/module-global-state](#async_3_module_global_state) | mutable module-level state | ratchet | visitor |
 | [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
+| [ASYNC-3/unbounded-gather](#async_3_unbounded_gather) | asyncio.gather over data-sized input without a concurrency bound | ratchet | visitor |
 | [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
@@ -49,6 +51,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | ratchet | script |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
+| [LAYER-2/postgresql-database-methods](#layer_2_postgresql_database_methods) | public methods on PostgreSQLDatabase | ratchet | script |
 | [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
 | [MIG-2/naming](#mig_2_naming) | revision file name, id and parent | block | script |
 | [MIG-3/downgrade](#mig_3_downgrade) | downgrade() that does nothing | block | visitor |
@@ -89,6 +92,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [TEST-3/shared-fixture](#test_3_shared_fixture) | fixture name defined in 3+ test modules | ratchet | script |
 | [TEST-3/slow-sleep](#test_3_slow_sleep) | unit/component test sleeps over 50 ms or asserts on elapsed time | ratchet | visitor |
 | [TYPE-1/pyright-baseline](#type_1_pyright_baseline) | pyright error, new pyright warning, or a broken type contract | external | external |
+| [TYPE-2/dict-any](#type_2_dict_any) | dict[str, Any] in a public database/service/endpoint signature | ratchet | visitor |
 
 <a id="af_2_runtime_ddl"></a>
 
@@ -623,6 +627,96 @@ async def start(work) -> None:
     await task
 ```
 
+<a id="async_3_module_global_state"></a>
+
+## ASYNC-3/module-global-state: mutable module-level state
+
+- Mode: ratchet
+- Detector: visitor in `rules/async_3_module_global_state.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[ASYNC-3/module-global-state:<case>]: <reason>` on the line or the comment line above; allowed cases: `import-time-registry`: filled only while modules import (decorators or registration calls at import time) and read-only after startup; `locked-bounded-cache`: a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: Module state outlives requests and tenants: it leaks data across tenants, grows without bound (the OAuth refresh-lock map), races between coroutines and threads, and makes tests order-dependent because nothing resets it.
+- Fix: Give the state an owner with a lifetime: an instance created in the app lifespan and passed in (or held on `app.state`), a `ContextVar` for per-request/per-task values, or a bounded cache object (`cachetools.TTLCache`/`LRUCache`) owned by a class, with a lock when coroutines or threads share it. A registry filled by decorators at import time should freeze after import. Never `global` from a function.
+- Good example in the tree: `framework/llm/capacity.py:21`
+
+Violation (`framework/services/example_state.py`):
+
+```python
+from collections import OrderedDict, defaultdict
+
+_client = None
+_cache: dict[str, str] = {}
+_seen = set()
+_by_tenant = defaultdict(list)
+_recent: OrderedDict[str, int] = OrderedDict()
+_queue = []
+_counts = {"hits": 0}
+
+
+def get_client(factory):
+    global _client
+    if _client is None:
+        _client = factory()
+    return _client
+
+
+def remember(key: str, value: str) -> None:
+    _cache[key] = value
+    _seen.add(key)
+    _by_tenant[key].append(value)
+
+
+def forget(key: str) -> None:
+    del _recent[key]
+
+
+def push(item) -> None:
+    _queue.append(item)
+
+
+def hit() -> None:
+    _counts["hits"] += 1
+```
+
+Compliant (`framework/services/example_state.py`):
+
+```python
+from contextvars import ContextVar
+
+SUPPORTED = {"a", "b"}  # never mutated: a constant
+DEFAULTS: dict[str, int] = {"limit": 10}
+ORDER = ["first", "second"]
+
+_ALIASES: dict[str, str] = {}
+for _name in ORDER:  # filled while the module imports, read-only afterwards
+    _ALIASES[_name.upper()] = _name
+
+_current_tenant: ContextVar[str | None] = ContextVar("current_tenant", default=None)
+
+
+class Registry:
+    """State with an owner and a lifetime: created in the app lifespan and passed in."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, str] = {}
+
+    def add(self, key: str, value: str) -> None:
+        self._items[key] = value
+
+
+def build(keys: list[str]) -> dict[str, int]:
+    SUPPORTED = set()  # a local of the same name shadows the module constant
+    SUPPORTED.add("c")
+    result = {}
+    for key in keys:
+        result[key] = DEFAULTS["limit"]
+    return result
+
+
+def lookup(name: str) -> str:
+    return _ALIASES.get(name, name)
+```
+
 <a id="async_3_tenant_loop"></a>
 
 ## ASYNC-3/tenant-loop: hand-rolled per-tenant loop
@@ -687,6 +781,143 @@ async def lane(pending, poll) -> None:
     for tenant in pending:
         async with tenant_context(tenant):
             await poll(tenant)
+```
+
+<a id="async_3_unbounded_gather"></a>
+
+## ASYNC-3/unbounded-gather: asyncio.gather over data-sized input without a concurrency bound
+
+- Mode: ratchet
+- Detector: visitor in `rules/async_3_unbounded_gather.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/knowledge/internals/concurrency.py
+- Waiver: `# allow[ASYNC-3/unbounded-gather:<case>]: <reason>` on the line or the comment line above; allowed cases: `capped-upstream`: the input is already capped by an admission limit the gather cannot see (claimed job capacity, a validated maximum list length); the waiver names the limit. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: A gather over data-sized input starts one coroutine per row at once: one database connection, provider call or socket each, so a large tenant exhausts the connection pool or trips provider rate limits for everyone.
+- Fix: Bound the fan-out: `await semaphore_gather(*(load(r) for r in rows), max_concurrent=N)` (framework.knowledge.internals.concurrency; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in `async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead (QRY-4): a gather does not fix an N+1.
+- Good example in the tree: `framework/knowledge/multi_kb_search.py:189`
+
+Violation (`framework/services/example_fan_out.py`):
+
+```python
+import asyncio
+
+
+async def load_all(rows, load):
+    return await asyncio.gather(*(load(row) for row in rows))
+
+
+async def load_list(rows, load):
+    return await asyncio.gather(*[load(row) for row in rows], return_exceptions=True)
+
+
+async def start_tasks(rows, load):
+    tasks = []
+    for row in rows:
+        tasks.append(asyncio.create_task(load(row)))
+    return await asyncio.gather(*tasks)
+
+
+async def by_key(rows, load):
+    pending = {}
+    for row in rows:
+        pending[row.id] = asyncio.create_task(load(row))
+    await asyncio.gather(*pending.values())
+
+
+async def built_by_comprehension(rows, load):
+    coros = [load(row) for row in rows if row.active]
+    return await asyncio.gather(*coros)
+
+
+async def re_yielded(rows, load):
+    pending = [load(row) for row in rows]
+    return await asyncio.gather(*(coro for coro in pending))
+```
+
+Compliant (`framework/services/example_fan_out.py`):
+
+```python
+import asyncio
+
+from framework.knowledge.internals.concurrency import semaphore_gather
+
+LOAD_CONCURRENCY = 8
+KINDS = ("agents", "tools")
+
+
+async def fixed_pair(a, b):
+    return await asyncio.gather(a(), b())  # literal awaitables: fixed by the code
+
+
+async def helper(rows, load):
+    return await semaphore_gather(*(load(row) for row in rows), max_concurrent=LOAD_CONCURRENCY)
+
+
+async def with_semaphore(rows, load):
+    semaphore = asyncio.Semaphore(LOAD_CONCURRENCY)
+
+    async def one(row):
+        async with semaphore:
+            return await load(row)
+
+    return await asyncio.gather(*(one(row) for row in rows))
+
+
+async def constant_input(load):
+    return await asyncio.gather(*(load(kind) for kind in KINDS))
+
+
+async def literal_input(load):
+    return await asyncio.gather(*(load(kind) for kind in ("a", "b", "c")))
+
+
+async def batched(rows, load):
+    for offset in range(0, len(rows), LOAD_CONCURRENCY):
+        batch = rows[offset : offset + LOAD_CONCURRENCY]
+        await asyncio.gather(*(load(row) for row in batch))
+
+
+async def lanes(spec, lane):
+    count = min(spec.concurrency, 4)
+    await asyncio.gather(*(lane() for _ in range(count)))
+
+
+async def teardown(tasks_by_id):
+    pending = [task for task in tasks_by_id.values() if not task.done()]
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def drain(owned_tasks):
+    await asyncio.gather(*owned_tasks, return_exceptions=True)  # a parameter: tasks someone else owns
+```
+
+Compliant (`framework/services/example_bounded_helper.py`):
+
+```python
+import asyncio
+
+_GATE = asyncio.Semaphore(4)
+
+
+async def _resolve_bounded(ref, resolve):
+    async with _GATE:
+        return await resolve(ref)
+
+
+async def resolve_all(refs, resolve):
+    return await asyncio.gather(*(_resolve_bounded(ref, resolve) for ref in refs))
+```
+
+Compliant (`framework/knowledge/internals/concurrency.py`):
+
+```python
+import asyncio
+
+
+async def semaphore_gather(*coroutines, max_concurrent=None):
+    active = [asyncio.create_task(coroutine) for coroutine in coroutines]
+    return await asyncio.gather(*active)
 ```
 
 <a id="async_3_while_true"></a>
@@ -1976,6 +2207,18 @@ if TYPE_CHECKING:
 def render(rows: list["Event"]) -> str:
     return json.dumps(rows)
 ```
+
+<a id="layer_2_postgresql_database_methods"></a>
+
+## LAYER-2/postgresql-database-methods: public methods on PostgreSQLDatabase
+
+- Mode: ratchet (metric, limit 0)
+- Detector: script in `rules/layer_2_postgresql_database_methods.py`
+- Scope: framework/database/**
+- Waiver: `# allow[LAYER-2/postgresql-database-methods:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Every caller of every aggregate depends on one 3,700-line class, so a change to any query reloads, re-tests and risks all of them, and transaction rules hide in whichever method happens to run first.
+- Fix: Do not add a public method to PostgreSQLDatabase or its `_*Mixin` bases. Put the query in the store module of its aggregate under framework/database/ (a module of functions that take an `AsyncSession`), call it from the service, and when you move an existing method out, delete it here and run `make rules-update`.
+- Good example in the tree: `framework/database/tenant_catalog.py:91`
 
 <a id="mig_1_schema_drift"></a>
 
@@ -3955,3 +4198,114 @@ async def test_out_of_scope():
 - Why: Types are the cheapest contract the code has. New warnings in old files and errors anywhere are how None-handling and shape bugs reach production.
 - Fix: Fix the diagnostic: annotate, narrow or cast at the boundary. A `type: ignore` names its rule (`# pyright: ignore[reportX]`). The warning baseline only shrinks; never add to it by hand.
 - Good example in the tree: `framework/services/sql_validator_base.py`
+
+<a id="type_2_dict_any"></a>
+
+## TYPE-2/dict-any: dict[str, Any] in a public database/service/endpoint signature
+
+- Mode: ratchet
+- Detector: visitor in `rules/type_2_dict_any.py`
+- Scope: framework/database/**, framework/services/**, app/endpoints/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[TYPE-2/dict-any:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: With `dict[str, Any]` a renamed or misspelt key still type-checks and turns into a `None` (or a dropped field) at runtime, on exactly the data paths where that loses data.
+- Fix: Give the shape a name: a Pydantic model or `TypedDict` for a known shape, a domain dataclass for a row, or a `JsonObject` alias (`Annotated[dict[str, Any], Field(strict=True)]`, as framework/goals/models.py:19 declares) for genuinely open JSON such as a stored payload or provider metadata. Private helpers (`_name`) are not counted, but prefer the same types there.
+- Good example in the tree: `framework/database/tenant_catalog.py:91`
+
+Violation (`framework/services/example_service.py`):
+
+```python
+from collections.abc import Callable
+from typing import Any, Dict, Optional
+
+
+def load_settings(tenant: str) -> dict[str, Any]:
+    return {}
+
+
+async def save_rows(rows: list[dict[str, Any]]) -> None:
+    return None
+
+
+def merge(
+    base: Dict[str, Any],
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    return None
+
+
+def pair() -> tuple[dict[str, Any], dict[str, Any]]:
+    return {}, {}
+
+
+def maybe(payload: dict[str, Any] | None) -> None:
+    return None
+
+
+def factory(build: Callable[..., dict[str, Any]]) -> None:
+    return None
+
+
+class ExampleService:
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.config = config
+
+    async def update(self, changes: "dict[str, Any]") -> None:
+        return None
+```
+
+Compliant (`framework/services/example_service.py`):
+
+```python
+from typing import Annotated, Any, TypeAlias
+
+from pydantic import BaseModel, Field
+
+JsonObject: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
+
+
+class Settings(BaseModel):
+    region: str
+
+
+def load_settings(tenant: str) -> Settings:
+    return Settings(region=tenant)
+
+
+def store_payload(payload: JsonObject) -> None:  # an alias is not expanded: the rule reads the written text
+    return None
+
+
+def counts(by_name: dict[str, int]) -> list[Any]:  # not dict[str, Any]
+    return []
+
+
+def _private_helper(row: dict[str, Any]) -> dict[str, Any]:  # private: not counted
+    return row
+
+
+class _PrivateHelper:
+    def build(self, row: dict[str, Any]) -> None:  # inside a private class: not counted
+        return None
+
+
+def outer() -> None:
+    def nested(row: dict[str, Any]) -> None:  # nested in a function: private
+        return None
+
+    nested({})
+
+
+def local_variable() -> None:
+    values: dict[str, Any] = {}  # a variable annotation, not a signature
+    del values
+```
+
+Compliant (`framework/utils/example.py`):
+
+```python
+from typing import Any
+
+
+def helper(row: dict[str, Any]) -> dict[str, Any]:  # outside database/services/endpoints
+    return row
+```
