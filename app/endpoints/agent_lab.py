@@ -70,6 +70,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent as AgentRow, Conversation as ConversationRow, ConversationPart
+from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.tool_behavior import ToolBehavior, tool_contract_hash, tool_output_schema
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
@@ -2020,11 +2021,9 @@ async def get_agent_lab_seed(
 
 
 def _recommendation_in_progress_error(attempt_id: str) -> ApiError:
+    message = "Recommendations are already being generated"
     return ApiError(
-        status.HTTP_409_CONFLICT,
-        "agent_lab_recommendation_in_progress",
-        "Recommendations are already being generated",
-        {"attempt_id": attempt_id},
+        status.HTTP_409_CONFLICT, ErrorCode.AGENT_LAB_RECOMMENDATION_IN_PROGRESS, message, {"attempt_id": attempt_id}
     )
 
 

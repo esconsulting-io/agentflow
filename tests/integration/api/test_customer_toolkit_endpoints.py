@@ -715,6 +715,12 @@ async def test_create_tool_for_unknown_agent_returns_404_and_writes_nothing(admi
         "code": "agent_not_found",
         "message": f"Agents not found: {bogus_agent_id}.",
         "details": {"agent_ids": [bogus_agent_id]},
+        "detail": {
+            "code": "agent_not_found",
+            "error_code": "agent_not_found",
+            "message": f"Agents not found: {bogus_agent_id}.",
+            "agent_ids": [bogus_agent_id],
+        },
     }
 
     db = await get_database()

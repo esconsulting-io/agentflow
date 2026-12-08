@@ -60,8 +60,8 @@ async def test_enablement_reports_conflict_when_required_tool_is_disabled(monkey
     with pytest.raises(ApiError) as error:
         await _patch_available(True)
     assert error.value.status_code == 409
-    assert error.value.body.code == "knowledge_base_required_tool_conflict"
-    assert error.value.body.message == "Required tools are missing or unavailable: read_kb_document"
+    assert error.value.code == "knowledge_base_required_tool_conflict"
+    assert error.value.message == "Required tools are missing or unavailable: read_kb_document"
 
 
 async def test_availability_update_preserves_assignments_and_invalidates_runtime(monkeypatch):
@@ -118,7 +118,7 @@ async def test_availability_update_returns_not_found_for_missing_knowledge_base(
         await _patch_available(False)
 
     assert exc_info.value.status_code == 404
-    assert exc_info.value.body.code == "knowledge_base_not_found"
+    assert exc_info.value.code == "knowledge_base_not_found"
 
 
 async def test_availability_update_returns_conflict_for_quarantined_knowledge_base(monkeypatch):
@@ -132,7 +132,7 @@ async def test_availability_update_returns_conflict_for_quarantined_knowledge_ba
         await _patch_available(True)
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.body.code == "knowledge_base_quarantined"
+    assert exc_info.value.code == "knowledge_base_quarantined"
 
 
 async def test_availability_update_rejects_non_admin_before_loading_the_knowledge_base(monkeypatch, authorize_kb):
@@ -148,7 +148,7 @@ async def test_availability_update_rejects_non_admin_before_loading_the_knowledg
         await _patch_available(False)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.body.code == "permission_denied"
+    assert exc_info.value.code == "permission_denied"
     authorize_kb.assert_not_awaited()
     get_database.assert_not_awaited()
 
@@ -168,5 +168,5 @@ async def test_availability_update_rejects_signed_scope_denial_before_database_w
         await _patch_available(False)
 
     assert exc_info.value.status_code == 404
-    assert exc_info.value.body.code == "knowledge_base_not_found"
+    assert exc_info.value.code == "knowledge_base_not_found"
     get_database.assert_not_awaited()

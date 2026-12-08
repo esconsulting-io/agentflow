@@ -75,6 +75,7 @@ from framework.context.tool_context import (
 from framework.database.base import ConversationRecallMatch, PromptBlockData, PromptBlockDefinition, PromptConfigData
 from framework.database.connection import get_database
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -167,7 +168,7 @@ async def _require_prompt_admin(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> AuthenticatedPrincipal:
     if not await is_tenant_admin_principal(current_user, detail=_ADMIN_MESSAGE):
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _ADMIN_MESSAGE)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ADMIN_MESSAGE)
     return current_user
 
 
@@ -182,13 +183,15 @@ PromptAdmin = Annotated[AuthenticatedPrincipal, Depends(_require_scoped_prompt_a
 
 
 def _composition_invalid(message: str, exc: Exception) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "prompt_composition_invalid", message, {"error": str(exc)})
+    return ApiError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.PROMPT_COMPOSITION_INVALID, message, {"error": str(exc)}
+    )
 
 
 def _prompt_config_revision_conflict(exc: PromptConfigRevisionConflict, config_key: str) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "prompt_config_revision_conflict",
+        ErrorCode.PROMPT_CONFIG_REVISION_CONFLICT,
         "The agent's prompt composition changed since it was read.",
         {
             "resource_id": exc.resource_id or config_key,
@@ -200,13 +203,13 @@ def _prompt_config_revision_conflict(exc: PromptConfigRevisionConflict, config_k
 
 
 def _preview_invalid(message: str) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "prompt_preview_invalid", message)
+    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.PROMPT_PREVIEW_INVALID, message)
 
 
 def _saved_prompt_configuration_invalid(exc: ValueError) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "prompt_configuration_invalid",
+        ErrorCode.PROMPT_CONFIGURATION_INVALID,
         "The saved prompt configuration references unavailable blocks. Open Prompt Builder to repair it.",
         {"error": str(exc)},
     )
@@ -247,11 +250,14 @@ async def _load_agent(
     config = await (await get_database()).get_agent(agent_id, session=session)
     if config is None or not config.is_active:
         raise ApiError(
-            status.HTTP_404_NOT_FOUND, "agent_not_found", f"Agent '{agent_id}' not found.", {"agent_id": agent_id}
+            status.HTTP_404_NOT_FOUND,
+            ErrorCode.AGENT_NOT_FOUND,
+            f"Agent '{agent_id}' not found.",
+            {"agent_id": agent_id},
         )
     if not agent_is_accessible(config.name, principal):
         raise ApiError(
-            status.HTTP_403_FORBIDDEN, "permission_denied", "Tenant admin permission required for this agent."
+            status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for this agent."
         )
     return agent_catalog_entry(config)
 
@@ -277,7 +283,7 @@ async def _load_agent_prompt_blocks(agent_id: str, principal: AuthenticatedPrinc
     if saved_row is None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "agent_prompt_snapshot_missing",
+            ErrorCode.AGENT_PROMPT_SNAPSHOT_MISSING,
             "This agent has no persisted prompt snapshot. Tenant bootstrap must repair it.",
         )
     prompt_config_service = await get_prompt_config_service()
@@ -285,7 +291,7 @@ async def _load_agent_prompt_blocks(agent_id: str, principal: AuthenticatedPrinc
     if saved_row.custom_instructions is not None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "prompt_builder_virtual_custom_instructions_unsupported",
+            ErrorCode.PROMPT_BUILDER_VIRTUAL_CUSTOM_INSTRUCTIONS_UNSUPPORTED,
             "This block-authority configuration contains unsupported virtual custom instructions.",
         )
     prompt_block_ids = validate_prompt_block_ids(saved["block_ids"], field_name="prompt_block_ids")
@@ -316,7 +322,7 @@ async def _publish_prompt_blocks(
     if request.expected_catalog_revision != catalog_revision:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "prompt_catalog_revision_conflict",
+            ErrorCode.PROMPT_CATALOG_REVISION_CONFLICT,
             "The prompt block catalog changed since it was read.",
             {"catalog_revision": catalog_revision},
         )
@@ -1054,13 +1060,15 @@ async def _preview_system_prompt_for_agent(
             except LLMRateLimitExceeded as exc:
                 raise ApiError(
                     429,
-                    "provider_token_count_rate_limited",
+                    ErrorCode.PROVIDER_TOKEN_COUNT_RATE_LIMITED,
                     "Token counting request limit reached. Try again later.",
                     {"retry_after_seconds": exc.retry_after_seconds},
                 ) from exc
             except (ProviderTransportError, TimeoutError) as exc:
                 raise ApiError(
-                    503, "provider_token_count_unavailable", "Provider token counting is unavailable. Try again."
+                    503,
+                    ErrorCode.PROVIDER_TOKEN_COUNT_UNAVAILABLE,
+                    "Provider token counting is unavailable. Try again.",
                 ) from exc
         else:
             estimated_tokens = await asyncio.to_thread(
@@ -1112,5 +1120,5 @@ async def _preview_system_prompt_for_agent(
     except Exception as exc:  # noqa: BLE001 - preview failures should be logged and shaped consistently.
         logger.error(f"Error previewing system prompt for agent {id}", exc_info=True)
         raise ApiError(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "prompt_preview_failed", "Failed to preview the prompt."
+            status.HTTP_500_INTERNAL_SERVER_ERROR, ErrorCode.PROMPT_PREVIEW_FAILED, "Failed to preview the prompt."
         ) from exc

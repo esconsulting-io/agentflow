@@ -120,6 +120,9 @@ async def test_scope_write_errors_have_safe_http_responses(
             else "Knowledge-base ownership scope is unavailable.",
             "details": None,
             "request_id": "unknown",
+            "detail": "Knowledge-base ownership validation is temporarily unavailable."
+            if unavailable
+            else "Knowledge-base ownership scope is unavailable.",
         }
     )
     failing_write.assert_awaited_once()

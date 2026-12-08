@@ -20,6 +20,7 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.budget.context import budget_context_scope
 from framework.database.connection import get_async_session
 from framework.database.migration_models import KnowledgeBaseModel
+from framework.error_codes import ErrorCode
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_lookup import resolve_knowledge_base_record
@@ -29,23 +30,23 @@ from framework.knowledge.search_contract import build_search_contract_metadata, 
 
 
 def _search_invalid(exc: TypeError | ValueError) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_search_invalid", str(exc))
+    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, ErrorCode.KNOWLEDGE_BASE_SEARCH_INVALID, str(exc))
 
 
 def _search_timed_out() -> ApiError:
     return ApiError(
-        status.HTTP_504_GATEWAY_TIMEOUT, "knowledge_base_search_timeout", "Knowledge base search timed out."
+        status.HTTP_504_GATEWAY_TIMEOUT, ErrorCode.KNOWLEDGE_BASE_SEARCH_TIMEOUT, "Knowledge base search timed out."
     )
 
 
 def _search_failed(exc: SearchError) -> ApiError:
-    return ApiError(status.HTTP_500_INTERNAL_SERVER_ERROR, "knowledge_base_search_failed", exc.message)
+    return ApiError(status.HTTP_500_INTERNAL_SERVER_ERROR, ErrorCode.KNOWLEDGE_BASE_SEARCH_FAILED, exc.message)
 
 
 def _knowledge_bases_unavailable() -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "knowledge_bases_unavailable",
+        ErrorCode.KNOWLEDGE_BASES_UNAVAILABLE,
         "One or more selected knowledge bases are unavailable.",
     )
 

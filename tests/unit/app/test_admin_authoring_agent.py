@@ -89,7 +89,7 @@ async def test_customer_skill_creation_is_denied_before_database_access(monkeypa
             principal,
             http_request=Request({"type": "http", "headers": []}),
         )
-    assert (denied.value.status_code, denied.value.body.code) == (403, "permission_denied")
+    assert (denied.value.status_code, denied.value.code) == (403, "permission_denied")
     database.assert_not_awaited()
 
 

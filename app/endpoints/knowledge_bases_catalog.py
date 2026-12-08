@@ -29,6 +29,7 @@ from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -119,7 +120,7 @@ async def _assign_knowledge_base(
     if not kb.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "knowledge_base_unavailable",
+            ErrorCode.KNOWLEDGE_BASE_UNAVAILABLE,
             f"Knowledge base '{kb.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:
@@ -131,7 +132,7 @@ async def _assign_knowledge_base(
             authorize_kb_assignment=authorize_kb_assignment,
         )
     except ValueError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "knowledge_base_assignment_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.KNOWLEDGE_BASE_ASSIGNMENT_CONFLICT, str(exc)) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="knowledge base attachment")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     is_admin = await is_tenant_admin_user_principal(current_user, detail=_AGENT_KB_ADMIN_DETAIL)
@@ -147,7 +148,7 @@ async def _unassign_knowledge_base(
     try:
         removed = await (await get_database()).unassign_knowledge_base(agent.id, kb_id)
     except RequiredResourceError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "knowledge_base_assignment_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.KNOWLEDGE_BASE_ASSIGNMENT_CONFLICT, str(exc)) from exc
     if removed:
         await invalidate_agent_resource_runtime_cache(agent.id, tools=False, operation="knowledge base detachment")
         invalidate_tenant_prompt_block_cache(current_user.tenant_name)

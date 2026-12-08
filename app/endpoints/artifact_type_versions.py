@@ -23,6 +23,7 @@ from framework.database.definition_versions import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 
 router = APIRouter(prefix="/artifact-types", tags=["Artifact Types"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]
@@ -86,12 +87,14 @@ async def _read(session: DbSession, artifact_type_id: UUID, revision: int) -> Ar
     document = await read_definition_document(session, "artifact_type", artifact_type_id, revision)
     if document is None:
         raise ApiError(
-            404, "artifact_type_version_not_found", f"No stored artifact definition for revision {revision}."
+            404, ErrorCode.ARTIFACT_TYPE_VERSION_NOT_FOUND, f"No stored artifact definition for revision {revision}."
         )
     try:
         return ArtifactDefinitionDocument.model_validate(document)
     except ValidationError as exc:
-        raise ApiError(409, "artifact_type_version_invalid", "The retained artifact definition is invalid.") from exc
+        raise ApiError(
+            409, ErrorCode.ARTIFACT_TYPE_VERSION_INVALID, "The retained artifact definition is invalid."
+        ) from exc
 
 
 @router.get(
@@ -176,7 +179,7 @@ async def restore_artifact_version(
     if historical["render_spec"] is not None:
         raise ApiError(
             409,
-            "artifact_type_version_incompatible",
+            ErrorCode.ARTIFACT_TYPE_VERSION_INCOMPATIBLE,
             "Historical section-based renderers cannot be restored; keep the migrated A2MDX definition.",
         )
     if current["mdx_source"] is not None:
@@ -185,7 +188,7 @@ async def restore_artifact_version(
     if any(current[field] != historical[field] for field in immutable):
         raise ApiError(
             409,
-            "artifact_type_version_incompatible",
+            ErrorCode.ARTIFACT_TYPE_VERSION_INCOMPATIBLE,
             "This definition requires an explicit renderer migration before restore.",
         )
     values = {field: historical[field] for field in allowed if historical[field] is not None}
@@ -206,6 +209,6 @@ async def restore_artifact_version(
     except ValidationError as exc:
         raise ApiError(
             409,
-            "artifact_type_version_incompatible",
+            ErrorCode.ARTIFACT_TYPE_VERSION_INCOMPATIBLE,
             "The historical definition no longer satisfies current artifact rules.",
         ) from exc

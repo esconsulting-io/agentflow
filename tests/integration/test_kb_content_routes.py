@@ -80,6 +80,13 @@ async def test_chunk_lookup_returns_the_chunk_or_a_standard_404(source_kb, owner
         "code": "knowledge_base_chunk_not_found",
         "message": f"Chunk 'doc-1-missing' not found in knowledge base '{kb.id}'.",
         "details": {"knowledge_base_id": kb.id, "chunk_id": "doc-1-missing"},
+        "detail": {
+            "code": "knowledge_base_chunk_not_found",
+            "error_code": "knowledge_base_chunk_not_found",
+            "message": f"Chunk 'doc-1-missing' not found in knowledge base '{kb.id}'.",
+            "knowledge_base_id": kb.id,
+            "chunk_id": "doc-1-missing",
+        },
     }
 
 

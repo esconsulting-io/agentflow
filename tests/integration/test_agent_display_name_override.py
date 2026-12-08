@@ -97,7 +97,7 @@ async def test_admin_sets_the_override_and_a_rejected_agent_update_leaves_it_unc
             await agents.update_agent(
                 main_id, agents.AgentUpdateRequest(display_name_override="Renamed", name="Renamed"), admin
             )
-        assert (exc.value.status_code, exc.value.body.code) == (409, "agent_system_readonly")
+        assert (exc.value.status_code, exc.value.code) == (409, "agent_system_readonly")
         overrides = await get_agent_display_name_overrides()
         assert ("MainAgent" in overrides, overrides[name]) == (False, "Research Lead")
 
@@ -114,7 +114,7 @@ async def test_other_callers_are_rejected_before_the_agent_is_loaded(processing_
         for target in (agent_id, str(uuid4())):
             with pytest.raises(ApiError) as exc:
                 await agents.update_agent(target, agents.AgentUpdateRequest(**body), principal(*scopes))
-            assert (exc.value.status_code, exc.value.body.code) == (403, "permission_denied")
+            assert (exc.value.status_code, exc.value.code) == (403, "permission_denied")
         assert name not in await get_agent_display_name_overrides()
 
 

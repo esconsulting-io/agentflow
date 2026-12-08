@@ -293,7 +293,14 @@ async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_p
         assert altered.status_code == 404 and altered.json()["code"] == "document_citation_unavailable"
         principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
         denied = await client.get("/api/v1/documents/attachment-citation-text", params=params)
-        assert denied.status_code == 404 and denied.json() == {"detail": "Conversation not found"}
+        assert denied.status_code == 404
+        assert denied.json() == {
+            "code": "not_found",
+            "message": "Conversation not found",
+            "details": None,
+            "request_id": denied.json()["request_id"],
+            "detail": "Conversation not found",
+        }
     trimmed = {**message, "content": json.dumps(str(page)[:60])}
     assert (
         admitted_citation_authority(

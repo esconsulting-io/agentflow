@@ -13,6 +13,7 @@ from app.api_errors import ApiError
 from app.endpoints.control_plane_permissions import has_resource_scope_for_machine
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.mcp.catalog import (
     McpCatalogNextAction,
     McpCatalogRiskTier,
@@ -314,20 +315,20 @@ class McpCatalogEntry(BaseModel):
 
 
 def _permission_denied(message: str = _MCP_ADMIN_MESSAGE) -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", message)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, message)
 
 
 def _server_not_found(server_id: UUID | str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "mcp_server_not_found",
+        ErrorCode.MCP_SERVER_NOT_FOUND,
         f"MCP server '{server_id}' not found.",
         {"mcp_server_id": str(server_id)},
     )
 
 
 def _server_invalid(exc: Exception) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_server_invalid", redact_text(str(exc)))
+    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_SERVER_INVALID, redact_text(str(exc)))
 
 
 async def _is_mcp_admin(current_user: AuthenticatedPrincipal) -> bool:
@@ -357,4 +358,6 @@ def _require_mcp_oauth_configuration(tenant_id: str) -> None:
     try:
         validate_mcp_oauth_configuration(tenant_id=tenant_id)
     except (ValueError, RuntimeError) as exc:
-        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, "mcp_oauth_not_configured", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.MCP_OAUTH_NOT_CONFIGURED, redact_text(str(exc))
+        ) from exc

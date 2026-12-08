@@ -23,6 +23,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import security
 from framework.agent_request_options import validate_exact_non_empty_string
+from framework.error_codes import ErrorCode
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, load_accepted_chat_turn_target
@@ -185,7 +186,7 @@ async def regenerate_conversation_turn(
     except FailedTurnRetryRefused as exc:
         raise ApiError(
             403 if exc.reason == "not_callers_turn" else 409,
-            "turn_regeneration_refused",
+            ErrorCode.TURN_REGENERATION_REFUSED,
             "This accepted turn cannot be regenerated.",
             details={"conversation_id": conversation_id, "message_id": message_id, "reason": exc.reason},
         ) from exc

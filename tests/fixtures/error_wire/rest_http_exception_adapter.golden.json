@@ -1,0 +1,15 @@
+{
+  "body": {
+    "code": "permission_denied",
+    "detail": "Not allowed.",
+    "details": null,
+    "message": "Not allowed.",
+    "request_id": "req-golden"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-agentflow-error-code": "permission_denied",
+    "x-request-id": "req-golden"
+  },
+  "status": 403
+}

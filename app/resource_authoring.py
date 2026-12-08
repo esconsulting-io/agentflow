@@ -227,7 +227,7 @@ async def execute_resource_operation(
             "Resource definition does not match its schema.", error_type="VALIDATION_ERROR", details={"errors": errors}
         ) from exc
     except ApiError as exc:
-        raise ToolError(redact_text(exc.body.message), error_type=exc.body.code) from exc
+        raise ToolError(redact_text(exc.message), error_type=exc.code) from exc
     except HTTPException as exc:
         raise ToolError(redact_text(str(exc.detail)), error_type=f"HTTP_{exc.status_code}") from exc
     except ValueError as exc:

@@ -38,6 +38,7 @@ from framework.database.base import PromptBlockData, PromptBlockReferenced, Prom
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.execution.request_preparation import load_run_memory_enabled
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
@@ -93,20 +94,20 @@ OwnerAgentIdQuery = Annotated[
 
 
 def _invalid(message: str) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "prompt_block_invalid", message)
+    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.PROMPT_BLOCK_INVALID, message)
 
 
 def _not_found(block_name: str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "prompt_block_not_found",
+        ErrorCode.PROMPT_BLOCK_NOT_FOUND,
         f"Prompt block '{block_name}' not found.",
         {"prompt_block_id": block_name},
     )
 
 
 def _not_editable(message: str) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "prompt_block_not_editable", message)
+    return ApiError(status.HTTP_409_CONFLICT, ErrorCode.PROMPT_BLOCK_NOT_EDITABLE, message)
 
 
 def _validate_agent_names(value: Any, *, allow_empty: bool = False) -> list[str]:
@@ -355,7 +356,7 @@ def _validate_body_payload(block_name: str, updates: dict[str, Any], *, block_ty
 def _prompt_block_already_exists(name: str) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "prompt_block_already_exists",
+        ErrorCode.PROMPT_BLOCK_ALREADY_EXISTS,
         f"Prompt block '{name}' already exists.",
         {"prompt_block_id": name},
     )
@@ -381,7 +382,7 @@ def _prompt_block_revision_conflict(
 ) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "prompt_block_revision_conflict",
+        ErrorCode.PROMPT_BLOCK_REVISION_CONFLICT,
         "The prompt block changed since it was read.",
         {
             "resource_id": name,
@@ -484,7 +485,10 @@ async def _bind_preview_agent_context(agent_name: str, db: Any) -> AgentConfig:
     agent = await db.get_agent_by_name(agent_name)
     if agent is None:
         raise ApiError(
-            status.HTTP_404_NOT_FOUND, "agent_not_found", f"Agent '{agent_name}' not found.", {"agent_name": agent_name}
+            status.HTTP_404_NOT_FOUND,
+            ErrorCode.AGENT_NOT_FOUND,
+            f"Agent '{agent_name}' not found.",
+            {"agent_name": agent_name},
         )
     agent_id = getattr(agent, "id", None)
     if agent_id:
@@ -523,7 +527,9 @@ def _require_block_management(row: Any, principal: AuthenticatedPrincipal) -> No
     if not can_read_catalog_owner(owner_scope, principal):
         raise _not_found(row.name)
     if not can_manage_catalog_owner(owner_scope, principal):
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", "Edit this shared block at its creation scope.")
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Edit this shared block at its creation scope."
+        )
 
 
 class PromptBlockSummary(BaseModel):
@@ -686,7 +692,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
     if reg is not None and owner_scope is not None:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            "permission_denied",
+            ErrorCode.PERMISSION_DENIED,
             "Built-in shared blocks can only be changed at tenant scope.",
         )
     db = await get_database()
@@ -1050,7 +1056,7 @@ async def delete_prompt_block(
     except PromptBlockReferenced as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "prompt_block_referenced",
+            ErrorCode.PROMPT_BLOCK_REFERENCED,
             "Prompt block is selected by active agent configurations.",
             {"prompt_block_id": block_name, "agent_ids": list(exc.agent_ids)},
         ) from exc
@@ -1111,11 +1117,13 @@ async def revert_prompt_block_override(
     if not isinstance(existing.previous, dict):
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "prompt_block_snapshot_missing",
+            ErrorCode.PROMPT_BLOCK_SNAPSHOT_MISSING,
             f"Prompt block '{block_name}' has no previous snapshot.",
         )
     snapshot_malformed = ApiError(
-        status.HTTP_409_CONFLICT, "prompt_block_snapshot_malformed", "Previous prompt block snapshot is malformed."
+        status.HTTP_409_CONFLICT,
+        ErrorCode.PROMPT_BLOCK_SNAPSHOT_MALFORMED,
+        "Previous prompt block snapshot is malformed.",
     )
     try:
         updates = _validated_update_payload(PromptBlockUpdateRequest.model_validate(existing.previous))
@@ -1130,13 +1138,13 @@ async def revert_prompt_block_override(
     except (ValidationError, PromptBlockContractError) as exc:
         raise snapshot_malformed from exc
     except ApiError as exc:
-        if exc.body.code != "prompt_block_invalid":
+        if exc.code != "prompt_block_invalid":
             raise
         raise snapshot_malformed from exc
     if updates.get("type") == "static" and updates.get("body") is None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "prompt_block_snapshot_malformed",
+            ErrorCode.PROMPT_BLOCK_SNAPSHOT_MALFORMED,
             "Previous static prompt block snapshot is missing body content.",
         )
     return await _update_saved_prompt_block(

@@ -18,6 +18,7 @@ from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, scope_or_tenant_admin
 from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError
 from framework.logging.enhanced_logger import get_logger
@@ -196,7 +197,9 @@ async def regenerate_brand_profile_endpoint(
     try:
         return _profile_response(await regenerate_brand_profile_from_website(updated_by=current_user.user_id))
     except BrandUnavailableError:
-        raise ApiError(503, "brand_unavailable", "Website autofill is unavailable in this installation.") from None
+        raise ApiError(
+            503, ErrorCode.BRAND_UNAVAILABLE, "Website autofill is unavailable in this installation."
+        ) from None
     except UnsafeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except LookupError as exc:

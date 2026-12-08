@@ -35,8 +35,8 @@ def test_review_metadata_requires_resolver_when_review_required() -> None:
             review_resolves_on=[],
         )
 
-    assert (exc.value.status_code, exc.value.body.code) == (422, "artifact_type_invalid")
-    assert "requires at least one" in exc.value.body.message
+    assert (exc.value.status_code, exc.value.code) == (422, "artifact_type_invalid")
+    assert "requires at least one" in exc.value.message
 
 
 def test_review_metadata_rejects_resolvers_when_review_is_disabled() -> None:
@@ -48,8 +48,8 @@ def test_review_metadata_rejects_resolvers_when_review_is_disabled() -> None:
             review_resolves_on=["sent"],
         )
 
-    assert (exc.value.status_code, exc.value.body.code) == (422, "artifact_type_invalid")
-    assert "cannot declare review_resolves_on" in exc.value.body.message
+    assert (exc.value.status_code, exc.value.code) == (422, "artifact_type_invalid")
+    assert "cannot declare review_resolves_on" in exc.value.message
 
 
 def test_review_metadata_rejects_unknown_resolver_action() -> None:
@@ -61,8 +61,8 @@ def test_review_metadata_rejects_unknown_resolver_action() -> None:
             review_resolves_on=["scheduled"],
         )
 
-    assert (exc.value.status_code, exc.value.body.code) == (422, "artifact_type_invalid")
-    assert "must also be declared in actions" in exc.value.body.message
+    assert (exc.value.status_code, exc.value.code) == (422, "artifact_type_invalid")
+    assert "must also be declared in actions" in exc.value.message
 
 
 def test_review_metadata_rejects_malformed_resolver_action() -> None:
@@ -74,5 +74,5 @@ def test_review_metadata_rejects_malformed_resolver_action() -> None:
             review_resolves_on=["Bad Name"],
         )
 
-    assert (exc.value.status_code, exc.value.body.code) == (422, "artifact_type_invalid")
-    assert "must match" in exc.value.body.message
+    assert (exc.value.status_code, exc.value.code) == (422, "artifact_type_invalid")
+    assert "must match" in exc.value.message

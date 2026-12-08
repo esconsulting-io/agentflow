@@ -15,6 +15,7 @@ from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseStorageWrite
+from framework.error_codes import ErrorCode
 from framework.knowledge.kb_lifecycle import delete_kb_resources
 from framework.services.agent_tool_requirements import RequiredToolError
 
@@ -40,7 +41,7 @@ async def delete_knowledge_base(
     try:
         result = await delete_kb_resources(kb, requested_by_user_id=current_user.user_id, wait_for_purge=False)
     except RequiredToolError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "knowledge_base_required_tool_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.KNOWLEDGE_BASE_REQUIRED_TOOL_CONFLICT, str(exc)) from exc
     # The deletion dropped ``agent_knowledge_bases`` rows for every agent, so
     # cached agent trees across the tenant must be rebuilt.
     await invalidate_tenant_runtime_caches(tools=True, operation="knowledge base deletion")
@@ -63,15 +64,17 @@ async def get_knowledge_base_deletion(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> KBDeletionStatus:
     if current_user.tenant_name != require_resolved_tenant_name():
-        raise ApiError(status.HTTP_403_FORBIDDEN, "tenant_context_mismatch", "Tenant context differs from principal")
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN, ErrorCode.TENANT_CONTEXT_MISMATCH, "Tenant context differs from principal"
+        )
     db = await get_database()
     async with db.async_session_factory() as session:
         receipt = await session.get(KnowledgeBaseDeletion, deletion_id)
         if receipt is None:
-            raise ApiError(status.HTTP_404_NOT_FOUND, "kb_deletion_not_found", "KB deletion was not found")
+            raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.KB_DELETION_NOT_FOUND, "KB deletion was not found")
         is_owner = receipt.requested_by_user_id is not None and receipt.requested_by_user_id == current_user.user_id
         if not is_owner and not await is_tenant_admin_principal(current_user, detail="Tenant admin scope required"):
-            raise ApiError(status.HTTP_404_NOT_FOUND, "kb_deletion_not_found", "KB deletion was not found")
+            raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.KB_DELETION_NOT_FOUND, "KB deletion was not found")
         pending = (
             await session.execute(
                 sa.select(sa.func.count())

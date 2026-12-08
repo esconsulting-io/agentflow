@@ -219,8 +219,8 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         await session.commit()
     with pytest.raises(ApiError) as error:
         await _agent_skills(ids[0], user)
-    assert (error.value.status_code, error.value.body.code) == (404, "agent_not_found")
+    assert (error.value.status_code, error.value.code) == (404, "agent_not_found")
     with pytest.raises(ApiError) as detail_error:
         await agents.get_agent(ids[0], user)
-    assert (detail_error.value.status_code, detail_error.value.body.code) == (404, "agent_not_found")
+    assert (detail_error.value.status_code, detail_error.value.code) == (404, "agent_not_found")
     assert engine.pool.checkedout() == 0

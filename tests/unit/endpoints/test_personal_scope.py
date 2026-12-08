@@ -71,8 +71,8 @@ async def test_activation_rejects_non_runtime_requests_without_a_verified_scope(
         await personal_scope.get_personal_resource_context(_request(), current)
 
     assert exc.value.status_code == 403
-    assert exc.value.body.code == "personal_scope_required"
-    assert exc.value.body.message == "A verified selected scope is required for personal Wiki and Memory."
+    assert exc.value.code == "personal_scope_required"
+    assert exc.value.message == "A verified selected scope is required for personal Wiki and Memory."
     resolve_principal.assert_awaited_once()
 
 

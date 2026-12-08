@@ -12,6 +12,7 @@ from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, resource_writer
 from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES, _MCP_ADMIN_MESSAGE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.error_codes import ErrorCode
 from framework.mcp.client import McpClientError, StreamableHttpMcpClient
 from framework.mcp.models import validate_streamable_http_endpoint
 from framework.security.redaction import redact_text
@@ -53,7 +54,9 @@ async def probe_mcp_server(
                 body.endpoint_url
             )
     except TimeoutError as exc:
-        raise ApiError(status.HTTP_504_GATEWAY_TIMEOUT, "mcp_probe_timeout", "The MCP setup probe timed out.") from exc
+        raise ApiError(
+            status.HTTP_504_GATEWAY_TIMEOUT, ErrorCode.MCP_PROBE_TIMEOUT, "The MCP setup probe timed out."
+        ) from exc
     except McpClientError as exc:
         if exc.status_code == 401:
             return McpProbeResult(
@@ -61,7 +64,9 @@ async def probe_mcp_server(
                 display_name=host,
                 auth_type="oauth" if exc.resource_metadata_url is not None else "static_headers",
             )
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_probe_failed", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_PROBE_FAILED, redact_text(str(exc))
+        ) from exc
     return McpProbeResult(
         name=name, display_name=discovery.server_name if discovery.server_name is not None else host, auth_type="none"
     )

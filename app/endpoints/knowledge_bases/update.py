@@ -28,6 +28,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.knowledge import kb_registry
 from framework.knowledge.document_source import FILE_SOURCE_TYPES
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
@@ -240,7 +241,7 @@ async def _validate_requested_models(
     if "image_text" in sent and (kb.source_type not in FILE_SOURCE_TYPES or body.website_url is not None):
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "knowledge_base_image_text_unsupported",
+            ErrorCode.KNOWLEDGE_BASE_IMAGE_TEXT_UNSUPPORTED,
             "Image processing settings require a file knowledge base.",
         )
 
@@ -306,7 +307,9 @@ async def _apply_website_settings(
         try:
             safe_url = await assert_url_fetch_allowed(body.website_url)
         except UnsafeUrlError as e:
-            raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_url_not_allowed", str(e)) from e
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, ErrorCode.KNOWLEDGE_BASE_URL_NOT_ALLOWED, str(e)
+            ) from e
         # Re-saving an equivalent root URL (host case difference or a
         # root trailing slash) should not trigger a spurious recrawl.
         # Storage still uses safe_url unchanged.
@@ -385,7 +388,7 @@ async def _write_knowledge_base_changes(
     except KnowledgeBaseChanged as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "knowledge_base_changed",
+            ErrorCode.KNOWLEDGE_BASE_CHANGED,
             "This knowledge base changed while your update was being saved. Reload it and try again.",
             {"knowledge_base_id": kb_id},
         ) from exc
@@ -397,7 +400,7 @@ async def _write_knowledge_base_changes(
 
 
 def _model_not_allowed(exc: TenantModelPolicyError) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_model_not_allowed", str(exc))
+    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, ErrorCode.KNOWLEDGE_BASE_MODEL_NOT_ALLOWED, str(exc))
 
 
 async def _set_knowledge_base_available(kb, available: bool, current_user: AuthenticatedPrincipal) -> None:  # noqa: ANN001
@@ -407,11 +410,11 @@ async def _set_knowledge_base_available(kb, available: bool, current_user: Authe
     except KnowledgeBaseQuarantinedError as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "knowledge_base_quarantined",
+            ErrorCode.KNOWLEDGE_BASE_QUARANTINED,
             "Knowledge base is quarantined and requires reviewed ownership recovery before enablement.",
         ) from exc
     except RequiredToolError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "knowledge_base_required_tool_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.KNOWLEDGE_BASE_REQUIRED_TOOL_CONFLICT, str(exc)) from exc
     if row is None:
         raise KnowledgeBaseNotFound(kb.id)
     # Always repair caches on a successful retry. A prior request may have

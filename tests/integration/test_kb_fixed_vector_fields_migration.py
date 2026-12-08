@@ -347,4 +347,12 @@ async def test_create_rejects_retired_vector_fields(create_client, form_field, v
         "code": "knowledge_base_vector_field_invalid",
         "message": f"{form_field} may only name the vector fields title, description, context.",
         "details": {"field": form_field, "unknown": unknown, "allowed": list(_FIXED)},
+        "detail": {
+            "code": "knowledge_base_vector_field_invalid",
+            "error_code": "knowledge_base_vector_field_invalid",
+            "message": f"{form_field} may only name the vector fields title, description, context.",
+            "field": form_field,
+            "unknown": unknown,
+            "allowed": list(_FIXED),
+        },
     }

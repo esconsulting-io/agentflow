@@ -34,6 +34,7 @@ from fastapi.params import Depends as DependsParam
 from app.api_errors import ApiError
 from app.endpoints.control_plane_permissions import has_resource_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.identity.authorization import (
     is_dev_bypass_principal,
     principal_can_administer_agent_resources,
@@ -233,7 +234,7 @@ def authorize(
     policy: AuthorizationPolicy,
     *,
     detail: str | None = None,
-    code: str = "permission_denied",
+    code: ErrorCode = ErrorCode.PERMISSION_DENIED,
     principal: DependsParam | None = None,
 ) -> Any:
     """A FastAPI dependency that authenticates through ``principal`` and then applies ``policy``.

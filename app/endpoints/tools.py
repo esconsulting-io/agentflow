@@ -59,6 +59,7 @@ from framework.agents.display_name import resolve_tool_display_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
+from framework.error_codes import ErrorCode
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.icons.contracts import IconSelection
 from framework.identity.authorization import principal_can_administer_agent_resources
@@ -513,7 +514,7 @@ class ToolApprovalStats(BaseModel):
 
 
 def _permission_denied(message: str = _TOOL_ADMIN_MESSAGE) -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", message)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, message)
 
 
 async def _require_tool_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -540,12 +541,12 @@ async def _require_tool_approval_write(current_user: AuthenticatedPrincipal) -> 
 
 def _tool_not_found(tool_id: UUID | str) -> ApiError:
     return ApiError(
-        status.HTTP_404_NOT_FOUND, "tool_not_found", f"Tool '{tool_id}' not found.", {"tool_id": str(tool_id)}
+        status.HTTP_404_NOT_FOUND, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found.", {"tool_id": str(tool_id)}
     )
 
 
 def _tool_required(exc: RequiredToolError) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "tool_required", str(exc))
+    return ApiError(status.HTTP_409_CONFLICT, ErrorCode.TOOL_REQUIRED, str(exc))
 
 
 def _tool_validation_issues(exc: ValidationError) -> list[ToolValidationIssue]:
@@ -561,7 +562,7 @@ def _tool_validation_issues(exc: ValidationError) -> list[ToolValidationIssue]:
 def _tool_invalid(message: str, *, field: str | None = None) -> ApiError:
     return ApiError(
         status.HTTP_422_UNPROCESSABLE_CONTENT,
-        "tool_invalid",
+        ErrorCode.TOOL_INVALID,
         redact_text(message, max_chars=500),
         {"field": field} if field is not None else None,
     )
@@ -807,7 +808,7 @@ def _runtime_tool(tool: ToolData) -> Tool:
     except ValueError as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "tool_unloadable",
+            ErrorCode.TOOL_UNLOADABLE,
             f"Tool '{tool.name}' cannot be loaded: {redact_text(str(exc), max_chars=500)}",
         ) from exc
 
@@ -1002,7 +1003,7 @@ def resolve_deno_runtime(
             single_export=single_export,
         )
     except DenoValidationUnavailable as exc:
-        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, "tool_sandbox_unavailable", str(exc)) from exc
+        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.TOOL_SANDBOX_UNAVAILABLE, str(exc)) from exc
     except DenoToolRegistrationError as exc:
         raise _tool_invalid(str(exc), field=exc.field) from exc
     return {
@@ -1136,16 +1137,16 @@ async def validate_tool_draft(draft: dict[str, JsonValue], current_user: Current
             if isinstance(exc, CustomApiReferenceError)
             else exc
         )
-        if error.body.code == "tool_sandbox_unavailable":
-            return ToolValidation(valid=False, errors=[], sandbox_unavailable=True, message=error.body.message)
-        if error.body.code != "tool_invalid":
+        if error.code == "tool_sandbox_unavailable":
+            return ToolValidation(valid=False, errors=[], sandbox_unavailable=True, message=error.message)
+        if error.code != "tool_invalid":
             raise
-        field = (error.body.details or {}).get("field")
+        field = (error.details or {}).get("field")
         if not isinstance(field, str):
             raise
         return ToolValidation(
             valid=False,
-            errors=[ToolValidationIssue(field=field, message=error.body.message)],
+            errors=[ToolValidationIssue(field=field, message=error.message)],
             sandbox_unavailable=False,
             message=None,
         )
@@ -1224,10 +1225,12 @@ async def export_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDoc
     await _require_tool_write(current_user)
     tool = await _require_tool(tool_id)
     if not _is_editable_kind(tool):
-        raise ApiError(409, "tool_not_portable", "Only authored custom tools can be exported.")
+        raise ApiError(409, ErrorCode.TOOL_NOT_PORTABLE, "Only authored custom tools can be exported.")
     config = tool.configuration
     if config.get(LOCKED_ARGUMENTS_KEY) or config.get(BOUND_ARGUMENTS_KEY):
-        raise ApiError(409, "tool_not_portable", "Tool argument bindings cannot be transferred to another catalog.")
+        raise ApiError(
+            409, ErrorCode.TOOL_NOT_PORTABLE, "Tool argument bindings cannot be transferred to another catalog."
+        )
     return ToolDocument.model_validate(
         {
             **{key: value for key, value in config.items() if key in ToolDocument.model_fields},
@@ -1276,7 +1279,7 @@ async def create_tool_from_draft(request: ToolFromDraftRequest, current_user: Cu
             await invalidate_tenant_runtime_caches(tools=True, operation="tool draft assignment")
             return await _tool_detail(await _require_tool(UUID(saved_id)), current_user)
         if request.permission_review_fingerprint is None:
-            raise ApiError(409, "tool_permission_review_required", "Review the tool permissions before saving.")
+            raise ApiError(409, ErrorCode.TOOL_PERMISSION_REVIEW_REQUIRED, "Review the tool permissions before saving.")
         definition = ToolCreateRequest.model_validate(
             {
                 **draft.content,
@@ -1287,10 +1290,10 @@ async def create_tool_from_draft(request: ToolFromDraftRequest, current_user: Cu
         return await _create_tool(definition, current_user, draft_id=request.draft_id, draft_content=draft.content)
     except AgentsNotFoundError as exc:
         raise ApiError(
-            404, "agent_not_found", "Selected agent does not exist.", {"agent_ids": list(exc.agent_ids)}
+            404, ErrorCode.AGENT_NOT_FOUND, "Selected agent does not exist.", {"agent_ids": list(exc.agent_ids)}
         ) from exc
     except CatalogDraftError as exc:
-        raise ApiError(409, "catalog_draft_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.CATALOG_DRAFT_CONFLICT, str(exc)) from exc
     except ValidationError as exc:
         issue = _tool_validation_issues(exc)[0]
         raise _tool_invalid(issue.message, field=issue.field) from exc
@@ -1306,7 +1309,7 @@ async def _create_tool(
     """Create a custom tool and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
     await _require_tool_write(current_user)
     if not is_tool_exposed_in_catalog(request.name):
-        raise ApiError(status.HTTP_409_CONFLICT, "tool_name_taken", f"Tool name '{request.name}' is reserved.")
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.TOOL_NAME_TAKEN, f"Tool name '{request.name}' is reserved.")
     runtime_fields = await asyncio.to_thread(resolve_deno_runtime, **_deno_runtime_arguments(request))
     permissions = _permission_review(request, runtime_fields)
     if (
@@ -1314,7 +1317,7 @@ async def _create_tool(
         and request.permission_review_fingerprint != permissions.fingerprint
     ):
         raise ApiError(
-            409, "tool_permission_review_stale", "The tool changed after review. Review its permissions again."
+            409, ErrorCode.TOOL_PERMISSION_REVIEW_STALE, "The tool changed after review. Review its permissions again."
         )
     create_kwargs: dict[str, Any] = {
         "user_id": current_user.user_id,
@@ -1356,7 +1359,9 @@ async def _create_tool(
             existing = await ToolService.get_tool_by_name(request.name, session=session, include_archived=True)
             if existing is not None and (existing.archived_at is None or not _is_editable_kind(existing)):
                 raise ApiError(
-                    status.HTTP_409_CONFLICT, "tool_name_taken", f"A tool named '{request.name}' already exists."
+                    status.HTTP_409_CONFLICT,
+                    ErrorCode.TOOL_NAME_TAKEN,
+                    f"A tool named '{request.name}' already exists.",
                 )
             if existing is not None:
                 created = await ToolService.replace_archived_user_tool(existing.id, session=session, **create_kwargs)
@@ -1379,7 +1384,7 @@ async def _create_tool(
         except AgentsNotFoundError as exc:
             raise ApiError(
                 status.HTTP_404_NOT_FOUND,
-                "agent_not_found",
+                ErrorCode.AGENT_NOT_FOUND,
                 f"Agents not found: {', '.join(exc.agent_ids)}.",
                 {"agent_ids": list(exc.agent_ids)},
             ) from exc
@@ -1387,7 +1392,9 @@ async def _create_tool(
             raise _tool_invalid(str(exc), field="integration_dependencies") from exc
         except ToolRevisionConflict as exc:
             raise ApiError(
-                409, "tool_registration_conflict", "The tool registration changed; reload the catalog and retry."
+                409,
+                ErrorCode.TOOL_REGISTRATION_CONFLICT,
+                "The tool registration changed; reload the catalog and retry.",
             ) from exc
         except IntegrityError as exc:
             if sqlstate(exc) != PG_UNIQUE_VIOLATION or constraint_name(exc) not in {
@@ -1396,7 +1403,7 @@ async def _create_tool(
             }:
                 raise
             raise ApiError(
-                status.HTTP_409_CONFLICT, "tool_name_taken", f"A tool named '{request.name}' already exists."
+                status.HTTP_409_CONFLICT, ErrorCode.TOOL_NAME_TAKEN, f"A tool named '{request.name}' already exists."
             ) from exc
     await invalidate_tenant_runtime_caches(tools=True, operation="tool creation")
     return await _tool_detail(await _require_tool(UUID(created.id)), current_user)
@@ -1446,7 +1453,7 @@ async def _update_tool(
     if request.changes_definition and not _is_editable_kind(tool):
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "tool_not_editable",
+            ErrorCode.TOOL_NOT_EDITABLE,
             f"Tool '{tool.name}' is a {tool.source} tool; only its availability and approval can change.",
         )
     current_revision = int((tool.metadata or {}).get("version") or 1)
@@ -1575,7 +1582,7 @@ async def _update_tool(
 def _revision_conflict(current_revision: int) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "tool_revision_conflict",
+        ErrorCode.TOOL_REVISION_CONFLICT,
         "The tool changed since it was read; reload it and retry.",
         {"current_revision": current_revision},
     )
@@ -1595,7 +1602,7 @@ async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Respons
     if not _is_editable_kind(tool):
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "tool_not_deletable",
+            ErrorCode.TOOL_NOT_DELETABLE,
             f"Tool '{tool.name}' is a {tool.source} tool and is removed by its owner, not deleted here.",
         )
     db = await get_database()
@@ -1604,7 +1611,7 @@ async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Respons
             assigned = await ToolService.count_active_assignments(tool.id)
             raise ApiError(
                 status.HTTP_409_CONFLICT,
-                "tool_assigned",
+                ErrorCode.TOOL_ASSIGNED,
                 f"Tool '{tool.name}' is assigned to {assigned} agent(s); unassign it from every agent before deleting.",
                 {"agent_count": assigned},
             )
@@ -1634,7 +1641,7 @@ async def get_tool_approval_stats(tool_id: ToolIdPath, current_user: CurrentUser
     try:
         stats = await get_approval_manager().get_approval_statistics(tool.id)
     except ApprovalStatisticsUnavailable as exc:
-        raise ApiError(503, "approval_statistics_unavailable", str(exc)) from exc
+        raise ApiError(503, ErrorCode.APPROVAL_STATISTICS_UNAVAILABLE, str(exc)) from exc
     if stats is None:
         # No run of the tool has reached the approval step.
         stats = ApprovalStats(tool_id=tool.id, tool_name=tool.name)
@@ -1742,7 +1749,7 @@ async def _assign_tool(
     if not tool.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "tool_unavailable",
+            ErrorCode.TOOL_UNAVAILABLE,
             f"Tool '{tool.name}' is unavailable and cannot be assigned to an agent.",
         )
     db = await get_database()
@@ -1761,7 +1768,7 @@ async def _assign_tool(
             )
             await session.commit()
     except ValueError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "tool_assignment_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.TOOL_ASSIGNMENT_CONFLICT, str(exc)) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="tool assignment")
     (summary,) = await _agent_tool_summaries(agent, current_user, include_unavailable=True, tool_id=tool.id)
     return summary

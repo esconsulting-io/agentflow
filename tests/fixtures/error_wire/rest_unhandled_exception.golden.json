@@ -1,0 +1,15 @@
+{
+  "body": {
+    "code": "server_error",
+    "detail": "Internal server error",
+    "details": null,
+    "message": "Internal server error",
+    "request_id": "req-golden"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-agentflow-error-code": "server_error",
+    "x-request-id": "req-golden"
+  },
+  "status": 500
+}

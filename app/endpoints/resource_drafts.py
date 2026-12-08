@@ -10,6 +10,7 @@ from app.endpoints import agents, guardrails
 from app.knowledge_base_authoring import create_knowledge_base_definition
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.error_codes import ErrorCode
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition
 from framework.security.redaction import redact_text
@@ -37,7 +38,7 @@ async def _create_from_draft(
     kind: ResourceDraftKind, body: ResourceFromDraftRequest, request: Request, principal: AuthenticatedPrincipal
 ) -> ResourceDraftReceipt:
     if not principal_can_administer_agent_resources(principal):
-        raise ApiError(403, "permission_denied", "Tenant admin permission required for resource creation.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for resource creation.")
     try:
         draft = await require_catalog_draft(body.draft_id, kind, principal.user_id)
         if canonical_json_hash(draft.content) != body.expected_content_hash:
@@ -67,7 +68,7 @@ async def _create_from_draft(
     except ResourceDraftAlreadyCreated as exc:
         return ResourceDraftReceipt(resource_type=kind, resource_id=exc.resource_id, job_id=exc.job_id)
     except CatalogDraftError as exc:
-        raise ApiError(409, "catalog_draft_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.CATALOG_DRAFT_CONFLICT, str(exc)) from exc
     except ValidationError as exc:
         errors: list[JsonValue] = [
             {"path": ".".join(str(part) for part in error["loc"]), "message": redact_text(error["msg"])}
@@ -75,7 +76,7 @@ async def _create_from_draft(
         ]
         raise ApiError(
             422,
-            "catalog_draft_invalid",
+            ErrorCode.CATALOG_DRAFT_INVALID,
             "The draft definition is invalid.",
             {"errors": errors},
         ) from exc

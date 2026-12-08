@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Fiel
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from framework.database.base import MemoryContentConflict, MemoryData
+from framework.error_codes import ErrorCode
 from framework.memory.listing import MemoryListPosition, decode_memory_cursor, encode_memory_cursor, memory_list_binding
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
@@ -112,11 +113,13 @@ def _memory_response(memory: MemoryData) -> MemoryResponse:
 
 
 def _memory_not_found(memory_id: UUID) -> ApiError:
-    return ApiError(status.HTTP_404_NOT_FOUND, "memory_not_found", "Memory not found.", {"memory_id": str(memory_id)})
+    return ApiError(
+        status.HTTP_404_NOT_FOUND, ErrorCode.MEMORY_NOT_FOUND, "Memory not found.", {"memory_id": str(memory_id)}
+    )
 
 
 def _memory_invalid(error: ValueError) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "memory_invalid", str(error))
+    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, ErrorCode.MEMORY_INVALID, str(error))
 
 
 PersonalContext = Annotated[PersonalResourceContext, Depends(get_personal_resource_context)]
@@ -250,7 +253,9 @@ async def update_memory_endpoint(
             partition=MemoryScopePartition(context.scope_partition_key),
         )
     except MemoryContentConflict as e:
-        raise ApiError(status.HTTP_409_CONFLICT, "memory_conflict", str(e), {"memory_id": str(memory_id)}) from e
+        raise ApiError(
+            status.HTTP_409_CONFLICT, ErrorCode.MEMORY_CONFLICT, str(e), {"memory_id": str(memory_id)}
+        ) from e
     except ValueError as e:
         raise _memory_invalid(e) from e
     if memory is None:

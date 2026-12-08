@@ -13,6 +13,7 @@ from app.endpoints import evals, skills
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.models.skill_preview import (
     SkillPreviewCase,
@@ -59,9 +60,11 @@ async def get_skill_preview(
         sha, receipt = await latest_preview(draft_id, current_user.user_id, request_id=request_id)
         return SkillPreviewState(source_sha256=sha, receipt=receipt)
     except ConversationAccessDenied as exc:
-        raise ApiError(404, "skill_preview_not_found", "Skill preview was not found") from exc
+        raise ApiError(404, ErrorCode.SKILL_PREVIEW_NOT_FOUND, "Skill preview was not found") from exc
     except (CatalogDraftError, ValidationError) as exc:
-        raise ApiError(409, "skill_preview_conflict", "Reload the draft and its preview before continuing") from exc
+        raise ApiError(
+            409, ErrorCode.SKILL_PREVIEW_CONFLICT, "Reload the draft and its preview before continuing"
+        ) from exc
 
 
 @router.post(
@@ -143,10 +146,10 @@ async def start_skill_preview(
         )
         return await get_skill_preview(draft_id, current_user, request_id=body.request_id)
     except ConversationAccessDenied as exc:
-        raise ApiError(404, "skill_preview_not_found", "Skill preview was not found") from exc
+        raise ApiError(404, ErrorCode.SKILL_PREVIEW_NOT_FOUND, "Skill preview was not found") from exc
     except ValueError as exc:
         raise ApiError(
             409,
-            "skill_preview_conflict",
+            ErrorCode.SKILL_PREVIEW_CONFLICT,
             "The preview could not be accepted. Reload the draft and check its agent, cases and cost cap.",
         ) from exc

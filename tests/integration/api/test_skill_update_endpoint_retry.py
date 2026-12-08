@@ -194,6 +194,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
                 "code": "required_tool_conflict",
                 "message": f"Required tools are missing or unavailable: {tool_name}",
                 "details": None,
+                "detail": f"Required tools are missing or unavailable: {tool_name}",
             }
             persisted = await get_skill_by_id(db, uuid.UUID(skill_id), include_unavailable=True)
             assert persisted.required_tools == frozenset()

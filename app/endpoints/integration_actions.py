@@ -14,6 +14,7 @@ from app.authorization import HUMAN_MEMBER, authorize, resource_writer
 from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.integrations.action_requests import dismiss_integration_action
 from framework.integrations.request_status import load_integration_request_snapshots
 from framework.integrations.states import IntegrationActionKind, IntegrationState, resolve_integration_states
@@ -93,7 +94,7 @@ SignedInMember = Annotated[AuthenticatedPrincipal, authorize(HUMAN_MEMBER, detai
 
 def require_member(principal: AuthenticatedPrincipal) -> None:
     if principal.principal_kind != "human" or principal.token_use == "runtime_session":
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _MEMBER_DETAIL)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _MEMBER_DETAIL)
 
 
 @router.get("/agents/{agent_id}/integrations/states", response_model=IntegrationStatesResponse)
@@ -109,11 +110,11 @@ async def integration_states(
                 session, principal=current_user, agent_id=agent_id, entry_ids=entry_ids
             )
     except LookupError as exc:
-        raise ApiError(status.HTTP_404_NOT_FOUND, "agent_not_found", str(exc)) from exc
+        raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.AGENT_NOT_FOUND, str(exc)) from exc
     except PermissionError as exc:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", str(exc)) from exc
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     except ValueError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "integration_entry_invalid", str(exc)) from exc
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.INTEGRATION_ENTRY_INVALID, str(exc)) from exc
     return IntegrationStatesResponse(
         entries=[IntegrationStateResponse.model_validate(state.to_wire()) for state in states]
     )
@@ -143,11 +144,11 @@ async def integration_action_states(
                 allow_missing_entries=True,
             )
     except LookupError as exc:
-        raise ApiError(status.HTTP_404_NOT_FOUND, "agent_not_found", str(exc)) from exc
+        raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.AGENT_NOT_FOUND, str(exc)) from exc
     except PermissionError as exc:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", str(exc)) from exc
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     except ValueError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "integration_action_invalid", str(exc)) from exc
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.INTEGRATION_ACTION_INVALID, str(exc)) from exc
     entry_states = {state.entry_id: state.state for state in states}
     requests = []
     for item in snapshots:
@@ -176,9 +177,11 @@ async def dismiss_action(
             found = await dismiss_integration_action(session, request_id=request_id, principal=current_user)
             await session.commit()
     except ValueError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "integration_action_invalid", str(exc)) from exc
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.INTEGRATION_ACTION_INVALID, str(exc)) from exc
     if not found:
-        raise ApiError(status.HTTP_404_NOT_FOUND, "integration_action_not_found", "Integration action not found.")
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, "Integration action not found."
+        )
     return IntegrationActionDismissed()
 
 
@@ -210,12 +213,12 @@ async def update_mcp_directory_settings(
             .one_or_none()
         )
         if updated is None:
-            raise ApiError(status.HTTP_404_NOT_FOUND, "mcp_server_not_found", "MCP server not found.")
+            raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.MCP_SERVER_NOT_FOUND, "MCP server not found.")
         manifest = get_mcp_catalog_manifest(updated["catalog_id"]) if updated["catalog_id"] is not None else None
         if manifest is not None and manifest.endpoint_url == updated["endpoint_url"]:
             raise ApiError(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "integration_topic_curated",
+                ErrorCode.INTEGRATION_TOPIC_CURATED,
                 "Catalog integration topics are curated.",
             )
 

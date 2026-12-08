@@ -230,6 +230,13 @@ async def test_rate_limit_redis_outage_obeys_environment_policy(monkeypatch, env
             "request_id": "rate-limit-outage",
             "retryable": True,
             "retry_after_seconds": 1,
+            "detail": {
+                "code": "request_rate_limit_unavailable",
+                "error_code": "request_rate_limit_unavailable",
+                "message": "Request rate-limit coordination is temporarily unavailable.",
+                "retryable": True,
+                "retry_after_seconds": 1,
+            },
         }
         assert (b"x-request-id", b"rate-limit-outage") in sent[0]["headers"]
         assert calls == [("request_rate_limit.unavailable", None)]

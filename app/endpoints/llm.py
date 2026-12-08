@@ -49,6 +49,7 @@ from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.connections.workspace_keys import resolve_external_api_key
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.errors import DatabaseError
+from framework.error_codes import ErrorCode
 from framework.integrations.manifests import is_external_api_key_provider
 from framework.llm import provider_model_access
 from framework.llm.council_models import CouncilModels
@@ -2034,10 +2035,7 @@ async def set_llm_default_model(
         )
     except ValueError as exc:
         raise ApiError(
-            422,
-            "llm_default_model_invalid",
-            str(exc),
-            {"default_model": request.default_model},
+            422, ErrorCode.LLM_DEFAULT_MODEL_INVALID, str(exc), {"default_model": request.default_model}
         ) from exc
     return await _configuration_list_response(current_user.tenant_name)
 

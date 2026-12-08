@@ -82,6 +82,7 @@ _ADMIN_DENIAL = {
     "request_id": "guardrail-contract",
     "message": "Tenant admin permission required for guardrail changes.",
     "details": None,
+    "detail": "Tenant admin permission required for guardrail changes.",
 }
 
 
@@ -207,6 +208,12 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
             "request_id": "guardrail-contract",
             "message": "Guardrail 'not_a_guardrail' not found.",
             "details": {"guardrail_id": "not_a_guardrail"},
+            "detail": {
+                "code": "guardrail_not_found",
+                "error_code": "guardrail_not_found",
+                "message": "Guardrail 'not_a_guardrail' not found.",
+                "guardrail_id": "not_a_guardrail",
+            },
         },
     )
 
@@ -550,6 +557,12 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
                 "request_id": "guardrail-contract",
                 "message": f"Guardrail '{_SLUG}' is built in and cannot be deleted.",
                 "details": {"guardrail_id": _SLUG},
+                "detail": {
+                    "code": "guardrail_built_in",
+                    "error_code": "guardrail_built_in",
+                    "message": f"Guardrail '{_SLUG}' is built in and cannot be deleted.",
+                    "guardrail_id": _SLUG,
+                },
             },
         )
         assert (await client.get(f"/api/v1/guardrails/{_SLUG}")).status_code == 200

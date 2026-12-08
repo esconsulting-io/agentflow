@@ -300,6 +300,7 @@ def test_request_validation_errors_render_request_invalid_api_error_body(monkeyp
                 {"loc": ["body", "unknown"], "msg": "Extra inputs are not permitted", "type": "extra_forbidden"},
             ]
         },
+        "detail": response.json()["details"]["errors"],
     }
     assert response.headers["X-Request-ID"]
     assert "x-request-id" in response.headers["Access-Control-Expose-Headers"].lower().split(", ")
@@ -434,13 +435,14 @@ def test_catalog_domain_lookup_failures_keep_public_400_and_404(monkeypatch):
 
 def test_expected_api_error_uses_correlated_core_envelope_in_every_environment(monkeypatch):
     from app.api_errors import ApiError
+    from framework.error_codes import ErrorCode
 
     route_path = "/_test/expected-error-correlation"
     protected = {"resource_id": "owned-fixture", "gate": {"reason": "approval_required"}, "optional": None}
 
     @app.get(route_path)
     async def expected_failure():
-        raise ApiError(409, "fixture_gate_closed", "Approval is required.", protected)
+        raise ApiError(409, ErrorCode.CONFLICT, "Approval is required.", protected)
 
     try:
         for environment in ("development", "production"):
@@ -451,11 +453,18 @@ def test_expected_api_error_uses_correlated_core_envelope_in_every_environment(m
             assert response.status_code == 409
             assert response.headers["X-Request-ID"] == request_id
             assert response.headers.get_list("X-Request-ID") == [request_id]
+            assert response.headers["X-AgentFlow-Error-Code"] == "conflict"
             assert response.json() == {
-                "code": "fixture_gate_closed",
+                "code": "conflict",
                 "message": "Approval is required.",
                 "details": protected,
                 "request_id": request_id,
+                "detail": {
+                    "code": "conflict",
+                    "error_code": "conflict",
+                    "message": "Approval is required.",
+                    **protected,
+                },
             }
     finally:
         app.router.routes[:] = [route for route in app.router.routes if getattr(route, "path", None) != route_path]

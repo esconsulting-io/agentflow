@@ -919,6 +919,18 @@
     "provider_id:positional_or_keyword"
    ]
   },
+  "app.extension_api.ApiError": {
+   "kind": "class",
+   "params": [
+    "status_code:positional_or_keyword",
+    "code:positional_or_keyword",
+    "message:positional_or_keyword",
+    "details:positional_or_keyword?",
+    "headers:keyword_only?",
+    "retryable:keyword_only?",
+    "retry_after_seconds:keyword_only?"
+   ]
+  },
   "app.extension_api.AuthenticatedPrincipal": {
    "kind": "class",
    "params": [
@@ -949,11 +961,39 @@
     "admin_tenant_name:keyword_only?"
    ]
   },
+  "app.extension_api.ErrorCode": {
+   "kind": "class",
+   "params": [
+    "value:positional_or_keyword",
+    "names:positional_or_keyword?",
+    "module:keyword_only?",
+    "qualname:keyword_only?",
+    "type:keyword_only?",
+    "start:keyword_only?",
+    "boundary:keyword_only?"
+   ]
+  },
+  "app.extension_api.ExtensionErrorCode": {
+   "kind": "class",
+   "params": [
+    "value:positional_or_keyword",
+    "owner:positional_or_keyword",
+    "description:positional_or_keyword"
+   ]
+  },
   "app.extension_api.bind_selected_scope_partition": {
    "kind": "async function",
    "params": [
     "request:positional_or_keyword",
     "credentials:positional_or_keyword?"
+   ]
+  },
+  "app.extension_api.define_error_code": {
+   "kind": "callable",
+   "params": [
+    "extension_id:positional_or_keyword",
+    "name:positional_or_keyword",
+    "description:keyword_only"
    ]
   },
   "app.extension_api.get_authorized_attachment_metadata": {

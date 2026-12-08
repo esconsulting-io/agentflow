@@ -242,7 +242,7 @@ async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
         await prompts_endpoint._load_agent_prompt_blocks("agent-1", _principal())
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.body.code == code
+    assert exc_info.value.code == code
 
 
 async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,8 +264,8 @@ async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: p
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.body.code == "prompt_catalog_revision_conflict"
-    assert exc_info.value.body.details == {"catalog_revision": "b" * 64}
+    assert exc_info.value.code == "prompt_catalog_revision_conflict"
+    assert exc_info.value.details == {"catalog_revision": "b" * 64}
     service.preview_tenant_prompt_state.assert_not_awaited()
     service.publish_tenant_prompt_config.assert_not_awaited()
 
@@ -290,8 +290,8 @@ async def test_save_maps_atomic_resource_cas_conflict_to_structured_409(monkeypa
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.body.code == "prompt_config_revision_conflict"
-    assert exc_info.value.body.details == {
+    assert exc_info.value.code == "prompt_config_revision_conflict"
+    assert exc_info.value.details == {
         "resource_id": "role",
         "current_revision": 7,
         "last_updated": None,
@@ -326,8 +326,8 @@ async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest
         )
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.body.code == "prompt_composition_invalid"
-    assert "tenant_playbook" in str(exc_info.value.body.details)
+    assert exc_info.value.code == "prompt_composition_invalid"
+    assert "tenant_playbook" in str(exc_info.value.details)
     service.publish_tenant_prompt_config.assert_not_awaited()
 
 
@@ -399,8 +399,8 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
         )
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.body.code == "prompt_preview_invalid"
-    assert exc_info.value.body.message == f"Selected knowledge base ids are unavailable: {kb_id}."
+    assert exc_info.value.code == "prompt_preview_invalid"
+    assert exc_info.value.message == f"Selected knowledge base ids are unavailable: {kb_id}."
     preview.assert_not_awaited()
 
 

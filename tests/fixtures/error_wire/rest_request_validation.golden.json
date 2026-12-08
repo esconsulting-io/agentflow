@@ -1,0 +1,35 @@
+{
+  "body": {
+    "code": "request_invalid",
+    "detail": [
+      {
+        "loc": [
+          "body",
+          "name"
+        ],
+        "msg": "Field required",
+        "type": "missing"
+      }
+    ],
+    "details": {
+      "errors": [
+        {
+          "loc": [
+            "body",
+            "name"
+          ],
+          "msg": "Field required",
+          "type": "missing"
+        }
+      ]
+    },
+    "message": "Request validation failed.",
+    "request_id": "req-golden"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-agentflow-error-code": "request_invalid",
+    "x-request-id": "req-golden"
+  },
+  "status": 422
+}

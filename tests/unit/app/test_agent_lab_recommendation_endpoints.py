@@ -374,7 +374,7 @@ async def test_generation_conflict_identifies_the_active_job_without_starting_an
             _test_principal(),
         )
     assert failure.value.status_code == 409
-    assert failure.value.body.model_dump() == {
+    assert {"code": failure.value.code, "message": failure.value.message, "details": failure.value.details} == {
         "code": "agent_lab_recommendation_in_progress",
         "message": "Recommendations are already being generated",
         "details": {"attempt_id": "active-attempt"},
@@ -435,7 +435,7 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
         assert failure.value.detail == "This recommendation changed; reload and try again"
     else:
         assert isinstance(failure.value, ApiError)
-        assert failure.value.body.model_dump() == {
+        assert {"code": failure.value.code, "message": failure.value.message, "details": failure.value.details} == {
             "code": "agent_lab_recommendation_in_progress",
             "message": "Recommendations are already being generated",
             "details": {"attempt_id": "winning-attempt"},

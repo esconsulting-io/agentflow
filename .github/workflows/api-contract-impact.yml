@@ -2,7 +2,8 @@ name: API Contract Impact
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # labeled/unlabeled re-run the error-wire label check below.
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -74,6 +75,24 @@ jobs:
           uv run python scripts/export_openapi.py \
             ../api-contract-impact/candidate-openapi.json \
             --path-prefix /api/v1
+
+      - name: Check the error wire against its golden fixtures
+        working-directory: candidate
+        run: uv run pytest tests/unit/app/test_error_wire_golden.py --no-cov -q -p no:cacheprovider
+
+      - name: Require the behaviour change label for error wire changes
+        env:
+          BEHAVIOUR_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'behaviour change') }}
+        run: |
+          # The goldens pin what clients parse (REST error bodies, headers, the SSE error frame). Changing them is a
+          # client-visible change that ships in its own PR labelled `behaviour change` (docs/api-errors.md).
+          fixtures=tests/fixtures/error_wire
+          old_tree=$(git -C base rev-parse --verify --quiet "HEAD:$fixtures" || echo absent)
+          new_tree=$(git -C candidate rev-parse "HEAD:$fixtures")
+          if [[ "$old_tree" != "$new_tree" && "$BEHAVIOUR_CHANGE" != "true" ]]; then
+            echo "::error::$fixtures changed; this changes the error wire. Label the PR 'behaviour change'."
+            exit 1
+          fi
 
       - name: Set up HTTP consumer contract toolchain
         uses: actions/setup-node@v6

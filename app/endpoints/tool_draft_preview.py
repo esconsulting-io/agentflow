@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, Validat
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints import tools
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.error_codes import ErrorCode
 from framework.exceptions import ToolValidationError
 from framework.services.catalog_draft_service import CatalogDraftError, require_catalog_draft
 from framework.services.tool_draft_preview_service import execute_preview, latest_preview
@@ -48,7 +49,7 @@ async def get_tool_draft_preview(draft_id: str, current_user: CurrentUser) -> To
     try:
         return await latest_preview(draft_id, current_user.user_id)
     except CatalogDraftError as exc:
-        raise ApiError(409, "tool_draft_preview_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.TOOL_DRAFT_PREVIEW_CONFLICT, str(exc)) from exc
 
 
 @router.post(
@@ -69,7 +70,9 @@ async def preview_tool_draft(
         resolved = await asyncio.to_thread(tools.resolve_deno_runtime, **tools._deno_runtime_arguments(definition))
         review = tools._permission_review(definition, resolved)
         if review.fingerprint != request.permission_review_fingerprint:
-            raise ApiError(409, "tool_permission_review_required", "The draft changed. Review its permissions again.")
+            raise ApiError(
+                409, ErrorCode.TOOL_PERMISSION_REVIEW_REQUIRED, "The draft changed. Review its permissions again."
+            )
         runtime = tool_runtime_from_data(
             ToolData(
                 id=f"preview_{draft_id}",
@@ -83,7 +86,9 @@ async def preview_tool_draft(
             arguments = runtime.validate_parameters(request.arguments)
         except ToolValidationError as exc:
             raise ApiError(
-                422, "tool_draft_preview_arguments_invalid", "Sample arguments do not match the declared parameters."
+                422,
+                ErrorCode.TOOL_DRAFT_PREVIEW_ARGUMENTS_INVALID,
+                "Sample arguments do not match the declared parameters.",
             ) from exc
         return await execute_preview(
             draft_id=draft_id,
@@ -98,9 +103,9 @@ async def preview_tool_draft(
         )
     except ValidationError as exc:
         raise ApiError(
-            422, "tool_draft_preview_invalid", "Check the saved draft definition before previewing it."
+            422, ErrorCode.TOOL_DRAFT_PREVIEW_INVALID, "Check the saved draft definition before previewing it."
         ) from exc
     except PermissionError as exc:
-        raise ApiError(403, "tool_draft_preview_forbidden", str(exc)) from exc
+        raise ApiError(403, ErrorCode.TOOL_DRAFT_PREVIEW_FORBIDDEN, str(exc)) from exc
     except CatalogDraftError as exc:
-        raise ApiError(409, "tool_draft_preview_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.TOOL_DRAFT_PREVIEW_CONFLICT, str(exc)) from exc

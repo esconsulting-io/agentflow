@@ -716,6 +716,12 @@ async def test_edit_conflicts_only_with_a_write_committed_between_its_read_and_i
         "code": "knowledge_base_changed",
         "message": "This knowledge base changed while your update was being saved. Reload it and try again.",
         "details": {"knowledge_base_id": kb_id},
+        "detail": {
+            "code": "knowledge_base_changed",
+            "error_code": "knowledge_base_changed",
+            "message": "This knowledge base changed while your update was being saved. Reload it and try again.",
+            "knowledge_base_id": kb_id,
+        },
     }
     kb = await KnowledgeBase.load_from_database(kb_id)
     assert kb is not None

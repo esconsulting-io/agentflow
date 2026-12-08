@@ -376,6 +376,7 @@ async def test_source_api_rejects_invalid_page_requests(source_kb, source_owner,
             "code": error,
             "message": "Use an exact cursor.",
             "details": None,
+            "detail": "Use an exact cursor.",
         }
     else:
         assert response.json()["code"] == "request_invalid"

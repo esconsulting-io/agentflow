@@ -528,6 +528,12 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(clie
             f"Tool '{created['name']}' is assigned to 1 agent(s); unassign it from every agent before deleting."
         ),
         "details": {"agent_count": 1},
+        "detail": {
+            "code": "tool_assigned",
+            "error_code": "tool_assigned",
+            "message": refused.json()["message"],
+            "agent_count": 1,
+        },
     }
     assert (await client.delete(f"/api/v1/agents/{agent}/tools/{created['id']}")).status_code == 204
 
@@ -587,6 +593,12 @@ async def test_create_with_unknown_agent_writes_nothing(client: AsyncClient) -> 
         "code": "agent_not_found",
         "message": f"Agents not found: {missing_agent}.",
         "details": {"agent_ids": [missing_agent]},
+        "detail": {
+            "code": "agent_not_found",
+            "error_code": "agent_not_found",
+            "message": f"Agents not found: {missing_agent}.",
+            "agent_ids": [missing_agent],
+        },
     }
     async with (await get_database()).async_session_factory() as session:
         assert await session.scalar(text("SELECT count(*) FROM tools WHERE name = :name"), {"name": name}) == 0
@@ -607,6 +619,7 @@ async def test_non_admin_is_refused_before_the_tool_is_loaded(client: AsyncClien
             "code": "permission_denied",
             "message": "Tenant admin permission required to access tool configuration.",
             "details": None,
+            "detail": "Tenant admin permission required to access tool configuration.",
         }
     # Ordinary assignment reads remain available without granting access to hidden configuration.
     visible = await client.get(f"/api/v1/agents/{agent}/tools")

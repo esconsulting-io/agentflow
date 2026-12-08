@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases.authorization import knowledge_base_name_exists
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.error_codes import ErrorCode
 from framework.knowledge.chunking import parse_chunking_strategy
 from framework.knowledge.constants import (
     MAX_CONFIGURABLE_CHUNK_SIZE,
@@ -312,7 +313,7 @@ def _reject_unknown_vector_fields(request_field: str, names: list[str]) -> None:
     if unknown:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "knowledge_base_vector_field_invalid",
+            ErrorCode.KNOWLEDGE_BASE_VECTOR_FIELD_INVALID,
             f"{request_field} may only name the vector fields {', '.join(KB_VECTOR_FIELDS)}.",
             {"field": request_field, "unknown": list(unknown), "allowed": list(KB_VECTOR_FIELDS)},
         )

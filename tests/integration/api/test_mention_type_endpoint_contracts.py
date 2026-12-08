@@ -54,6 +54,7 @@ _ADMIN_DENIAL = {
     "code": "permission_denied",
     "message": "Tenant admin permission required for mention type changes.",
     "details": None,
+    "detail": "Tenant admin permission required for mention type changes.",
 }
 _OPTIONS = {"options": [{"id": "ada", "name": "Ada Smith"}]}
 
@@ -185,6 +186,12 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
             "code": "mention_type_not_found",
             "message": f"Mention type '{missing_id}' not found.",
             "details": {"mention_type_id": missing_id},
+            "detail": {
+                "code": "mention_type_not_found",
+                "error_code": "mention_type_not_found",
+                "message": f"Mention type '{missing_id}' not found.",
+                "mention_type_id": missing_id,
+            },
         }
 
         _act_as(_admin())

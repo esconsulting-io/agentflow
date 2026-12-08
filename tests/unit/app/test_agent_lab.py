@@ -2111,8 +2111,8 @@ async def test_non_admin_editor_cannot_author_lab_agents_or_configurations(endpo
     with pytest.raises(ApiError) as error:
         await gates[0](principal)
     assert error.value.status_code == 403
-    assert error.value.body.code == "permission_denied"
-    assert error.value.body.message.startswith("Tenant admin permission required")
+    assert error.value.code == "permission_denied"
+    assert error.value.message.startswith("Tenant admin permission required")
 
 
 async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatch):

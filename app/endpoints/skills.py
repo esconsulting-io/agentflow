@@ -55,6 +55,7 @@ from framework.database.definition_versions import (
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -223,7 +224,7 @@ class SkillFile(BaseModel):
 
 
 def _permission_denied() -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _SKILL_ADMIN_MESSAGE)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _SKILL_ADMIN_MESSAGE)
 
 
 async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -245,7 +246,10 @@ async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
 
 def _skill_not_found(skill_id: UUID | str) -> ApiError:
     return ApiError(
-        status.HTTP_404_NOT_FOUND, "skill_not_found", f"Skill '{skill_id}' not found.", {"skill_id": str(skill_id)}
+        status.HTTP_404_NOT_FOUND,
+        ErrorCode.SKILL_NOT_FOUND,
+        f"Skill '{skill_id}' not found.",
+        {"skill_id": str(skill_id)},
     )
 
 
@@ -281,19 +285,19 @@ def _guard_editable_definition(skill: Skill) -> None:
     if _is_managed_skill(skill):
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "skill_not_editable",
+            ErrorCode.SKILL_NOT_EDITABLE,
             f"Skill '{skill.name}' is managed via /brand-profile. Edit the structured profile instead.",
         )
     if skill.is_system_skill:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "skill_not_editable",
+            ErrorCode.SKILL_NOT_EDITABLE,
             f"Skill '{skill.name}' is a system skill; only its availability can change.",
         )
     if not can_manage_catalog_owner(skill.owner_scope):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            "permission_denied",
+            ErrorCode.PERMISSION_DENIED,
             "Skill definition can only be edited at its creation scope.",
         )
 
@@ -463,7 +467,7 @@ async def preview_skill(request: SkillPreviewRequest, current_user: CurrentUser)
     try:
         return parse_skill_import(request.files)
     except ValueError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "skill_import_invalid", str(exc)) from exc
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.SKILL_IMPORT_INVALID, str(exc)) from exc
 
 
 @router.get(
@@ -570,7 +574,7 @@ async def get_skill_version(
     async with db.async_session_factory() as session:
         document = await read_definition_document(session, "skill", skill_id, revision)
     if document is None:
-        raise ApiError(404, "skill_version_not_found", f"No stored definition for skill revision {revision}.")
+        raise ApiError(404, ErrorCode.SKILL_VERSION_NOT_FOUND, f"No stored definition for skill revision {revision}.")
     return SkillDraftContent.model_validate(document)
 
 
@@ -641,7 +645,7 @@ async def get_skill_file(skill_id: SkillIdPath, file_path: SkillFilePath, curren
     if content is None:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "skill_file_not_found",
+            ErrorCode.SKILL_FILE_NOT_FOUND,
             f"File '{file_path}' not found for skill '{skill.name}'",
             {"skill_id": skill.id, "file_path": file_path},
         )
@@ -701,12 +705,12 @@ async def create_skill_from_draft(
         )
     except AgentsNotFoundError as exc:
         raise ApiError(
-            404, "agent_not_found", "Selected agent does not exist.", {"agent_ids": list(exc.agent_ids)}
+            404, ErrorCode.AGENT_NOT_FOUND, "Selected agent does not exist.", {"agent_ids": list(exc.agent_ids)}
         ) from exc
     except CatalogDraftError as exc:
-        raise ApiError(409, "catalog_draft_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.CATALOG_DRAFT_CONFLICT, str(exc)) from exc
     except ValidationError as exc:
-        raise ApiError(409, "skill_draft_invalid", "The persisted skill draft is invalid.") from exc
+        raise ApiError(409, ErrorCode.SKILL_DRAFT_INVALID, "The persisted skill draft is invalid.") from exc
 
 
 async def _create_skill(
@@ -728,7 +732,7 @@ async def _create_skill(
         # this name would collide with it on the next render even after the bootstrapped row is gone.
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "skill_name_taken",
+            ErrorCode.SKILL_NAME_TAKEN,
             f"Skill '{request.name}' is managed via /brand-profile. Edit the structured profile instead.",
         )
     db = await get_database()
@@ -774,14 +778,16 @@ async def _create_skill(
     except AgentsNotFoundError as exc:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "agent_not_found",
+            ErrorCode.AGENT_NOT_FOUND,
             f"Agents not found: {', '.join(exc.agent_ids)}.",
             {"agent_ids": list(exc.agent_ids)},
         ) from exc
     except ConstraintViolation as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
-        raise ApiError(status.HTTP_409_CONFLICT, "skill_name_taken", f"Skill '{request.name}' already exists.") from exc
+        raise ApiError(
+            status.HTTP_409_CONFLICT, ErrorCode.SKILL_NAME_TAKEN, f"Skill '{request.name}' already exists."
+        ) from exc
     if request.agent_ids:
         await invalidate_tenant_runtime_caches(tools=True, operation="skill creation")
     elif broadcast := invalidate_tenant_prompt_block_cache(current_user.tenant_name):
@@ -854,7 +860,7 @@ async def _update_skill(
         try:
             validate_skill_not_self_required(skill.name, request.required_skills)
         except ValueError as exc:
-            raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "skill_definition_invalid", str(exc)) from exc
+            raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.SKILL_DEFINITION_INVALID, str(exc)) from exc
     if request.expected_revision is not None and skill.revision != request.expected_revision:
         raise _revision_conflict(skill.revision)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
@@ -911,7 +917,7 @@ async def _update_skill(
 def _revision_conflict(current_revision: int) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "skill_revision_conflict",
+        ErrorCode.SKILL_REVISION_CONFLICT,
         "The skill changed since it was read; reload it and retry.",
         {"current_revision": current_revision},
     )
@@ -966,7 +972,7 @@ async def _list_agent_skills(
 
 
 def _assignment_conflict(exc: Exception) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "skill_assignment_conflict", str(exc))
+    return ApiError(status.HTTP_409_CONFLICT, ErrorCode.SKILL_ASSIGNMENT_CONFLICT, str(exc))
 
 
 async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: AuthenticatedPrincipal) -> SkillSummary:
@@ -975,7 +981,7 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
     if not skill.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "skill_unavailable",
+            ErrorCode.SKILL_UNAVAILABLE,
             f"Skill '{skill.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:

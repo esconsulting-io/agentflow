@@ -9,18 +9,19 @@ from app.api_errors import ApiError
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_auth_principal
+from framework.error_codes import ErrorCode
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.prompt_block_ownership import PromptBlockOwnershipError
 
 
 def prompt_block_scope_unavailable() -> ApiError:
     return ApiError(
-        503, "prompt_block_scope_unavailable", "Prompt-block ownership validation is temporarily unavailable."
+        503, ErrorCode.PROMPT_BLOCK_SCOPE_UNAVAILABLE, "Prompt-block ownership validation is temporarily unavailable."
     )
 
 
 def prompt_block_scope_invalid() -> ApiError:
-    return ApiError(422, "prompt_block_scope_invalid", "Prompt-block ownership scope is unavailable.")
+    return ApiError(422, ErrorCode.PROMPT_BLOCK_SCOPE_INVALID, "Prompt-block ownership scope is unavailable.")
 
 
 @contextmanager

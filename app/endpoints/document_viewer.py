@@ -26,6 +26,7 @@ from framework.attachments import get_attachment_content
 from framework.attachments.policy import AttachmentProcessingStatus
 from framework.attachments.reader import load_attachment_text
 from framework.citations.read_pages import source_text_sha256
+from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
@@ -98,7 +99,7 @@ async def get_document_citation_text(
 ) -> DocumentCitationTextResponse:
     """Read exactly a cited extraction range, never a replacement original or newer revision."""
     if end_line < start_line or end_line - start_line >= 10_000:
-        raise ApiError(422, "document_citation_invalid", "Invalid cited line range.")
+        raise ApiError(422, ErrorCode.DOCUMENT_CITATION_INVALID, "Invalid cited line range.")
     kb = await get_authorized_kb_from_database(str(kb_id), current_user, request=request, management=True)
     try:
         reference = await lookup_kb_document_reference(
@@ -110,14 +111,16 @@ async def get_document_citation_text(
             ),
         )
     except KBSourceObjectIntegrityError as error:
-        raise ApiError(409, "document_citation_unavailable", "The cited document revision is unavailable.") from error
+        raise ApiError(
+            409, ErrorCode.DOCUMENT_CITATION_UNAVAILABLE, "The cited document revision is unavailable."
+        ) from error
     if reference is None:
-        raise ApiError(404, "document_citation_unavailable", "The cited document revision is unavailable.")
+        raise ApiError(404, ErrorCode.DOCUMENT_CITATION_UNAVAILABLE, "The cited document revision is unavailable.")
     extracted = (
         SourceTextReference.model_validate_json(reference["source_text"]) if "source_text" in reference else None
     )
     if extracted is not None and extracted.checksum_sha256 != text_sha256:
-        raise ApiError(404, "document_citation_unavailable", "The cited document revision is unavailable.")
+        raise ApiError(404, ErrorCode.DOCUMENT_CITATION_UNAVAILABLE, "The cited document revision is unavailable.")
     try:
         text = await load_kb_document_text(
             tenant_id=current_user.tenant_name,
@@ -130,7 +133,11 @@ async def get_document_citation_text(
         )
     except ToolError as error:
         status_code = {"STORAGE_UNAVAILABLE": 503, "DOCUMENT_TOO_LARGE": 413}.get(error.error_type, 409)
-        code = "document_citation_storage_unavailable" if status_code == 503 else "document_citation_unavailable"
+        code = (
+            ErrorCode.DOCUMENT_CITATION_STORAGE_UNAVAILABLE
+            if status_code == 503
+            else ErrorCode.DOCUMENT_CITATION_UNAVAILABLE
+        )
         raise ApiError(status_code, code, "The cited document revision could not be read.") from error
     return _citation_text_response(text, text_sha256=text_sha256, start_line=start_line, end_line=end_line)
 
@@ -149,7 +156,7 @@ async def get_attachment_citation_text(
 ) -> DocumentCitationTextResponse:
     """The ordinary attachment grant plus an exact extraction digest and line range."""
     if end_line < start_line or end_line - start_line >= 10_000:
-        raise ApiError(422, "document_citation_invalid", "Invalid cited line range.")
+        raise ApiError(422, ErrorCode.DOCUMENT_CITATION_INVALID, "Invalid cited line range.")
     metadata = await get_authorized_attachment_metadata(str(file_id), current_user)
     try:
         text = await load_attachment_text(metadata, tenant_id=current_user.tenant_name, tool_name="document_citation")
@@ -157,7 +164,11 @@ async def get_attachment_citation_text(
         status_code = {"STORAGE_UNAVAILABLE": 503, "DOCUMENT_TOO_LARGE": 413, "FILE_PROCESSING": 409}.get(
             error.error_type, 409
         )
-        code = "document_citation_storage_unavailable" if status_code == 503 else "document_citation_unavailable"
+        code = (
+            ErrorCode.DOCUMENT_CITATION_STORAGE_UNAVAILABLE
+            if status_code == 503
+            else ErrorCode.DOCUMENT_CITATION_UNAVAILABLE
+        )
         raise ApiError(status_code, code, "The cited attachment revision could not be read.") from error
     return _citation_text_response(text, text_sha256=text_sha256, start_line=start_line, end_line=end_line)
 
@@ -166,15 +177,15 @@ def _citation_text_response(
     text: str, *, text_sha256: str, start_line: int, end_line: int
 ) -> DocumentCitationTextResponse:
     if source_text_sha256(text) != text_sha256:
-        raise ApiError(404, "document_citation_unavailable", "The cited document revision is unavailable.")
+        raise ApiError(404, ErrorCode.DOCUMENT_CITATION_UNAVAILABLE, "The cited document revision is unavailable.")
     lines = split_page_lines(text)
     if end_line > len(lines):
-        raise ApiError(422, "document_citation_invalid", "Invalid cited line range.")
+        raise ApiError(422, ErrorCode.DOCUMENT_CITATION_INVALID, "Invalid cited line range.")
     page = select_line_page(
         lines, start_line=start_line, max_lines=end_line - start_line + 1, tool_name="citation", noun="document"
     )
     if page.end_line != end_line:
-        raise ApiError(422, "document_citation_invalid", "The cited range exceeds one reader page.")
+        raise ApiError(422, ErrorCode.DOCUMENT_CITATION_INVALID, "The cited range exceeds one reader page.")
     return DocumentCitationTextResponse(
         content="\n".join(page.lines),
         start_line=start_line,
@@ -187,7 +198,10 @@ def _required_query_value(value: str | None, name: str) -> str:
     validated = _validate_query_value(value, name)
     if validated is None:
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "document_query_invalid", f"{name} is required", {"parameter": name}
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            ErrorCode.DOCUMENT_QUERY_INVALID,
+            f"{name} is required",
+            {"parameter": name},
         )
     return validated
 
@@ -195,7 +209,10 @@ def _required_query_value(value: str | None, name: str) -> str:
 def _required_knowledge_base_id(kb_id: UUID | None) -> str:
     if kb_id is None:
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "document_query_invalid", "kb_id is required", {"parameter": "kb_id"}
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            ErrorCode.DOCUMENT_QUERY_INVALID,
+            "kb_id is required",
+            {"parameter": "kb_id"},
         )
     return str(kb_id)
 
@@ -232,13 +249,13 @@ async def get_slide_preview(
     if Path(filename).suffix.lower() != ".pptx":
         raise ApiError(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            "slide_preview_unsupported",
+            ErrorCode.SLIDE_PREVIEW_UNSUPPORTED,
             "Slide previews require a PowerPoint (.pptx) original.",
         )
     if not key or not checksum:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "slide_preview_unavailable",
+            ErrorCode.SLIDE_PREVIEW_UNAVAILABLE,
             "Re-upload or rebuild this deck to prepare a preview.",
         )
     try:
@@ -246,20 +263,20 @@ async def get_slide_preview(
     except ValueError as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "slide_preview_unavailable",
+            ErrorCode.SLIDE_PREVIEW_UNAVAILABLE,
             "The slide preview is invalid. Re-upload or rebuild this deck.",
         ) from exc
     except Exception as exc:
         logger.exception("Slide preview storage read failed", event="attachment.slides.preview_read_failed")
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "slide_preview_storage_unavailable",
+            ErrorCode.SLIDE_PREVIEW_STORAGE_UNAVAILABLE,
             "File storage is unavailable. Try again shortly or contact an administrator.",
         ) from exc
     if deck is None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "slide_preview_not_ready",
+            ErrorCode.SLIDE_PREVIEW_NOT_READY,
             "The slide preview is not ready yet. Try again shortly or download the original.",
         )
     return Response(
@@ -275,7 +292,7 @@ def _validate_query_value(value: str | None, name: str) -> str | None:
     if value != value.strip():
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "document_query_invalid",
+            ErrorCode.DOCUMENT_QUERY_INVALID,
             f"{name} cannot include leading or trailing whitespace",
             {"parameter": name},
         )
@@ -296,7 +313,7 @@ def _decode_utf8(content_bytes: bytes) -> str:
     except UnicodeDecodeError:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "document_not_utf8",
+            ErrorCode.DOCUMENT_NOT_UTF8,
             "Original file is not valid UTF-8 text. Download the original to view it.",
         ) from None
 
@@ -304,7 +321,7 @@ def _decode_utf8(content_bytes: bytes) -> str:
 def _document_not_found(document_id: str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "document_not_found",
+        ErrorCode.DOCUMENT_NOT_FOUND,
         f"Document '{document_id}' not found.",
         {"document_id": document_id},
     )
@@ -351,7 +368,7 @@ async def _read_original_bytes(
     except KBSourceObjectTooLargeError as exc:
         raise ApiError(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            "kb_source_object_too_large",
+            ErrorCode.KB_SOURCE_OBJECT_TOO_LARGE,
             f"Original file exceeds the {MAX_FILE_SIZE // (1024 * 1024)}MB read limit.",
         ) from exc
     except KBSourceObjectIntegrityError as exc:
@@ -362,7 +379,7 @@ async def _read_original_bytes(
         )
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "kb_source_object_unavailable",
+            ErrorCode.KB_SOURCE_OBJECT_UNAVAILABLE,
             "The document source is unavailable. Refresh or re-ingest the knowledge base.",
         ) from exc
     except KBSourceObjectStoreError as exc:
@@ -373,7 +390,7 @@ async def _read_original_bytes(
         )
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "kb_source_store_unavailable",
+            ErrorCode.KB_SOURCE_STORE_UNAVAILABLE,
             "Document storage is temporarily unavailable. Try again later.",
         ) from exc
 
@@ -475,7 +492,7 @@ async def get_attachment_document_view(
         )
 
     if agent_scope_id and metadata.get("agent_id") != agent_scope_id:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", "Attachment belongs to different agent")
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Attachment belongs to different agent")
 
     file_content = await get_attachment_content(
         normalized_file_id,
@@ -486,7 +503,7 @@ async def get_attachment_document_view(
     if not file_content:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "attachment_not_found",
+            ErrorCode.ATTACHMENT_NOT_FOUND,
             f"Attachment not found: {normalized_file_id}",
             {"file_id": normalized_file_id},
         )

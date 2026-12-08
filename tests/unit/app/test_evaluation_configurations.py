@@ -137,7 +137,7 @@ def test_direct_adoption_uses_canonical_admin_permission(comparison):
     assert response.status_code == 403
     assert response.json()["code"] == "permission_denied"
     assert response.json()["message"] == "Tenant admin permission required to create an agent."
-    assert "detail" not in response.json()
+    assert response.json()["detail"] == response.json()["message"]
     comparison.create_agent.assert_not_awaited()
 
 

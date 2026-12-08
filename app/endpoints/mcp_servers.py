@@ -55,6 +55,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.directory import record_catalog_install
 from framework.logging.enhanced_logger import get_logger
@@ -131,7 +132,7 @@ def _visible_catalog_manifest(catalog_id: str) -> McpCatalogManifest:
     if manifest is None or not manifest.installable:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "mcp_catalog_entry_not_found",
+            ErrorCode.MCP_CATALOG_ENTRY_NOT_FOUND,
             f"MCP catalog entry '{catalog_id}' not found.",
             {"catalog_id": catalog_id},
         )
@@ -343,7 +344,7 @@ async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: Mcp
     except ConstraintViolation as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "mcp_server_name_taken",
+            ErrorCode.MCP_SERVER_NAME_TAKEN,
             f"MCP server '{manifest.server_name}' already exists.",
         ) from exc
     except McpServiceError as exc:
@@ -399,7 +400,7 @@ async def create_mcp_server(request: McpServerCreateRequest, current_user: McpAd
         )
     except ConstraintViolation as exc:
         raise ApiError(
-            status.HTTP_409_CONFLICT, "mcp_server_name_taken", f"MCP server '{request.name}' already exists."
+            status.HTTP_409_CONFLICT, ErrorCode.MCP_SERVER_NAME_TAKEN, f"MCP server '{request.name}' already exists."
         ) from exc
     except McpServiceError as exc:
         raise _server_invalid(exc) from exc
@@ -509,7 +510,9 @@ async def upsert_mcp_credential(
             refreshable=request.refreshable,
         )
     except McpServiceError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_credential_invalid", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_CREDENTIAL_INVALID, redact_text(str(exc))
+        ) from exc
     await _refresh_mcp_catalog_after_credential_change(
         server_id=str(mcp_server_id),
         credential=credential,
@@ -580,7 +583,7 @@ async def delete_mcp_credential(
     if credential is None:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "mcp_credential_not_found",
+            ErrorCode.MCP_CREDENTIAL_NOT_FOUND,
             f"MCP credential '{credential_id}' not found.",
             {"credential_id": str(credential_id)},
         )
@@ -597,7 +600,9 @@ async def delete_mcp_credential(
             session=session,
         )
         if current is None:
-            raise ApiError(status.HTTP_404_NOT_FOUND, "mcp_credential_not_found", "MCP credential was already deleted.")
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND, ErrorCode.MCP_CREDENTIAL_NOT_FOUND, "MCP credential was already deleted."
+            )
         credential = current
         await McpService.delete_credential(server_id=server.id, credential_id=credential.id, session=session)
         await session.commit()
@@ -627,7 +632,9 @@ async def test_mcp_server(mcp_server_id: McpServerIdPath, current_user: McpAdmin
     try:
         discovery = await _discover(server=server, credential_scope=credential_scope, current_user=current_user)
     except (McpTokenRefreshError, McpClientError, McpServiceError) as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_discovery_failed", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_DISCOVERY_FAILED, redact_text(str(exc))
+        ) from exc
     provisioned = await _import_mcp_discovery(
         server=server,
         actor_user_id=current_user.user_id,
@@ -658,11 +665,13 @@ async def import_mcp_tool(
     except (ConstraintViolation, McpToolAlreadyImportedError) as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "mcp_tool_already_imported",
+            ErrorCode.MCP_TOOL_ALREADY_IMPORTED,
             f"MCP tool '{request.remote_tool_name}' is already imported.",
         ) from exc
     except McpServiceError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_tool_import_invalid", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_TOOL_IMPORT_INVALID, redact_text(str(exc))
+        ) from exc
     _invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
     if tool_data.source != "mcp_server":
         raise ValueError(f"MCP tool import returned source {tool_data.source!r}")

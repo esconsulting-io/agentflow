@@ -67,6 +67,7 @@ async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects
         "code": "source_upload_conflict",
         "message": message,
         "details": None,
+        "detail": message,
     }
     source = submit.await_args.kwargs["sources"][0]
     storage.delete_kb_files.assert_awaited_once_with(kb_id=kb.id, s3_keys=[source.object_key])
@@ -252,6 +253,7 @@ async def test_index_jobs_resolve_selected_funding_before_queueing(
             "code": "knowledge_base_scope_unavailable",
             "message": "Knowledge-base scope resolution is temporarily unavailable.",
             "details": None,
+            "detail": "Knowledge-base scope resolution is temporarily unavailable.",
         }
         submit.assert_not_awaited()
     resolve_funding.assert_awaited_once()
@@ -279,6 +281,12 @@ async def test_retry_rejects_before_queue_admission(kb_catalog, auth_user, owner
             "code": "knowledge_base_not_found",
             "message": f"Knowledge base '{kb.id}' not found.",
             "details": {"knowledge_base_id": kb.id},
+            "detail": {
+                "code": "knowledge_base_not_found",
+                "error_code": "knowledge_base_not_found",
+                "message": f"Knowledge base '{kb.id}' not found.",
+                "knowledge_base_id": kb.id,
+            },
         }
     else:
         assert response.status_code == 503
@@ -287,6 +295,7 @@ async def test_retry_rejects_before_queue_admission(kb_catalog, auth_user, owner
             "code": "source_retry_budget_unavailable",
             "message": "Budget context is unavailable for retry.",
             "details": None,
+            "detail": "Budget context is unavailable for retry.",
         }
     submit.assert_not_awaited()
 
@@ -358,6 +367,7 @@ async def test_retry_carries_signed_file_denials_to_atomic_admission(kb_catalog,
         "code": "source_retry_conflict",
         "message": message,
         "details": None,
+        "detail": message,
     }
     assert submit.await_args.kwargs["denied_document_ids"] == ("denied-doc", "denied.md")
     assert submit.await_args.kwargs["denied_file_names"] == ("denied.md",)

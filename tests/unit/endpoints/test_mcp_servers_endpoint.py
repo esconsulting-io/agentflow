@@ -1176,6 +1176,7 @@ async def test_update_mcp_server_domain_error_maps_to_unprocessable(monkeypatch:
         "code": "mcp_server_invalid",
         "message": "auth_type is not supported",
         "details": None,
+        "detail": "auth_type is not supported",
     }
 
 
@@ -1713,6 +1714,15 @@ async def test_discover_401_from_server_flips_needs_reauth_and_409(
         "code": "mcp_reauth_required",
         "message": str(McpReauthRequiredError(server_id=server.id, server_name=server.name, credential_scope="user")),
         "details": {"mcp_server_id": server.id, "credential_scope": "user"},
+        "detail": {
+            "code": "mcp_reauth_required",
+            "error_code": "mcp_reauth_required",
+            "message": str(
+                McpReauthRequiredError(server_id=server.id, server_name=server.name, credential_scope="user")
+            ),
+            "mcp_server_id": server.id,
+            "credential_scope": "user",
+        },
     }
     assert flipped == [credential.id]
 

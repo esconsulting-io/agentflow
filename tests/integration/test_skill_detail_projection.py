@@ -82,7 +82,7 @@ async def test_skill_detail_and_file_reads_share_one_connection(monkeypatch, kin
         with pytest.raises(ApiError) as exc:
             await skills.get_skill_file(UUID(ids[0]), "missing.txt", current_user=principal)
         assert exc.value.status_code == 404
-        assert exc.value.body.model_dump() == {
+        assert {"code": exc.value.code, "message": exc.value.message, "details": exc.value.details} == {
             "code": "skill_file_not_found",
             "message": f"File 'missing.txt' not found for skill 'catalog_{suffix}_000'",
             "details": {"skill_id": ids[0], "file_path": "missing.txt"},
@@ -102,7 +102,7 @@ async def test_single_file_skill_has_empty_detail_files_and_missing_skills_are_4
         missing = uuid4()
         with pytest.raises(ApiError) as exc:
             await skills.get_skill_detail(missing, current_user=principal)
-        assert (exc.value.status_code, exc.value.body.code) == (404, "skill_not_found")
+        assert (exc.value.status_code, exc.value.code) == (404, "skill_not_found")
         assert db.engine.sync_engine.pool.checkedout() == 0
         async with db.async_session_factory() as session, session.begin():
             await session.execute(

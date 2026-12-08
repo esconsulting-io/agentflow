@@ -48,6 +48,7 @@ from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.icons.contracts import IconSelection
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import assigned_mention_type_keys, selection_with
@@ -249,7 +250,7 @@ class MentionTypeEditorOptionsResponse(BaseModel):
 
 
 def _permission_denied() -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _MENTION_TYPE_ADMIN_MESSAGE)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _MENTION_TYPE_ADMIN_MESSAGE)
 
 
 async def _is_mention_type_admin(current_user: AuthenticatedPrincipal) -> bool:
@@ -265,28 +266,28 @@ async def _require_mention_type_admin(current_user: AuthenticatedPrincipal) -> N
 def _mention_type_not_found(mention_type_id: str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "mention_type_not_found",
+        ErrorCode.MENTION_TYPE_NOT_FOUND,
         f"Mention type '{mention_type_id}' not found.",
         {"mention_type_id": mention_type_id},
     )
 
 
 def _invalid(message: str) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mention_type_invalid", message)
+    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MENTION_TYPE_INVALID, message)
 
 
 def _not_editable(message: str) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "mention_type_not_editable", message)
+    return ApiError(status.HTTP_409_CONFLICT, ErrorCode.MENTION_TYPE_NOT_EDITABLE, message)
 
 
 def _source_unavailable(exc: MentionSourceUnavailableError) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "mention_type_source_unavailable", str(exc))
+    return ApiError(status.HTTP_409_CONFLICT, ErrorCode.MENTION_TYPE_SOURCE_UNAVAILABLE, str(exc))
 
 
 def _unavailable(definition: MentionDefinition) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "mention_type_unavailable",
+        ErrorCode.MENTION_TYPE_UNAVAILABLE,
         f"Mention type '{definition.key}' is unavailable in this workspace.",
         {"mention_type_id": definition.id},
     )
@@ -430,7 +431,9 @@ async def _read_detail(
 
 
 def _name_taken(name: str) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "mention_type_name_taken", f"Mention type '{name}' already exists.")
+    return ApiError(
+        status.HTTP_409_CONFLICT, ErrorCode.MENTION_TYPE_NAME_TAKEN, f"Mention type '{name}' already exists."
+    )
 
 
 @router.get(
@@ -546,7 +549,7 @@ async def preview_mention_data_object(
     try:
         provider = _get_data_object_provider()
     except MentionProviderError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "mention_type_source_unavailable", str(exc)) from None
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.MENTION_TYPE_SOURCE_UNAVAILABLE, str(exc)) from None
     definition = MentionDefinition(
         id="preview",
         key=request.mention_key,
@@ -628,7 +631,7 @@ async def create_mention_type(request: MentionTypeCreateRequest, current_user: C
     except AgentsNotFoundError as exc:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "agent_not_found",
+            ErrorCode.AGENT_NOT_FOUND,
             f"Agents not found: {', '.join(exc.agent_ids)}.",
             {"agent_ids": list(exc.agent_ids)},
         ) from exc
@@ -768,7 +771,7 @@ async def search_agent_mention_type_options(
     if selection is not None and definition.key not in selection:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "mention_type_not_assigned",
+            ErrorCode.MENTION_TYPE_NOT_ASSIGNED,
             f"Mention type '{definition.key}' is not assigned to agent '{agent.name}'.",
             {"mention_type_id": definition.id, "agent_id": agent.id},
         )

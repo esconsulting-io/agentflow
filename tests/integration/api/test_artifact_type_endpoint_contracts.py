@@ -69,6 +69,7 @@ _ADMIN_DENIAL = {
     "code": "permission_denied",
     "message": "Tenant admin permission required for artifact type changes.",
     "details": None,
+    "detail": "Tenant admin permission required for artifact type changes.",
 }
 
 
@@ -301,6 +302,12 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
                 "message": f"Artifact type '{missing_type}' not found.",
                 "details": {"artifact_type_id": missing_type},
                 "request_id": response.headers["X-Request-ID"],
+                "detail": {
+                    "code": "artifact_type_not_found",
+                    "error_code": "artifact_type_not_found",
+                    "message": f"Artifact type '{missing_type}' not found.",
+                    "artifact_type_id": missing_type,
+                },
             },
         ), (method, url)
     unknown_agent = await client.get(f"/api/v1/agents/{missing_agent}/artifact-types")
@@ -314,6 +321,12 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
             "message": "Artifact draft not found.",
             "request_id": draft.headers["X-Request-ID"],
             "details": {"draft_id": missing_draft},
+            "detail": {
+                "code": "artifact_type_draft_not_found",
+                "error_code": "artifact_type_draft_not_found",
+                "message": "Artifact draft not found.",
+                "draft_id": missing_draft,
+            },
         },
     )
 
@@ -341,6 +354,12 @@ async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: t
             "message": f"Agents not found: {missing_agent}.",
             "details": {"agent_ids": [missing_agent]},
             "request_id": rejected.headers["X-Request-ID"],
+            "detail": {
+                "code": "agent_not_found",
+                "error_code": "agent_not_found",
+                "message": f"Agents not found: {missing_agent}.",
+                "agent_ids": [missing_agent],
+            },
         },
     )
     async with db.async_session_factory() as session:
@@ -455,6 +474,7 @@ async def test_system_types_accept_only_availability_changes(client: AsyncClient
                     "message": "Artifact type 'report' is a system artifact type; only its availability can change.",
                     "details": None,
                     "request_id": rejected.headers["X-Request-ID"],
+                    "detail": "Artifact type 'report' is a system artifact type; only its availability can change.",
                 },
             )
         undeletable = await client.delete(f"/api/v1/artifact-types/{type_id}")

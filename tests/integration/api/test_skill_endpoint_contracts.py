@@ -51,6 +51,7 @@ _ADMIN_DENIAL = {
     "code": "permission_denied",
     "message": "Tenant admin permission required for skill changes.",
     "details": None,
+    "detail": "Tenant admin permission required for skill changes.",
 }
 
 
@@ -196,6 +197,13 @@ async def test_uploaded_required_artifacts_survive_preview_create_and_reload(cli
                 "code": "skill_file_not_found",
                 "message": f"File 'references/missing.md' not found for skill '{name}'",
                 "details": {"skill_id": skill_id, "file_path": "references/missing.md"},
+                "detail": {
+                    "code": "skill_file_not_found",
+                    "error_code": "skill_file_not_found",
+                    "message": f"File 'references/missing.md' not found for skill '{name}'",
+                    "skill_id": skill_id,
+                    "file_path": "references/missing.md",
+                },
             },
         )
     finally:
@@ -374,6 +382,12 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
                 "code": "skill_not_found",
                 "message": f"Skill '{missing_skill}' not found.",
                 "details": {"skill_id": missing_skill},
+                "detail": {
+                    "code": "skill_not_found",
+                    "error_code": "skill_not_found",
+                    "message": f"Skill '{missing_skill}' not found.",
+                    "skill_id": missing_skill,
+                },
             },
         ), (method, url)
     unknown_agent = await client.get(f"/api/v1/agents/{missing_agent}/skills")
@@ -384,6 +398,12 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
             "code": "agent_not_found",
             "message": f"Agent '{missing_agent}' not found.",
             "details": {"agent_id": missing_agent},
+            "detail": {
+                "code": "agent_not_found",
+                "error_code": "agent_not_found",
+                "message": f"Agent '{missing_agent}' not found.",
+                "agent_id": missing_agent,
+            },
         },
     )
     # Skill ids are UUIDs; a name is not an id.
@@ -413,6 +433,12 @@ async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: t
             "code": "agent_not_found",
             "message": f"Agents not found: {missing_agent}.",
             "details": {"agent_ids": [missing_agent]},
+            "detail": {
+                "code": "agent_not_found",
+                "error_code": "agent_not_found",
+                "message": f"Agents not found: {missing_agent}.",
+                "agent_ids": [missing_agent],
+            },
         },
     )
     async with db.async_session_factory() as session:
@@ -666,6 +692,7 @@ async def test_system_skills_accept_only_availability_changes(client: AsyncClien
                     "code": "skill_not_editable",
                     "message": "Skill 'html-template-registry' is a system skill; only its availability can change.",
                     "details": None,
+                    "detail": "Skill 'html-template-registry' is a system skill; only its availability can change.",
                 },
             )
         undeletable = await client.delete(f"/api/v1/skills/{skill_id}")
@@ -699,6 +726,12 @@ async def test_custom_skill_patch_checks_revision_and_delete_returns_204(client:
                 "code": "skill_revision_conflict",
                 "message": "The skill changed since it was read; reload it and retry.",
                 "details": {"current_revision": skill["revision"]},
+                "detail": {
+                    "code": "skill_revision_conflict",
+                    "error_code": "skill_revision_conflict",
+                    "message": "The skill changed since it was read; reload it and retry.",
+                    "current_revision": skill["revision"],
+                },
             },
         )
         updated = await client.patch(

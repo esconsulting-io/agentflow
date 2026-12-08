@@ -23,8 +23,10 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | ratchet | visitor |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
+| [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | ratchet | visitor |
 | [ERR-1/HTTPException](#err_1_httpexception) | new HTTPException | ratchet | visitor |
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | ratchet | visitor |
+| [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | ratchet | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
@@ -637,6 +639,45 @@ def build(code: str):
     return {AGENTFLOW_ERROR_CODE_HEADER: code}
 ```
 
+<a id="err_1_generic_code"></a>
+
+## ERR-1/generic-code: error raised without a specific error code
+
+- Mode: ratchet
+- Detector: visitor in `rules/err_1_generic_code.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[ERR-1/generic-code:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: A generic code says no more than the HTTP status, so clients branch on the message text instead. Each site gets a stable, documented code (x-error-codes in OpenAPI).
+- Fix: Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a member to framework/error_codes.py with its owner and description. The per-status codes in TRANSITIONAL_GENERIC_CODES only keep converted HTTPException sites wire-neutral. See docs/api-errors.md.
+- Good example in the tree: `app/endpoints/document_viewer.py:118`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from fastapi import HTTPException
+
+from app.api_errors import ApiError, default_error_code
+from framework.error_codes import ErrorCode
+
+
+def missing(status: int) -> None:
+    raise HTTPException(404, "missing")
+    raise ApiError(404, ErrorCode.NOT_FOUND, "missing")
+    raise ApiError(status, default_error_code(status), "missing")
+    raise ApiError(status_code=409, code=ErrorCode.CONFLICT, message="taken")
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from app.api_errors import ApiError
+from framework.error_codes import ErrorCode
+
+
+def missing(agent_id: str) -> None:
+    raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent '{agent_id}' not found.")
+```
+
 <a id="err_1_httpexception"></a>
 
 ## ERR-1/HTTPException: new HTTPException
@@ -645,8 +686,8 @@ def build(code: str):
 - Detector: visitor in `rules/err_1_http_exception.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-1/HTTPException:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
-- Fix: Do not add HTTPException. Raise `ApiError(status_code, code, message, details)` from app.api_errors. Existing sites are being converted (ERR-1 campaign); the count only shrinks.
-- Good example in the tree: `app/api_errors.py:58`
+- Fix: Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from app.api_errors with a code registered in framework/error_codes.py (the status's generic code, e.g. ErrorCode.NOT_FOUND, keeps the wire unchanged; ERR-1/generic-code then asks for a specific one). Extensions use `define_error_code` from app.extension_api. See docs/api-errors.md.
+- Good example in the tree: `app/endpoints/document_viewer.py:102`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -698,6 +739,56 @@ from framework.streaming.event_json import create_error_event
 
 def on_failure(exc: Exception) -> dict:
     return create_error_event(exc)
+```
+
+<a id="err_3_http_error_below_app"></a>
+
+## ERR-3/http-error-below-app: HTTP error built below the app layer
+
+- Mode: ratchet
+- Detector: visitor in `rules/err_3_http_error_below_app.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/**, main.py
+- Waiver: `# allow[ERR-3/http-error-below-app:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: Services and framework code are reused by workers, CLIs and other transports that have no HTTP status.
+- Fix: Raise a domain error (framework/domain_errors.py or the module's own error type) and map it to ApiError in an app/ endpoint or exception handler.
+- Good example in the tree: `framework/domain_errors.py:17`
+
+Violation (`framework/services/thing_service.py`):
+
+```python
+from fastapi import HTTPException
+
+from app.api_errors import ApiError
+from framework.error_codes import ErrorCode
+
+
+def load(thing_id: str) -> None:
+    raise HTTPException(503, "busy")
+
+
+def find(thing_id: str) -> None:
+    raise ApiError(404, ErrorCode.NOT_FOUND, "missing")
+```
+
+Compliant (`framework/services/thing_service.py`):
+
+```python
+from framework.domain_errors import DomainOperationError
+
+
+def load(thing_id: str) -> None:
+    raise DomainOperationError("not_found", "missing")
+```
+
+Compliant (`app/endpoints/things.py`):
+
+```python
+from app.api_errors import ApiError
+from framework.error_codes import ErrorCode
+
+
+def get_thing(thing_id: str) -> None:
+    raise ApiError(404, ErrorCode.NOT_FOUND, "missing")
 ```
 
 <a id="err_5_broad_catch_4xx"></a>

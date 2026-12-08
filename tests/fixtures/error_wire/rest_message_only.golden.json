@@ -1,0 +1,15 @@
+{
+  "body": {
+    "code": "agent_not_found",
+    "detail": "Agent 'support' not found.",
+    "details": null,
+    "message": "Agent 'support' not found.",
+    "request_id": "req-golden"
+  },
+  "headers": {
+    "content-type": "application/json",
+    "x-agentflow-error-code": "agent_not_found",
+    "x-request-id": "req-golden"
+  },
+  "status": 404
+}

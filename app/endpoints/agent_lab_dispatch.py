@@ -14,6 +14,7 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.evals.tool_behavior import ToolBehavior
 from framework.models.enums import ExecutionType
 from framework.services.agent_lab_conversations import (
@@ -115,7 +116,7 @@ def require_agent_lab_credentials(
             ):
                 raise ApiError(
                     409,
-                    "agent_lab_reauthorization_required",
+                    ErrorCode.AGENT_LAB_REAUTHORIZATION_REQUIRED,
                     "This saved run needs an active sign-in. Use Retry to authorize it.",
                 )
             if executable.role == ExecutionType.SUB_AGENT:

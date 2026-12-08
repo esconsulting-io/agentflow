@@ -24,6 +24,7 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
+from framework.error_codes import ErrorCode
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.prompts.block_registry import validate_prompt_block_name
@@ -72,7 +73,7 @@ async def _agent_authoring_reference(session, agent_id: str, principal: Authenti
         )
     ).one_or_none()
     if row is None:
-        raise ApiError(404, "catalog_resource_not_found", "Catalog resource not found")
+        raise ApiError(404, ErrorCode.CATALOG_RESOURCE_NOT_FOUND, "Catalog resource not found")
     # Ordinary clones intentionally drop this receipt. Older inherited origin metadata alone cannot prove a source.
     if not isinstance(row.initial, dict) or not isinstance(row.initial.get("fingerprint"), str):
         return None
@@ -130,7 +131,7 @@ async def get_catalog_origin(
 ) -> CatalogOrigin:
     detail = "Tenant admin permission required to inspect creation details."
     if not await is_tenant_admin_principal(principal, detail=detail):
-        raise ApiError(status.HTTP_403_FORBIDDEN, "catalog_origin_forbidden", detail)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.CATALOG_ORIGIN_FORBIDDEN, detail)
     try:
         if resource_kind == "prompt_block":
             id = validate_prompt_block_name(resource_id)
@@ -143,7 +144,7 @@ async def get_catalog_origin(
             [{"type": "value_error", "loc": ("path", "resource_id"), "msg": str(exc), "input": resource_id}]
         ) from exc
     if owner_agent_id is not None and resource_kind != "prompt_block":
-        raise ApiError(422, "catalog_origin_owner_invalid", "Only prompt block origins accept an owning agent")
+        raise ApiError(422, ErrorCode.CATALOG_ORIGIN_OWNER_INVALID, "Only prompt block origins accept an owning agent")
     async with get_async_session() as session:
         if resource_kind == "agent":
             await load_assignment_agent(id, principal, session=session)
@@ -174,10 +175,12 @@ async def get_catalog_origin(
             owners = await catalog_owners(session, resource_kind, [id]) if active is not None else {}
             readable = id in owners and can_read_catalog_owner(owners[id], principal)
         if not readable:
-            raise ApiError(status.HTTP_404_NOT_FOUND, "catalog_resource_not_found", "Catalog resource not found")
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND, ErrorCode.CATALOG_RESOURCE_NOT_FOUND, "Catalog resource not found"
+            )
         # Creation receipts use the shared prompt slug. Never attribute that receipt to an agent-owned shadow.
         if resource_kind == "prompt_block" and owner_agent_id is not None:
-            raise ApiError(404, "catalog_origin_not_recorded", "Creation details were not recorded")
+            raise ApiError(404, ErrorCode.CATALOG_ORIGIN_NOT_RECORDED, "Creation details were not recorded")
         origin = (
             (
                 await session.execute(
@@ -195,7 +198,7 @@ async def get_catalog_origin(
         )
         if origin is None:
             raise ApiError(
-                status.HTTP_404_NOT_FOUND, "catalog_origin_not_recorded", "Creation details were not recorded"
+                status.HTTP_404_NOT_FOUND, ErrorCode.CATALOG_ORIGIN_NOT_RECORDED, "Creation details were not recorded"
             )
         can_open = origin["conversation_id"] is not None and await verify_conversation_access(
             origin["conversation_id"], principal.user_id, session=session

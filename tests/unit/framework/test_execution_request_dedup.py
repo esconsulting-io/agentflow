@@ -4271,7 +4271,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
         )
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.body.message == (
+    assert exc_info.value.message == (
         "One or more requested knowledge bases are not assigned to this agent. Denied knowledge base IDs: denied-kb"
     )
     search_knowledge_bases.assert_not_awaited()

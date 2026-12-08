@@ -60,6 +60,7 @@ ADVANCED_HOST_IMPORTS: dict[tuple[str, str], str] = {
 # Docs written for Core contributors, not extension authors: their examples are Core code and import Core internals.
 CORE_CONTRIBUTOR_DOCS: dict[str, str] = {
     "docs/engineering/": "the rulebook and rules-engine guides show Core code that rules accept or reject",
+    "docs/api-errors.md": "Core raise sites import app.api_errors; its extension example uses app.extension_api",
     "docs/route-authorization.md": "SEC-2 route policies on Core's own routers; extensions do not declare Core routes",
 }
 _PY_BLOCK = re.compile(r"^```(?:python|py)[^\n]*\n(.*?)^```", re.DOTALL | re.MULTILINE)

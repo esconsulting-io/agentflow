@@ -1,0 +1,25 @@
+{
+  "body": {
+    "code": "turn_in_flight",
+    "detail": {
+      "code": "turn_in_flight",
+      "conversation_id": "c-1",
+      "error_code": "turn_in_flight",
+      "message": "A turn is already running in this conversation."
+    },
+    "details": {
+      "conversation_id": "c-1"
+    },
+    "message": "A turn is already running in this conversation.",
+    "request_id": "req-golden",
+    "retry_after_seconds": 2,
+    "retryable": true
+  },
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "2",
+    "x-agentflow-error-code": "turn_in_flight",
+    "x-request-id": "req-golden"
+  },
+  "status": 409
+}

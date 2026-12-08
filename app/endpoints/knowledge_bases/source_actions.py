@@ -12,6 +12,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
@@ -78,7 +79,7 @@ async def retry_failed_sources(
     if current_user.runtime_budget_context is None:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "source_retry_budget_unavailable",
+            ErrorCode.SOURCE_RETRY_BUDGET_UNAVAILABLE,
             "Budget context is unavailable for retry.",
         )
     try:
@@ -95,7 +96,7 @@ async def retry_failed_sources(
             denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
         )
     except SourceGenerationConflict as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "source_retry_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.SOURCE_RETRY_CONFLICT, str(exc)) from exc
     return SourceRetryResponse(
         kb_id=UUID(kb.id),
         job_id=UUID(submission.job_id),
@@ -123,7 +124,9 @@ async def remove_retained_source(
         str(knowledge_base_id), current_user, request=request, write=True, management=True
     )
     if document_id != document_id.strip():
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_source_id", "Use the exact source identifier.")
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, ErrorCode.INVALID_SOURCE_ID, "Use the exact source identifier."
+        )
     try:
         removal = await kb.vector_db.retire_source(
             version=SourceVersion(document_id=document_id, generation=generation),
@@ -131,6 +134,6 @@ async def remove_retained_source(
             denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
         )
     except SourceGenerationConflict as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "source_removal_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.SOURCE_REMOVAL_CONFLICT, str(exc)) from exc
     headers = {"X-KB-Object-Deletion-Id": str(removal.deletion_id)} if removal.deletion_id is not None else {}
     return Response(status_code=status.HTTP_204_NO_CONTENT, headers=headers)

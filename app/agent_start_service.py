@@ -1206,7 +1206,7 @@ async def _existing_chat_turn_lifecycle_response(
 
 def _http_exception_message(http_exc: HTTPException | ApiError) -> str:
     if isinstance(http_exc, ApiError):
-        return http_exc.body.message
+        return http_exc.message
     if http_exc.detail is None:
         return str(http_exc)
     return str(http_exc.detail)

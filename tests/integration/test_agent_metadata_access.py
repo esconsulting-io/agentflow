@@ -114,16 +114,13 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                 for path in paths:
                     private = await client.get(path)
                     assert private.status_code == 403, private.text
-                    assert private.json() == (
-                        {
-                            "code": "permission_denied",
-                            "message": "Tenant admin permission required for this agent.",
-                            "details": None,
-                            "request_id": "unknown",
-                        }
-                        if path.startswith("/api/v1/agents/")
-                        else {"detail": "Tenant admin permission required for this agent."}
-                    )
+                    assert private.json() == {
+                        "code": "permission_denied",
+                        "message": "Tenant admin permission required for this agent.",
+                        "details": None,
+                        "request_id": "unknown",
+                        "detail": "Tenant admin permission required for this agent.",
+                    }
     finally:
         current_auth_principal.reset(token)
     db = await get_database()
@@ -177,6 +174,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                         "code": "permission_denied",
                         "message": "Tenant admin permission required for this agent.",
                         "details": None,
+                        "detail": "Tenant admin permission required for this agent.",
                     }
                 else:
                     assert response.status_code == 200, response.text
@@ -190,6 +188,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                     "code": "permission_denied",
                     "message": "Tenant admin permission required for this agent.",
                     "details": None,
+                    "detail": "Tenant admin permission required for this agent.",
                 }
             else:
                 assert response.status_code == 200, response.text
@@ -209,6 +208,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                     "code": "permission_denied",
                     "message": "Tenant admin permission required for this agent.",
                     "details": None,
+                    "detail": "Tenant admin permission required for this agent.",
                 }
             else:
                 assert unassigned.status_code == 200, unassigned.text

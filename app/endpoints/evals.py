@@ -92,6 +92,7 @@ from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_co
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
+from framework.error_codes import ErrorCode
 from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.calibration import JudgeReview
 from framework.evals.context import EvalChatContext
@@ -225,6 +226,8 @@ logger = get_logger()
 
 _EVALUATION_ADMISSION_MAX_ATTEMPTS = 3
 _EVALUATION_ADMISSION_MAX_RETRY_DELAY_SECONDS = 5
+_IDEMPOTENCY_KEY_PADDED = "Idempotency-Key must not include surrounding whitespace."
+_QUESTION_SET_CREATE_DELETED = "The question set created with this key was deleted."
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
@@ -2180,7 +2183,7 @@ async def create_evaluation_question_set(
 ) -> EvaluationQuestionSetResponse:
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
     if idempotency_key is not None and idempotency_key != idempotency_key.strip():
-        raise ApiError(400, "invalid_idempotency_key", "Idempotency-Key must not include surrounding whitespace.")
+        raise ApiError(400, ErrorCode.INVALID_IDEMPOTENCY_KEY, _IDEMPOTENCY_KEY_PADDED)
     input_data = question_set_input(request)
     try:
         question_set_id = None
@@ -2195,23 +2198,20 @@ async def create_evaluation_question_set(
             }
             for environment in sorted(name for name in environment_names if name is not None):
                 if eval_environment_registry.get(environment) is None:
-                    raise ApiError(422, "invalid_eval_environment", f"Unknown eval environment: {environment}")
+                    raise ApiError(422, ErrorCode.INVALID_EVAL_ENVIRONMENT, f"Unknown eval environment: {environment}")
             await validate_question_tool_mocks(request.questions)
             question_set_id = await EvaluationRunService.create_question_set(
                 owner_user_id=current_user.user_id, question_set=input_data, idempotency_key=idempotency_key
             )
     except EvaluationQuestionSetCreateConflictError as exc:
-        raise ApiError(
-            409, "question_set_idempotency_conflict", str(exc), details={"question_set_id": exc.question_set_id}
-        ) from exc
+        conflict = {"question_set_id": exc.question_set_id}
+        raise ApiError(409, ErrorCode.QUESTION_SET_IDEMPOTENCY_CONFLICT, str(exc), conflict) from exc
     except EvaluationQuestionSetCreateGoneError as exc:
-        raise ApiError(
-            410, "question_set_create_deleted", "The question set created with this key was deleted."
-        ) from exc
+        raise ApiError(410, ErrorCode.QUESTION_SET_CREATE_DELETED, _QUESTION_SET_CREATE_DELETED) from exc
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         if idempotency_key is not None:
-            raise ApiError(410, "question_set_create_deleted", "The question set created with this key was deleted.")
+            raise ApiError(410, ErrorCode.QUESTION_SET_CREATE_DELETED, _QUESTION_SET_CREATE_DELETED)
         raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after creation")
     return evaluation_question_set_response(question_set)
 

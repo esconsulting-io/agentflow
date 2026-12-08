@@ -294,6 +294,7 @@ async def test_untracked_file_kb_stays_searchable_and_file_changes_name_recreati
         "code": "source_upload_conflict",
         "message": f"This knowledge base has files added before file tracking. {recreate}",
         "details": None,
+        "detail": f"This knowledge base has files added before file tracking. {recreate}",
     }
     reindex = await _request(owner, "POST", f"/knowledge-bases/{kb.id}/reindex")
     assert reindex.status_code == 409, reindex.text

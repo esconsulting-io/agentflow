@@ -342,6 +342,9 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
             if missing_state != "inactive"
             else "Scoped resource saving is not activated for this tenant.",
             "details": None,
+            "detail": "Catalog ownership activation is unavailable."
+            if missing_state != "inactive"
+            else "Scoped resource saving is not activated for this tenant.",
         }
         assert await _snapshot(db) == before
     finally:

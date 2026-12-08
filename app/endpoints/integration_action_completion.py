@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from app.api_errors import ApiError, api_error_responses
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
@@ -56,11 +57,13 @@ async def complete_action(
     try:
         result = await complete_integration_action(request_id=request_id, entry_id=entry_id, principal=current_user)
     except (IntegrationActionNotFound, ConversationAccessDenied) as exc:
-        raise ApiError(404, "integration_action_not_found", "Integration action request was not found") from exc
+        raise ApiError(404, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, "Integration action request was not found") from exc
     except PermissionError as exc:
-        raise ApiError(403, "integration_action_forbidden", "Integration actions require a signed-in member") from exc
+        raise ApiError(
+            403, ErrorCode.INTEGRATION_ACTION_FORBIDDEN, "Integration actions require a signed-in member"
+        ) from exc
     except IntegrationActionConflict as exc:
-        raise ApiError(409, "integration_action_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     return CompletionResponse(
         status=result.status, conversation_id=result.conversation_id, root_call_id=result.root_call_id
     )
@@ -74,11 +77,13 @@ async def stop_action(request_id: RequestId, body: EmptyAction, current_user: Cu
     try:
         await stop_integration_action(request_id=request_id, principal=current_user)
     except (IntegrationActionNotFound, ConversationAccessDenied) as exc:
-        raise ApiError(404, "integration_action_not_found", "Integration action request was not found") from exc
+        raise ApiError(404, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, "Integration action request was not found") from exc
     except PermissionError as exc:
-        raise ApiError(403, "integration_action_forbidden", "Integration actions require a signed-in member") from exc
+        raise ApiError(
+            403, ErrorCode.INTEGRATION_ACTION_FORBIDDEN, "Integration actions require a signed-in member"
+        ) from exc
     except IntegrationActionConflict as exc:
-        raise ApiError(409, "integration_action_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     return StopResponse()
 
 
@@ -101,14 +106,16 @@ async def retry_card_action(
         await retry_integration_entry(agent_id=agent_id, entry_id=entry_id, principal=current_user)
         result = await complete_integration_action(request_id=request_id, entry_id=entry_id, principal=current_user)
     except (IntegrationActionNotFound, ConversationAccessDenied) as exc:
-        raise ApiError(404, "integration_action_not_found", "Integration action request was not found") from exc
+        raise ApiError(404, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, "Integration action request was not found") from exc
     except PermissionError as exc:
-        raise ApiError(403, "integration_action_forbidden", "Integration actions require a signed-in member") from exc
+        raise ApiError(
+            403, ErrorCode.INTEGRATION_ACTION_FORBIDDEN, "Integration actions require a signed-in member"
+        ) from exc
     except IntegrationActionConflict as exc:
-        raise ApiError(409, "integration_action_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     except (McpClientError, McpTokenRefreshError, ToolError, TimeoutError) as exc:
         raise ApiError(
-            503, "integration_health_check_failed", "The integration is still unavailable. Retry later."
+            503, ErrorCode.INTEGRATION_HEALTH_CHECK_FAILED, "The integration is still unavailable. Retry later."
         ) from exc
     return CompletionResponse(
         status=result.status, conversation_id=result.conversation_id, root_call_id=result.root_call_id
@@ -127,13 +134,13 @@ async def retry_attention_action(
     try:
         state = await retry_integration_entry(agent_id=agent_id, entry_id=entry_id, principal=current_user)
     except PermissionError as exc:
-        raise ApiError(403, "integration_action_forbidden", "This agent is not available") from exc
+        raise ApiError(403, ErrorCode.INTEGRATION_ACTION_FORBIDDEN, "This agent is not available") from exc
     except LookupError as exc:
-        raise ApiError(404, "integration_action_not_found", "Integration entry was not found") from exc
+        raise ApiError(404, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, "Integration entry was not found") from exc
     except IntegrationActionConflict as exc:
-        raise ApiError(409, "integration_action_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     except (McpClientError, McpTokenRefreshError, ToolError, TimeoutError) as exc:
         raise ApiError(
-            503, "integration_health_check_failed", "The integration is still unavailable. Retry later."
+            503, ErrorCode.INTEGRATION_HEALTH_CHECK_FAILED, "The integration is still unavailable. Retry later."
         ) from exc
     return {"entries": [state.to_wire()]}

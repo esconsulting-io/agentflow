@@ -39,9 +39,9 @@ _SLACK_ADMIN_DENIED = "Tenant admin permission required for Slack integration se
 
 
 def _denied_body(response) -> tuple[str, str]:
-    """Policy refusals are coded ``ApiError`` bodies (no legacy ``detail`` key)."""
+    """Policy refusals are coded ``ApiError`` bodies; ``detail`` is the deprecated mirror of the message."""
     body = response.json()
-    assert "detail" not in body
+    assert body["detail"] == body["message"]
     return body["code"], body["message"]
 
 

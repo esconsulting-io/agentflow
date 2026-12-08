@@ -26,6 +26,7 @@ from framework.database.definition_versions import (
     use_repeatable_read,
 )
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]
@@ -77,18 +78,18 @@ async def _current(session: DbSession, agent_id: str, principal: agents.Authenti
     if row is None or not row.is_active:
         raise agents._not_found(agent_id)
     if row.is_system_agent:
-        raise ApiError(409, "agent_system_readonly", "Code-defined agents have no authored definition history.")
+        raise ApiError(409, ErrorCode.AGENT_SYSTEM_READONLY, "Code-defined agents have no authored definition history.")
     return row
 
 
 async def _read(session: DbSession, agent_id: str, revision: int) -> AgentDefinitionDocument:
     document = await read_definition_document(session, "agent", agent_id, revision)
     if document is None:
-        raise ApiError(404, "agent_version_not_found", f"No stored agent definition for revision {revision}.")
+        raise ApiError(404, ErrorCode.AGENT_VERSION_NOT_FOUND, f"No stored agent definition for revision {revision}.")
     try:
         return AgentDefinitionDocument.model_validate(document)
     except ValidationError as exc:
-        raise ApiError(409, "agent_version_invalid", "The retained agent definition is invalid.") from exc
+        raise ApiError(409, ErrorCode.AGENT_VERSION_INVALID, "The retained agent definition is invalid.") from exc
 
 
 @router.get(
@@ -172,14 +173,16 @@ async def restore_agent_version(
     values = {key: value for key, value in definition.items() if key not in clear}
     historical_llm = values.get("llm_config")
     if not isinstance(historical_llm, dict):
-        raise ApiError(409, "agent_version_invalid", "The retained agent model settings are invalid.")
+        raise ApiError(409, ErrorCode.AGENT_VERSION_INVALID, "The retained agent model settings are invalid.")
     # PATCH is a merge; explicit nulls remove settings absent from the retained definition.
     values["llm_config"] = {**dict.fromkeys(current_llm_config.keys() - historical_llm.keys()), **historical_llm}
     try:
         patch = agents.AgentUpdateRequest.model_validate({**values, "expected_revision": request.expected_revision})
     except ValidationError as exc:
         raise ApiError(
-            409, "agent_version_incompatible", "The historical definition no longer satisfies current agent rules."
+            409,
+            ErrorCode.AGENT_VERSION_INCOMPATIBLE,
+            "The historical definition no longer satisfies current agent rules.",
         ) from exc
     return await agents._update_agent(
         agent_id, patch, current_user, restored_from_revision=revision, clear_definition_fields=clear

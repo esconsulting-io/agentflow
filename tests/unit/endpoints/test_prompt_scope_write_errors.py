@@ -118,6 +118,9 @@ async def test_prompt_ownership_failure_has_safe_http_response(
         if unavailable
         else "Prompt-block ownership scope is unavailable.",
         "details": None,
+        "detail": "Prompt-block ownership validation is temporarily unavailable."
+        if unavailable
+        else "Prompt-block ownership scope is unavailable.",
     }
     write.assert_awaited_once()
     followup.assert_not_awaited()

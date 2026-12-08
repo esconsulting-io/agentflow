@@ -14,6 +14,7 @@ from app.middleware.auth0_middleware import (
     get_current_user,
 )
 from framework.context.tool_context import set_auth_principal
+from framework.error_codes import ErrorCode
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.catalog_ownership import CatalogOwnershipError
@@ -61,14 +62,14 @@ async def catalog_write_error_boundary() -> AsyncIterator[None]:
     except CatalogOwnershipError as exc:
         raise ApiError(exc.status, exc.code, str(exc)) from exc
     except RequiredToolError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "required_tool_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.REQUIRED_TOOL_CONFLICT, str(exc)) from exc
     except ScopeWriteValidationError:
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, "catalog_scope_invalid", "The resource scope is unavailable."
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.CATALOG_SCOPE_INVALID, "The resource scope is unavailable."
         ) from None
     except PluginProviderUnavailableError:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "catalog_scope_unavailable",
+            ErrorCode.CATALOG_SCOPE_UNAVAILABLE,
             "The resource scope provider is unavailable.",
         ) from None

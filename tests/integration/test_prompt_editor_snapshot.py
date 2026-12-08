@@ -106,10 +106,10 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
             await writer.commit()
         with pytest.raises(ApiError) as exc:
             await prompts.get_agent_prompt_blocks(ids[2], admin)
-        assert exc.value.status_code == 409 and exc.value.body.code == "agent_prompt_snapshot_missing"
+        assert exc.value.status_code == 409 and exc.value.code == "agent_prompt_snapshot_missing"
         with pytest.raises(ApiError) as exc:
             await prompts.get_agent_prompt_blocks(ids[1], admin)
-        assert exc.value.status_code == 404 and exc.value.body.code == "agent_not_found"
+        assert exc.value.status_code == 404 and exc.value.code == "agent_not_found"
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
@@ -183,7 +183,7 @@ async def test_editor_save_conflicts_after_another_worker_publishes(processing_t
     with pytest.raises(ApiError) as stale:
         await save(1, stale_revision)
     assert stale.value.status_code == 409
-    assert stale.value.body.code == "prompt_catalog_revision_conflict"
+    assert stale.value.code == "prompt_catalog_revision_conflict"
     assert (await db.get_prompt_config(ids[0], None)).revision == 1
 
     editor = await prompts.get_agent_prompt_blocks(ids[0], admin)
@@ -194,8 +194,8 @@ async def test_editor_save_conflicts_after_another_worker_publishes(processing_t
     with pytest.raises(ApiError) as exc:
         await save(saved.revision, stale_revision)
     assert exc.value.status_code == 409
-    assert exc.value.body.code == "prompt_catalog_revision_conflict"
-    assert exc.value.body.details == {"catalog_revision": editor.catalog_revision}
+    assert exc.value.code == "prompt_catalog_revision_conflict"
+    assert exc.value.details == {"catalog_revision": editor.catalog_revision}
 
 
 @pytest.mark.parametrize("subagent", [False, True])

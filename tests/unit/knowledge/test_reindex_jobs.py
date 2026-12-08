@@ -36,7 +36,7 @@ async def test_index_submission_without_funding_does_not_queue(monkeypatch, oper
             knowledge_base_id=UUID(kb.id), request=Request({"type": "http", "headers": []}), current_user=principal
         )
     assert exc.value.status_code == 503
-    assert exc.value.body.code == f"{operation}_budget_unavailable"
+    assert exc.value.code == f"{operation}_budget_unavailable"
     submit.assert_not_awaited()
 
 
@@ -145,8 +145,8 @@ async def test_reindex_submit_route_rejects_website_kb_pointing_at_refresh(
         )
 
     assert exc_info.value.status_code == 400
-    assert exc_info.value.body.code == "reindex_not_supported"
-    assert "refresh" in exc_info.value.body.message
+    assert exc_info.value.code == "reindex_not_supported"
+    assert "refresh" in exc_info.value.message
 
 
 @pytest.mark.parametrize("conflict", [refresh.IndexJobConflictError, refresh.SourceGenerationConflict])
@@ -167,7 +167,7 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.body.code == "reindex_conflict"
+    assert exc_info.value.code == "reindex_conflict"
 
 
 async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: pytest.MonkeyPatch) -> None:

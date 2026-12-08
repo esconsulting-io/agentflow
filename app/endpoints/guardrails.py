@@ -25,6 +25,7 @@ from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.guardrails.authoring import GuardrailCreateRequest
 from framework.guardrails.catalog import (
     GuardrailBuiltInError,
@@ -66,7 +67,7 @@ CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 def _guardrail_not_found(guardrail_id: str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "guardrail_not_found",
+        ErrorCode.GUARDRAIL_NOT_FOUND,
         f"Guardrail '{guardrail_id}' not found.",
         {"guardrail_id": guardrail_id},
     )
@@ -186,7 +187,7 @@ class GuardrailAssignmentSettings(BaseModel):
 
 
 def _invalid(message: str) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "guardrail_invalid", message)
+    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.GUARDRAIL_INVALID, message)
 
 
 async def _is_guardrail_admin(current_user: AuthenticatedPrincipal) -> bool:
@@ -196,7 +197,7 @@ async def _is_guardrail_admin(current_user: AuthenticatedPrincipal) -> bool:
 async def _require_guardrail_admin(current_user: AuthenticatedPrincipal) -> None:
     """Tenant-admin write gate for tenant settings and agent assignments."""
     if not await _is_guardrail_admin(current_user):
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _GUARDRAIL_ADMIN_MESSAGE)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _GUARDRAIL_ADMIN_MESSAGE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,7 +390,7 @@ async def update_guardrail(
     except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailUnavailableError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "guardrail_unavailable", str(exc)) from None
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_UNAVAILABLE, str(exc)) from None
     except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
     return await _guardrail_detail(guardrail_id, current_user)
@@ -417,10 +418,10 @@ async def remove_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentU
     except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailDeleteForbiddenError as exc:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", str(exc)) from None
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, str(exc)) from None
     except GuardrailBuiltInError as exc:
         raise ApiError(
-            status.HTTP_409_CONFLICT, "guardrail_built_in", str(exc), {"guardrail_id": guardrail_id}
+            status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_BUILT_IN, str(exc), {"guardrail_id": guardrail_id}
         ) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -479,7 +480,7 @@ async def _assign_guardrail(
     except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailUnavailableError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "guardrail_unavailable", str(exc)) from None
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_UNAVAILABLE, str(exc)) from None
     except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
     row = await (await get_database()).get_agent_guardrail_instance(agent.id, guardrail_id)
@@ -495,7 +496,7 @@ async def _unassign_guardrail(agent: AgentRef, guardrail_id: str, _current_user:
     except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailUnavailableError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "guardrail_unavailable", str(exc)) from None
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_UNAVAILABLE, str(exc)) from None
     await (await get_database()).unassign_guardrail(agent.id, guardrail_id)
 
 

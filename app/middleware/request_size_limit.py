@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api_errors import api_error_content
 from config.settings import DEFAULT_MAX_REQUEST_BODY_BYTES, settings
+from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import request_id_var
 
 # Keep this above endpoint file-size caps so multipart metadata does not make a
@@ -128,15 +129,13 @@ def _content_length(scope: Scope) -> int | None:
 async def _send_oversized_response(send: Send, *, request_id: str, max_body_bytes: int) -> None:
     detail = f"Request body exceeds the configured {max_body_bytes} byte limit."
     body = json.dumps(
-        {
-            "detail": detail,
-            **api_error_content(
-                code="request_too_large",
-                message=detail,
-                request_id=request_id,
-                details={"max_body_bytes": max_body_bytes},
-            ),
-        }
+        api_error_content(
+            code=ErrorCode.REQUEST_TOO_LARGE,
+            message=detail,
+            request_id=request_id,
+            details={"max_body_bytes": max_body_bytes},
+            detail=detail,
+        )
     ).encode("utf-8")
     headers = [
         (b"content-type", b"application/json"),

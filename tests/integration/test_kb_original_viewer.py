@@ -230,6 +230,7 @@ async def test_original_download_distinguishes_integrity_from_storage_outage(sou
             "code": "kb_source_object_too_large",
             "message": "Original file exceeds the 100MB read limit.",
             "details": None,
+            "detail": "Original file exceeds the 100MB read limit.",
         }
         assert store.calls == [("HEAD", source.object_key)]
         return
@@ -260,6 +261,7 @@ async def test_text_original_preserves_empty_and_unicode_source_bytes(source_kb,
             "code": "document_not_utf8",
             "message": "Original file is not valid UTF-8 text. Download the original to view it.",
             "details": None,
+            "detail": "Original file is not valid UTF-8 text. Download the original to view it.",
         }
         download = await _request(owner, kb.id, source.document_id)
         assert download.status_code == 200 and download.content == b"\xff"
@@ -378,5 +380,13 @@ async def test_original_locator_rejects_missing_padded_or_named_values_before_st
             if value == ""
             else f"{field} cannot include leading or trailing whitespace",
             "details": {"parameter": field},
+            "detail": {
+                "code": "document_query_invalid",
+                "error_code": "document_query_invalid",
+                "message": f"{field} is required"
+                if value == ""
+                else f"{field} cannot include leading or trailing whitespace",
+                "parameter": field,
+            },
         }
     assert store.calls == []

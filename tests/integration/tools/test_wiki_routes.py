@@ -49,7 +49,7 @@ async def client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
 def _api_error(response: Response, status_code: int, code: str) -> dict[str, Any] | None:
     assert response.status_code == status_code, response.text
     body = response.json()
-    assert set(body) == {"code", "message", "details", "request_id"}, body
+    assert set(body) == {"code", "message", "details", "request_id", "detail"}, body
     assert body["request_id"] == response.headers["X-Request-ID"]
     assert body["code"] == code
     assert isinstance(body["message"], str) and body["message"]

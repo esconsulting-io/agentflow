@@ -265,7 +265,7 @@ async def test_create_static_prompt_block_duplicate_uses_stable_error_code(fake_
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.body.code == "prompt_block_already_exists"
+    assert exc.value.code == "prompt_block_already_exists"
 
 
 async def test_create_static_prompt_block_integrity_error_uses_stable_error_code(fake_db):
@@ -278,7 +278,7 @@ async def test_create_static_prompt_block_integrity_error_uses_stable_error_code
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.body.code == "prompt_block_already_exists"
+    assert exc.value.code == "prompt_block_already_exists"
 
 
 async def test_create_code_managed_static_prompt_block_creates_tenant_override(fake_db):
@@ -572,7 +572,7 @@ async def test_update_prompt_block_invalid_resolved_metadata_returns_400(fake_db
         )
 
     assert exc.value.status_code == 422
-    assert "prompt block message must be 'user' when scope is 'turn' for block 'tenant_block'" in exc.value.body.message
+    assert "prompt block message must be 'user' when scope is 'turn' for block 'tenant_block'" in exc.value.message
 
 
 async def test_delete_code_managed_static_prompt_block_deletes_tenant_override(fake_db):
@@ -675,7 +675,7 @@ async def test_revert_prompt_block_override_rejects_malformed_snapshot(fake_db):
         await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
 
     assert exc.value.status_code == 409
-    assert exc.value.body.code == "prompt_block_snapshot_malformed"
+    assert exc.value.code == "prompt_block_snapshot_malformed"
 
 
 async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db):
@@ -689,7 +689,7 @@ async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db)
         await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
 
     assert exc.value.status_code == 409
-    assert exc.value.body.code == "prompt_block_snapshot_missing"
+    assert exc.value.code == "prompt_block_snapshot_missing"
 
 
 async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as_static(fake_db):
@@ -756,7 +756,7 @@ async def test_preview_prompt_block_rejects_unknown_agent(fake_db):
         )
 
     assert exc.value.status_code == 404
-    assert exc.value.body.code == "agent_not_found"
+    assert exc.value.code == "agent_not_found"
 
 
 async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db):
@@ -809,7 +809,7 @@ async def test_update_static_prompt_block_rejects_null_body(fake_db):
         )
 
     assert exc.value.status_code == 422
-    assert "require body content" in exc.value.body.message
+    assert "require body content" in exc.value.message
 
 
 async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
@@ -827,7 +827,7 @@ async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
         )
 
     assert exc.value.status_code == 422
-    assert "local code registration" in exc.value.body.message
+    assert "local code registration" in exc.value.message
 
 
 async def test_scoped_library_denies_sibling_reads_and_inherited_writes(fake_db):

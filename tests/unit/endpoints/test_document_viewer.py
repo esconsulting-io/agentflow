@@ -118,6 +118,7 @@ async def test_corrupt_cached_slide_preview_returns_rebuild_guidance(monkeypatch
         "code": "slide_preview_unavailable",
         "message": "The slide preview is invalid. Re-upload or rebuild this deck.",
         "details": None,
+        "detail": "The slide preview is invalid. Re-upload or rebuild this deck.",
     }
     download.assert_awaited_once_with(slide_deck.asset_key("original", "a" * 64), max_bytes=slide_deck.MAX_DECK_BYTES)
 
@@ -212,8 +213,8 @@ async def test_attachment_document_viewer_rejects_padded_file_id_before_metadata
         await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id=" file-1 ")
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.body.code == "document_query_invalid"
-    assert exc_info.value.body.message == "file_id cannot include leading or trailing whitespace"
+    assert exc_info.value.code == "document_query_invalid"
+    assert exc_info.value.message == "file_id cannot include leading or trailing whitespace"
 
 
 async def test_attachment_document_viewer_exposes_unavailable_processing_state(
@@ -270,8 +271,8 @@ async def test_attachment_document_viewer_rejects_padded_agent_id_before_lookup(
         )
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.body.code == "document_query_invalid"
-    assert exc_info.value.body.message == "agent_id cannot include leading or trailing whitespace"
+    assert exc_info.value.code == "document_query_invalid"
+    assert exc_info.value.message == "agent_id cannot include leading or trailing whitespace"
 
 
 async def test_attachment_document_viewer_preserves_null_summary(monkeypatch: pytest.MonkeyPatch):
@@ -328,8 +329,8 @@ async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(
         )
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.body.code == "permission_denied"
-    assert exc_info.value.body.message == "Attachment belongs to different agent"
+    assert exc_info.value.code == "permission_denied"
+    assert exc_info.value.message == "Attachment belongs to different agent"
 
 
 async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(monkeypatch: pytest.MonkeyPatch):

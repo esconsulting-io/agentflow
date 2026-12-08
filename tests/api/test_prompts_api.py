@@ -26,6 +26,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.artifacts import Artifact
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
 from framework.database.base import PromptBlockData
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
@@ -381,7 +382,7 @@ def prompt_api_harness(monkeypatch):
             return sub_agent
         if agent_id == PRIMARY_AGENT_ID:
             return primary_agent
-        raise ApiError(404, "agent_not_found", f"Agent '{agent_id}' not found.")
+        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent '{agent_id}' not found.")
 
     async def _load_agent(agent_id: str, _principal: AuthenticatedPrincipal, **_kwargs: Any) -> FakeAgent:
         return await _get_agent_by_id(agent_id)

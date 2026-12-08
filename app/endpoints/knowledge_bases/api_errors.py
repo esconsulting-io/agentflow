@@ -12,6 +12,7 @@ from fastapi import status
 from app.api_errors import ApiError
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.error_codes import ErrorCode
 from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.plugins.contracts import PluginProviderUnavailableError
 
@@ -22,7 +23,7 @@ class KnowledgeBaseNotFound(ApiError):
     def __init__(self, knowledge_base_id: str) -> None:
         super().__init__(
             status.HTTP_404_NOT_FOUND,
-            "knowledge_base_not_found",
+            ErrorCode.KNOWLEDGE_BASE_NOT_FOUND,
             f"Knowledge base '{knowledge_base_id}' not found.",
             {"knowledge_base_id": knowledge_base_id},
         )
@@ -33,15 +34,17 @@ class KnowledgeBaseAccessDenied(ApiError):
     """The caller's role, knowledge-base scope or agent assignment refuses the request."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(status.HTTP_403_FORBIDDEN, "permission_denied", message)
+        super().__init__(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, message)
 
 
 def knowledge_base_scope_write_error(exc: KnowledgeBaseOwnerError | PluginProviderUnavailableError) -> ApiError:
     if isinstance(exc, PluginProviderUnavailableError):
         return ApiError(
-            503, "knowledge_base_scope_unavailable", "Knowledge-base ownership validation is temporarily unavailable."
+            503,
+            ErrorCode.KNOWLEDGE_BASE_SCOPE_UNAVAILABLE,
+            "Knowledge-base ownership validation is temporarily unavailable.",
         )
-    return ApiError(400, "knowledge_base_scope_invalid", "Knowledge-base ownership scope is unavailable.")
+    return ApiError(400, ErrorCode.KNOWLEDGE_BASE_SCOPE_INVALID, "Knowledge-base ownership scope is unavailable.")
 
 
 @contextmanager

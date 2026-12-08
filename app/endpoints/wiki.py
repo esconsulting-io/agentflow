@@ -25,6 +25,7 @@ from framework.database.base import (
     WikiPageVersionSummaryData,
     WikiTreeEntryData,
 )
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.wiki import (
     WikiCursor,
@@ -166,13 +167,13 @@ class WikiPageRestoreRequest(StrictWikiApiModel):
 
 
 def _invalid_request(error: ValueError) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_wiki_request", str(error))
+    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.INVALID_WIKI_REQUEST, str(error))
 
 
 def _page_not_found(path: str, operation: WikiPageOperation) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "wiki_page_not_found",
+        ErrorCode.WIKI_PAGE_NOT_FOUND,
         "Wiki page no longer exists.",
         {"path": path, "operation": operation},
     )
@@ -181,20 +182,22 @@ def _page_not_found(path: str, operation: WikiPageOperation) -> ApiError:
 def _page_conflict(path: str, operation: WikiPageOperation) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "wiki_page_conflict",
+        ErrorCode.WIKI_PAGE_CONFLICT,
         "Wiki page changed since it was loaded.",
         {"path": path, "operation": operation},
     )
 
 
 def _page_exists(path: str, operation: WikiPageOperation, message: str) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "wiki_page_exists", message, {"path": path, "operation": operation})
+    return ApiError(
+        status.HTTP_409_CONFLICT, ErrorCode.WIKI_PAGE_EXISTS, message, {"path": path, "operation": operation}
+    )
 
 
 def _version_not_found(version_id: str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "wiki_page_version_not_found",
+        ErrorCode.WIKI_PAGE_VERSION_NOT_FOUND,
         "Wiki page version not found; it may have been restored or expired.",
         {"version_id": version_id},
     )
@@ -276,7 +279,7 @@ async def read_wiki_citation_endpoint(
     except ValueError as error:
         raise _invalid_request(error) from error
     if content is None:
-        raise ApiError(404, "wiki_citation_unavailable", "The cited wiki revision is unavailable.")
+        raise ApiError(404, ErrorCode.WIKI_CITATION_UNAVAILABLE, "The cited wiki revision is unavailable.")
     return WikiCitationResponse(path=path, updated_at=updated_at, content=content)
 
 
@@ -386,7 +389,7 @@ async def move_wiki_page_endpoint(
     except WikiPageMoveCollision as e:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "wiki_destination_exists",
+            ErrorCode.WIKI_DESTINATION_EXISTS,
             "A wiki page already exists at the destination path.",
             {"path": e.destination_path, "operation": "move"},
         ) from e

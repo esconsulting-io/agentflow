@@ -49,6 +49,7 @@ from framework.cancellation import (
 )
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger, request_id_var
@@ -467,15 +468,12 @@ async def _cancel_conversation_run(
             )
         return JSONResponse(
             status_code=409,
-            content={
-                **api_error_content(
-                    code="conflict",
-                    message=conflict_detail,
-                    request_id=request_id,
-                ),
-                "detail": conflict_detail,
-                "cancellation_receipt": receipt.model_dump(mode="json"),
-            },
+            content=api_error_content(
+                code=ErrorCode.CONFLICT,
+                message=conflict_detail,
+                request_id=request_id,
+                legacy_fields={"cancellation_receipt": receipt.model_dump(mode="json")},
+            ),
             headers={"X-Request-ID": request_id},
         )
 

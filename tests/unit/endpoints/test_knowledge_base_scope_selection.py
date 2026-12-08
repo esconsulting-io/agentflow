@@ -110,7 +110,7 @@ async def test_verified_execution_principal_rejects_a_scope_segment_without_its_
         await authorization.knowledge_base_owner_scope_path(_unscoped_request(), principal)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.body.message == "Knowledge-base scope is invalid."
+    assert exc_info.value.message == "Knowledge-base scope is invalid."
 
 
 async def test_runtime_session_owner_boundary_allows_inherited_reads_but_only_local_writes(

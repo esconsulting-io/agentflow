@@ -30,6 +30,7 @@ from app.middleware.auth0_middleware import (
 from framework.budget.contributed_context import resolve_budget_context
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
 from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime, load_knowledge_base_without_initialization
@@ -134,7 +135,7 @@ async def selected_knowledge_base_operation_scope(
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "knowledge_base_scope_unavailable",
+            ErrorCode.KNOWLEDGE_BASE_SCOPE_UNAVAILABLE,
             "Knowledge-base scope resolution is temporarily unavailable.",
         ) from exc
     except (TypeError, ValueError) as exc:
@@ -289,7 +290,7 @@ async def resolve_history_for_rewrite(
     if not await verify_conversation_access(conversation_id, user_id):
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "conversation_not_found",
+            ErrorCode.CONVERSATION_NOT_FOUND,
             f"Conversation '{conversation_id}' not found.",
             {"conversation_id": conversation_id},
         )

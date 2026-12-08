@@ -11,6 +11,7 @@ from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
@@ -58,7 +59,7 @@ async def list_knowledge_base_sources(
 ) -> KnowledgeBaseSourcesResponse:
     kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request, management=True)
     if after is not None and after != after.strip():
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_source_cursor", "Use an exact cursor.")
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, ErrorCode.INVALID_SOURCE_CURSOR, "Use an exact cursor.")
     page = await read_source_file_page(
         kb_id=knowledge_base_id,
         after_document_id=after,
@@ -69,7 +70,7 @@ async def list_knowledge_base_sources(
     if not page.inventory_managed:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "source_inventory_untracked",
+            ErrorCode.SOURCE_INVENTORY_UNTRACKED,
             "This knowledge base has files added before file tracking. Its content stays searchable; "
             "recreate the knowledge base to change its files.",
         )

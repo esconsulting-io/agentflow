@@ -22,6 +22,7 @@ from framework.database.definition_versions import (
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.prompt_block_history import PROMPT_DEFINITION_FIELDS, prompt_definition_document
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.services.catalog_audit_service import record_catalog_mutation
 
 router = APIRouter(prefix="/prompt-blocks", tags=["prompt-blocks"])
@@ -100,11 +101,15 @@ async def _current(
 async def _read(session: DbSession, row: PromptBlockData, revision: int) -> PromptDefinitionDocument:
     document = await read_definition_document(session, "prompt_block", row.id, revision)
     if document is None:
-        raise ApiError(404, "prompt_block_version_not_found", f"No stored prompt definition for revision {revision}.")
+        raise ApiError(
+            404, ErrorCode.PROMPT_BLOCK_VERSION_NOT_FOUND, f"No stored prompt definition for revision {revision}."
+        )
     try:
         return PromptDefinitionDocument.model_validate(document)
     except ValidationError as exc:
-        raise ApiError(409, "prompt_block_version_invalid", "The retained prompt definition is invalid.") from exc
+        raise ApiError(
+            409, ErrorCode.PROMPT_BLOCK_VERSION_INVALID, "The retained prompt definition is invalid."
+        ) from exc
 
 
 @router.get(
@@ -187,7 +192,9 @@ async def restore_prompt_version(
         row = await _current(db, session, prompt_block_id, owner_agent_id, current_user, for_update=True)
         historical = (await _read(session, row, revision)).definition
         if historical.name != row.name or historical.type != row.type:
-            raise ApiError(409, "prompt_block_version_incompatible", "The historical prompt identity is incompatible.")
+            raise ApiError(
+                409, ErrorCode.PROMPT_BLOCK_VERSION_INCOMPATIBLE, "The historical prompt identity is incompatible."
+            )
         try:
             patch = blocks.PromptBlockUpdateRequest.model_validate(
                 {**historical.model_dump(exclude={"name"}), "expected_revision": request.expected_revision}
@@ -200,7 +207,7 @@ async def restore_prompt_version(
         except ValidationError as exc:
             raise ApiError(
                 409,
-                "prompt_block_version_incompatible",
+                ErrorCode.PROMPT_BLOCK_VERSION_INCOMPATIBLE,
                 "The historical prompt no longer satisfies current authoring rules.",
             ) from exc
         if owner_agent_id is None:

@@ -26,6 +26,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import InitErrorDetails
 
 from app.agent_catalog import require_main_agent as require_main_agent
+from app.api_errors import AGENTFLOW_ERROR_CODE_HEADER
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
     is_tenant_admin_principal,
@@ -149,7 +150,6 @@ CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES = frozenset(
 # header AND — when the detail is a JSON object — in an ``error_code`` field, so
 # both header-reading and JSON/SSE clients branch on the same token instead of
 # brittle prose matching.
-AGENTFLOW_ERROR_CODE_HEADER = "X-AgentFlow-Error-Code"
 ERROR_CODE_SEQ_RESERVATION_EXHAUSTED = "conversation_seq_reservation_exhausted"
 ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
 ERROR_CODE_ALREADY_PROCESSED = "already_processed"

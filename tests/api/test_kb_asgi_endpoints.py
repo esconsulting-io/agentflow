@@ -574,6 +574,7 @@ def _assert_permission_denied(response, expected_message: str) -> None:
         "code": "permission_denied",
         "message": expected_message,
         "details": None,
+        "detail": expected_message,
     }
 
 

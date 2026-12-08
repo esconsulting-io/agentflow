@@ -1,0 +1,17 @@
+{
+  "call_id": "call-golden",
+  "content": {
+    "code": "internal_error",
+    "error_category": "internal_error",
+    "error_id": "error_<id>",
+    "error_message": "We couldn't complete your request. Please try again.",
+    "error_source": "agentflow",
+    "error_type": "TimeoutError",
+    "message": "We couldn't complete your request. Please try again.",
+    "request_id": "call-golden",
+    "retryable": true
+  },
+  "timestamp": "<iso8601>",
+  "timestamp_unix": "<unix>",
+  "type": "error"
+}

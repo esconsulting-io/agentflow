@@ -18,6 +18,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentU
 from app.endpoints.knowledge_bases.source_actions import SourceRetryTarget
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import BatchJobAlreadyExists
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
@@ -76,14 +77,14 @@ async def upload_kb_documents(
     if current_user.runtime_budget_context is None:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "source_upload_budget_unavailable",
+            ErrorCode.SOURCE_UPLOAD_BUDGET_UNAVAILABLE,
             "Budget context is unavailable for document ingestion.",
         )
 
     if kb.source_type not in FILE_SOURCE_TYPES:
         raise ApiError(
             status.HTTP_400_BAD_REQUEST,
-            "knowledge_base_not_file_backed",
+            ErrorCode.KNOWLEDGE_BASE_NOT_FILE_BACKED,
             "File updates require a file-backed PostgreSQL knowledge base.",
         )
     target = None
@@ -94,13 +95,13 @@ async def upload_kb_documents(
         except ValidationError as exc:
             raise ApiError(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "invalid_source_replacement",
+                ErrorCode.INVALID_SOURCE_REPLACEMENT,
                 "Use the exact retained source ID and generation.",
             ) from exc
         if len(files) != 1:
             raise ApiError(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "invalid_source_replacement",
+                ErrorCode.INVALID_SOURCE_REPLACEMENT,
                 "Choose exactly one replacement file.",
             )
     await validate_uploaded_files(files)
@@ -148,7 +149,7 @@ async def upload_kb_documents(
             compensate = True
             raise
     except (SourceGenerationConflict, BatchJobAlreadyExists) as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "source_upload_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.SOURCE_UPLOAD_CONFLICT, str(exc)) from exc
     finally:
         try:
             if compensate and staged_keys:

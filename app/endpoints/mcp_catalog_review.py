@@ -10,6 +10,7 @@ from app.api_errors import ApiError, api_error_responses
 from app.endpoints.mcp_server_contracts import _require_mcp_admin
 from app.endpoints.mcp_server_provisioning import _invalidate_mcp_catalog_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.mcp.service import McpService, McpServiceError
 
 router = APIRouter(tags=["mcp-servers"])
@@ -39,7 +40,7 @@ async def list_reviews(server_id: UUID, current_user: CurrentUser) -> list[Catal
     try:
         return [CatalogReview.model_validate(item) for item in await McpService.list_catalog_reviews(str(server_id))]
     except McpServiceError as exc:
-        raise ApiError(404, "mcp_server_not_found", str(exc)) from exc
+        raise ApiError(404, ErrorCode.MCP_SERVER_NOT_FOUND, str(exc)) from exc
 
 
 @router.post(
@@ -54,6 +55,6 @@ async def approve_review(server_id: UUID, tool_id: UUID, body: CatalogApproval, 
             str(server_id), str(tool_id), expected_digest=body.expected_digest, audit_principal=current_user
         )
     except McpServiceError as exc:
-        raise ApiError(409, "mcp_catalog_review_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.MCP_CATALOG_REVIEW_CONFLICT, str(exc)) from exc
     await _invalidate_mcp_catalog_caches(str(server_id))
     return Response(status_code=204)

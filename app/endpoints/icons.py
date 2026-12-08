@@ -17,6 +17,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.database._sqlstate import constraint_name
 from framework.database.connection import get_async_session
 from framework.database.migration_models import IconAsset
+from framework.error_codes import ErrorCode
 from framework.icons.contracts import MAX_ICON_UPLOAD_BYTES, MAX_TENANT_ICONS, validate_icon_name
 from framework.icons.images import prepare_icon
 from framework.services.admin_audit_log_service import record_audit_event_in_session
@@ -97,13 +98,13 @@ async def upload_icon(
         async with _IMAGE_PROCESSING:
             png = await asyncio.to_thread(prepare_icon, content)
     except ValueError as exc:
-        raise ApiError(422, "icon_file_invalid", str(exc)) from exc
+        raise ApiError(422, ErrorCode.ICON_FILE_INVALID, str(exc)) from exc
     async with get_async_session() as session, session.begin():
         # Uploads serialize only the capacity check and insert; no image work is performed under this lock.
         await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('tenant_icon_upload'))"))
         count = await session.scalar(select(func.count()).select_from(IconAsset))
         if count is not None and count >= MAX_TENANT_ICONS:
-            raise ApiError(409, "icon_library_full", f"A tenant can upload at most {MAX_TENANT_ICONS} icons.")
+            raise ApiError(409, ErrorCode.ICON_LIBRARY_FULL, f"A tenant can upload at most {MAX_TENANT_ICONS} icons.")
         asset_id = uuid4()
         asset = IconAsset(id=asset_id, name=name, png=png)
         session.add(asset)
@@ -125,7 +126,7 @@ async def get_icon_image(asset_id: AssetId, current_user: CurrentUser) -> Respon
     async with get_async_session() as session:
         png = await session.scalar(select(IconAsset.png).where(IconAsset.id == asset_id))
     if png is None:
-        raise ApiError(404, "icon_not_found", "This icon is unavailable.")
+        raise ApiError(404, ErrorCode.ICON_NOT_FOUND, "This icon is unavailable.")
     return Response(
         png,
         media_type="image/png",
@@ -143,7 +144,7 @@ async def rename_icon(asset_id: AssetId, body: IconRename, current_user: IconAdm
             )
         ).scalar_one_or_none()
         if row is None:
-            raise ApiError(404, "icon_not_found", "This icon is unavailable.")
+            raise ApiError(404, ErrorCode.ICON_NOT_FOUND, "This icon is unavailable.")
         await _audit(
             session, current_user, asset_id, "icon.rename", before={"name": previous}, after={"name": body.name}
         )
@@ -156,10 +157,10 @@ async def delete_icon(asset_id: AssetId, current_user: IconAdmin) -> Response:
         async with get_async_session() as session, session.begin():
             removed = await session.scalar(delete(IconAsset).where(IconAsset.id == asset_id).returning(IconAsset.name))
             if removed is None:
-                raise ApiError(404, "icon_not_found", "This icon is unavailable.")
+                raise ApiError(404, ErrorCode.ICON_NOT_FOUND, "This icon is unavailable.")
             await _audit(session, current_user, asset_id, "icon.delete", before={"name": removed}, after=None)
     except IntegrityError as exc:
         if constraint_name(exc) != "fk_icon_asset_reference":
             raise
-        raise ApiError(409, "icon_in_use", "This icon is still used by an object or saved history.") from exc
+        raise ApiError(409, ErrorCode.ICON_IN_USE, "This icon is still used by an object or saved history.") from exc
     return Response(status_code=204)

@@ -19,6 +19,7 @@ from framework.database.definition_versions import (
     use_repeatable_read,
 )
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.services.tool_service import ToolData
 from framework.tools.history import MAX_TOOL_DEFINITION_REVISION, ToolDefinitionDocument, tool_definition_document
 
@@ -50,18 +51,20 @@ async def _history_database(current_user: tools.AuthenticatedPrincipal) -> Postg
 async def _require_history_tool(session: DbSession, tool_id: UUID) -> ToolData:
     tool = await tools._require_tool(tool_id, session=session)
     if not tools._is_editable_kind(tool):
-        raise ApiError(409, "tool_not_editable", "Only authored custom tools have restorable definition history.")
+        raise ApiError(
+            409, ErrorCode.TOOL_NOT_EDITABLE, "Only authored custom tools have restorable definition history."
+        )
     return tool
 
 
 async def _read_version(session: DbSession, tool_id: UUID, revision: int) -> ToolDefinitionDocument:
     document = await read_definition_document(session, "tool", tool_id, revision)
     if document is None:
-        raise ApiError(404, "tool_version_not_found", f"No stored definition for tool revision {revision}.")
+        raise ApiError(404, ErrorCode.TOOL_VERSION_NOT_FOUND, f"No stored definition for tool revision {revision}.")
     try:
         return ToolDefinitionDocument.model_validate(document)
     except ValidationError as exc:
-        raise ApiError(409, "tool_version_invalid", "The retained tool definition is invalid.") from exc
+        raise ApiError(409, ErrorCode.TOOL_VERSION_INVALID, "The retained tool definition is invalid.") from exc
 
 
 @router.get(
@@ -148,7 +151,9 @@ async def restore_tool_version(
     document = await get_tool_version(tool_id, revision, current_user)
     if document.configuration.get("sandbox_mode") != "deno" or document.function_code is None:
         raise ApiError(
-            409, "tool_version_runtime_unsupported", "Migrate this historical runtime explicitly before restoring it."
+            409,
+            ErrorCode.TOOL_VERSION_RUNTIME_UNSUPPORTED,
+            "Migrate this historical runtime explicitly before restoring it.",
         )
     try:
         patch = tools.ToolUpdateRequest.model_validate(
@@ -161,7 +166,9 @@ async def restore_tool_version(
         )
     except ValidationError as exc:
         raise ApiError(
-            409, "tool_version_runtime_unsupported", "The historical definition no longer satisfies current tool rules."
+            409,
+            ErrorCode.TOOL_VERSION_RUNTIME_UNSUPPORTED,
+            "The historical definition no longer satisfies current tool rules.",
         ) from exc
     return await tools._update_tool(
         patch, tool_id, current_user, restored_from_revision=revision, restored_definition=document

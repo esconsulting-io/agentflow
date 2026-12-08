@@ -162,8 +162,8 @@ def test_refresh_response_rejects_uuid_constructor_type_error(monkeypatch: pytes
         )
 
     assert exc_info.value.status_code == 500
-    assert exc_info.value.body.code == "refresh_invalid_state"
-    assert exc_info.value.body.message == "Refresh job has an invalid job ID"
+    assert exc_info.value.code == "refresh_invalid_state"
+    assert exc_info.value.message == "Refresh job has an invalid job ID"
 
 
 @pytest.mark.asyncio
@@ -338,8 +338,8 @@ def test_submitted_job_readback_rejects_wrong_tenant_job() -> None:
         )
 
     assert exc_info.value.status_code == 404
-    assert exc_info.value.body.code == "refresh_not_found"
-    assert exc_info.value.body.message == "Refresh job not found"
+    assert exc_info.value.code == "refresh_not_found"
+    assert exc_info.value.message == "Refresh job not found"
 
 
 @pytest.mark.asyncio

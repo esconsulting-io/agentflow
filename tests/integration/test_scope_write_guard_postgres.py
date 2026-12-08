@@ -852,6 +852,7 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
         "code": expected_code,
         "message": expected_message,
         "details": None,
+        "detail": expected_message,
     }
     assert "private-provider-token" not in caplog.text
     invalidate.assert_not_called()

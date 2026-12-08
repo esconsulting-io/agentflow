@@ -185,8 +185,8 @@ def test_resolve_deno_runtime_rejects_provider_shaped_integration_dependencies()
     with pytest.raises(ApiError) as exc_info:
         resolve_deno_runtime(**_deno_runtime_arguments(request))
 
-    assert (exc_info.value.status_code, exc_info.value.body.code) == (422, "tool_invalid")
-    detail = exc_info.value.body.message
+    assert (exc_info.value.status_code, exc_info.value.code) == (422, "tool_invalid")
+    detail = exc_info.value.message
     assert "optional" in detail
     assert "omit them" in detail
     assert "provider-style entry" in detail
@@ -197,8 +197,8 @@ def test_integration_dependencies_payload_translates_validation_error_to_422() -
     with pytest.raises(ApiError) as exc_info:
         _integration_dependencies_payload([{"integration_id": "slack", "mode": "bogus"}])
 
-    assert (exc_info.value.status_code, exc_info.value.body.code) == (422, "tool_invalid")
-    assert "Invalid integration_dependencies for JavaScript tools" in exc_info.value.body.message
+    assert (exc_info.value.status_code, exc_info.value.code) == (422, "tool_invalid")
+    assert "Invalid integration_dependencies for JavaScript tools" in exc_info.value.message
 
 
 @requires_deno

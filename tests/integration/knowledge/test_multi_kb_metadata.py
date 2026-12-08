@@ -281,6 +281,7 @@ async def test_metadata_and_list_have_same_scope_and_read_boundary(catalog, case
             "code": "knowledge_bases_unavailable",
             "message": "One or more selected knowledge bases are unavailable.",
             "details": None,
+            "detail": "One or more selected knowledge bases are unavailable.",
         }
     assert len(catalog.reads) == (2 if visible else 1)
 
@@ -334,6 +335,7 @@ async def test_admin_catalog_mode_preserves_machine_authority_without_widening_m
         "code": "knowledge_bases_unavailable",
         "message": "One or more selected knowledge bases are unavailable.",
         "details": None,
+        "detail": "One or more selected knowledge bases are unavailable.",
     }
 
 

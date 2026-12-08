@@ -115,7 +115,7 @@ async def test_foreign_tenant_asset_cannot_be_read_or_assigned(processing_tenant
         assert foreign_id not in {item.id for item in listed.icons}
         with pytest.raises(ApiError) as rejected:
             await icons.get_icon_image(foreign_id, principal)
-        assert rejected.value.body.code == "icon_not_found"
+        assert rejected.value.code == "icon_not_found"
         await bootstrap_tenant(await get_database())
         agent_id = str(uuid4())
         async with get_async_session() as session, session.begin():

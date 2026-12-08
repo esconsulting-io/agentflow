@@ -181,6 +181,7 @@ def test_validation_requires_tool_write_permission(client, monkeypatch):
         "code": "permission_denied",
         "message": "Tenant admin permission required to access tool configuration.",
         "details": None,
+        "detail": "Tenant admin permission required to access tool configuration.",
     }
 
 

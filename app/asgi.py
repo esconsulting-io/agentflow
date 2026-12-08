@@ -5,7 +5,6 @@ import math
 import re
 
 from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -15,12 +14,16 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 
 from app.api_errors import (
+    AGENTFLOW_ERROR_CODE_HEADER,
+    STATUS_DEFAULT_ERROR_CODES,
     ApiError,
-    api_error_content,
     api_error_handler,
+    api_error_response,
+    default_error_code,
+    document_error_codes,
     document_request_validation_errors,
-    error_request_id,
     request_validation_error_handler,
+    retry_after_from_headers,
 )
 from app.domain_errors import domain_http_exception
 from app.endpoints.approval import router as approval_router
@@ -29,7 +32,6 @@ from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.icons import router as icons_router
 from app.endpoints.knowledge_bases import router as knowledge_bases_router
 from app.endpoints.questions import router as questions_router
-from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER
 from app.lifespan import lifespan
 from app.mcp_server.oauth.config import load_oauth_server_config
 from app.mcp_server.oauth.routes import router as agent_mcp_oauth_router
@@ -134,6 +136,7 @@ from framework.database._sqlstate import constraint_name
 from framework.database.connection import DATABASE_CONNECTIVITY_ERRORS, check_migrations_current, health_check_database
 from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
 from framework.domain_errors import DomainOperationError
+from framework.error_codes import ErrorCode
 from framework.execution.request_lock import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
     RequestLockUnavailable,
@@ -245,59 +248,6 @@ def _message_from_detail(detail) -> str:
     return str(detail)
 
 
-_STATUS_CODE_TO_ERROR_CODE: dict[int, str] = {
-    400: "bad_request",
-    401: "authentication_required",
-    403: "permission_denied",
-    404: "not_found",
-    405: "method_not_allowed",
-    409: "conflict",
-    413: "request_too_large",
-    422: "request_invalid",
-    429: "rate_limited",
-    503: "service_unavailable",
-}
-
-
-def _default_error_code(status_code: int) -> str:
-    code = _STATUS_CODE_TO_ERROR_CODE.get(status_code)
-    if code is not None:
-        return code
-    if status_code >= 500:
-        return "server_error"
-    return f"http_{status_code}"
-
-
-def _api_error_content(
-    request: Request,
-    *,
-    status_code: int,
-    detail,
-    code: str | None = None,
-    message: str | None = None,
-    details=None,
-    retry_after_seconds: int | None = None,
-    extra: dict | None = None,
-) -> dict:
-    resolved_message = message or _message_from_detail(detail)
-    resolved_code = code or _default_error_code(status_code)
-    content = dict(extra or {})
-    content.update(
-        api_error_content(
-            code=resolved_code,
-            message=resolved_message,
-            request_id=error_request_id(request),
-            details=jsonable_encoder(detail) if details is None and isinstance(detail, dict) else details,
-            retry_after_seconds=retry_after_seconds,
-            retryable=content.get("retryable"),
-        )
-    )
-    # Keep the historical FastAPI `detail` key while SDKs and clients migrate
-    # to the stable AgentFlow error fields above.
-    content.setdefault("detail", detail)
-    return jsonable_encoder(content)
-
-
 app.add_exception_handler(ApiError, api_error_handler)
 app.add_exception_handler(RequestValidationError, request_validation_error_handler)
 
@@ -308,7 +258,7 @@ def _openapi() -> dict:
     """FastAPI's generated schema with 422 responses documented as ``ApiErrorBody``."""
     if app.openapi_schema is None:
         app.openapi_schema = document_json_values(
-            document_sse_models(document_request_validation_errors(_fastapi_openapi()))
+            document_error_codes(document_sse_models(document_request_validation_errors(_fastapi_openapi())))
         )
     return app.openapi_schema
 
@@ -318,25 +268,30 @@ app.openapi = _openapi  # type: ignore[method-assign]
 
 @app.exception_handler(DomainOperationError)
 async def domain_operation_error_handler(request: Request, exc: DomainOperationError) -> JSONResponse:
-    return await http_exception_handler(request, domain_http_exception(exc))
+    return await api_error_handler(request, domain_http_exception(exc))
+
+
+def _adapter_error_code(status_code: int) -> str:
+    # Router errors can carry statuses with no registered default (e.g. 415); keep their historical http_<status>.
+    if status_code in STATUS_DEFAULT_ERROR_CODES or status_code >= 500:
+        return default_error_code(status_code)
+    return f"http_{status_code}"
 
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
-    headers = Headers(exc.headers)
-    retry_after = headers.get("Retry-After")
-    response = JSONResponse(
+    """Adapt an ``HTTPException`` that is not an ``ApiError`` (framework-raised, or a site ERR-1 has not converted)."""
+    headers = dict(exc.headers or {})
+    detail = exc.detail
+    response = api_error_response(
+        request,
         status_code=exc.status_code,
-        content=_api_error_content(
-            request,
-            status_code=exc.status_code,
-            detail=exc.detail,
-            code=headers.get(AGENTFLOW_ERROR_CODE_HEADER),
-            retry_after_seconds=int(retry_after)
-            if retry_after and retry_after.isascii() and retry_after.isdigit()
-            else None,
-        ),
-        headers=exc.headers,
+        code=Headers(headers).get(AGENTFLOW_ERROR_CODE_HEADER) or _adapter_error_code(exc.status_code),
+        message=_message_from_detail(detail),
+        details=detail if isinstance(detail, dict) else None,
+        headers=headers,
+        retry_after_seconds=retry_after_from_headers(headers),
+        detail=detail,
     )
     return _attach_cors_headers(request, response)
 
@@ -344,21 +299,20 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(UploadValidationError)
 async def upload_validation_error_handler(request: Request, exc: UploadValidationError):
     """Render a rejected knowledge-base upload as the standard ``ApiError`` body."""
-    return await api_error_handler(request, ApiError(exc.status_code, "knowledge_base_upload_invalid", exc.detail))
+    return await api_error_handler(
+        request, ApiError(exc.status_code, ErrorCode.KNOWLEDGE_BASE_UPLOAD_INVALID, exc.detail)
+    )
 
 
 @app.exception_handler(AgentRegistryUnavailable)
 async def agent_registry_unavailable_handler(request: Request, exc: AgentRegistryUnavailable):
-    response = JSONResponse(
+    response = api_error_response(
+        request,
         status_code=503,
-        content=_api_error_content(
-            request,
-            status_code=503,
-            detail=str(exc),
-            code="agent_registry_unavailable",
-            message="Agent registry unavailable",
-            details=exc.to_details(),
-        ),
+        code=ErrorCode.AGENT_REGISTRY_UNAVAILABLE,
+        message="Agent registry unavailable",
+        details=exc.to_details(),
+        detail=str(exc),
     )
     return _attach_cors_headers(request, response)
 
@@ -408,34 +362,23 @@ def _structured_error_response(
     request: Request,
     *,
     status_code: int,
-    code: str,
+    code: ErrorCode,
     category: str,
     message: str,
     retryable: bool,
     retry_after_seconds: int | None = None,
     extra_fields: dict[str, object] | None = None,
 ) -> JSONResponse:
-    extra = {
-        "error": code,
-        "error_source": "agentflow",
-        "error_category": category,
-        "retryable": retryable,
-        "message": message,
-    }
-    if extra_fields:
-        extra.update(extra_fields)
-    headers = {"Retry-After": str(retry_after_seconds)} if retry_after_seconds is not None else None
-    response = JSONResponse(
+    legacy_fields: dict[str, object] = {"error": code, "error_source": "agentflow", "error_category": category}
+    legacy_fields.update(extra_fields or {})
+    response = api_error_response(
+        request,
         status_code=status_code,
-        content=_api_error_content(
-            request,
-            status_code=status_code,
-            detail=message,
-            code=code,
-            retry_after_seconds=retry_after_seconds,
-            extra=extra,
-        ),
-        headers=headers,
+        code=code,
+        message=message,
+        retryable=retryable,
+        retry_after_seconds=retry_after_seconds,
+        legacy_fields=legacy_fields,
     )
     return _attach_cors_headers(request, response)
 
@@ -452,7 +395,7 @@ async def scope_directory_loading_handler(request: Request, exc: ScopeDirectoryL
     return _structured_error_response(
         request,
         status_code=503,
-        code="scope_directory_loading",
+        code=ErrorCode.SCOPE_DIRECTORY_LOADING,
         category="scope_directory",
         message="Scope directory options are still loading. Retry shortly.",
         retryable=True,
@@ -465,7 +408,7 @@ async def tenant_schema_not_ready_handler(request: Request, _exc: TenantSchemaNo
     return _structured_error_response(
         request,
         status_code=503,
-        code="tenant_schema_not_ready",
+        code=ErrorCode.TENANT_SCHEMA_NOT_READY,
         category="service_unavailable",
         message="The tenant database is being upgraded. Retry shortly.",
         retryable=True,
@@ -488,7 +431,7 @@ async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
     return _structured_error_response(
         request,
         status_code=503,
-        code="database_busy",
+        code=ErrorCode.DATABASE_BUSY,
         category="database_capacity",
         message="Database capacity is temporarily unavailable. Retry shortly.",
         retryable=True,
@@ -508,7 +451,7 @@ async def tenant_bootstrap_deferred_handler(request: Request, exc: TenantBootstr
     return _structured_error_response(
         request,
         status_code=503,
-        code="tenant_bootstrap_deferred",
+        code=ErrorCode.TENANT_BOOTSTRAP_DEFERRED,
         category="tenant_bootstrap",
         message="Tenant catalog convergence is already in progress. Retry shortly.",
         retryable=True,
@@ -527,7 +470,7 @@ async def prompt_config_read_timeout_handler(request: Request, _exc: PromptConfi
     return _structured_error_response(
         request,
         status_code=503,
-        code="prompt_config_unavailable",
+        code=ErrorCode.PROMPT_CONFIG_UNAVAILABLE,
         category="required_context",
         message=PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
         retryable=True,
@@ -546,7 +489,7 @@ async def request_lock_unavailable_handler(request: Request, exc: RequestLockUna
     return _structured_error_response(
         request,
         status_code=503,
-        code="request_coordination_unavailable",
+        code=ErrorCode.REQUEST_COORDINATION_UNAVAILABLE,
         category="request_coordination",
         message=REQUEST_LOCK_UNAVAILABLE_MESSAGE,
         retryable=True,
@@ -565,7 +508,7 @@ async def platform_secret_unavailable_handler(request: Request, exc: PlatformSec
     return _structured_error_response(
         request,
         status_code=503,
-        code="platform_credential_unavailable",
+        code=ErrorCode.PLATFORM_CREDENTIAL_UNAVAILABLE,
         category="required_context",
         message=PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
         retryable=True,
@@ -589,7 +532,7 @@ async def tenant_storage_not_provisioned_handler(request: Request, exc: TenantSt
     return _structured_error_response(
         request,
         status_code=503,
-        code="tenant_storage_not_provisioned",
+        code=ErrorCode.TENANT_STORAGE_NOT_PROVISIONED,
         category="tenant_storage",
         message="Tenant storage is not configured for durable knowledge-base uploads. Contact an administrator.",
         retryable=False,
@@ -607,7 +550,7 @@ async def tenant_storage_unavailable_handler(request: Request, exc: TenantStorag
     return _structured_error_response(
         request,
         status_code=503,
-        code="tenant_storage_unavailable",
+        code=ErrorCode.TENANT_STORAGE_UNAVAILABLE,
         category="tenant_storage",
         message=(
             "Tenant storage is temporarily unavailable. Try again shortly."
@@ -635,7 +578,7 @@ async def budget_enforcement_unavailable_handler(request: Request, exc: BudgetEn
     return _structured_error_response(
         request,
         status_code=503,
-        code="budget_enforcement_unavailable",
+        code=ErrorCode.BUDGET_ENFORCEMENT_UNAVAILABLE,
         category="budget_enforcement",
         message=str(exc),
         retryable=False,
@@ -651,7 +594,7 @@ async def budget_limit_reached_handler(request: Request, exc: BudgetLimitReached
     return _structured_error_response(
         request,
         status_code=429,
-        code="budget_limit_reached",
+        code=ErrorCode.BUDGET_LIMIT_REACHED,
         category="tenant_budget",
         message=f"Monthly LLM budget reached. Try again after {reset_iso}.",
         retryable=False,
@@ -669,7 +612,7 @@ async def user_budget_limit_reached_handler(request: Request, exc: UserBudgetLim
     return _structured_error_response(
         request,
         status_code=429,
-        code="user_budget_limit_reached",
+        code=ErrorCode.USER_BUDGET_LIMIT_REACHED,
         category="user_budget",
         message=f"Your monthly LLM budget has been reached. Try again after {reset_iso}.",
         retryable=False,
@@ -685,7 +628,7 @@ async def run_budget_reached_handler(request: Request, exc: RunBudgetReached):
     return _structured_error_response(
         request,
         status_code=429,
-        code="run_budget_reached",
+        code=ErrorCode.RUN_BUDGET_REACHED,
         category="run_budget",
         message=str(exc),
         retryable=False,
@@ -711,7 +654,7 @@ async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExc
     return _structured_error_response(
         request,
         status_code=429,
-        code="llm_rate_limit_exceeded",
+        code=ErrorCode.LLM_RATE_LIMIT_EXCEEDED,
         category="agent_rate_limit",
         message=message,
         retryable=True,
@@ -721,7 +664,6 @@ async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExc
             "tenant_id": exc.tenant_id,
             "user_id": exc.user_id,
             "limit_per_minute": exc.limit,
-            "retry_after_seconds": exc.retry_after_seconds,
         },
     )
 
@@ -738,7 +680,7 @@ async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPo
     return _structured_error_response(
         request,
         status_code=403,
-        code="tenant_model_policy_violation",
+        code=ErrorCode.TENANT_MODEL_POLICY_VIOLATION,
         category="model_policy",
         message=message,
         retryable=False,
@@ -762,7 +704,7 @@ async def reasoning_not_supported_handler(request: Request, exc: ReasoningNotSup
     return _structured_error_response(
         request,
         status_code=422,
-        code="reasoning_not_supported",
+        code=ErrorCode.REASONING_NOT_SUPPORTED,
         category="model_policy",
         message=message,
         retryable=False,
@@ -780,7 +722,7 @@ async def reasoning_budget_too_large_handler(request: Request, exc: ReasoningBud
     return _structured_error_response(
         request,
         status_code=422,
-        code="validation_error",
+        code=ErrorCode.VALIDATION_ERROR,
         category="validation_error",
         message=REASONING_BUDGET_TOO_LARGE_MESSAGE,
         retryable=False,
@@ -803,7 +745,7 @@ async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredEr
         request,
         ApiError(
             409,
-            "mcp_reauth_required",
+            ErrorCode.MCP_REAUTH_REQUIRED,
             str(exc),
             {"mcp_server_id": exc.server_id, "credential_scope": exc.credential_scope},
         ),
@@ -814,7 +756,7 @@ async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredEr
 async def icon_reference_error_handler(request: Request, exc: IntegrityError):
     if constraint_name(exc) == "fk_icon_asset_reference":
         return await api_error_handler(
-            request, ApiError(422, "icon_unavailable", "Choose an icon from this tenant's library.")
+            request, ApiError(422, ErrorCode.ICON_UNAVAILABLE, "Choose an icon from this tenant's library.")
         )
     return await global_exception_handler(request, exc)
 
@@ -822,10 +764,8 @@ async def icon_reference_error_handler(request: Request, exc: IntegrityError):
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=exc)
-    response = JSONResponse(
-        status_code=500,
-        content=_api_error_content(request, status_code=500, detail="Internal server error"),
-        headers={"X-Request-ID": error_request_id(request)},
+    response = api_error_response(
+        request, status_code=500, code=ErrorCode.SERVER_ERROR, message="Internal server error"
     )
     return _attach_cors_headers(request, response)
 

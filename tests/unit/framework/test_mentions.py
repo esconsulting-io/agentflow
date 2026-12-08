@@ -1041,8 +1041,8 @@ async def test_preview_data_object_mention_returns_structured_client_error(monke
         )
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.body.code == "mention_type_invalid"
-    assert exc_info.value.body.message == "search_fields contains unsupported field 'missing'"
+    assert exc_info.value.code == "mention_type_invalid"
+    assert exc_info.value.message == "search_fields contains unsupported field 'missing'"
 
 
 @pytest.mark.asyncio
@@ -1089,7 +1089,7 @@ def test_mention_type_validation_rejects_unknown_provider():
         _validate_definition_payload(request)
 
     assert exc_info.value.status_code == 422
-    assert "not registered" in exc_info.value.body.message
+    assert "not registered" in exc_info.value.message
 
 
 def test_mention_type_update_validation_uses_existing_effective_definition():
@@ -1118,7 +1118,7 @@ def test_mention_type_update_validation_rejects_invalid_effective_definition():
         )
 
     assert exc_info.value.status_code == 422
-    assert "options[0].id" in exc_info.value.body.message
+    assert "options[0].id" in exc_info.value.message
 
 
 def test_mention_definition_rejects_repaired_structured_values():
@@ -1190,7 +1190,7 @@ def test_mention_type_validation_rejects_invalid_static_options():
         _validate_definition_payload(request)
 
     assert exc_info.value.status_code == 422
-    assert "options[0].id" in exc_info.value.body.message
+    assert "options[0].id" in exc_info.value.message
 
 
 @pytest.mark.asyncio

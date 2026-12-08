@@ -12,6 +12,7 @@ from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get
 from app.endpoints.knowledge_bases.file_metadata import derive_document_file_type, derive_document_viewer_media_type
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
@@ -67,7 +68,7 @@ async def list_kb_documents(
                 raise ValueError("Noncanonical cursor")
         except (ValueError, UnicodeError, binascii.Error) as exc:
             raise ApiError(
-                422, "invalid_document_cursor", "Use the exact next-page cursor returned by this endpoint."
+                422, ErrorCode.INVALID_DOCUMENT_CURSOR, "Use the exact next-page cursor returned by this endpoint."
             ) from exc
     kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request)
     denied = runtime_denied_managed_file_document_ids(current_user, kb_id=str(kb.id))

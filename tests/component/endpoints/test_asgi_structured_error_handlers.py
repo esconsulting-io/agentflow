@@ -203,4 +203,14 @@ async def test_mcp_reauth_required_handler_renders_api_error_body():
             "MCP server 'Example MCP' requires OAuth re-authorization; re-authorize the connection to continue"
         ),
         "details": {"mcp_server_id": "srv_123", "credential_scope": "user"},
+        "detail": {
+            "code": "mcp_reauth_required",
+            "error_code": "mcp_reauth_required",
+            "message": (
+                "MCP server 'Example MCP' requires OAuth re-authorization; re-authorize the connection to continue"
+            ),
+            "mcp_server_id": "srv_123",
+            "credential_scope": "user",
+        },
     }
+    assert response.headers["X-AgentFlow-Error-Code"] == "mcp_reauth_required"

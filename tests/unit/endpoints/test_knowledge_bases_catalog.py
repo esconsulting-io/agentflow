@@ -180,7 +180,7 @@ async def test_agent_kb_assignment_rejects_unreadable_or_unavailable_kb_as_not_f
         await catalog._assign_knowledge_base(AGENT, KB_ID, _user(admin=True), request=_request())
 
     assert exc.value.status_code == 404
-    assert exc.value.body.code == "knowledge_base_not_found"
+    assert exc.value.code == "knowledge_base_not_found"
     attach.assert_not_awaited()
 
 
@@ -200,7 +200,7 @@ async def test_signed_scope_denial_is_not_found_without_mutation(monkeypatch, op
         await callable_(AGENT, KB_ID, _scoped_user(admin=True), request=_request())
 
     assert exc_info.value.status_code == 404
-    assert exc_info.value.body.code == "knowledge_base_not_found"
+    assert exc_info.value.code == "knowledge_base_not_found"
     database.assert_not_awaited()
 
 
@@ -247,7 +247,7 @@ async def test_unassigning_a_kb_another_selection_requires_is_a_conflict(monkeyp
         await catalog._unassign_knowledge_base(AGENT, KB_ID, _user(admin=True), request=_request())
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.body.code == "knowledge_base_assignment_conflict"
+    assert exc_info.value.code == "knowledge_base_assignment_conflict"
     runtime_cache.assert_not_awaited()
 
 
@@ -274,8 +274,8 @@ async def test_agent_kb_assignment_409_leaves_caches_untouched(monkeypatch):
         await catalog._assign_knowledge_base(AGENT, KB_ID, _user(admin=True), request=_request())
 
     assert exc.value.status_code == 409
-    assert exc.value.body.code == "knowledge_base_assignment_conflict"
-    assert "Required tools are missing or inactive" in exc.value.body.message
+    assert exc.value.code == "knowledge_base_assignment_conflict"
+    assert "Required tools are missing or inactive" in exc.value.message
 
 
 @pytest.fixture

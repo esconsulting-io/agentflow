@@ -72,6 +72,7 @@ from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import (
     bound_scope_partition,
     current_runtime_scope_partition,
@@ -278,7 +279,7 @@ class ArtifactTypeDetail(_ArtifactTypeFields):
 
 
 def _permission_denied() -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _ARTIFACT_TYPE_ADMIN_MESSAGE)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ARTIFACT_TYPE_ADMIN_MESSAGE)
 
 
 async def _is_artifact_type_writer(current_user: AuthenticatedPrincipal) -> bool:
@@ -296,18 +297,18 @@ async def _require_artifact_type_write(current_user: AuthenticatedPrincipal) -> 
 def _artifact_type_not_found(artifact_type_id: UUID | str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "artifact_type_not_found",
+        ErrorCode.ARTIFACT_TYPE_NOT_FOUND,
         f"Artifact type '{artifact_type_id}' not found.",
         {"artifact_type_id": str(artifact_type_id)},
     )
 
 
 def _invalid(message: str) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "artifact_type_invalid", message)
+    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.ARTIFACT_TYPE_INVALID, message)
 
 
 def _not_editable(message: str) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "artifact_type_not_editable", message)
+    return ApiError(status.HTTP_409_CONFLICT, ErrorCode.ARTIFACT_TYPE_NOT_EDITABLE, message)
 
 
 async def _require_artifact_type(
@@ -330,7 +331,7 @@ def _guard_editable_definition(spec: Artifact) -> None:
     if not can_manage_catalog_owner(spec.owner_scope):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            "permission_denied",
+            ErrorCode.PERMISSION_DENIED,
             "Artifact type definition can only be edited at its creation scope.",
         )
 
@@ -546,7 +547,7 @@ async def _written_detail(
 def _agents_not_found(exc: AgentsNotFoundError) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "agent_not_found",
+        ErrorCode.AGENT_NOT_FOUND,
         f"Agents not found: {', '.join(exc.agent_ids)}.",
         {"agent_ids": list(exc.agent_ids)},
     )
@@ -611,7 +612,9 @@ async def export_artifact_type(
     """Re-creation derives MDX teaching instructions and applies the destination's ownership policy."""
     spec = await _require_artifact_type(await get_database(), artifact_type_id)
     if not _is_custom(spec):
-        raise ApiError(409, "artifact_type_not_portable", "Only authored tag and A2MDX definitions can be exported.")
+        raise ApiError(
+            409, ErrorCode.ARTIFACT_TYPE_NOT_PORTABLE, "Only authored tag and A2MDX definitions can be exported."
+        )
     values = {field: getattr(spec, field) for field in ArtifactTypeDocument.model_fields}
     if spec.mdx_source is not None:
         values.pop("body")
@@ -632,7 +635,9 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
     owner_path = catalog_owner_path(selected_catalog_scope())
     if not is_artifact_exposed_in_catalog(request.name) or request.name in INTERNAL_ARTIFACT_TYPES:
         raise ApiError(
-            status.HTTP_409_CONFLICT, "artifact_type_name_taken", f"Artifact type name '{request.name}' is reserved."
+            status.HTTP_409_CONFLICT,
+            ErrorCode.ARTIFACT_TYPE_NAME_TAKEN,
+            f"Artifact type name '{request.name}' is reserved.",
         )
     db = await get_database()
     if await get_artifact(db, request.name, include_unavailable=True) is not None:
@@ -706,7 +711,9 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
 
 
 def _name_taken(name: str) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "artifact_type_name_taken", f"Artifact type '{name}' already exists.")
+    return ApiError(
+        status.HTTP_409_CONFLICT, ErrorCode.ARTIFACT_TYPE_NAME_TAKEN, f"Artifact type '{name}' already exists."
+    )
 
 
 @router.post(
@@ -759,12 +766,12 @@ async def create_artifact_type_from_draft(
         except CustomArtifactDraftAuthoringDetailsError as exc:
             raise ApiError(
                 status.HTTP_409_CONFLICT,
-                "artifact_type_authoring_details_invalid",
+                ErrorCode.ARTIFACT_TYPE_AUTHORING_DETAILS_INVALID,
                 str(exc),
                 {"authoring_context": exc.authoring_context},
             ) from exc
         except CustomArtifactDraftInvalidError as exc:
-            raise ApiError(status.HTTP_409_CONFLICT, "artifact_type_draft_invalid", str(exc)) from exc
+            raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.ARTIFACT_TYPE_DRAFT_INVALID, str(exc)) from exc
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     if request.agent_ids:
         await invalidate_tenant_runtime_caches(tools=True, operation="artifact type creation")
@@ -774,7 +781,7 @@ async def create_artifact_type_from_draft(
 def _draft_not_found(draft_id: str) -> ApiError:
     return ApiError(
         status.HTTP_404_NOT_FOUND,
-        "artifact_type_draft_not_found",
+        ErrorCode.ARTIFACT_TYPE_DRAFT_NOT_FOUND,
         "Artifact draft not found.",
         {"draft_id": draft_id},
     )
@@ -916,7 +923,7 @@ async def _update_artifact_type(
         except ArtifactTypeRevisionConflict as exc:
             raise ApiError(
                 409,
-                "artifact_type_revision_conflict",
+                ErrorCode.ARTIFACT_TYPE_REVISION_CONFLICT,
                 "The artifact type changed. Reload before saving.",
                 {"current_revision": exc.current_revision},
             ) from exc
@@ -992,7 +999,7 @@ async def _list_agent_artifact_types(
 
 
 def _assignment_conflict(exc: Exception) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, "artifact_type_assignment_conflict", str(exc))
+    return ApiError(status.HTTP_409_CONFLICT, ErrorCode.ARTIFACT_TYPE_ASSIGNMENT_CONFLICT, str(exc))
 
 
 async def _assign_artifact_type(
@@ -1003,7 +1010,7 @@ async def _assign_artifact_type(
     if not spec.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "artifact_type_unavailable",
+            ErrorCode.ARTIFACT_TYPE_UNAVAILABLE,
             f"Artifact type '{spec.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:

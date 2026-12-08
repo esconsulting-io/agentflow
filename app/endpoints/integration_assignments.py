@@ -16,6 +16,7 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_async_session
+from framework.error_codes import ErrorCode
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
@@ -60,7 +61,7 @@ async def add_integration_to_agent(
     body: Annotated[IntegrationAddRequest | None, Body()] = None,
 ) -> IntegrationAddResponse:
     if current_user.token_use == "runtime_session":
-        raise ApiError(403, "permission_denied", "Runtime sessions cannot change agent integrations")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot change agent integrations")
     is_admin = await is_tenant_admin_principal(current_user, detail="Agent owner or tenant admin permission required")
     try:
         async with get_async_session() as session:
@@ -76,13 +77,13 @@ async def add_integration_to_agent(
                 None,
             )
         if entry is None:
-            raise ApiError(404, "integration_not_found", "Integration was not found")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, "Integration was not found")
         server_id = entry.server_id
         names = None
         if entry.family == "mcp":
             if server_id is None:
                 raise ApiError(
-                    409, "integration_not_installed", "Ask a workspace admin to install this integration first"
+                    409, ErrorCode.INTEGRATION_NOT_INSTALLED, "Ask a workspace admin to install this integration first"
                 )
             server = await _load_server(UUID(server_id))
             await _prepare_server_catalog(server, current_user, is_admin=is_admin)
@@ -136,15 +137,15 @@ async def add_integration_to_agent(
                     )
                     completion_status = completion.status
     except IntegrationActionNotFound as exc:
-        raise ApiError(404, "integration_action_not_found", str(exc)) from exc
+        raise ApiError(404, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, str(exc)) from exc
     except IntegrationActionConflict as exc:
-        raise ApiError(409, "integration_action_conflict", str(exc)) from exc
+        raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     except PermissionError as exc:
-        raise ApiError(403, "permission_denied", str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     except McpServiceError as exc:
-        raise ApiError(422, "integration_assignment_invalid", str(exc)) from exc
+        raise ApiError(422, ErrorCode.INTEGRATION_ASSIGNMENT_INVALID, str(exc)) from exc
     except (McpClientError, McpTokenRefreshError) as exc:
-        raise ApiError(422, "integration_discovery_failed", redact_text(str(exc))) from exc
+        raise ApiError(422, ErrorCode.INTEGRATION_DISCOVERY_FAILED, redact_text(str(exc))) from exc
     await invalidate_agent_resource_runtime_cache(agent_id, tools=True, operation="integration assignment")
     return IntegrationAddResponse(
         agent_id=agent_id,
@@ -177,7 +178,7 @@ async def _prepare_server_catalog(
             if server.auth_type == "oauth"
             else "Ask a workspace admin to discover this server first"
         )
-        raise ApiError(409, "integration_discovery_required", message)
+        raise ApiError(409, ErrorCode.INTEGRATION_DISCOVERY_REQUIRED, message)
     await _import_mcp_discovery(server=server, actor_user_id=principal.user_id)
 
 
@@ -188,7 +189,7 @@ async def add_installed_mcp_server_to_agent(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> IntegrationAddResponse:
     if current_user.token_use == "runtime_session":
-        raise ApiError(403, "permission_denied", "Runtime sessions cannot change agent integrations")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot change agent integrations")
     is_admin = await is_tenant_admin_principal(current_user, detail="Agent owner or tenant admin permission required")
     try:
         async with get_async_session() as session:
@@ -217,11 +218,11 @@ async def add_installed_mcp_server_to_agent(
                 after={"server_id": str(server_id), "assigned_tool_names": names},
             )
     except PermissionError as exc:
-        raise ApiError(403, "permission_denied", str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     except McpServiceError as exc:
-        raise ApiError(422, "integration_assignment_invalid", str(exc)) from exc
+        raise ApiError(422, ErrorCode.INTEGRATION_ASSIGNMENT_INVALID, str(exc)) from exc
     except (McpClientError, McpTokenRefreshError) as exc:
-        raise ApiError(422, "integration_discovery_failed", redact_text(str(exc))) from exc
+        raise ApiError(422, ErrorCode.INTEGRATION_DISCOVERY_FAILED, redact_text(str(exc))) from exc
     await invalidate_agent_resource_runtime_cache(agent_id, tools=True, operation="integration assignment")
     return IntegrationAddResponse(
         agent_id=agent_id, entry_id=f"mcp:{server_id}", server_id=str(server_id), assigned_tool_names=names

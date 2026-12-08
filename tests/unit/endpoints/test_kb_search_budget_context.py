@@ -154,5 +154,5 @@ async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest
             )
         assert get_current_budget_context() is original
     assert error.value.status_code == 500
-    assert error.value.body.code == "knowledge_base_search_failed"
-    assert error.value.body.message == "Provider unavailable"
+    assert error.value.code == "knowledge_base_search_failed"
+    assert error.value.message == "Provider unavailable"

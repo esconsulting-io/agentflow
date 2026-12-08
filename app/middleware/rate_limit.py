@@ -18,6 +18,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.api_errors import api_error_content, error_request_id
 from app.middleware.auth0_middleware import cached_rate_limit_subject, verified_tenant_from_token
 from config.settings import HEAVY_ROUTE_PRINCIPAL_RPM, HEAVY_ROUTE_RATE_LIMIT_RPM, production_like_environment
+from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.utils.rate_limit import exceeded_request_limit, increment_window_counter
@@ -73,16 +74,22 @@ def _rate_limit_error_content(request: Request, *, retry_after_seconds: int, lim
         "retryable": True,
         "limit_per_minute": limit,
     }
-    body = api_error_content(
-        code="request_rate_limit_exceeded",
+    # Existing SDKs also read the retry metadata from the top level.
+    return api_error_content(
+        code=ErrorCode.REQUEST_RATE_LIMIT_EXCEEDED,
         message=message,
         details=details,
         request_id=error_request_id(request),
         retryable=True,
         retry_after_seconds=retry_after_seconds,
+        detail=message,
+        legacy_fields={
+            "error": ErrorCode.REQUEST_RATE_LIMIT_EXCEEDED,
+            "error_source": "agentflow",
+            "error_category": "request_rate_limit",
+            "limit_per_minute": limit,
+        },
     )
-    # Existing SDKs also read the retry metadata from the top level.
-    return {**body, "detail": message, "error": body["code"], **details}
 
 
 class HeavyRouteRateLimitMiddleware:
@@ -105,7 +112,7 @@ class HeavyRouteRateLimitMiddleware:
         response = JSONResponse(
             status_code=503,
             content=api_error_content(
-                code="request_rate_limit_unavailable",
+                code=ErrorCode.REQUEST_RATE_LIMIT_UNAVAILABLE,
                 message="Request rate-limit coordination is temporarily unavailable.",
                 details={"retryable": True, "retry_after_seconds": 1},
                 request_id=error_request_id(Request(scope, receive)),

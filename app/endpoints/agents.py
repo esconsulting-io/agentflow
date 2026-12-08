@@ -62,6 +62,7 @@ from framework.agents.new_agent_template import NewAgentTemplate, build_new_agen
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     merge_runtime_effective_model_policy,
@@ -442,7 +443,7 @@ async def _is_admin(current_user: AuthenticatedPrincipal) -> bool:
 
 async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
     if not await _is_admin(current_user):
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _ADMIN_MESSAGE)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ADMIN_MESSAGE)
 
 
 async def _require_updater(agent_id: str, current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> None:
@@ -464,14 +465,14 @@ async def _require_reader(current_user: AuthenticatedPrincipal, include_unavaila
 
 def _not_found(agent_id: str) -> ApiError:
     return ApiError(
-        status.HTTP_404_NOT_FOUND, "agent_not_found", f"Agent '{agent_id}' not found.", {"agent_id": agent_id}
+        status.HTTP_404_NOT_FOUND, ErrorCode.AGENT_NOT_FOUND, f"Agent '{agent_id}' not found.", {"agent_id": agent_id}
     )
 
 
 def _unavailable(agent_id: str, name: str) -> ApiError:
     return ApiError(
         status.HTTP_409_CONFLICT,
-        "agent_unavailable",
+        ErrorCode.AGENT_UNAVAILABLE,
         f"Agent '{name}' is not available in this workspace.",
         {"agent_id": agent_id},
     )
@@ -668,7 +669,7 @@ async def _mention_type_keys(mention_type_ids: list[str]) -> list[str]:
     if unknown:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "agent_invalid",
+            ErrorCode.AGENT_INVALID,
             f"Mention types not found or unavailable: {', '.join(unknown)}.",
             {"mention_type_ids": cast(Any, unknown)},
         )
@@ -764,17 +765,17 @@ async def _create_agent(
             authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
         )
     except AgentConfigurationTargetMissing as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.AGENT_INVALID, str(exc)) from exc
     except AgentCatalogAccessDenied as exc:
-        raise ApiError(403, "permission_denied", str(exc)) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
     except PromptBlockOwnershipError:
         raise prompt_block_scope_invalid() from None
     except (InvalidToolAssignmentsError, InvalidPromptCompositionError) as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.AGENT_INVALID, str(exc)) from exc
     except PluginProviderUnavailableError:
         raise prompt_block_scope_unavailable() from None
     except (AgentConfigurationConflict, RequiredToolError) as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.AGENT_CONFLICT, str(exc)) from exc
     assert created.id is not None
     await _invalidate_runtime_caches(created.id, *parent_ids, *request.sub_agent_ids)
     return await _detail(created.id, current_user)
@@ -815,7 +816,7 @@ async def _update_agent(
     if request.available is False and is_main_agent(agent):
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "agent_always_available",
+            ErrorCode.AGENT_ALWAYS_AVAILABLE,
             f"{agent.name} is always available.",
             {"agent_id": agent_id},
         )
@@ -835,20 +836,22 @@ async def _update_agent(
         except AgentDefinitionRevisionConflict as exc:
             raise ApiError(
                 409,
-                "agent_revision_conflict",
+                ErrorCode.AGENT_REVISION_CONFLICT,
                 "The agent changed. Reload before saving.",
                 {"current_revision": exc.current_revision},
             ) from exc
         except PermissionError as exc:
-            raise ApiError(status.HTTP_409_CONFLICT, "agent_system_readonly", str(exc), {"agent_id": agent_id}) from exc
+            raise ApiError(
+                status.HTTP_409_CONFLICT, ErrorCode.AGENT_SYSTEM_READONLY, str(exc), {"agent_id": agent_id}
+            ) from exc
         except ReasoningNotSupportedError:
             raise
         except RequiredToolError as exc:
-            raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
+            raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.AGENT_CONFLICT, str(exc)) from exc
         except LookupError as exc:
             raise _not_found(agent_id) from exc
         except ValueError as exc:
-            raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
+            raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.AGENT_INVALID, str(exc)) from exc
         if updated is None:
             raise _not_found(agent_id)
     parents = (await AgentConfigurationService.list_active_parent_ids_by_child([agent_id])).get(agent_id, [])
@@ -875,7 +878,7 @@ async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Resp
     if is_agent_deletion_protected(config):
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "agent_system_readonly",
+            ErrorCode.AGENT_SYSTEM_READONLY,
             f"Code-defined agent '{config.name}' cannot be deleted.",
             {"agent_id": agent_id},
         )
@@ -883,7 +886,7 @@ async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Resp
     try:
         deleted = await AgentConfigurationService.delete_agent(agent_id, audit_principal=current_user)
     except PermissionError as exc:
-        raise ApiError(409, "agent_system_readonly", "Code-defined agents cannot be deleted.") from exc
+        raise ApiError(409, ErrorCode.AGENT_SYSTEM_READONLY, "Code-defined agents cannot be deleted.") from exc
     if not deleted:
         raise _not_found(agent_id)
     await _invalidate_runtime_caches(agent_id, *parents)
@@ -936,15 +939,18 @@ async def _assign_sub_agent(agent: Any, sub_agent_id: str, current_user: Authent
         await AgentConfigurationService.assign_sub_agent(agent.id, sub_agent_id)
     except AgentNotAssignableError as exc:
         raise ApiError(
-            status.HTTP_409_CONFLICT, "agent_not_assignable", str(exc), {"sub_agent_id": sub_agent_id}
+            status.HTTP_409_CONFLICT, ErrorCode.AGENT_NOT_ASSIGNABLE, str(exc), {"sub_agent_id": sub_agent_id}
         ) from exc
     except AgentConfigurationTargetMissing as exc:
         raise _not_found(sub_agent_id) from exc
     except RequiredToolError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.AGENT_CONFLICT, str(exc)) from exc
     except ValueError as exc:
         raise ApiError(
-            status.HTTP_409_CONFLICT, "agent_cycle", str(exc), {"agent_id": agent.id, "sub_agent_id": sub_agent_id}
+            status.HTTP_409_CONFLICT,
+            ErrorCode.AGENT_CYCLE,
+            str(exc),
+            {"agent_id": agent.id, "sub_agent_id": sub_agent_id},
         ) from exc
     await _invalidate_runtime_caches(agent.id, sub_agent_id)
     return await _sub_agent_summary(sub_agent_id, current_user)

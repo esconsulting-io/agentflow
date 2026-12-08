@@ -42,6 +42,7 @@ from framework.connections.store import (
     list_user_connections_needing_attention,
 )
 from framework.database.connection import get_database, tenant_context
+from framework.error_codes import ErrorCode
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
@@ -230,9 +231,9 @@ async def accessible_agent_tools(
     _require_member(current_user)
     agent = await get_agent_registry().get_agent_by_id(agent_id)
     if agent is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, "agent_not_found", "Agent not found.")
+        raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.AGENT_NOT_FOUND, "Agent not found.")
     if not agent_is_accessible(agent.name, current_user):
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", "You cannot use this agent.")
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "You cannot use this agent.")
     tools = tuple(tool for tool in agent.get_tools() if tool.role == ExecutionType.TOOL)
     for tool in tools:
         if not isinstance(tool, Tool):
@@ -248,14 +249,16 @@ def _require_member(current_user: AuthenticatedPrincipal) -> str:
     ):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            "permission_denied",
+            ErrorCode.PERMISSION_DENIED,
             "Connections belong to a signed-in member's own account.",
         )
     return current_user.user_id
 
 
 def _not_configured(message: str) -> ApiError:
-    return ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, "connection_oauth_not_configured", redact_text(message))
+    return ApiError(
+        status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.CONNECTION_OAUTH_NOT_CONFIGURED, redact_text(message)
+    )
 
 
 def _callback_url() -> str:
@@ -281,11 +284,13 @@ def _completion_url(completion_url: str) -> str:
         )
     except OAuthOriginError as exc:
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, "connection_completion_url_invalid", redact_text(str(exc))
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.CONNECTION_COMPLETION_URL_INVALID, redact_text(str(exc))
         ) from exc
     if urlsplit(validated).scheme != "https" and not local_development_features_enabled():
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, "connection_completion_url_invalid", "completion_url must use https"
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorCode.CONNECTION_COMPLETION_URL_INVALID,
+            "completion_url must use https",
         )
     return validated
 
@@ -422,7 +427,7 @@ async def start_connection_oauth_flow(body: ConnectionOauthFlowStart, current_us
     except ConnectionOAuthNotConfiguredError as exc:
         raise _not_configured(str(exc)) from exc
     except ConnectionFlowError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "connection_oauth_failed", str(exc)) from exc
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.CONNECTION_OAUTH_FAILED, str(exc)) from exc
     if body.integration_action_id is not None:
         try:
             await bind_integration_action_flow(
@@ -432,9 +437,11 @@ async def start_connection_oauth_flow(body: ConnectionOauthFlowStart, current_us
                 provider_id=body.provider_id,
             )
         except IntegrationActionNotFound as exc:
-            raise ApiError(404, "integration_action_not_found", "Integration action request was not found") from exc
+            raise ApiError(
+                404, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, "Integration action request was not found"
+            ) from exc
         except IntegrationActionConflict as exc:
-            raise ApiError(409, "integration_action_conflict", str(exc)) from exc
+            raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     return ConnectionOauthFlow(
         authorization_url=started.authorization_url, flow_id=started.flow_id, expires_at=started.expires_at
     )
@@ -492,7 +499,7 @@ async def complete_connection_oauth_flow(
         async with (await get_database()).async_session_factory() as session:
             record = await complete_connection_flow(session, state=flow_id, code=body.code, user_id=owner_user_id)
     except ConnectionFlowForbiddenError as exc:
-        raise ApiError(status.HTTP_403_FORBIDDEN, "connection_oauth_forbidden", str(exc)) from exc
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.CONNECTION_OAUTH_FORBIDDEN, str(exc)) from exc
     except ConnectionOAuthNotConfiguredError as exc:
         raise _not_configured(str(exc)) from exc
     except ConnectionFlowError as exc:
@@ -503,7 +510,7 @@ async def complete_connection_oauth_flow(
         )
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "connection_oauth_failed",
+            ErrorCode.CONNECTION_OAUTH_FAILED,
             "The connection could not be completed. Start connecting again.",
         ) from exc
     return _summary(record)
@@ -528,5 +535,5 @@ async def delete_connection(
     except ConnectionOAuthNotConfiguredError as exc:
         raise _not_configured(str(exc)) from exc
     if result is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, "connection_not_found", "Connection not found.")
+        raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.CONNECTION_NOT_FOUND, "Connection not found.")
     return ConnectionDisconnect(connection_id=result.connection.id, revocation=result.revocation)

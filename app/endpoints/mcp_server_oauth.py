@@ -31,6 +31,7 @@ from app.endpoints.mcp_server_provisioning import (
 from config.settings import local_development_features_enabled
 from framework.database.connection import get_database, tenant_context
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
@@ -125,14 +126,18 @@ def _oauth_redirect_uri() -> str:
     try:
         return oauth_callback_url()
     except ValueError as exc:
-        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, "mcp_oauth_not_configured", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.MCP_OAUTH_NOT_CONFIGURED, redact_text(str(exc))
+        ) from exc
 
 
 def _oauth_completion_url(completion_url: str, *, tenant_id: str | None = None) -> str:
     try:
         allowed_origins = oauth_completion_origins(tenant_id=tenant_id)
     except (ValueError, RuntimeError) as exc:
-        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, "mcp_oauth_not_configured", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.MCP_OAUTH_NOT_CONFIGURED, redact_text(str(exc))
+        ) from exc
     try:
         validated = validate_redirect_uri(
             completion_url,
@@ -142,7 +147,7 @@ def _oauth_completion_url(completion_url: str, *, tenant_id: str | None = None) 
             validated = validate_https_url(validated, field_name="completion_url")
     except (McpOauthFlowError, ValueError) as exc:
         raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_oauth_completion_url_invalid", redact_text(str(exc))
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_OAUTH_COMPLETION_URL_INVALID, redact_text(str(exc))
         ) from exc
     return validated
 
@@ -171,14 +176,14 @@ async def start_mcp_oauth_flow(
     if not server.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "mcp_server_unavailable",
+            ErrorCode.MCP_SERVER_UNAVAILABLE,
             f"MCP server '{server.name}' is not available.",
             {"mcp_server_id": server.id},
         )
     if server.auth_type != "oauth":
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "mcp_server_not_oauth",
+            ErrorCode.MCP_SERVER_NOT_OAUTH,
             f"MCP server '{server.name}' does not use OAuth.",
             {"mcp_server_id": server.id},
         )
@@ -197,16 +202,20 @@ async def start_mcp_oauth_flow(
             requested_scopes=body.scopes,
         )
     except (McpOauthFlowError, McpServiceError) as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_oauth_failed", redact_text(str(exc))) from exc
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_OAUTH_FAILED, redact_text(str(exc))
+        ) from exc
     if body.integration_action_id is not None:
         try:
             await bind_integration_action_flow(
                 request_id=body.integration_action_id, flow_id=result.state, principal=current_user, server_id=server.id
             )
         except IntegrationActionNotFound as exc:
-            raise ApiError(404, "integration_action_not_found", "Integration action request was not found") from exc
+            raise ApiError(
+                404, ErrorCode.INTEGRATION_ACTION_NOT_FOUND, "Integration action request was not found"
+            ) from exc
         except IntegrationActionConflict as exc:
-            raise ApiError(409, "integration_action_conflict", str(exc)) from exc
+            raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     return McpOauthFlow(authorization_url=result.authorization_url, flow_id=result.state, expires_at=result.expires_at)
 
 
@@ -225,7 +234,9 @@ async def get_mcp_oauth_flow(
     await _load_server(mcp_server_id)
     binding = await get_oauth_flow_status(state=flow_id)
     if binding is None or binding.server_id != str(mcp_server_id):
-        raise ApiError(status.HTTP_404_NOT_FOUND, "mcp_oauth_flow_not_found", "MCP OAuth flow not found or expired.")
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND, ErrorCode.MCP_OAUTH_FLOW_NOT_FOUND, "MCP OAuth flow not found or expired."
+        )
     if binding.user_id != current_user.user_id or binding.credential_scope != "user":
         raise _permission_denied("Only the initiating user can view this MCP OAuth flow.")
     return McpOauthFlowStatus(status=binding.flow_status)
@@ -295,13 +306,13 @@ def _completion_failure(exc: Exception) -> ApiError:
     if isinstance(exc, McpOauthProviderUnavailableError) or is_infrastructure_failure(exc):
         return ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "mcp_oauth_temporarily_unavailable",
+            ErrorCode.MCP_OAUTH_TEMPORARILY_UNAVAILABLE,
             "The MCP OAuth provider or a service it needs is temporarily unavailable. "
             "Start the connection again in a moment.",
         )
     return ApiError(
         status.HTTP_422_UNPROCESSABLE_CONTENT,
-        "mcp_oauth_failed",
+        ErrorCode.MCP_OAUTH_FAILED,
         "The MCP OAuth connection could not be completed. Start the connection again.",
     )
 
@@ -323,13 +334,15 @@ async def complete_mcp_oauth_flow(
     server = await _load_server(mcp_server_id)
     binding = await get_oauth_flow_status(state=flow_id)
     if binding is None or binding.server_id != str(mcp_server_id):
-        raise ApiError(status.HTTP_404_NOT_FOUND, "mcp_oauth_flow_not_found", "MCP OAuth flow not found or expired.")
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND, ErrorCode.MCP_OAUTH_FLOW_NOT_FOUND, "MCP OAuth flow not found or expired."
+        )
     if binding.user_id != current_user.user_id or binding.credential_scope != "user":
         raise _permission_denied("Only the initiating user can complete this MCP OAuth flow.")
     if binding.flow_status != "pending":
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "mcp_oauth_flow_not_pending",
+            ErrorCode.MCP_OAUTH_FLOW_NOT_PENDING,
             f"MCP OAuth flow is already {binding.flow_status}.",
             {"status": binding.flow_status},
         )
@@ -337,7 +350,7 @@ async def complete_mcp_oauth_flow(
         await mark_oauth_flow_failed(state=flow_id, reason="invalid_callback", only_unconsumed=True)
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            "mcp_server_not_oauth",
+            ErrorCode.MCP_SERVER_NOT_OAUTH,
             f"MCP server '{server.name}' does not use OAuth.",
             {"mcp_server_id": server.id},
         )
@@ -388,7 +401,9 @@ async def complete_mcp_oauth_flow(
             state=flow_id, reason="exchange_failed", only_unconsumed=completed_credential is None
         )
         raise ApiError(
-            422, "mcp_oauth_failed", "The MCP OAuth connection could not be completed. Start the connection again."
+            422,
+            ErrorCode.MCP_OAUTH_FAILED,
+            "The MCP OAuth connection could not be completed. Start the connection again.",
         ) from exc
     except Exception as exc:
         logger.exception("MCP OAuth completion exchange failed")

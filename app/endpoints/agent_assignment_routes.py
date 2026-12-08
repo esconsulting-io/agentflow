@@ -26,6 +26,7 @@ from framework.agent_request_options import validate_exact_non_empty_string
 from framework.agents.access import agent_is_accessible
 from framework.database.connection import get_database
 from framework.database.session import DbSession
+from framework.error_codes import ErrorCode
 from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.catalog_agent_associations import AgentRef
 
@@ -86,11 +87,14 @@ async def load_assignment_agent(
     config = await db.get_agent(agent_id, session=session)
     if config is None or not config.is_active:
         raise ApiError(
-            status.HTTP_404_NOT_FOUND, "agent_not_found", f"Agent '{agent_id}' not found.", {"agent_id": agent_id}
+            status.HTTP_404_NOT_FOUND,
+            ErrorCode.AGENT_NOT_FOUND,
+            f"Agent '{agent_id}' not found.",
+            {"agent_id": agent_id},
         )
     if not agent_is_accessible(config.name, principal):
         raise ApiError(
-            status.HTTP_403_FORBIDDEN, "permission_denied", "Tenant admin permission required for this agent."
+            status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for this agent."
         )
     return AgentRef(id=agent_id, name=config.name)
 

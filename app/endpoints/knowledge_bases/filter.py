@@ -23,6 +23,7 @@ from app.endpoints.knowledge_bases.metadata_schema import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_async_session, tenant_asyncpg_connection
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
@@ -61,7 +62,7 @@ async def get_multiple_kb_metadata_schema(
         # Fail the whole selection without revealing which missing, scoped or denied KB caused it.
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
-            "knowledge_bases_unavailable",
+            ErrorCode.KNOWLEDGE_BASES_UNAVAILABLE,
             "One or more selected knowledge bases are unavailable.",
         )
     async with tenant_asyncpg_connection() as conn:

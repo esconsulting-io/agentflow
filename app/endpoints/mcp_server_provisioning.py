@@ -8,6 +8,7 @@ from app.api_errors import ApiError
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import require_resolved_tenant_name
+from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
@@ -43,7 +44,7 @@ def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> No
         )
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "tool_registry_invalidation_failed",
+            ErrorCode.TOOL_REGISTRY_INVALIDATION_FAILED,
             "The MCP change was saved but the tool registry could not be refreshed.",
         ) from exc
 

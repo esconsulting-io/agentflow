@@ -28,6 +28,7 @@ from app.endpoints.knowledge_bases.response_models import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import get_results, get_status, parse_job_metadata
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
@@ -55,6 +56,10 @@ class _IndexJobKind:
     label: str
     failed_code: Literal["refresh_failed", "reindex_failed"]
     cancelled_code: Literal["refresh_cancelled", "reindex_cancelled"]
+
+    def error_code(self, suffix: str) -> ErrorCode:
+        """The registered ``<prefix>_<suffix>`` code, e.g. ``refresh_not_found``."""
+        return ErrorCode(f"{self.prefix}_{suffix}")
 
 
 _REFRESH_KIND = _IndexJobKind(
@@ -85,7 +90,7 @@ def _strict_job_counter(job: dict[str, Any], field_name: str, *, kind: _IndexJob
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"{kind.prefix}_invalid_state",
+            kind.error_code("invalid_state"),
             f"{kind.label} job has an invalid {field_name}",
         )
     return value
@@ -98,7 +103,7 @@ def _strict_job_uuid(job: dict[str, Any], *, kind: _IndexJobKind) -> UUID:
     if not isinstance(value, str):
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"{kind.prefix}_invalid_state",
+            kind.error_code("invalid_state"),
             f"{kind.label} job has an invalid job ID",
         )
     try:
@@ -106,7 +111,7 @@ def _strict_job_uuid(job: dict[str, Any], *, kind: _IndexJobKind) -> UUID:
     except (TypeError, ValueError) as exc:
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"{kind.prefix}_invalid_state",
+            kind.error_code("invalid_state"),
             f"{kind.label} job has an invalid job ID",
         ) from exc
 
@@ -115,7 +120,7 @@ def _validated_index_job(job: dict[str, Any], *, kb_id: str, tenant_id: str, kin
     try:
         metadata = parse_job_metadata(job)
     except (TypeError, ValueError) as exc:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"{kind.prefix}_not_found", f"{kind.label} job not found") from exc
+        raise ApiError(status.HTTP_404_NOT_FOUND, kind.error_code("not_found"), f"{kind.label} job not found") from exc
     config = metadata.get("config")
     if (
         metadata.get("operation") != kind.operation
@@ -123,7 +128,7 @@ def _validated_index_job(job: dict[str, Any], *, kb_id: str, tenant_id: str, kin
         or not isinstance(config, dict)
         or config.get("kb_id") != kb_id
     ):
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"{kind.prefix}_not_found", f"{kind.label} job not found")
+        raise ApiError(status.HTTP_404_NOT_FOUND, kind.error_code("not_found"), f"{kind.label} job not found")
     return job
 
 
@@ -134,7 +139,7 @@ async def _index_job_response(
     if not isinstance(raw_status, str):
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"{kind.prefix}_invalid_state",
+            kind.error_code("invalid_state"),
             f"{kind.label} job has an invalid persisted status",
         )
     try:
@@ -142,7 +147,7 @@ async def _index_job_response(
     except ValueError as exc:
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"{kind.prefix}_invalid_state",
+            kind.error_code("invalid_state"),
             f"{kind.label} job has an unsupported persisted status",
         ) from exc
 
@@ -151,7 +156,7 @@ async def _index_job_response(
     if processed > total:
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"{kind.prefix}_invalid_state",
+            kind.error_code("invalid_state"),
             f"{kind.label} job has invalid progress counters",
         )
     percent = 0.0 if total == 0 else min(100.0, max(0.0, processed / total * 100))
@@ -163,14 +168,14 @@ async def _index_job_response(
         except Exception as exc:  # noqa: BLE001 - status must expose a structured failure.
             raise ApiError(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"{kind.prefix}_result_unavailable",
+                kind.error_code("result_unavailable"),
                 f"Completed {kind.prefix} result is unavailable",
             ) from exc
         raw_result = records[0].get("result") if records else None
         if not isinstance(raw_result, dict):
             raise ApiError(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"{kind.prefix}_result_missing",
+                kind.error_code("result_missing"),
                 f"Completed {kind.prefix} job has no durable result",
             )
         try:
@@ -178,7 +183,7 @@ async def _index_job_response(
         except ValueError as exc:
             raise ApiError(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"{kind.prefix}_result_invalid",
+                kind.error_code("result_invalid"),
                 f"Completed {kind.prefix} job has an invalid result",
             ) from exc
 
@@ -229,7 +234,7 @@ async def _submitted_job_response(
     if job is None:
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"{kind.prefix}_job_missing",
+            kind.error_code("job_missing"),
             f"{kind.label} job was submitted but could not be read back",
         )
     _validated_index_job(job, kb_id=kb_id, tenant_id=tenant_id, kind=kind)
@@ -257,7 +262,7 @@ async def refresh_knowledge_base(
     if current_user.runtime_budget_context is None:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "refresh_budget_unavailable",
+            ErrorCode.REFRESH_BUDGET_UNAVAILABLE,
             "Budget context is unavailable for knowledge-base refresh.",
         )
     try:
@@ -268,9 +273,9 @@ async def refresh_knowledge_base(
             budget_context=current_user.runtime_budget_context,
         )
     except IndexJobConflictError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "refresh_conflict", redact_text(str(exc))) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.REFRESH_CONFLICT, redact_text(str(exc))) from exc
     except ValueError as exc:
-        raise ApiError(status.HTTP_400_BAD_REQUEST, "refresh_not_supported", redact_text(str(exc))) from exc
+        raise ApiError(status.HTTP_400_BAD_REQUEST, ErrorCode.REFRESH_NOT_SUPPORTED, redact_text(str(exc))) from exc
 
     return await _submitted_job_response(
         submission, kb_id=kb_id, tenant_id=current_user.tenant_name, kind=_REFRESH_KIND
@@ -298,7 +303,7 @@ async def reindex_knowledge_base(
     if current_user.runtime_budget_context is None:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "reindex_budget_unavailable",
+            ErrorCode.REINDEX_BUDGET_UNAVAILABLE,
             "Budget context is unavailable for knowledge-base reindex.",
         )
     try:
@@ -311,9 +316,9 @@ async def reindex_knowledge_base(
             denied_file_names=tuple(runtime_denied_managed_file_names(current_user)),
         )
     except (IndexJobConflictError, SourceGenerationConflict) as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "reindex_conflict", redact_text(str(exc))) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.REINDEX_CONFLICT, redact_text(str(exc))) from exc
     except ValueError as exc:
-        raise ApiError(status.HTTP_400_BAD_REQUEST, "reindex_not_supported", redact_text(str(exc))) from exc
+        raise ApiError(status.HTTP_400_BAD_REQUEST, ErrorCode.REINDEX_NOT_SUPPORTED, redact_text(str(exc))) from exc
 
     return await _submitted_job_response(
         submission, kb_id=kb_id, tenant_id=current_user.tenant_name, kind=_REINDEX_KIND

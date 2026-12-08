@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+from framework.error_codes import ErrorCode
 from framework.plugins.contracts import ScopeRef
 
 CatalogKind = Literal["skill", "artifact_type"]
@@ -17,12 +18,12 @@ _TABLES = {"skill": "skills", "artifact_type": "artifacts"}
 
 
 class CatalogOwnershipError(RuntimeError):
-    code = "CATALOG_OWNERSHIP_UNAVAILABLE"
+    code = ErrorCode.CATALOG_OWNERSHIP_UNAVAILABLE
     status = 503
 
 
 class CatalogOwnershipActivationUnavailable(CatalogOwnershipError):
-    code = "catalog_ownership_activation_unavailable"
+    code = ErrorCode.CATALOG_OWNERSHIP_ACTIVATION_UNAVAILABLE
     message = "Catalog ownership activation is unavailable."
 
     def __init__(self):
@@ -30,12 +31,12 @@ class CatalogOwnershipActivationUnavailable(CatalogOwnershipError):
 
 
 class CatalogOwnershipUnavailable(CatalogOwnershipActivationUnavailable):
-    code = "CATALOG_OWNERSHIP_UNAVAILABLE"
+    code = ErrorCode.CATALOG_OWNERSHIP_UNAVAILABLE
     message = "Catalog ownership is unavailable."
 
 
 class CatalogOwnershipInactive(CatalogOwnershipError):
-    code = "catalog_ownership_inactive"
+    code = ErrorCode.CATALOG_OWNERSHIP_INACTIVE
     status = 409
 
     def __init__(self):

@@ -18,6 +18,8 @@ These are additive v1 contracts in the current unpublished candidate:
   call `resolve_shared_integration_grant(provider_id)`. The first lookup resolves all declared providers in one
   requester-scoped host call; later lookups share that request cache. Undeclared providers fail explicitly.
 - Explicit tenant context and tenant-scoped SQLAlchemy sessions.
+- Coded HTTP errors: `app.extension_api` exports `ApiError`, `ErrorCode` and `define_error_code(extension_id, name,
+  *, description)`, which registers `"<extension_id>.<name>"` once. See [API errors](api-errors.md).
 - Exact field validators, the existing research bare-domain contract, `xml_attr`, communication draft attachment
   content, and `MAIN_AGENT_NAME` for declaring the configured main agent's parent relationship.
 

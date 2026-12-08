@@ -283,6 +283,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
                 "code": "permission_denied",
                 "message": message,
                 "details": None,
+                "detail": message,
             }
         else:
             assert update.status_code == 404

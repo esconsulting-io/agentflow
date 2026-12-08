@@ -284,10 +284,10 @@ async def process_agent_lab_lane_job(
                     await run_with_processing_lease(work, ownership)
                 await mark_completed(ownership)
         except ApiError as exc:
-            if exc.body.code in {ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT}:
+            if exc.code in {ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT}:
                 await defer_processing_job(ownership, "Waiting for the candidate conversation", delay_seconds=2)
             else:
-                await mark_failed(ownership, f"{exc.body.code}: {redact_text(exc.body.message, max_chars=512)}")
+                await mark_failed(ownership, f"{exc.code}: {redact_text(exc.message, max_chars=512)}")
         except BatchJobClaimLost:
             return
         except Exception as exc:  # noqa: BLE001 - terminal job boundary persists safe failure.

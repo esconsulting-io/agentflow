@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.api_errors import ApiError, api_error_responses
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.mcp.user_connections import list_user_connections
 
@@ -27,7 +28,7 @@ async def list_mcp_connections(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> list[McpConnection]:
     if current_user.principal_kind != "human" or current_user.token_use == "runtime_session":
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", "MCP accounts require a user principal.")
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "MCP accounts require a user principal.")
     connections = await list_user_connections(current_user)
     return [
         McpConnection(

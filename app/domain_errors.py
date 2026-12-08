@@ -4,8 +4,7 @@ from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import ParamSpec, TypeVar
 
-from fastapi import HTTPException
-
+from app.api_errors import ApiError, default_error_code
 from framework.domain_errors import DomainFailureReason, DomainOperationError
 
 _DOMAIN_HTTP_STATUS: dict[DomainFailureReason, int] = {
@@ -19,8 +18,9 @@ _DOMAIN_HTTP_STATUS: dict[DomainFailureReason, int] = {
 }
 
 
-def domain_http_exception(exc: DomainOperationError) -> HTTPException:
-    return HTTPException(status_code=_DOMAIN_HTTP_STATUS[exc.reason], detail=str(exc))
+def domain_http_exception(exc: DomainOperationError) -> ApiError:
+    status_code = _DOMAIN_HTTP_STATUS[exc.reason]
+    return ApiError(status_code, default_error_code(status_code), str(exc))
 
 
 _P = ParamSpec("_P")

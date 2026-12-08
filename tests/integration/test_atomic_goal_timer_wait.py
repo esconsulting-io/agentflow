@@ -491,6 +491,13 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
                                     }
                                 ]
                             },
+                            "detail": [
+                                {
+                                    "type": "value_error",
+                                    "loc": ["body", "deadline_at"],
+                                    "msg": "Value error, deadline_at must be in the future",
+                                }
+                            ],
                         }
                 assert (await GoalService.get_goal(initial.goal.id)).goal.version == version
     finally:

@@ -89,7 +89,7 @@ async def test_disabled_reranker_is_rejected_without_persisting_or_changing_mode
     with pytest.raises(ApiError) as rejected:
         await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(reranker_model="cohere/rerank-v4.0-fast"))
     assert rejected.value.status_code == 422
-    assert rejected.value.body.code == "knowledge_base_model_not_allowed"
+    assert rejected.value.code == "knowledge_base_model_not_allowed"
     assert kb.saved is False
     assert kb.reranker_model is None
 
@@ -331,7 +331,7 @@ async def test_image_policy_rejects_non_file_source_before_other_updates(monkeyp
     with pytest.raises(ApiError) as rejected:
         await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(description="Must not persist", image_text=None))
     assert rejected.value.status_code == 422
-    assert rejected.value.body.code == "knowledge_base_image_text_unsupported"
+    assert rejected.value.code == "knowledge_base_image_text_unsupported"
     assert not kb.saved and kb.description == "Test knowledge base"
 
 
@@ -389,7 +389,7 @@ async def test_unavailable_explicit_image_model_preserves_existing_configuration
     with pytest.raises(ApiError) as error:
         await _run_update(monkeypatch, kb, body, current_user=principal)
     assert error.value.status_code == 422
-    assert error.value.body.message == "Selected model is unavailable."
+    assert error.value.message == "Selected model is unavailable."
     assert kb.source_config is existing
     assert kb.description == "Test knowledge base"
     assert kb.saved is False

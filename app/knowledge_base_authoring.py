@@ -16,6 +16,7 @@ from app.resource_draft_context import request_with_resource_draft
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.attachments import fetch_attachment_bytes
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition, WebsiteSource
 from framework.services.resource_drafts import ResourceDraftCreation
@@ -91,13 +92,13 @@ async def create_knowledge_base_definition(
             metadata = await get_authorized_attachment_metadata(file_id, principal)
             if metadata["file_size"] + total_bytes > MAX_ATTACHMENT_FILE_SIZE_BYTES:
                 raise ApiError(
-                    422, "knowledge_base_sources_too_large", "Selected files exceed the 100 MiB draft limit."
+                    422, ErrorCode.KNOWLEDGE_BASE_SOURCES_TOO_LARGE, "Selected files exceed the 100 MiB draft limit."
                 )
             content = await fetch_attachment_bytes(file_id, tenant=principal.tenant_name)
             total_bytes += len(content)
             if total_bytes > MAX_ATTACHMENT_FILE_SIZE_BYTES:
                 raise ApiError(
-                    422, "knowledge_base_sources_too_large", "Selected files exceed the 100 MiB draft limit."
+                    422, ErrorCode.KNOWLEDGE_BASE_SOURCES_TOO_LARGE, "Selected files exceed the 100 MiB draft limit."
                 )
             files.append(UploadFile(file=BytesIO(content), filename=metadata["original_name"]))
         return await create_kb_from_files(**config, files=files, archive=None, archive_bytes=None)

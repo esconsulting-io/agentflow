@@ -139,7 +139,7 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
                 await asyncio.gather(pending, return_exceptions=True)
         with pytest.raises(ApiError) as error:
             await request()
-        assert (error.value.status_code, error.value.body.code) == (409, "mention_type_unavailable")
+        assert (error.value.status_code, error.value.code) == (409, "mention_type_unavailable")
         async with db.async_session_factory() as session:
             await session.execute(
                 text("DELETE FROM mention_type_availability WHERE mention_type_key=:key"), {"key": keys[0]}
@@ -151,13 +151,13 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
             await session.commit()
         with pytest.raises(ApiError) as error:
             await request()
-        assert (error.value.status_code, error.value.body.code) == (409, "mention_type_not_assigned")
+        assert (error.value.status_code, error.value.code) == (409, "mention_type_not_assigned")
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": agent_id})
             await session.commit()
         with pytest.raises(ApiError) as error:
             await request()
-        assert (error.value.status_code, error.value.body.code) == (404, "agent_not_found")
+        assert (error.value.status_code, error.value.code) == (404, "agent_not_found")
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
@@ -236,7 +236,7 @@ async def test_unknown_mention_type_is_not_found_despite_an_unrelated_malformed_
             checkouts.clear()
             with pytest.raises(ApiError) as error:
                 await request(identity)
-            assert (error.value.status_code, error.value.body.code) == expected, identity
+            assert (error.value.status_code, error.value.code) == expected, identity
             assert len(queries) == 4 and len(checkouts) == 1
         # The requested malformed row fails loudly.
         with pytest.raises(ValidationError):

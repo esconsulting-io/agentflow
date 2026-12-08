@@ -13,6 +13,7 @@ from app.endpoints.knowledge_bases.authorization import knowledge_base_assignmen
 from framework.database.agent_definition_history import agent_definition_document
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent
+from framework.error_codes import ErrorCode
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.mentions.catalog import list_mention_types
 from framework.plugins.contracts import PluginProviderUnavailableError
@@ -213,7 +214,7 @@ async def export_agent(
         authorize_kbs = await knowledge_base_assignment_authorizer(http_request, current_user)
     except PluginProviderUnavailableError:
         raise ApiError(
-            503, "catalog_scope_unavailable", "Resource scope validation is temporarily unavailable."
+            503, ErrorCode.CATALOG_SCOPE_UNAVAILABLE, "Resource scope validation is temporarily unavailable."
         ) from None
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -222,17 +223,21 @@ async def export_agent(
         row = await session.get(Agent, agent_id)
         assert row is not None
         if cast(bool, row.is_system_agent):
-            raise ApiError(409, "agent_export_unsupported", "Code-defined agents must be installed from their package.")
+            raise ApiError(
+                409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "Code-defined agents must be installed from their package."
+            )
         resources = (await session.execute(_RESOURCE_QUERY, {"id": agent_id})).scalar_one()
         if resources.pop("guardrails"):
             raise ApiError(
-                409, "agent_export_unsupported", "Configured guardrail instances cannot be ported faithfully."
+                409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "Configured guardrail instances cannot be ported faithfully."
             )
         if resources["prompt_block_ids"] is None:
-            raise ApiError(409, "agent_export_unsupported", "Save an explicit prompt composition before exporting.")
+            raise ApiError(
+                409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "Save an explicit prompt composition before exporting."
+            )
         metadata = row.extra_metadata if row.extra_metadata is not None else {}
         if not isinstance(metadata, dict):
-            raise ApiError(409, "agent_export_unsupported", "The saved agent metadata is not an object.")
+            raise ApiError(409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "The saved agent metadata is not an object.")
         if set(metadata) - {
             "label",
             "icon_color",
@@ -248,11 +253,13 @@ async def export_agent(
             "tenant_configurable_llm",
             "system_agent_overridden_fields",
         }:
-            raise ApiError(409, "agent_export_unsupported", "The agent has non-portable metadata.")
+            raise ApiError(409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "The agent has non-portable metadata.")
         mention_types = await list_mention_types(db, include_unavailable=True, session=session)
         selected_keys = metadata.get(AGENT_MENTION_TYPE_KEYS_METADATA_KEY)
         if selected_keys is not None and set(selected_keys) - {item.key for item in mention_types}:
-            raise ApiError(409, "agent_export_unsupported", "A selected mention type is no longer in the catalog.")
+            raise ApiError(
+                409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "A selected mention type is no longer in the catalog."
+            )
         resources["mention_type_ids"] = [
             item.id
             for item in mention_types
@@ -271,13 +278,13 @@ async def export_agent(
             not isinstance(config, dict) or set(config) - ASSIGNMENT_OVERRIDE_KEYS - managed
             for config in configs.values()
         ):
-            raise ApiError(409, "agent_export_unsupported", "An assigned tool has non-portable configuration.")
+            raise ApiError(409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "An assigned tool has non-portable configuration.")
         if any(
             "_user_disabled_before_requirement" in config
             and type(config["_user_disabled_before_requirement"]) is not bool
             for config in configs.values()
         ):
-            raise ApiError(409, "agent_export_unsupported", "A saved prior tool choice is malformed.")
+            raise ApiError(409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "A saved prior tool choice is malformed.")
         resources["prior_disabled_tool_ids"] = sorted(
             key for key, config in configs.items() if config.get("_user_disabled_before_requirement") is True
         )
@@ -295,7 +302,7 @@ async def export_agent(
         if _contains_secret(settings):
             raise ApiError(
                 409,
-                "agent_export_unsupported",
+                ErrorCode.AGENT_EXPORT_UNSUPPORTED,
                 "Authored settings contain sensitive values; remove them before export.",
             )
         try:
@@ -310,10 +317,12 @@ async def export_agent(
                     agent_id=agent_id,
                 )
             except AgentCatalogAccessDenied as exc:
-                raise ApiError(403, "permission_denied", str(exc)) from exc
+                raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
             kb_authorization = await authorize_kbs(portable_configuration.knowledge_base_ids, session)
             if kb_authorization.readable_ids != set(portable_configuration.knowledge_base_ids):
-                raise ApiError(403, "permission_denied", "An agent knowledge base is outside the selected scope.")
+                raise ApiError(
+                    403, ErrorCode.PERMISSION_DENIED, "An agent knowledge base is outside the selected scope."
+                )
             references = (await session.execute(_REFERENCE_QUERY, {"id": agent_id})).scalar_one()
             references.extend(
                 {"kind": "mention_type_ids", "id": item.id, "name": item.key}
@@ -332,7 +341,7 @@ async def export_agent(
             )
             if _contains_secret(references):
                 raise ApiError(
-                    409, "agent_export_unsupported", "Resource reference metadata contains sensitive values."
+                    409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "Resource reference metadata contains sensitive values."
                 )
             return PortableAgentDocument(
                 format="agentflow.agent.v1",
@@ -341,11 +350,13 @@ async def export_agent(
             )
         except ValidationError as exc:
             raise ApiError(
-                409, "agent_export_unsupported", "The saved settings do not satisfy the portable agent contract."
+                409,
+                ErrorCode.AGENT_EXPORT_UNSUPPORTED,
+                "The saved settings do not satisfy the portable agent contract.",
             ) from exc
         except PluginProviderUnavailableError:
             raise ApiError(
-                503, "catalog_scope_unavailable", "Resource scope validation is temporarily unavailable."
+                503, ErrorCode.CATALOG_SCOPE_UNAVAILABLE, "Resource scope validation is temporarily unavailable."
             ) from None
 
 
@@ -358,7 +369,7 @@ async def import_agent(
     await agents._require_admin(current_user)
     configuration = request.document.configuration.model_dump()
     if _contains_secret(request.document.model_dump()):
-        raise ApiError(422, "agent_import_invalid", "Portable agent settings cannot contain sensitive values.")
+        raise ApiError(422, ErrorCode.AGENT_IMPORT_INVALID, "Portable agent settings cannot contain sensitive values.")
     configuration["name"] = request.name
     for kind in AgentResourceBindings.model_fields:
         if kind == "prompt_chip_agent_names":
@@ -380,7 +391,7 @@ async def import_agent(
         create = agents.AgentCreateRequest.model_validate(configuration)
     except (ValidationError, KeyError) as exc:
         raise ApiError(
-            422, "agent_import_invalid", "Destination bindings do not satisfy the agent creation contract."
+            422, ErrorCode.AGENT_IMPORT_INVALID, "Destination bindings do not satisfy the agent creation contract."
         ) from exc
     return await agents._create_agent(
         create,
