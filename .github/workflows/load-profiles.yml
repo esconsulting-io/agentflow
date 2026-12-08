@@ -49,7 +49,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Main runs queue instead of cancelling each other, so every run that starts on main finishes; PR
+  # branches still cancel superseded runs.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   load-profiles:
@@ -90,6 +92,11 @@ jobs:
 
       - name: Install k6
         uses: grafana/setup-k6-action@43b9fc21641a76002687994433dd586f56e791b1 # v1.2.2
+        with:
+          # A pinned version downloads the release asset directly. Without it the action asks the GitHub API for
+          # k6's latest release on the installation token, and that call failed this job whenever the repo's
+          # hourly API quota ran out.
+          k6-version: "2.4.0"
 
       - name: Run load profiles
         run: |

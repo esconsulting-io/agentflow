@@ -60,7 +60,9 @@ permissions:
 
 concurrency:
   group: eval-safety-${{ github.ref }}-${{ inputs.consumer_repository || 'change' }}
-  cancel-in-progress: true
+  # Main runs queue instead of cancelling each other, so every run that starts on main finishes; PR
+  # branches still cancel superseded runs.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   eval-safety:

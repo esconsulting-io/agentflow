@@ -13,7 +13,9 @@ env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Main runs queue instead of cancelling each other, so every run that starts on main finishes; PR
+  # branches still cancel superseded runs.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   changes:
@@ -888,7 +890,9 @@ jobs:
             const issue_number = context.payload.pull_request.number;
             const { owner, repo } = context.repo;
             try {
-              const comments = await github.paginate(github.rest.issues.listComments, {
+              // One page, never the whole thread: the marker comment is posted on the PR's first CI run, so it is
+              // among the oldest 100. Paging every comment on every push spent the shared installation quota.
+              const { data: comments } = await github.rest.issues.listComments({
                 owner,
                 repo,
                 issue_number,
