@@ -12,6 +12,7 @@ from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.evals.run_requests import EvaluationRunCreateRequest
 from framework.extensions.eval_environments import EvalEnvironmentError
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
@@ -51,12 +52,12 @@ class EvaluationConfigurationValidationRequest(BaseModel):
     @field_validator("question_set_ids")
     @classmethod
     def exact_sets(cls, value: list[str]) -> list[str]:
-        return evals.EvaluationRunCreateRequest.validate_question_set_ids(value)
+        return EvaluationRunCreateRequest.validate_question_set_ids(value)
 
     @field_validator("max_cost_usd")
     @classmethod
     def positive_budget(cls, value: str) -> str:
-        evals.EvaluationRunCreateRequest.validate_max_cost_usd(value)
+        EvaluationRunCreateRequest.validate_max_cost_usd(value)
         return value
 
 

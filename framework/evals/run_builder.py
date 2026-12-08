@@ -364,6 +364,7 @@ def build_run_row(
     agent_configuration: dict[str, Any] | None,
     max_cost_usd: Decimal | None,
     judge: EvaluationModelConfig,
+    repeat_questions: int,
     now: datetime,
 ) -> EvaluationRun:
     """The queued run row that owns the question matrix and its active job."""
@@ -374,6 +375,7 @@ def build_run_row(
         status="queued",
         active_job_id=job_id,
         question_set_ids=list(question_set_ids),
+        trials_per_question=repeat_questions,
         source_evaluation=source_evaluation,
         agent_configuration=agent_configuration,
         max_cost_usd=max_cost_usd,

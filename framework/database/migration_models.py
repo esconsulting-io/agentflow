@@ -479,6 +479,7 @@ class EvaluationRun(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="queued")
     active_job_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     question_set_ids: Mapped[Any] = mapped_column(JSONB, nullable=False, default=list)
+    trials_per_question: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     source_evaluation: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     agent_configuration: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     max_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(18, 8), nullable=True)
@@ -503,6 +504,12 @@ class EvaluationRun(Base):
             name="check_evaluation_run_status",
         ),
         CheckConstraint("max_cost_usd > 0", name="check_evaluation_run_max_cost_positive"),
+        CheckConstraint("trials_per_question BETWEEN 1 AND 5", name="check_evaluation_run_trials"),
+        CheckConstraint(
+            "source_evaluation->>'trials_per_question' IS NULL OR "
+            "trials_per_question = (source_evaluation->>'trials_per_question')::integer",
+            name="check_evaluation_run_trial_link",
+        ),
         Index(
             "idx_evaluation_runs_lab_session",
             sa.text("(source_evaluation ->> 'session_id')"),

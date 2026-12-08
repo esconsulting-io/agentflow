@@ -10,7 +10,7 @@ from decimal import Decimal
 from functools import partial
 import hashlib
 import json
-from typing import Annotated, Any, Literal, Self, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
@@ -20,11 +20,8 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
-    StrictStr,
     ValidationError,
     computed_field,
-    field_validator,
-    model_validator,
 )
 from starlette.requests import Request as StarletteRequest
 
@@ -138,6 +135,11 @@ from framework.evals.question_sets import (
 )
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
 from framework.evals.regression import ProductRunReceipt, request_overrides_digest
+from framework.evals.repetitions import RepetitionSummary, repetition_summary
+from framework.evals.run_requests import (
+    EvaluationJudgeCreateRequest,
+    EvaluationRunCreateRequest,
+)
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.evals.trials import EvaluationTrialSummary, trial_summary
 from framework.evals.work import (
@@ -163,17 +165,12 @@ from framework.extensions.eval_environments import (
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import (
-    JsonSchemaModelId,
-    SupportedModelId,
-    get_model_spec,
     is_supported_model,
 )
 from framework.llm.reasoning import (
     ReasoningConfig,
-    ReasoningNotSupportedError,
     agent_turn_reasoning,
     reasoning_config_label,
-    resolve_reasoning,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
@@ -315,30 +312,6 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     raise _EvaluationChatFailure(message, error_category)
 
 
-class EvaluationCandidateCreateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    model_id: SupportedModelId
-    reasoning: ReasoningConfig
-    source_candidate_position: int | None = Field(default=None, strict=True, ge=0)
-
-    @model_validator(mode="after")
-    def validate_reasoning(self) -> Self:
-        if self.reasoning.mode == "budget":
-            raise ValueError("Evaluation models support reasoning effort, enabled, disabled, or default")
-        try:
-            resolve_reasoning(self.reasoning, get_model_spec(self.model_id))
-        except ReasoningNotSupportedError as exc:
-            raise ValueError(str(exc)) from exc
-        return self
-
-
-class EvaluationJudgeCreateRequest(EvaluationCandidateCreateRequest):
-    """The judge a run grades every candidate attempt with; its model must return strict JSON-schema output."""
-
-    model_id: JsonSchemaModelId
-
-
 class EvaluationJudgeResponse(BaseModel):
     """The judge model and reasoning every judge attempt of a run dispatches with, reruns included."""
 
@@ -346,83 +319,6 @@ class EvaluationJudgeResponse(BaseModel):
 
     model_id: str
     reasoning: ReasoningConfig
-
-
-class EvaluationRunCreateRequest(BaseModel):
-    """One agent/model matrix evaluated against one or more saved question sets."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: StrictStr | None = Field(default=None, min_length=1, max_length=160, pattern=r"\S")
-    source_run_id: StrictStr | None = Field(
-        default=None,
-        min_length=1,
-        pattern=r"^\S+$",
-        description="Reuse source settings and questions; use_current_question_sets selects current questions.",
-    )
-    use_current_question_sets: bool = Field(default=False, strict=True)
-    question_set_ids: list[StrictStr] = Field(..., min_length=1)
-    agent_id: StrictStr
-    candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
-    judge: EvaluationJudgeCreateRequest | None = Field(
-        default=None,
-        description=(
-            "The judge model and reasoning every judge attempt of this run uses, reruns included. "
-            "Omit to use the evaluation judge agent's configured model and reasoning."
-        ),
-    )
-    max_cost_usd: StrictStr | None = Field(
-        default=None,
-        pattern=r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$",
-        description=(
-            "Optional exact USD cap on every provider call this run makes, candidate and judge, including reruns. "
-            "A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only."
-        ),
-    )
-
-    @field_validator("question_set_ids")
-    @classmethod
-    def validate_question_set_ids(cls, value: list[str]) -> list[str]:
-        if any(not item or item != item.strip() for item in value):
-            raise ValueError("question_set_ids must contain non-empty strings without surrounding whitespace")
-        if len(set(value)) != len(value):
-            raise ValueError("question_set_ids must not contain duplicates")
-        return value
-
-    @field_validator("agent_id")
-    @classmethod
-    def validate_agent_id(cls, value: str) -> str:
-        if not value or value != value.strip():
-            raise ValueError("agent_id must be a non-empty string without surrounding whitespace")
-        return value
-
-    @field_validator("max_cost_usd")
-    @classmethod
-    def validate_max_cost_usd(cls, value: str | None) -> str | None:
-        if value is not None and Decimal(value) <= 0:
-            raise ValueError("max_cost_usd must be greater than zero")
-        return value
-
-    @field_validator("candidates")
-    @classmethod
-    def validate_candidate_identities(
-        cls, value: list[EvaluationCandidateCreateRequest]
-    ) -> list[EvaluationCandidateCreateRequest]:
-        # A candidate is a model with one exact reasoning configuration, so one
-        # run can compare reasoning shapes of the same model.
-        identities = {
-            (
-                candidate.model_id,
-                candidate.reasoning.mode,
-                candidate.reasoning.effort,
-                candidate.reasoning.reasoning_budget_tokens,
-                candidate.source_candidate_position,
-            )
-            for candidate in value
-        }
-        if len(identities) != len(value):
-            raise ValueError("candidates must not repeat the same model_id with the same reasoning")
-        return value
 
 
 class EvaluationJudgeAttemptResponse(BaseModel):
@@ -507,6 +403,8 @@ class EvaluationRunResponse(BaseModel):
     is_skill_preview: bool = False
     source_evaluation: EvaluationLabRunLink | None = None
     trial_summary: EvaluationTrialSummary | None = None
+    trials_per_question: int = 1
+    repetition_summary: RepetitionSummary | None = None
     agent_configuration: EvaluationConfigurationSummary | None = None
     id: str
     owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
@@ -827,6 +725,8 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
             and run.agent_configuration.get("skill_preview") is not None
         ),
         owner_user_id=run.owner_user_id,
+        trials_per_question=run.trials_per_question,
+        repetition_summary=repetition_summary(run, metrics) if run.trials_per_question > 1 else None,
         source_evaluation=getattr(run, "source_evaluation", None),
         trial_summary=(
             trial_summary(
@@ -2410,7 +2310,7 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
                 tool_mocks=q.tool_mocks,
                 tool_effects_mode=q.tool_effects_mode,
             )
-            for q in source.questions
+            for q in source.questions[:: source.trials_per_question]
         ]
     except ValidationError as exc:
         raise HTTPException(
@@ -2481,7 +2381,11 @@ async def _run_again_configurations(
         if request.use_current_question_sets or request.question_set_ids != source.question_set_ids:
             raise HTTPException(422, "Keep the tested question snapshots when comparing Lab models")
         lineage = source_link.model_copy(
-            update={"candidate_ids": linked_candidates, "baseline_candidate_position": None}
+            update={
+                "candidate_ids": linked_candidates,
+                "baseline_candidate_position": None,
+                "trials_per_question": request.trials_per_question,
+            }
         ).model_dump(mode="json", exclude_none=True)
     saved_configuration = None
     if source is not None and getattr(source, "agent_configuration", None) is not None:
@@ -2522,6 +2426,7 @@ async def create_evaluation_run(
     try:
         run_id = await EvaluationRunService.create_run(
             name=request.name,
+            repeat_questions=request.trials_per_question,
             question_set_ids=request.question_set_ids,
             snapshot_questions=snapshot_questions,
             source_evaluation=lineage,
@@ -2598,7 +2503,7 @@ async def preflight_evaluation_run(
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    slots = question_count * len(request.candidates)
+    slots = question_count * len(request.candidates) * request.trials_per_question
     return EvaluationRunPreflightResponse(
         candidate_slots=slots,
         judge_slots=slots,

@@ -100,6 +100,7 @@ async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promo
         )
     run = await EvaluationRunService.get_run(run_id=run_id)
     assert run is not None
+    assert run.trials_per_question == 3
     assert len(run.questions) == 6
     assert len({q.id for q in run.questions}) == 6
     assert len({a.id for q in run.questions for a in q.candidate_attempts}) == 12
@@ -118,7 +119,7 @@ async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promo
         max_cost_usd="0.50",
     )
     frozen = await evals._run_again_questions(request)
-    assert frozen == [q for q in questions for _ in range(3)]
+    assert frozen == questions
     contract = capture_judge_contract(
         instructions=evals.JUDGE_INSTRUCTIONS,
         role=evals.EVALUATION_JUDGE_ROLE,

@@ -25,6 +25,7 @@ from framework.evals.regression import (
     product_question_references,
     product_scoring_receipt,
 )
+from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import AgentLabPromotionEvidence
@@ -253,7 +254,7 @@ async def evaluate_saved_agent(
     if saved.model_id != selected.model_id or saved.reasoning != selected.reasoning:
         raise HTTPException(409, "The persisted agent does not retain the validated model and reasoning")
     judge_id, judge = await evals._evaluation_judge_config(
-        evals.EvaluationJudgeCreateRequest(model_id=selected.judge_model_id, reasoning=selected.judge_reasoning),
+        EvaluationJudgeCreateRequest(model_id=selected.judge_model_id, reasoning=selected.judge_reasoning),
         principal=principal,
     )
     judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=evidence.validated.run_id)

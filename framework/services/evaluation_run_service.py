@@ -1354,6 +1354,7 @@ class EvaluationRunService:
                     source_evaluation=source_evaluation,
                     agent_configuration=agent_configuration,
                     max_cost_usd=max_cost_usd,
+                    repeat_questions=repeat_questions,
                     judge=judge,
                     now=now,
                 )

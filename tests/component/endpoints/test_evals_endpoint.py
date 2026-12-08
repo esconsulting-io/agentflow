@@ -21,6 +21,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
+from framework.evals import run_requests
 from framework.evals.context import active_eval_attempt
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
@@ -207,6 +208,7 @@ def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = Non
         agent_configuration=None,
         status=status,
         question_set_ids=["question-set-1"],
+        trials_per_question=1,
         max_cost_usd=None,
         judge_model_id=_JUDGE.model_id,
         judge_reasoning=_JUDGE.reasoning.model_dump(mode="json"),
@@ -647,6 +649,7 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
         created_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
         updated_at=datetime(2026, 9, 19, 12, 1, tzinfo=timezone.utc),
         question_set_ids=["question-set-1"],
+        trials_per_question=1,
         max_cost_usd=None,
         judge=_JUDGE,
         source_evaluation={
@@ -757,6 +760,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     assert response.status_code == 404
     create_mock.assert_awaited_once_with(
         name=None,
+        repeat_questions=1,
         question_set_ids=["question-set-missing"],
         snapshot_questions=None,
         source_evaluation=None,
@@ -806,6 +810,7 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch, sou
 
     assert response.status_code == 202
     assert response.json()["status"] == "queued"
+    assert response.json()["repetition_summary"] is None
     assert response.json()["questions"][0]["candidate_attempts"][0]["status"] == "pending"
     create_mock.assert_awaited_once()
     assert create_mock.await_args.kwargs["execution_principal"] == principal
@@ -1174,7 +1179,7 @@ async def test_candidate_staging_retains_one_lease_across_turns_and_terminal_wai
 def test_eval_run_rejects_reasoning_the_model_cannot_support_before_queueing(monkeypatch) -> None:
     client = TestClient(_build_test_app(_user_principal()))
     create_mock = AsyncMock()
-    monkeypatch.setattr(evals, "get_model_spec", lambda _model_id: None)
+    monkeypatch.setattr(run_requests, "get_model_spec", lambda _model_id: None)
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
 
     response = client.post(
@@ -2048,3 +2053,22 @@ async def test_saved_agent_check_refuses_changed_judge_contract_before_any_provi
             ownership=make_batch_job_ownership("saved-agent-job"),
         )
     provider_work.assert_not_awaited()
+
+
+@pytest.mark.parametrize("trials,cap", [(0, "1"), (6, "1"), (True, "1"), (1.5, "1"), (3, None)])
+def test_repetition_request_rejects_invalid_count_or_missing_cap_before_queueing(monkeypatch, trials, cap):
+    create = AsyncMock()
+    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create)
+    response = TestClient(_build_test_app(_user_principal())).post(
+        "/api/v1/evals/runs",
+        headers={"Idempotency-Key": "invalid-repeat"},
+        json={
+            "question_set_ids": ["saved"],
+            "agent_id": "agent-a",
+            "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
+            "trials_per_question": trials,
+            "max_cost_usd": cap,
+        },
+    )
+    assert response.status_code == 422
+    create.assert_not_awaited()

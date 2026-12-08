@@ -28,7 +28,7 @@ concurrency:
 jobs:
   scope:
     name: test / mutation gate scope
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.scope.outputs.run }}
@@ -61,7 +61,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.run == 'true'
     name: test / mutation gate ${{ matrix.shard_number }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-4' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

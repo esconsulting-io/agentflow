@@ -39,7 +39,7 @@ concurrency:
 jobs:
   maintenance-model:
     name: maintenance / model and historical counterexamples
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 10
     services:
       postgres:
