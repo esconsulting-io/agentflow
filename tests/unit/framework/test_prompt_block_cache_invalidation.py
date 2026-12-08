@@ -231,14 +231,38 @@ async def test_committed_resource_edit_waits_for_cross_worker_prompt_invalidatio
     broadcast_task: asyncio.Task[None] | None = None
     bumped: list[str] = []
 
-    class RedisBoundary:
-        async def incr(self, key: str) -> int:
+    expiring: list[str] = []
+
+    class Transaction:
+        def __init__(self) -> None:
+            self.key = ""
+
+        async def __aenter__(self) -> Transaction:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+        def incr(self, key: str) -> Transaction:
+            self.key = key
+            return self
+
+        def expire(self, key: str, _ttl: int) -> Transaction:
+            expiring.append(key)
+            return self
+
+        async def execute(self) -> list[object]:
             nonlocal broadcast_task
             broadcast_task = asyncio.current_task()
             started.set()
             await release.wait()
-            bumped.append(key)
-            return 2
+            bumped.append(self.key)
+            return [2, True]
+
+    class RedisBoundary:
+        def pipeline(self, *, transaction: bool) -> Transaction:
+            assert transaction, "INCR and EXPIRE must commit together"
+            return Transaction()
 
     async def get_redis():
         return RedisBoundary()
@@ -267,7 +291,7 @@ async def test_committed_resource_edit_waits_for_cross_worker_prompt_invalidatio
         if broadcast_task is not None:
             await broadcast_task
         prompt_block_registry._cache.pop(key, None)
-    assert bumped == ["agentflow:prompt_block_cache:tenant:probe-tenant"]
+    assert bumped == expiring == ["agentflow:prompt_block_cache:tenant:probe-tenant"]
     registry.invalidate_cache.assert_awaited_once_with("agent-id")
 
 

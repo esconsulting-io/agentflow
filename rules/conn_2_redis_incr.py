@@ -18,8 +18,8 @@ def check(file: SourceFile):
 RULE = Rule(
     id="CONN-2/redis-incr",
     title="Redis INCR outside a pipeline",
-    mode="ratchet",
     detector=Visitor(check),
+    mode="block",
     fix=(
         "Create the counter and its TTL atomically: `pipeline.incr(key).expire(key, ttl)` in one transaction (or a "
         "registered Lua script). A bare INCR leaves a key without TTL if the process dies."

@@ -100,11 +100,6 @@
       "framework/workers/mcp_projection_refresh_worker.py": 1
     },
     "CONN-2/redis-eval-waived": {},
-    "CONN-2/redis-incr": {
-      "framework/prompts/block_registry.py": 1,
-      "framework/services/artifact_view_service.py": 1
-    },
-    "CONN-2/redis-incr-waived": {},
     "CONN-3/http-client": {
       "app/endpoints/_podcast_voice_catalog.py": 1,
       "app/mcp_server/oauth/clients.py": 1,

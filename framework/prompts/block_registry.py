@@ -729,9 +729,10 @@ class PromptBlockRegistry:
                 if redis is None:
                     _warn_local_only_cache(reason="redis_unavailable", operation="invalidate", detail=key)
                     return
-                value = await redis.incr(key)
-                if value == 1:
-                    await redis.expire(key, _DISTRIBUTED_INVALIDATION_TTL_SEC)
+                # One MULTI so a crash between INCR and EXPIRE cannot leave a generation key without a TTL.
+                async with redis.pipeline(transaction=True) as pipeline:
+                    pipeline.incr(key).expire(key, _DISTRIBUTED_INVALIDATION_TTL_SEC)
+                    await pipeline.execute()
             except Exception as exc:  # noqa: BLE001 — local eviction already happened
                 _warn_local_only_cache(reason="redis_error", operation="invalidate", detail=f"{key}: {exc}")
 

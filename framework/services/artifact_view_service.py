@@ -92,8 +92,10 @@ async def create_view_request(
     redis = await view_redis()
     command_id = str(uuid4())
     sequence_key = _key(tenant, "sequence", f"{viewer_id}:{target.incarnation}")
-    sequence = await redis.incr(sequence_key)
-    await redis.expire(sequence_key, 1800)
+    # One MULTI so a crash between INCR and EXPIRE cannot leave the sequence key without a TTL.
+    async with redis.pipeline(transaction=True) as pipeline:
+        pipeline.incr(sequence_key).expire(sequence_key, 1800)
+        sequence, _ = await pipeline.execute()
     request = {
         "type": "artifact_view_command",
         "command_id": command_id,

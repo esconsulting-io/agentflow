@@ -20,7 +20,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | block | visitor |
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
-| [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | ratchet | visitor |
+| [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | ratchet | visitor |
@@ -598,10 +598,10 @@ def evaluate(model, batch):
 
 ## CONN-2/redis-incr: Redis INCR outside a pipeline
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/conn_2_redis_incr.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[CONN-2/redis-incr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[CONN-2/redis-incr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Create the counter and its TTL atomically: `pipeline.incr(key).expire(key, ttl)` in one transaction (or a registered Lua script). A bare INCR leaves a key without TTL if the process dies.
 - Good example in the tree: `framework/memory/sleep_time.py:469`
 
