@@ -21,7 +21,7 @@ async def author(processing_tenant, monkeypatch):
     from scripts.sync_system_catalog import register_runtime_catalog_modules
 
     register_runtime_catalog_modules()
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     register_resource_authoring_runtime()
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     principal = authenticated_principal_fixture(

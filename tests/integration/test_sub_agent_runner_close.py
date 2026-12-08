@@ -91,7 +91,7 @@ async def test_a_delegated_turn_closes_the_sub_agent_runner_without_a_cross_cont
         await bootstrap_tenant(db)
         agent = await db.get_agent_by_name("MainAgent")
         assert agent is not None
-        monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+        monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
         llm = _DelegateOnceLLM()
         ServiceRegistry.register("llm_service", llm)
         principal = authenticated_principal_fixture(

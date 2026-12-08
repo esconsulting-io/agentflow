@@ -154,7 +154,9 @@ class _Conversation:
         agent = await db.get_agent_by_name("MainAgent")
         assert agent is not None
         self.agent_id = agent.id
-        self.monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+        self.monkeypatch.setattr(
+            shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False)
+        )
         ServiceRegistry.register("llm_service", self.llm)
 
     def set_company(self, name: str) -> None:

@@ -860,7 +860,7 @@ async def test_batch_worker_passes_eval_budget_without_hydrating_work_items(monk
     }
     dispatched: dict[str, object] = {}
     process_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(evaluation_run_job, "_processor", process_mock)
+    monkeypatch.setattr(evaluation_run_job.evaluation_run_processor_slot, "value", process_mock)
 
     def capture_dispatch(**kwargs):
         dispatched.update(kwargs)
@@ -896,7 +896,7 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
     }
     process_mock = AsyncMock(side_effect=ValueError("invalid persisted payload"))
     fail_run_mock = AsyncMock(return_value=generation_is_current)
-    monkeypatch.setattr(evaluation_run_job, "_processor", process_mock)
+    monkeypatch.setattr(evaluation_run_job.evaluation_run_processor_slot, "value", process_mock)
     monkeypatch.setattr(EvaluationRunService, "fail_run", fail_run_mock)
 
     with patch(

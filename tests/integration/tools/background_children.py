@@ -616,7 +616,7 @@ async def _background_children_tenant(
             db = await get_database()
             await bootstrap_tenant(db)
             registry = DatabaseBackedRegistry()
-            monkeypatch.setattr(shared_registry, "_agent_registry", registry)
+            monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
             # Complete the real first-request convergence before pinning the scripted provider's model.
             await registry.ensure_tenant_ready()
             agents = {agent.name: agent for agent in await db.list_agents(limit=None)}

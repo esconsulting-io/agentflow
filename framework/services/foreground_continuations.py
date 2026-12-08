@@ -21,6 +21,7 @@ from framework.services.execution_contract import build_execution_part_id, build
 from framework.services.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 from framework.tools.tool import Tool
+from framework.utils.startup_slot import StartupSlot
 
 OPERATION = "foreground_continuation"
 
@@ -232,15 +233,14 @@ async def preserve_interrupted_foreground_join(context: ExecutionContext) -> boo
     return True
 
 
-_processor: ForegroundApprovalProcessor | None = None
+foreground_continuation_processor_slot: StartupSlot[ForegroundApprovalProcessor] = StartupSlot(
+    missing="Foreground continuation requires its app runtime registration"
+)
 
 
 def register_foreground_continuation_processor(processor: ForegroundApprovalProcessor) -> None:
-    global _processor
-    _processor = processor
+    foreground_continuation_processor_slot.set(processor)
 
 
 def foreground_continuation_processor() -> ForegroundApprovalProcessor:
-    if _processor is None:
-        raise RuntimeError("Foreground continuation requires its app runtime registration")
-    return _processor
+    return foreground_continuation_processor_slot.get()

@@ -116,7 +116,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(record_web_search_request)),
     )
     ServiceRegistry.register("llm_service", _ScriptedEvaluationLLM())
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
 
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-mixed-tools-{uuid4().hex}"),

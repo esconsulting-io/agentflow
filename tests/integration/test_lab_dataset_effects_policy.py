@@ -105,7 +105,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
             ]
 
     ServiceRegistry.register("llm_service", ScriptedLLM())
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     owner = authenticated_principal_fixture(
         user_id=canonical_test_user_id("copied-effects-owner"),
         tenant_name=get_current_tenant(),

@@ -87,7 +87,7 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
     await assign_calculator(agent.id)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     call_id = f"call_repeated_{uuid4().hex}"
     ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))
     principal = authenticated_principal_fixture(
@@ -190,7 +190,7 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
     await assign_calculator(agent.id)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     call_id = f"call_repeated_{uuid4().hex}"
     ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))
     principal = authenticated_principal_fixture(

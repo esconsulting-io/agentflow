@@ -69,7 +69,7 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
     and reasoning, or when the run, runs list, report or preflight do not expose the judge the run uses."""
     register_runtime_catalog_modules()
     registry = DatabaseBackedRegistry(cache_enabled=False)
-    monkeypatch.setattr(shared_registry, "_agent_registry", registry)
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
     await registry.ensure_tenant_ready()
     db = await get_database()
     judge_agent = await db.get_agent_by_name("EvaluationJudgeAgent")

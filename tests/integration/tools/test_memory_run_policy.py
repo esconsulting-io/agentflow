@@ -127,7 +127,7 @@ def preview_registry(monkeypatch):
     """Install the ordinary startup registry for direct HTTP-handler calls."""
     from framework.agents import shared_registry
 
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry())
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry())
 
 
 async def _preview_user_memory(tenant: Tenant) -> str:

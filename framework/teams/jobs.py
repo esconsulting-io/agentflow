@@ -26,6 +26,7 @@ from framework.teams.conversations import resolve_teams_conversation, teams_orig
 from framework.teams.events import TeamsChannelMessage, normalize_teams_channel_message
 from framework.teams.identity import teams_bot_identity, teams_member_identity
 from framework.teams.service import get_bot, resolve_linked_user
+from framework.utils.startup_slot import StartupSlot
 
 
 class TeamsTurnRunner(Protocol):
@@ -45,19 +46,18 @@ class TeamsTurnRunner(Protocol):
     ) -> Awaitable[str]: ...
 
 
-_turn_runner: TeamsTurnRunner | None = None
+teams_turn_runner_slot: StartupSlot[TeamsTurnRunner] = StartupSlot(
+    missing="No Teams turn runner is registered; app startup registers it"
+)
 
 
 def register_teams_turn_runner(runner: TeamsTurnRunner) -> None:
     """Install the app-owned runner that drives the authenticated chat entry point."""
-    global _turn_runner
-    _turn_runner = runner
+    teams_turn_runner_slot.set(runner)
 
 
 def _registered_turn_runner() -> TeamsTurnRunner:
-    if _turn_runner is None:
-        raise RuntimeError("No Teams turn runner is registered; app startup registers it")
-    return _turn_runner
+    return teams_turn_runner_slot.get()
 
 
 class TeamsTurnJob(BaseModel):

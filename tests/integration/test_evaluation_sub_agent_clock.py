@@ -82,7 +82,7 @@ async def test_delegated_agents_share_the_conversation_clock(
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     llm = _DelegatingLLM()
     ServiceRegistry.register("llm_service", llm)
     principal = authenticated_principal_fixture(

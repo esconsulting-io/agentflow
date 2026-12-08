@@ -53,7 +53,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 assert redis_pool._redis_client is None and redis_pool._redis_checked is False
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
                 assert wake_throttle._interim_wake_semaphore is None
-                assert shared_registry._agent_registry is None
+                assert shared_registry.agent_registry_slot.value is None
                 assert ServiceRegistry._services == {}
                 assert connection.get_current_tenant() is None
                 assert tool_context.get_tenant_id() is None

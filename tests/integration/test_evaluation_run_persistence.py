@@ -2090,7 +2090,7 @@ async def test_evaluation_survives_database_admission_timeout_without_replaying_
     for operation_name in ("get_work_item_contexts", "record_candidate_attempt"):
         operation = getattr(EvaluationRunService, operation_name)
         monkeypatch.setattr(EvaluationRunService, operation_name, saturate_once(operation_name, operation))
-    monkeypatch.setattr(run_job, "_processor", None)
+    monkeypatch.setattr(run_job.evaluation_run_processor_slot, "value", None)
     run_job.register_evaluation_run_job_processor(evals_endpoint.process_evaluation_run_job)
     async with tenant_context(processing_tenant), asyncio.timeout(30):
         await run_job.evaluation_run_job_processor()(
@@ -3369,7 +3369,7 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
     monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://app.agentflow.test")
     llm = _SharingScriptedLLM()
     ServiceRegistry.register("llm_service", llm)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
 
     tenant = os.environ["TENANT"]
 
@@ -3801,7 +3801,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     assert agent is not None
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     provider = _SlowProviderLLM(("Q1", "Q2", "Q3", "Q4", "Q5"))
     ServiceRegistry.register("llm_service", provider)
     owner = authenticated_principal_fixture(
@@ -4228,7 +4228,7 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
     # Usage rows land when the outbox is drained below, not from a background task racing the reads.
     monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
     monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     provider = _MeteredProviderLLM()
     ServiceRegistry.register("llm_service", provider)
     owner = authenticated_principal_fixture(

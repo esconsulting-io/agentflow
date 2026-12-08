@@ -132,7 +132,7 @@ async def _bootstrapped(monkeypatch: pytest.MonkeyPatch) -> Any:
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     return db
 
 

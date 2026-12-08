@@ -32,31 +32,28 @@ from framework.slack.http_events import (
 from framework.slack.interactive import SlackRegenerateAction, normalize_regenerate_action
 from framework.slack.jobs import SlackTurnJob
 from framework.slack.tenant_config import configured_slack_tenants
+from framework.utils.startup_slot import StartupSlot
 
 logger = get_logger()
 
 HANDLER_SLACK_EVENT_CALLBACK = "slack_event_callback"
 HANDLER_SLACK_INTERACTIVITY = "slack_interactivity"
 SlackTurnHandlerFactory = Callable[..., Any]
-_turn_handler_factory: SlackTurnHandlerFactory | None = None
+slack_turn_handler_factory_slot: StartupSlot[SlackTurnHandlerFactory] = StartupSlot(
+    missing="Slack turn handler factory is not registered."
+)
 
 
 def register_slack_turn_handler_factory(factory: SlackTurnHandlerFactory) -> None:
     """Register the app-owned turn-handler factory used by callback processing."""
-    global _turn_handler_factory
-    _turn_handler_factory = factory
+    slack_turn_handler_factory_slot.set(factory)
 
 
 @contextlib.contextmanager
 def slack_turn_handler_factory_for_testing(factory: SlackTurnHandlerFactory) -> Iterator[None]:
     """Route turns and actions to ``factory`` inside the block, then restore the registered factory."""
-    global _turn_handler_factory
-    previous = _turn_handler_factory
-    _turn_handler_factory = factory
-    try:
+    with slack_turn_handler_factory_slot.override(factory):
         yield
-    finally:
-        _turn_handler_factory = previous
 
 
 class SlackHttpDispatcher:
@@ -387,9 +384,7 @@ def _slack_client_factory(bot_token: str):
 
 
 def _build_turn_handler(tenant_id: str, integration_service: SlackIntegrationService):
-    if _turn_handler_factory is None:
-        raise RuntimeError("Slack turn handler factory is not registered.")
-    return _turn_handler_factory(
+    return slack_turn_handler_factory_slot.get()(
         tenant_id=tenant_id,
         slack_client_factory=_slack_client_factory,
         integration_service=integration_service,

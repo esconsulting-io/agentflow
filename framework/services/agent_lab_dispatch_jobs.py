@@ -19,6 +19,7 @@ from framework.execution.scoped_runtime import capture_runtime_model_policy_over
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.json_types import JsonObject
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
+from framework.utils.startup_slot import StartupSlot
 from framework.workers.batch_capacity import (
     BatchJobCapacityLease,
     get_batch_job_background_capacity,
@@ -160,15 +161,14 @@ class LabLaneJobProcessor(Protocol):
     ) -> Awaitable[None]: ...
 
 
-_lane_processor: LabLaneJobProcessor | None = None
+lab_lane_processor_slot: StartupSlot[LabLaneJobProcessor] = StartupSlot(
+    missing="No Lab lane job processor is registered; app startup registers it"
+)
 
 
 def register_lab_lane_job_processor(processor: LabLaneJobProcessor) -> None:
-    global _lane_processor
-    _lane_processor = processor
+    lab_lane_processor_slot.set(processor)
 
 
 def lab_lane_job_processor() -> LabLaneJobProcessor:
-    if _lane_processor is None:
-        raise RuntimeError("No Lab lane job processor is registered; app startup registers it")
-    return _lane_processor
+    return lab_lane_processor_slot.get()

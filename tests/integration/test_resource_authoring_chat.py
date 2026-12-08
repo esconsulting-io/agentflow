@@ -95,7 +95,7 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     register_resource_authoring_runtime()
     db = await get_database()
     await bootstrap_tenant(db)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"author-{uuid4().hex}"),
         tenant_name=processing_tenant,

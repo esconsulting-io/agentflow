@@ -57,6 +57,7 @@ from framework.services.response_write_fences import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
+from framework.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:
     from framework.tools.tool_manager import ToolManager
@@ -607,18 +608,17 @@ class ForegroundApprovalProcessor(Protocol):
     ) -> Awaitable[None]: ...
 
 
-_processor: ForegroundApprovalProcessor | None = None
+foreground_approval_processor_slot: StartupSlot[ForegroundApprovalProcessor] = StartupSlot(
+    missing="Foreground approval dispatch requires its app runtime registration"
+)
 
 
 def register_foreground_approval_processor(processor: ForegroundApprovalProcessor) -> None:
-    global _processor
-    _processor = processor
+    foreground_approval_processor_slot.set(processor)
 
 
 def foreground_approval_processor() -> ForegroundApprovalProcessor:
-    if _processor is None:
-        raise RuntimeError("Foreground approval dispatch requires its app runtime registration")
-    return _processor
+    return foreground_approval_processor_slot.get()
 
 
 def foreground_successor_query(job_id: Any, run_id: Any) -> sa.Select:

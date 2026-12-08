@@ -623,7 +623,7 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
         lambda **kwargs: AgentFlowChannelRuntimeService(**kwargs, agent_chat_func=chat),
     )
     monkeypatch.setattr(http_dispatcher, "_slack_client_factory", client)
-    monkeypatch.setattr(http_dispatcher, "_turn_handler_factory", None)
+    monkeypatch.setattr(http_dispatcher.slack_turn_handler_factory_slot, "value", None)
     register_app_slack_turn_handler_factory()
     for index, agent_id in enumerate(agents):
         service = SlackIntegrationService(bot_id=uuid.uuid4())

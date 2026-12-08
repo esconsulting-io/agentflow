@@ -170,7 +170,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
     await redis_pool.close_shared_redis()
     register_runtime_catalog_modules()
     registry = DatabaseBackedRegistry(cache_enabled=False)
-    monkeypatch.setattr(shared_registry, "_agent_registry", registry)
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
     await registry.ensure_tenant_ready()
     database = await get_database()
     judge = await database.get_agent_by_name("EvaluationJudgeAgent")

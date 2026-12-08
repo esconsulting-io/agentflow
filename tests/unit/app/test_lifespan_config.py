@@ -128,12 +128,12 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
 
 async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
     app, initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
-    monkeypatch.setattr(http_dispatcher, "_turn_handler_factory", None)
+    monkeypatch.setattr(http_dispatcher.slack_turn_handler_factory_slot, "value", None)
 
     async def initialize_tenants():
         from app.slack_turn_handler import SlackAgentTurnHandler
 
-        factory = http_dispatcher._turn_handler_factory
+        factory = http_dispatcher.slack_turn_handler_factory_slot.value
         assert factory is not None
         handler = factory(tenant_id="tenant-a", slack_client_factory=MagicMock(), integration_service=MagicMock())
         assert isinstance(handler, SlackAgentTurnHandler)

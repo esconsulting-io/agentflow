@@ -89,7 +89,7 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
     from framework.tools.discovery import import_tool_modules
 
     import_tool_modules()
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     await tool_registry.sync_system_tools_to_db(db)
     definition = definitions[kind]
     if source_type == "files":

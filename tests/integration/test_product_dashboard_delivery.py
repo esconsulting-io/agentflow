@@ -70,7 +70,7 @@ async def test_queue_product_lifecycle_binary_result_and_lost_acceptance_recover
         monkeypatch.setenv("EVAL_PRODUCT_API_ORIGIN", "http://127.0.0.1:8001")
         register_runtime_catalog_modules()
         registry = DatabaseBackedRegistry(cache_enabled=False)
-        monkeypatch.setattr(shared_registry, "_agent_registry", registry)
+        monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
         await registry.ensure_tenant_ready()
         db = await get_database()
         context, _, _ = funded_processing_tenant

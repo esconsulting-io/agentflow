@@ -8,6 +8,7 @@ from collections.abc import Awaitable
 from typing import Any, Protocol
 
 from framework.database.admission_retry import retrying_database_admission
+from framework.utils.startup_slot import StartupSlot
 
 
 class EvaluationRunJobProcessor(Protocol):
@@ -22,17 +23,16 @@ class EvaluationRunJobProcessor(Protocol):
     ) -> Awaitable[None]: ...
 
 
-_processor: EvaluationRunJobProcessor | None = None
+evaluation_run_processor_slot: StartupSlot[EvaluationRunJobProcessor] = StartupSlot(
+    missing="No evaluation-run job processor is registered; app startup registers it"
+)
 
 
 def register_evaluation_run_job_processor(processor: EvaluationRunJobProcessor) -> None:
     """Install the processor that executes claimed ``evaluation_run`` jobs."""
-    global _processor
-    _processor = retrying_database_admission("evaluation_run")(processor)
+    evaluation_run_processor_slot.set(retrying_database_admission("evaluation_run")(processor))
 
 
 def evaluation_run_job_processor() -> EvaluationRunJobProcessor:
     """Return the registered processor; raise when startup has not registered one."""
-    if _processor is None:
-        raise RuntimeError("No evaluation-run job processor is registered; app startup registers it")
-    return _processor
+    return evaluation_run_processor_slot.get()

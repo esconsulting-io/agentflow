@@ -69,7 +69,7 @@ class ChatHarness:
     """One user's chat turns against the disposable tenant with a scripted LLM and guardrail model."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, llm: Any, guardrail_model: Any) -> None:
-        monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+        monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
         monkeypatch.setattr(llm_evaluator, "call_guardrail_model", guardrail_model)
         ServiceRegistry.register("llm_service", llm)
         self.tenant = os.environ["TENANT"]

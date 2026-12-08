@@ -265,7 +265,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     state = funded_agent_runtime
     principal = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
     # The same canonical registry application startup installs, backed by real PG agents/relationships.
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
     if outcome.startswith("compare_"):
         compare_outcome = outcome.removesuffix("_legacy")
         legacy_source = outcome.endswith("_legacy")
@@ -382,7 +382,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     user_id=state.owner,
                     metadata={"agent_id": state.agent_id},
                 )
-                agent = await shared_registry._agent_registry.get_agent_by_id(state.agent_id)
+                agent = await shared_registry.agent_registry_slot.value.get_agent_by_id(state.agent_id)
                 assert agent is not None
                 token = await register_call(turn_root, tenant=state.tenant, user_id=state.owner)
                 async with contextlib.AsyncExitStack() as resources:
@@ -788,7 +788,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 owned_conversation = await ConversationService.create_conversation(
                     owner_user_id=state.owner, agent_id=state.agent_id, title="Standalone ownership"
                 )
-                agent = await shared_registry._agent_registry.get_agent_by_id(state.agent_id)
+                agent = await shared_registry.agent_registry_slot.value.get_agent_by_id(state.agent_id)
                 assert agent is not None
                 state.on_call[1] = observe_standalone_provider
                 state.replies[:] = ["Actual standalone fixture result."]
