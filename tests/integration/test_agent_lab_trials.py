@@ -133,7 +133,9 @@ async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promo
     assert (candidate.passed, candidate.samples, candidate.improved_questions) == (6, 6, 2)
     assert candidate.paired_sign_p == 0.5
     assert not candidate.significant_improvement
-    assert candidate.wilson_lower == pytest.approx(0.6096657)
+    assert candidate.confidence_lower == pytest.approx(0.0396772)
+    assert candidate.confidence_upper == 1.0
+    assert candidate.interval_method == "question_hoeffding"
     changed_effects = receipt.model_copy(deep=True)
     changed_effects.questions[0].tool_effects_mode = "live"
     assert trial_summary(changed_effects, link).status == "incomparable"

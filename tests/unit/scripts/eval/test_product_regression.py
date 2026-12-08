@@ -301,3 +301,61 @@ def test_product_comparison_does_not_ignore_persisted_candidate_request_override
     candidate["request_overrides_sha256"] = request_overrides_digest({"max_tokens": 2000})
     with pytest.raises(IncomparableRuns, match="do not match"):
         compare_product_runs(ProductRunReceipt.model_validate(before), ProductRunReceipt.model_validate(after))
+
+
+def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide_a_regression():
+    from framework.evals.regression import ProductRunReceipt, compare_product_runs, product_scoring_receipt
+
+    before = receipt("before", ("pass",))
+    before["questions"][0]["turns"].append({"question": "Verify again", "expected_answer": "Verified"})
+    before_judge = before["questions"][0]["candidate_attempts"][0]["judge_attempts"][0]
+    before_judge["turn_verdicts"].append({"turn": 2, "verdict": "pass", "reason": "Evidence"})
+    after = copy.deepcopy(before)
+    after["id"] = "after"
+    judge = after["questions"][0]["candidate_attempts"][0]["judge_attempts"][0]
+    judge["verdict"] = {"verdict": "fail", "method": "tool_requirements", "reason": "Missing required read"}
+    judge["turn_verdicts"] = [{"turn": 2, "verdict": "fail", "reason": "Missing required read"}]
+    candidate = ProductRunReceipt.model_validate(after)
+    assert product_scoring_receipt(candidate, candidate_position=0).questions[0].verdict == "fail"
+    comparison = compare_product_runs(ProductRunReceipt.model_validate(before), candidate)
+    assert comparison["status"] == "regression"
+    judge["verdict"]["method"] = "model"
+    with pytest.raises(IncomparableRuns, match="per-turn evidence"):
+        product_scoring_receipt(ProductRunReceipt.model_validate(after), candidate_position=0)
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+def test_repeating_questions_does_not_shrink_population_uncertainty(verdict):
+    from math import log, sqrt
+
+    from framework.evals.trials import trial_summary
+    from framework.models.evaluation_lab import EvaluationLabRunLink
+
+    intervals = []
+    for repeats in (1, 5):
+        raw = receipt(f"trials-{repeats}", (verdict,) * (4 * repeats))
+        for index, question in enumerate(raw["questions"]):
+            group = index // repeats
+            question["scenario_id"] = f"independent-{group}"
+            question["turns"][0]["question"] = f"Question {group}"
+        link = EvaluationLabRunLink(
+            run_id=raw["id"],
+            attempt_id="source",
+            session_id="session",
+            candidate_ids=["candidate"],
+            scope="question_set",
+            baseline_candidate_position=0,
+            source_config_fingerprint="a" * 64,
+            trials_per_question=repeats,
+        )
+        summary = trial_summary(ProductRunReceipt.model_validate(raw), link)
+        assert summary.status == "available"
+        assert summary.question_count == 4
+        [candidate] = summary.candidates
+        assert candidate.samples == 4 * repeats
+        assert candidate.interval_method == "question_hoeffding"
+        intervals.append((candidate.confidence_lower, candidate.confidence_upper))
+    radius = sqrt(log(40) / 8)
+    expected = (1 - radius, 1) if verdict == "pass" else (0, radius)
+    assert intervals[0] == pytest.approx(expected)
+    assert intervals[1] == pytest.approx(expected)

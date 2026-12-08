@@ -466,3 +466,135 @@ async def test_cancelling_a_run_stops_its_bulk_job(harness, monkeypatch) -> None
     assert provider.interrupted == ["candidate:Q1"]
     assert Counter(provider.requests) == Counter(["candidate:Q1", "candidate:Q2", "candidate:Q1"])
     assert (await get_status(job_id))["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("question_count", [1, 6])
+async def test_slow_judge_does_not_hold_candidate_capacity_and_setup_reads_stay_constant(
+    harness, monkeypatch, question_count
+):
+    """A blocked scorer allows only candidate slots + judge slots + bounded handoff candidates to advance."""
+    bulk, provider, database = harness
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_JUDGE_CONCURRENCY_LIMIT", 1)
+    third_candidate = asyncio.Event()
+    judge_started = asyncio.Event()
+    release_judge = asyncio.Event()
+    candidate_calls = []
+    original = provider.create_response
+
+    async def blocked_judge(messages, **kwargs):
+        label, _ = provider._label(messages)
+        if label.startswith("judge:"):
+            judge_started.set()
+            await release_judge.wait()
+        else:
+            candidate_calls.append(label)
+            if len(candidate_calls) == 3:
+                third_candidate.set()
+        return await original(messages=messages, **kwargs)
+
+    monkeypatch.setattr(provider, "create_response", blocked_judge)
+    counts = Counter()
+
+    def count_setup(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.startswith("SELECT evaluation_runs.judge_request_overrides "):
+            counts["judge_settings"] += 1
+        if statement.startswith("SELECT evaluation_runs.source_evaluation, evaluation_runs.agent_configuration "):
+            counts["dispatch_settings"] += 1
+
+    created = await bulk.run([f"Q{i % 4 + 1}: six times seven?" for i in range(question_count)])
+    event.listen(database.engine.sync_engine, "before_cursor_execute", count_setup)
+    work = asyncio.create_task(bulk.process(created["id"]))
+    try:
+        await asyncio.wait_for(judge_started.wait(), timeout=20)
+        if question_count > 1:
+            await asyncio.wait_for(third_candidate.wait(), timeout=20)
+            assert len(candidate_calls) == 3
+        pending = await bulk.get(created["id"])
+        assert pending["status"] == "running"
+        assert all(
+            judge["verdict"] is None
+            for question in pending["questions"]
+            for attempt in question["candidate_attempts"]
+            for judge in attempt["judge_attempts"]
+        )
+        release_judge.set()
+        result = await asyncio.wait_for(work, timeout=30)
+        assert result["status"] == "completed"
+        assert all(
+            attempt["judge_attempts"][-1]["verdict"]["verdict"] == "pass"
+            for question in result["questions"]
+            for attempt in question["candidate_attempts"]
+        )
+        assert counts == {"judge_settings": 1, "dispatch_settings": 1}
+    finally:
+        release_judge.set()
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
+        event.remove(database.engine.sync_engine, "before_cursor_execute", count_setup)
+
+
+async def test_multiturn_tool_violation_persists_a_deterministic_failure_without_judge_spend(harness):
+    bulk, provider, _database = harness
+    saved = await bulk.client.post(
+        "/api/v1/evals/question-sets",
+        json={
+            "name": f"Requirements {uuid4().hex}",
+            "questions": [
+                {
+                    "turns": [
+                        {"question": "Q1: six times seven?", "expected_answer": "42"},
+                        {
+                            "question": "Q2: verify the answer",
+                            "expected_answer": "42",
+                            "required_tool_calls": ["retrieval"],
+                        },
+                    ]
+                },
+                {"turns": [{"question": "Q3: six times seven?", "expected_answer": "42"}]},
+            ],
+        },
+    )
+    assert saved.status_code == 201, saved.text
+    created = await bulk.client.post(
+        "/api/v1/evals/runs",
+        headers={"Idempotency-Key": uuid4().hex},
+        json={"question_set_ids": [saved.json()["id"]], "agent_id": bulk.agent_id, "candidates": [_CANDIDATE]},
+    )
+    assert created.status_code == 202, created.text
+    completed = await bulk.process(created.json()["id"])
+    question, model_question = completed["questions"]
+    [attempt] = question["candidate_attempts"]
+    [judge] = attempt["judge_attempts"]
+    assert completed["status"] == attempt["status"] == judge["status"] == "completed"
+    assert judge["conversation_id"] is None
+    assert judge["verdict"] == {
+        "verdict": "fail",
+        "method": "tool_requirements",
+        "reason": "Required tools were not called: retrieval.",
+    }
+    assert judge["turn_verdicts"] == [
+        {
+            "turn": 2,
+            "verdict": "fail",
+            "reason": "Required tools were not called: retrieval.",
+        }
+    ]
+    assert [call[0] for call in provider.judge_calls] == ["judge:Q3"]
+    assert judge["metrics"]["cost"]["value"] == 0
+    assert judge["metrics"]["llm_calls"] == 0
+    assert judge["judge_contract"]["serialization_version"] == "agentflow-judge-json-sections/v3"
+    model_judge = model_question["candidate_attempts"][0]["judge_attempts"][0]
+    for score in (judge, model_judge):
+        reviewed = await bulk.client.put(
+            f"/api/v1/evals/runs/{completed['id']}/judge-attempts/{score['id']}/review",
+            json={"verdict": score["verdict"]["verdict"], "expected_revision": 0},
+        )
+        assert reviewed.status_code == 200, reviewed.text
+    agreement = await bulk.client.get(f"/api/v1/evals/runs/{completed['id']}/judge-calibration")
+    assert agreement.status_code == 200, agreement.text
+    assert agreement.json()["label_count"] == 2
+    assert {(group["method"], group["count"]) for group in agreement.json()["groups"]} == {
+        ("model", 1),
+        ("tool_requirements", 1),
+    }

@@ -193,3 +193,32 @@ and drain older live runners under the installation's rollout process. Configure
 trusted product API origin, effective-human credential, existing workflow target and
 reviewed product question sets. Hosted adoption, required-check settings and paid model
 quality qualification remain installation evidence; this change modifies none of them.
+
+## Execution stages and scoring evidence
+
+Each job bounds candidate execution with `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` (default 8) and judging with
+`EVALUATION_JUDGE_CONCURRENCY_LIMIT` (default 4). A judge-sized handoff queue bounds completed candidates awaiting
+scoring. Provider concurrency and user/tenant/run budget admission still apply. These are per-job limits, not
+installation-wide provider limits. Shared frozen execution settings load once per job claim; attempt context
+loads once per bounded claim page. Attempt transitions, cancellation, integrity checks and charge admission
+remain independently verified.
+
+A required/forbidden tool violation yields a deterministic `fail` with `verdict.method=tool_requirements`.
+It records no judge conversation or provider calls, and its `turn_verdicts` contains only violating turns.
+Other turns are unscored. Model verdicts have `method=model` and include every turn. Calibration separates these
+methods so deterministic checks do not inflate model-judge agreement. Both methods retain the same versioned
+pipeline contract, allowing a pass-to-deterministic-fail regression to be detected.
+
+Judge evidence is complete and blinded. Evidence beyond the message limit yields a failed scoring attempt with
+`error_category=insufficient_judge_evidence`, no verdict and no judge model call. The candidate remains completed;
+inspect its retained conversation before adjusting the question or scoring capacity. An unscored attempt cannot
+pass a regression or promotion gate. Serialization `agentflow-judge-json-sections/v3` binds these semantics;
+comparisons against a different retained contract remain incomparable.
+
+Trial summaries expose `confidence_lower`, `confidence_upper`, `confidence_level=0.95` and
+`interval_method=question_hoeffding`. Each independent question contributes its mean across repetitions as one
+bounded observation. The two-sided Hoeffding interval is deliberately conservative, remains non-degenerate for
+all-pass/all-fail samples and does not narrow merely because the same questions were repeated. Its interpretation
+assumes independent, representative questions; hand-picked tuning cases do not establish population quality.
+The paired question-level sign test remains a separate comparison. The response schema names the interval by
+its method rather than exposing Wilson bounds for correlated repetitions.

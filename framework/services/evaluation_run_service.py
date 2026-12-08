@@ -57,7 +57,8 @@ from framework.database.migration_models import (
     ExecutionMetric,
 )
 from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.judge_contract import EvaluationJudgeContract
+from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
+from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
 from framework.evals.question_set_persistence import (
     EvaluationQuestionSetInput as EvaluationQuestionSetInput,
@@ -95,32 +96,6 @@ from framework.services.evaluation_dataset_sources import (
 )
 from framework.services.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
 from framework.utils.datetime_utils import utc_now_naive
-
-
-@dataclass(frozen=True)
-class EvaluationCandidateAttemptUpdate:
-    """Terminal state captured for one candidate execution."""
-
-    attempt_id: str
-    status: Literal["completed", "failed", "unknown"]
-    conversation_id: str | None = None
-    candidate_answer: str | None = None
-    error: str | None = None
-    error_category: str | None = None
-    failed_turn: int | None = None
-
-
-@dataclass(frozen=True)
-class EvaluationJudgeAttemptUpdate:
-    """Terminal state captured for one judge execution."""
-
-    judge_attempt_id: str
-    status: Literal["completed", "failed", "unknown"]
-    conversation_id: str | None = None
-    verdict: dict[str, str] | None = None
-    turn_verdicts: list[dict[str, Any]] | None = None
-    error: str | None = None
-    error_category: str | None = None
 
 
 @dataclass(frozen=True)
@@ -311,6 +286,7 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
             EvaluationCandidateAttempt.id.label("attempt_id"),
             EvaluationCandidateAttempt.status,
             EvaluationCandidateAttempt.conversation_id,
+            literal(False).label("deterministic"),
         )
         .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
         .where(EvaluationQuestion.run_id.in_(run_ids)),
@@ -319,6 +295,11 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
             EvaluationJudgeAttempt.id.label("attempt_id"),
             EvaluationJudgeAttempt.status,
             EvaluationJudgeAttempt.conversation_id,
+            and_(
+                EvaluationJudgeAttempt.status == "completed",
+                EvaluationJudgeAttempt.conversation_id.is_(None),
+                EvaluationJudgeAttempt.verdict["method"].astext == "tool_requirements",
+            ).label("deterministic"),
         )
         .join(EvaluationCandidateAttempt, EvaluationCandidateAttempt.id == EvaluationJudgeAttempt.candidate_attempt_id)
         .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
@@ -335,6 +316,7 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
     )
     completed = attempts.c.status == "completed"
     spend_gap = case(
+        (attempts.c.deterministic, null()),
         (attempts.c.status.in_(("pending", "running")), "not finished"),
         (
             and_(
@@ -347,6 +329,7 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
         else_=null(),
     )
     metrics_gap = case(
+        (attempts.c.deterministic, null()),
         *unfinished,
         (
             or_(
@@ -1826,10 +1809,19 @@ class EvaluationRunService:
     async def record_judge_attempt(
         *, run_id: str, ownership: BatchJobOwnership, outcome: EvaluationJudgeAttemptUpdate
     ) -> None:
-        if outcome.status == "completed" and (
-            outcome.verdict is None or outcome.turn_verdicts is None or outcome.conversation_id is None
-        ):
-            raise ValueError("Completed judge attempts require a verdict, its turn verdicts, and a conversation")
+        deterministic = outcome.verdict is not None and outcome.verdict.get("method") == "tool_requirements"
+        if outcome.status == "completed":
+            if outcome.verdict is None or not outcome.turn_verdicts:
+                raise ValueError("Completed judge attempts require a verdict and turn evidence")
+            if deterministic:
+                if (
+                    outcome.conversation_id is not None
+                    or outcome.verdict["verdict"] != "fail"
+                    or any(turn["verdict"] != "fail" for turn in outcome.turn_verdicts)
+                ):
+                    raise ValueError("Tool-requirement scores must fail without a judge conversation")
+            elif outcome.conversation_id is None:
+                raise ValueError("Completed model judges require a conversation")
         if outcome.status != "completed" and (outcome.verdict is not None or outcome.turn_verdicts is not None):
             raise ValueError("Non-completed judge attempts cannot have a verdict")
         now = utc_now_naive()
@@ -1846,6 +1838,9 @@ class EvaluationRunService:
             )
             if cast(str, judge.status) != "running":
                 raise ValueError(f"Evaluation judge attempt '{outcome.judge_attempt_id}' is not running")
+            contract = cast(dict[str, Any] | None, judge.judge_contract)
+            if deterministic and (contract is None or contract["serialization_version"] != JUDGE_SERIALIZATION_VERSION):
+                raise ValueError("Tool-requirement scores require the current versioned scoring contract")
             judge.status = outcome.status
             judge.conversation_id = outcome.conversation_id
             judge.verdict = outcome.verdict

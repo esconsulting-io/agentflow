@@ -252,14 +252,18 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
                 retained = (
                     (
                         await session.execute(
-                            text("SELECT judge_contract FROM evaluation_judge_attempts WHERE id = ANY(:ids)"),
+                            text(
+                                "SELECT judge_contract, verdict->>'method' AS scoring_method "
+                                "FROM evaluation_judge_attempts WHERE id = ANY(:ids)"
+                            ),
                             {"ids": [judge["id"] for judge in judges]},
                         )
                     )
-                    .scalars()
+                    .mappings()
                     .all()
                 )
-            assert {value["sha256"] for value in retained} == {contracts[0].sha256}
+            assert {value["judge_contract"]["sha256"] for value in retained} == {contracts[0].sha256}
+            assert {value["scoring_method"] for value in retained} == {"model"}
             async with db.async_session_factory() as session:
                 titles = set(
                     await session.scalars(

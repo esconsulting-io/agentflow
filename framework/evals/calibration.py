@@ -77,11 +77,17 @@ def calibrate_product_judges(runs: list[ProductRunReceipt], labels: HumanJudgeLa
             raise IncomparableRuns("A human label references an absent product judge attempt")
         if judge.status != "completed" or judge.verdict is None or judge.judge_contract is None:
             raise IncomparableRuns("Labelled judges must have completed, versioned product verdicts")
-        key = judge.model_id, json.dumps(judge.reasoning, sort_keys=True), judge.judge_contract.sha256
+        key = (
+            judge.model_id,
+            json.dumps(judge.reasoning, sort_keys=True),
+            judge.judge_contract.sha256,
+            judge.verdict.method,
+        )
         group = groups.setdefault(
             key,
             {
                 "model_id": judge.model_id,
+                "method": judge.verdict.method,
                 "reasoning": judge.reasoning,
                 "judge_contract_sha256": judge.judge_contract.sha256,
                 "serialization_version": judge.judge_contract.serialization_version,

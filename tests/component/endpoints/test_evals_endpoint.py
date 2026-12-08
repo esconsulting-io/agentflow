@@ -1201,16 +1201,25 @@ def test_eval_run_rejects_reasoning_the_model_cannot_support_before_queueing(mon
     [
         ([], 0, 1, False, 1, "completed"),
         (["get_account"], 0, 1, False, 1, "completed"),
+        (["get_account"], 0, 1, False, 0, "cleanup_failed"),
         ([], 1, 5, False, 2, "completed"),
         ([], 3, 1, False, 3, "failed"),
         ([], 1, 6, False, 1, "failed"),
         ([], 1, 1, True, 1, "unknown"),
     ],
-    ids=["normal", "tool-contract", "recovers", "exhausted", "ambiguous-lease", "dispatch-observed"],
+    ids=["normal", "tool-contract", "cleanup", "recovers", "exhausted", "ambiguous-lease", "dispatch-observed"],
 )
 async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge(
     monkeypatch, required_tool_calls: list[str], failures, retry_after, dispatched, submissions, status
 ) -> None:
+    if status == "cleanup_failed":
+
+        @asynccontextmanager
+        async def rejected_cleanup(*args, **kwargs):
+            yield None
+            raise RuntimeError("Judge environment cleanup failed")
+
+        monkeypatch.setattr(evals, "prepare_eval_attempt", rejected_cleanup)
     principal = _user_principal()
     attempt = _candidate_attempt(status="completed", conversation_id="candidate-conversation")
     run = _run(status="running", attempts=[attempt])
@@ -1291,6 +1300,32 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
         ownership=make_batch_job_ownership("job-1"),
     )
 
+    if status == "cleanup_failed":
+        chat_mock.assert_not_awaited()
+        [score] = recorded_judges
+        assert score.status == "failed"
+        assert score.verdict is None
+        assert "Judge environment cleanup failed" in score.error
+        return
+    if required_tool_calls:
+        assert chat_mock.await_count == 0
+        [score] = recorded_judges
+        assert score.status == "completed"
+        assert score.conversation_id is None
+        assert score.verdict == {
+            "verdict": "fail",
+            "method": "tool_requirements",
+            "reason": "Required tools were not called: get_account.",
+        }
+        assert score.turn_verdicts == [
+            {
+                "turn": 1,
+                "verdict": "fail",
+                "reason": "Required tools were not called: get_account.",
+            }
+        ]
+        evals.EvaluationRunService.record_candidate_attempt.assert_not_awaited()
+        return
     assert chat_mock.await_count == submissions
     assert [call.args for call in sleep.await_args_list] == [(retry_after,)] * (submissions - 1)
     assert {call.kwargs["request"].message_id for call in chat_mock.await_args_list} == {"message_judge-1"}
@@ -1305,19 +1340,9 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
         assert recorded_judges[0].verdict is None
         assert "RequestLockUnavailable" in recorded_judges[0].error
         return
-    expected_verdict = (
-        {
-            "verdict": "fail",
-            "reason": (
-                "Tool-use requirement failed: Required tools were not called: get_account. "
-                "Judge assessment: The trace supports the answer."
-            ),
-        }
-        if required_tool_calls
-        else {"verdict": "pass", "reason": "The trace supports the answer."}
-    )
+    expected_verdict = {"verdict": "pass", "reason": "The trace supports the answer.", "method": "model"}
     assert recorded_judges[0].verdict == expected_verdict
-    assert recorded_judges[0].turn_verdicts == [{"turn": 1, **expected_verdict}]
+    assert recorded_judges[0].turn_verdicts == [{"turn": 1, "verdict": "pass", "reason": expected_verdict["reason"]}]
 
 
 def _usage_row(call_id: str, *, created_at: str, duration_ms: int, contract: int, cost: str | None) -> dict:
@@ -1351,7 +1376,8 @@ def _candidate_part(seq: int, part_type: str, **fields) -> ConversationPartData:
     )
 
 
-async def test_judge_receives_context_answers_and_curated_trace_in_execution_order(monkeypatch) -> None:
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monkeypatch, oversized: bool) -> None:
     """The worker sends blinded evidence in execution order, without saved operational metadata."""
 
     @asynccontextmanager
@@ -1388,7 +1414,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         "_existing_chat_response_payload",
         AsyncMock(return_value={"assistant_message": "The release added evaluations.", "run_status": "completed"}),
     )
-    live_output = "y" * (evals.AGENT_REQUEST_MESSAGE_MAX_CHARS + 1)
+    live_output = "y" * (evals.AGENT_REQUEST_MESSAGE_MAX_CHARS + 1 if oversized else 100)
     monkeypatch.setattr(
         conversation_trace_service,
         "_load_usage_events",
@@ -1476,6 +1502,14 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         ownership=make_batch_job_ownership("job-1"),
     )
 
+    if oversized:
+        chat_mock.assert_not_awaited()
+        score = evals.EvaluationRunService.record_judge_attempt.await_args.kwargs["outcome"]
+        assert (score.status, score.error_category, score.verdict) == ("failed", "insufficient_judge_evidence", None)
+        assert score.conversation_id is None
+        assert "no verdict was issued" in score.error
+        assert "7 trace events" in score.error
+        return
     assert chat_mock.await_count == 1, evals.EvaluationRunService.record_judge_attempt.await_args_list
     message = chat_mock.await_args.kwargs["request"].message
     sections = _judge_sections(message)
@@ -1521,9 +1555,8 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         {"kind", "agent", "tool", "status", "result", "error"},
     ]
     assert events[5]["error"] == {"error_message": "partial results"}
-    assert events[5]["result"].startswith('{"result":"yyyy')
+    assert events[5]["result"] == {"result": live_output, "type": "string"}
     assert len(message) <= evals.AGENT_REQUEST_MESSAGE_MAX_CHARS
-    assert len(events[5]["result"]) < len(live_output)
 
 
 @pytest.mark.parametrize("item_type", ["candidate_attempt_id", "judge_attempt_id"])
@@ -1863,11 +1896,11 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
     ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(
-        evals,
-        "get_pending_items",
+        "framework.evals.work.get_pending_items",
         AsyncMock(return_value=[PendingJobItem(index=0, data={"candidate_attempt_id": "attempt-1"})]),
     )
     monkeypatch.setattr(evals, "_execute_evaluation_run", AsyncMock())
+    monkeypatch.setattr(evals.EvaluationRunService, "get_work_item_contexts", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run_budget", AsyncMock(return_value=None))
     monkeypatch.setattr(evals, "save_results", AsyncMock())
     monkeypatch.setattr(evals, "mark_completed", AsyncMock(return_value=False))

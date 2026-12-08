@@ -63,13 +63,13 @@ from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import (
     AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS,
     EVALUATION_CANDIDATE_CONCURRENCY_LIMIT,
+    EVALUATION_JUDGE_CONCURRENCY_LIMIT,
 )
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
     PendingJobItem,
-    get_pending_items,
     get_status,
     mark_completed,
     mark_failed,
@@ -102,10 +102,14 @@ from framework.evals.judge_contract import (
     EVALUATION_JUDGE_RESPONSE_FORMAT,
     EVALUATION_JUDGE_ROLE,
     EvaluationJudgeContract,
+    EvaluationJudgeTurnVerdict,
+    EvaluationScoredVerdict,
     capture_judge_contract,
+    parse_judge_reply,
 )
 from framework.evals.judge_input import (
     JUDGE_INSTRUCTIONS,
+    InsufficientJudgeEvidence,
     JudgeTurn,
     build_judge_message,
     curated_judge_trace,
@@ -135,6 +139,13 @@ from framework.evals.reference import eval_environment_reference_datetime, eval_
 from framework.evals.regression import ProductRunReceipt, request_overrides_digest
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.evals.trials import EvaluationTrialSummary, trial_summary
+from framework.evals.work import (
+    EvaluationRunSetup,
+    EvaluationWorkContexts,
+    evaluation_work_item,
+    load_evaluation_run_setup,
+    read_evaluation_work_page,
+)
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
@@ -411,40 +422,6 @@ class EvaluationRunCreateRequest(BaseModel):
         return value
 
 
-class EvaluationJudgeVerdict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    verdict: Literal["pass", "fail"]
-    reason: StrictStr
-
-    @field_validator("reason")
-    @classmethod
-    def validate_reason(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("judge reason must not be empty")
-        return value
-
-
-class EvaluationJudgeTurnVerdict(EvaluationJudgeVerdict):
-    """The judge's verdict on one turn of the candidate's conversation."""
-
-    turn: int = Field(ge=1)
-
-
-class _EvaluationJudgeReply(EvaluationJudgeVerdict):
-    """The judge's structured reply: the conversation verdict and one verdict per turn."""
-
-    turns: list[EvaluationJudgeTurnVerdict]
-
-    @model_validator(mode="after")
-    def validate_turns(self) -> Self:
-        if [turn.turn for turn in self.turns] != list(range(1, len(self.turns) + 1)):
-            raise ValueError("judge turn verdicts must number every turn once, in order")
-        if (self.verdict == "pass") != all(turn.verdict == "pass" for turn in self.turns):
-            raise ValueError("judge verdict must be pass exactly when every turn passes")
-        return self
-
-
 class EvaluationJudgeAttemptResponse(BaseModel):
     system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
     judge_contract: EvaluationJudgeContract | None = None
@@ -456,9 +433,10 @@ class EvaluationJudgeAttemptResponse(BaseModel):
     attempt_number: int
     conversation_id: str | None
     status: EvaluationJudgeAttemptStatus
-    verdict: EvaluationJudgeVerdict | None
+    verdict: EvaluationScoredVerdict | None
     turn_verdicts: list[EvaluationJudgeTurnVerdict] | None = Field(
-        description="The verdict on each turn of the candidate's conversation, in turn order; set with the verdict."
+        description="Model scores include every turn. Tool-requirement scores include only failing turns; "
+        "others are unscored."
     )
     error: str | None
     error_category: str | None
@@ -919,7 +897,7 @@ async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
                                 conversation_id=judge_attempt.conversation_id,
                                 status=judge_attempt.status,
                                 verdict=(
-                                    EvaluationJudgeVerdict.model_validate(judge_attempt.verdict)
+                                    EvaluationScoredVerdict.model_validate(judge_attempt.verdict)
                                     if judge_attempt.verdict is not None
                                     else None
                                 ),
@@ -1461,24 +1439,6 @@ def _require_bulk_action_headroom(preflight: EvaluationBulkActionPreflightRespon
         )
 
 
-def _parse_judge_verdict(response: dict[str, Any], *, turn_count: int) -> _EvaluationJudgeReply:
-    assistant_message = response.get("assistant_message")
-    if not isinstance(assistant_message, str) or not assistant_message:
-        raise _EvaluationChatFailure("Evaluation judge response is missing assistant_message", "invalid_judge_verdict")
-    try:
-        reply = _EvaluationJudgeReply.model_validate(json.loads(assistant_message))
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        raise _EvaluationChatFailure(
-            "Evaluation judge response did not match the verdict schema", "invalid_judge_verdict"
-        ) from exc
-    if len(reply.turns) != turn_count:
-        raise _EvaluationChatFailure(
-            f"Evaluation judge response judged {len(reply.turns)} turns of a {turn_count}-turn question",
-            "invalid_judge_verdict",
-        )
-    return reply
-
-
 def _turn_message_id(attempt_id: str, turn: int) -> str:
     """The user message id of one turn of a candidate attempt's conversation."""
     return f"message_{attempt_id}_turn_{turn}"
@@ -1585,33 +1545,32 @@ async def _execute_evaluation_run(
     current_user: AuthenticatedPrincipal,
     pending_items: list[PendingJobItem],
     ownership: BatchJobOwnership,
+    setup: EvaluationRunSetup | None = None,
+    work_contexts: EvaluationWorkContexts | None = None,
+    judge_queue: asyncio.Queue[Callable[[], Awaitable[None]]] | None = None,
 ) -> None:
     candidate_attempt_ids: list[str] = []
     judge_attempt_ids: list[str] = []
     parsed_items: list[tuple[PendingJobItem, str, str]] = []
     for item in pending_items:
-        if not isinstance(item.data, dict) or len(item.data) != 1:
-            raise ValueError("Evaluation job contains an invalid work item")
-        item_type, attempt_id = next(iter(item.data.items()))
-        if (
-            item_type not in {"candidate_attempt_id", "judge_attempt_id"}
-            or not isinstance(attempt_id, str)
-            or not attempt_id
-        ):
-            raise ValueError("Evaluation job contains an invalid work item")
+        item_type, attempt_id = evaluation_work_item(item)
         parsed_items.append((item, item_type, attempt_id))
         (candidate_attempt_ids if item_type == "candidate_attempt_id" else judge_attempt_ids).append(attempt_id)
 
-    candidate_contexts, judge_contexts = await EvaluationRunService.get_work_item_contexts(
-        run_id=run_id,
-        candidate_attempt_ids=candidate_attempt_ids,
-        judge_attempt_ids=judge_attempt_ids,
-    )
+    if work_contexts is None:
+        work_contexts = await EvaluationRunService.get_work_item_contexts(
+            run_id=run_id,
+            candidate_attempt_ids=candidate_attempt_ids,
+            judge_attempt_ids=judge_attempt_ids,
+        )
+    candidate_contexts, judge_contexts = work_contexts
     if set(candidate_attempt_ids) - candidate_contexts.keys() or set(judge_attempt_ids) - judge_contexts.keys():
         raise ValueError("Evaluation job references an attempt outside its run")
 
-    judge_request_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=run_id)
-    lab_dispatch, saved_configuration = await EvaluationRunService.get_dispatch_configuration(run_id=run_id)
+    if setup is None:
+        setup = await load_evaluation_run_setup(run_id)
+    judge_request_overrides = setup.judge_request_overrides
+    lab_dispatch, saved_configuration = setup.lab_dispatch, setup.saved_configuration
 
     skill_preview = preview_plan(saved_configuration)
 
@@ -1705,110 +1664,116 @@ async def _execute_evaluation_run(
                         tool_failures = tool_requirement_failures(
                             [QuestionTurn.model_validate(turn) for turn in question.turns], judge_trace
                         )
-                        judge_message = build_judge_message(
-                            context=judge_context(
-                                eval_environment=question.eval_environment,
-                            ),
-                            turns=[
-                                JudgeTurn(
-                                    turn=turn,
-                                    question=question_turn["question"],
-                                    expected_answer=question_turn["expected_answer"],
-                                    candidate_answer=answer,
-                                )
-                                for turn, (question_turn, answer) in enumerate(
-                                    zip(question.turns, turn_answers, strict=True), start=1
-                                )
-                            ],
-                            trace=judge_trace,
-                            max_chars=AGENT_REQUEST_MESSAGE_MAX_CHARS,
-                        )
+                        if not tool_failures:
+                            judge_message = build_judge_message(
+                                context=judge_context(
+                                    eval_environment=question.eval_environment,
+                                ),
+                                turns=[
+                                    JudgeTurn(
+                                        turn=turn,
+                                        question=question_turn["question"],
+                                        expected_answer=question_turn["expected_answer"],
+                                        candidate_answer=answer,
+                                    )
+                                    for turn, (question_turn, answer) in enumerate(
+                                        zip(question.turns, turn_answers, strict=True), start=1
+                                    )
+                                ],
+                                trace=judge_trace,
+                                max_chars=AGENT_REQUEST_MESSAGE_MAX_CHARS,
+                            )
+                    except InsufficientJudgeEvidence as exc:
+                        raise _EvaluationChatFailure(str(exc), "insufficient_judge_evidence") from exc
                     except ValueError as exc:
                         raise _EvaluationChatFailure(str(exc), "invalid_evaluation_input") from exc
-                    judge_reasoning = ReasoningConfig.model_validate(judge.reasoning)
-                    judge_request = BaseAgentRequest(
-                        **(judge_request_overrides if judge_request_overrides is not None else {}),
-                        message=judge_message,
-                        message_id=f"message_{judge.id}",
-                        stream=False,
-                        automated=True,
-                        model=judge.model_id,
-                        reasoning=judge_reasoning,
-                        title=f"Judge · {judge.model_id} · {reasoning_config_label(judge_reasoning)}",
-                        response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
-                    )
-                    with observe_provider_dispatch_attempts() as armed:
-                        submitted = await _submit_evaluation_chat(
-                            partial(
-                                execute_agent_chat,
-                                request=judge_request,
-                                id=judge.judge_agent_id,
-                                current_user=current_user,
-                                credentials=None,
-                                evaluation=EvalChatContext(
-                                    experiment_id=judge.id,
-                                    private_draft_id=skill_preview.source.draft_id
-                                    if skill_preview is not None
-                                    else None,
-                                    private_draft_conversation_id=(
-                                        skill_preview.draft_conversation_id if skill_preview is not None else None
+                    if not tool_failures:
+                        judge_reasoning = ReasoningConfig.model_validate(judge.reasoning)
+                        judge_request = BaseAgentRequest(
+                            **(judge_request_overrides if judge_request_overrides is not None else {}),
+                            message=judge_message,
+                            message_id=f"message_{judge.id}",
+                            stream=False,
+                            automated=True,
+                            model=judge.model_id,
+                            reasoning=judge_reasoning,
+                            title=f"Judge · {judge.model_id} · {reasoning_config_label(judge_reasoning)}",
+                            response_format=EVALUATION_JUDGE_RESPONSE_FORMAT,
+                        )
+                        with observe_provider_dispatch_attempts() as armed:
+                            submitted = await _submit_evaluation_chat(
+                                partial(
+                                    execute_agent_chat,
+                                    request=judge_request,
+                                    id=judge.judge_agent_id,
+                                    current_user=current_user,
+                                    credentials=None,
+                                    evaluation=EvalChatContext(
+                                        experiment_id=judge.id,
+                                        private_draft_id=skill_preview.source.draft_id
+                                        if skill_preview is not None
+                                        else None,
+                                        private_draft_conversation_id=(
+                                            skill_preview.draft_conversation_id if skill_preview is not None else None
+                                        ),
                                     ),
                                 ),
-                            ),
-                            armed=armed,
-                            attempt_id=judge.id,
+                                armed=armed,
+                                attempt_id=judge.id,
+                            )
+                        chat_running = True
+                        submitted_conversation_id = (
+                            submitted.get("conversation_id") if isinstance(submitted, dict) else None
                         )
-                    chat_running = True
-                    submitted_conversation_id = (
-                        submitted.get("conversation_id") if isinstance(submitted, dict) else None
-                    )
-                    if isinstance(submitted_conversation_id, str):
-                        judge_conversation_id = submitted_conversation_id
-                        if not await EvaluationRunService.record_attempt_conversation_id(
-                            run_id=run_id,
-                            ownership=ownership,
-                            attempt_id=judge.id,
-                            attempt_type="judge",
-                            conversation_id=judge_conversation_id,
-                        ):
-                            await _cancel_evaluation_chat(judge_conversation_id, tenant=current_user.tenant_name)
-                    judge_response = await _await_evaluation_chat_response(submitted)
-                    chat_running = False
-                    _require_completed_evaluation_chat(judge_response, role="judge")
+                        if isinstance(submitted_conversation_id, str):
+                            judge_conversation_id = submitted_conversation_id
+                            if not await EvaluationRunService.record_attempt_conversation_id(
+                                run_id=run_id,
+                                ownership=ownership,
+                                attempt_id=judge.id,
+                                attempt_type="judge",
+                                conversation_id=judge_conversation_id,
+                            ):
+                                await _cancel_evaluation_chat(judge_conversation_id, tenant=current_user.tenant_name)
+                        judge_response = await _await_evaluation_chat_response(submitted)
+                        chat_running = False
+                        _require_completed_evaluation_chat(judge_response, role="judge")
                 finally:
                     if scoring_resources is not None and chat_running and judge_conversation_id is not None:
                         await _cancel_evaluation_chat(judge_conversation_id, tenant=current_user.tenant_name)
                         async with asyncio.timeout(30):
                             await _await_evaluation_chat_response(submitted)
-            response_conversation_id = judge_response.get("conversation_id")
-            if not isinstance(response_conversation_id, str) or not response_conversation_id:
-                raise RuntimeError("Evaluation judge response is missing conversation_id")
-            judge_conversation_id = response_conversation_id
-            reply = _parse_judge_verdict(judge_response, turn_count=len(question.turns))
-            turn_verdicts = [turn.model_dump() for turn in reply.turns]
-            for number, reason in tool_failures.items():
-                turn_verdicts[number - 1] = {
-                    "turn": number,
-                    "verdict": "fail",
-                    "reason": (
-                        f"Tool-use requirement failed: {reason} Judge assessment: {reply.turns[number - 1].reason}"
-                    ),
-                }
-            outcome = EvaluationJudgeAttemptUpdate(
-                judge_attempt_id=judge.id,
-                status="completed",
-                conversation_id=judge_conversation_id,
-                verdict={
-                    "verdict": "fail",
-                    "reason": (
-                        f"Tool-use requirement failed: {' '.join(tool_failures.values())} "
-                        f"Judge assessment: {reply.reason}"
-                    ),
-                }
-                if tool_failures
-                else reply.model_dump(include={"verdict", "reason"}),
-                turn_verdicts=turn_verdicts,
-            )
+            if tool_failures:
+                outcome = EvaluationJudgeAttemptUpdate(
+                    judge_attempt_id=judge.id,
+                    status="completed",
+                    verdict={
+                        "verdict": "fail",
+                        "method": "tool_requirements",
+                        "reason": " ".join(tool_failures.values()),
+                    },
+                    turn_verdicts=[
+                        {"turn": number, "verdict": "fail", "reason": reason}
+                        for number, reason in sorted(tool_failures.items())
+                    ],
+                )
+            else:
+                response_conversation_id = judge_response.get("conversation_id")
+                if not isinstance(response_conversation_id, str) or not response_conversation_id:
+                    raise RuntimeError("Evaluation judge response is missing conversation_id")
+                judge_conversation_id = response_conversation_id
+                try:
+                    reply = parse_judge_reply(judge_response, turn_count=len(question.turns))
+                except ValueError as exc:
+                    raise _EvaluationChatFailure(str(exc), "invalid_judge_verdict") from exc
+                turn_verdicts = [turn.model_dump() for turn in reply.turns]
+                outcome = EvaluationJudgeAttemptUpdate(
+                    judge_attempt_id=judge.id,
+                    status="completed",
+                    conversation_id=judge_conversation_id,
+                    verdict={**reply.model_dump(include={"verdict", "reason"}), "method": "model"},
+                    turn_verdicts=turn_verdicts,
+                )
         except BatchJobClaimLost:
             raise
         except Exception as exc:  # noqa: BLE001 - keep judge failures separate from candidate outcomes
@@ -1833,7 +1798,7 @@ async def _execute_evaluation_run(
         question: Any,
         attempt: Any,
         judge_attempts: list[Any],
-    ) -> None:
+    ) -> Callable[[], Awaitable[None]] | None:
         if await EvaluationRunService.start_candidate_attempt(
             run_id=run_id,
             ownership=ownership,
@@ -2009,30 +1974,44 @@ async def _execute_evaluation_run(
                         await record_judge_failure(judge, exc)
                 return
 
-        for judge in judge_attempts:
-            if judge.status in {"pending", "running"}:
-                await execute_judge(question, attempt, judge, turn_answers)
+        return partial(score_candidate, question, attempt, judge_attempts, turn_answers)
 
-    async def execute_work_item(item_type: str, attempt_id: str) -> None:
+    async def score_candidate(question: Any, attempt: Any, judges: list[Any], answers: list[str]) -> None:
+        for judge in judges:
+            if judge.status in {"pending", "running"}:
+                await execute_judge(question, attempt, judge, answers)
+
+    async def execute_work_item(item: PendingJobItem, item_type: str, attempt_id: str) -> None:
         if item_type == "candidate_attempt_id":
             question, attempt, judges = candidate_contexts[attempt_id]
-            await execute_candidate(question, attempt, judges)
-            return
-        question, attempt, judge = judge_contexts[attempt_id]
-        if attempt.status != "completed" or not attempt.conversation_id:
-            raise ValueError("Evaluation judge rerun requires its completed candidate attempt")
-        try:
-            turn_answers = await _candidate_turn_answers(attempt, turn_count=len(question.turns))
-        except BatchJobClaimLost:
-            raise
-        except Exception as exc:  # noqa: BLE001 - keep candidate complete when judge input lookup fails
-            await record_judge_failure(judge, exc)
-            return
-        await execute_judge(question, attempt, judge, turn_answers)
+            score = await execute_candidate(question, attempt, judges)
+        else:
+            question, attempt, judge = judge_contexts[attempt_id]
+            if attempt.status != "completed" or not attempt.conversation_id:
+                raise ValueError("Evaluation judge rerun requires its completed candidate attempt")
+            try:
+                turn_answers = await _candidate_turn_answers(attempt, turn_count=len(question.turns))
+            except BatchJobClaimLost:
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep candidate complete when judge input lookup fails
+                await record_judge_failure(judge, exc)
+                score = None
+            else:
+                score = partial(execute_judge, question, attempt, judge, turn_answers)
 
-    workers = [
-        asyncio.create_task(execute_work_item(item_type, attempt_id)) for _, item_type, attempt_id in parsed_items
-    ]
+        async def finish() -> None:
+            if score is not None:
+                await score()
+            await save_results(ownership, [{"index": item.index, "success": True, "result": None, "error": None}])
+            if skill_preview is not None:
+                await publish_preview(run_id)
+
+        if score is not None and judge_queue is not None:
+            await judge_queue.put(finish)
+        else:
+            await finish()
+
+    workers = [asyncio.create_task(execute_work_item(*item)) for item in parsed_items]
     try:
         await asyncio.gather(*workers)
     except BaseException:
@@ -2040,13 +2019,6 @@ async def _execute_evaluation_run(
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
         raise
-
-    await save_results(
-        ownership,
-        [{"index": item.index, "success": True, "result": None, "error": None} for item, _, _ in parsed_items],
-    )
-    if skill_preview is not None:
-        await publish_preview(run_id)
 
 
 async def process_evaluation_run_job(
@@ -2086,15 +2058,25 @@ async def process_evaluation_run_job(
             raise ValueError("Evaluation job principal does not match its tenant and owner")
 
         async def process_pending_work() -> bool:
-            """Keep the concurrency limit's worth of work items in flight, claiming the next as each one finishes.
+            """Bound candidate and scoring stages independently, with a bounded handoff and owned writes."""
+            setup = await load_evaluation_run_setup(run_id)
+            judge_queue: asyncio.Queue[Callable[[], Awaitable[None]]] = asyncio.Queue(
+                maxsize=EVALUATION_JUDGE_CONCURRENCY_LIMIT
+            )
 
-            Items are claimed in index order and each saves its own result, so a slow item never idles the other
-            slots. Claiming stops once the job has no unclaimed items or the run is cancelled; the items in flight
-            then finish, and ``True`` is returned when the run was cancelled.
-            """
+            async def score_pending() -> None:
+                while True:
+                    score = await judge_queue.get()
+                    try:
+                        await score()
+                    finally:
+                        judge_queue.task_done()
+
+            judges = [asyncio.create_task(score_pending()) for _ in range(EVALUATION_JUDGE_CONCURRENCY_LIMIT)]
             in_flight: set[asyncio.Task[None]] = set()
             claimed_through: int | None = None
             claiming = True
+            drained: asyncio.Task[None] | None = None
             try:
                 while claiming or in_flight:
                     open_slots = EVALUATION_CANDIDATE_CONCURRENCY_LIMIT - len(in_flight)
@@ -2102,8 +2084,11 @@ async def process_evaluation_run_job(
                         if await EvaluationRunService.run_cancelled(run_id=run_id):
                             claiming = False
                         else:
-                            pending_items = await get_pending_items(
-                                job_id, limit=open_slots, after_index=claimed_through
+                            pending_items, work_contexts = await read_evaluation_work_page(
+                                job_id=job_id,
+                                run_id=run_id,
+                                limit=open_slots,
+                                after_index=claimed_through,
                             )
                             if claimed_through is None and not pending_items:
                                 raise ValueError("Evaluation job has no pending work items")
@@ -2117,18 +2102,26 @@ async def process_evaluation_run_job(
                                             current_user=principal,
                                             pending_items=[item],
                                             ownership=ownership,
+                                            setup=setup,
+                                            work_contexts=work_contexts,
+                                            judge_queue=judge_queue,
                                         )
                                     )
                                 )
                     if in_flight:
-                        done, in_flight = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
+                        done, _ = await asyncio.wait([*in_flight, *judges], return_when=asyncio.FIRST_COMPLETED)
                         for task in done:
                             task.result()
-            except BaseException:
-                for task in in_flight:
+                        in_flight.difference_update(done)
+                drained = asyncio.create_task(judge_queue.join())
+                done, _ = await asyncio.wait([drained, *judges], return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                remaining = [*in_flight, *judges, *([drained] if drained is not None else [])]
+                for task in remaining:
                     task.cancel()
-                await asyncio.gather(*in_flight, return_exceptions=True)
-                raise
+                await asyncio.gather(*remaining, return_exceptions=True)
             return await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership)
 
         await set_request_tool_context(current_user=principal, credentials=None)

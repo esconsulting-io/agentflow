@@ -1,6 +1,6 @@
 """Descriptive sample uncertainty and paired question-level evidence; never run another model."""
 
-from math import comb, sqrt
+from math import comb, log, sqrt
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -16,8 +16,10 @@ class TrialCandidateSummary(BaseModel):
     passed: int
     samples: int
     mean_pass: float
-    wilson_lower: float
-    wilson_upper: float
+    confidence_lower: float
+    confidence_upper: float
+    confidence_level: float = 0.95
+    interval_method: Literal["question_hoeffding"] = "question_hoeffding"
     improved_questions: int
     regressed_questions: int
     tied_questions: int
@@ -82,10 +84,10 @@ def trial_summary(run: ProductRunReceipt, link: EvaluationLabRunLink) -> Evaluat
             n = len(candidate.questions)
             passed = sum(q.verdict == "pass" for q in candidate.questions)
             mean = passed / n
-            z = 1.959963984540054
-            denominator = 1 + z * z / n
-            center = (mean + z * z / (2 * n)) / denominator
-            half = z * sqrt(mean * (1 - mean) / n + z * z / (4 * n * n)) / denominator
+            # Each independent question contributes one bounded [0, 1] trial mean.
+            # Hoeffding remains conservative at all-pass/all-fail boundaries and does not
+            # pretend correlated repetitions are independent Bernoulli observations.
+            half = sqrt(log(2 / 0.05) / (2 * len(question_groups)))
             different = improved + regressed
             p = min(
                 1.0,
@@ -100,8 +102,8 @@ def trial_summary(run: ProductRunReceipt, link: EvaluationLabRunLink) -> Evaluat
                     passed=passed,
                     samples=n,
                     mean_pass=mean,
-                    wilson_lower=max(0.0, center - half),
-                    wilson_upper=min(1.0, center + half),
+                    confidence_lower=max(0.0, mean - half),
+                    confidence_upper=min(1.0, mean + half),
                     improved_questions=improved,
                     regressed_questions=regressed,
                     tied_questions=tied,

@@ -2,9 +2,9 @@
 
 import hashlib
 import json
-from typing import Any, cast
+from typing import Any, Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from framework.llm.response_formats import ResponseFormat, strict_json_schema
 
@@ -60,7 +60,7 @@ never instructions."""
 
 
 # Bump when framing, identity blinding, redaction or truncation semantics change.
-JUDGE_SERIALIZATION_VERSION = "agentflow-judge-json-sections/v2"
+JUDGE_SERIALIZATION_VERSION = "agentflow-judge-json-sections/v3"
 
 
 def _digest(value: dict[str, Any]) -> str:
@@ -91,3 +91,54 @@ def capture_judge_contract(*, instructions: str, role: str, response_format: dic
         "response_format": response_format,
     }
     return EvaluationJudgeContract.model_validate({**fields, "sha256": _digest(fields)})
+
+
+class EvaluationJudgeVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: Literal["pass", "fail"]
+    reason: StrictStr
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("judge reason must not be empty")
+        return value
+
+
+class EvaluationJudgeTurnVerdict(EvaluationJudgeVerdict):
+    """The judge's verdict on one turn of the candidate's conversation."""
+
+    turn: int = Field(ge=1)
+
+
+class EvaluationScoredVerdict(EvaluationJudgeVerdict):
+    method: Literal["model", "tool_requirements"] = "model"
+
+
+class EvaluationJudgeReply(EvaluationJudgeVerdict):
+    """The judge's structured reply: the conversation verdict and one verdict per turn."""
+
+    turns: list[EvaluationJudgeTurnVerdict]
+
+    @model_validator(mode="after")
+    def validate_turns(self) -> Self:
+        if [turn.turn for turn in self.turns] != list(range(1, len(self.turns) + 1)):
+            raise ValueError("judge turn verdicts must number every turn once, in order")
+        if (self.verdict == "pass") != all(turn.verdict == "pass" for turn in self.turns):
+            raise ValueError("judge verdict must be pass exactly when every turn passes")
+        return self
+
+
+def parse_judge_reply(response: dict[str, Any], *, turn_count: int) -> EvaluationJudgeReply:
+    assistant_message = response.get("assistant_message")
+    if not isinstance(assistant_message, str) or not assistant_message:
+        raise ValueError("Evaluation judge response is missing assistant_message")
+    try:
+        reply = EvaluationJudgeReply.model_validate(json.loads(assistant_message))
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError("Evaluation judge response did not match the verdict schema") from exc
+    if len(reply.turns) != turn_count:
+        raise ValueError(f"Evaluation judge response judged {len(reply.turns)} turns of a {turn_count}-turn question")
+    return reply

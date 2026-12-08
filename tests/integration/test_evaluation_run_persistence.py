@@ -2130,6 +2130,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_JUDGE_CONCURRENCY_LIMIT", 1)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
 
@@ -2140,7 +2141,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
         )
         for name in ("a", "b")
     ]
-    active_by_tenant = {principal.tenant_name: 0 for principal in principals}
+    active_by_tenant = {(principal.tenant_name, role): 0 for principal in principals for role in ("candidate", "judge")}
     peak_by_tenant = dict(active_by_tenant)
     peak_total = 0
     both_jobs_at_bound = asyncio.Event()
@@ -2153,12 +2154,13 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
         experiment_id = evaluation.experiment_id
         assert experiment_id is not None
         nonlocal peak_total
-        tenant = current_user.tenant_name
-        active_by_tenant[tenant] += 1
-        peak_by_tenant[tenant] = max(peak_by_tenant[tenant], active_by_tenant[tenant])
+        role = "judge" if request.response_format is not None else "candidate"
+        slot = current_user.tenant_name, role
+        active_by_tenant[slot] += 1
+        peak_by_tenant[slot] = max(peak_by_tenant[slot], active_by_tenant[slot])
         peak_total = max(peak_total, sum(active_by_tenant.values()))
         try:
-            if sum(active_by_tenant.values()) == 4:
+            if sum(count for (_tenant, kind), count in active_by_tenant.items() if kind == "candidate") == 4:
                 both_jobs_at_bound.set()
             await asyncio.wait_for(both_jobs_at_bound.wait(), timeout=10)
             conversation_id = f"conv_{uuid4().hex[:12]}"
@@ -2181,7 +2183,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
             )
             return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
         finally:
-            active_by_tenant[tenant] -= 1
+            active_by_tenant[slot] -= 1
 
     monkeypatch.setattr(evals_endpoint, "execute_agent_chat", fake_provider)
 
@@ -2235,8 +2237,13 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
             timeout=60,
         )
 
-        assert peak_by_tenant == {principal.tenant_name: 2 for principal in principals}
-        assert peak_total == 4
+        assert peak_by_tenant == {
+            (principal.tenant_name, role): limit
+            for principal in principals
+            for role, limit in (("candidate", 2), ("judge", 1))
+        }
+        assert both_jobs_at_bound.is_set()
+        assert peak_total <= 6
         # 3 questions x 2 models: six candidate and six judge chats per tenant.
         assert len(conversation_ids) == 24
         async with database.async_session_factory() as session:
@@ -2305,6 +2312,18 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
     )
     hanging: set[str] = set()
     both_hanging = asyncio.Event()
+    finished_items = asyncio.Event()
+    saved_indices = set()
+    original_save = evals_endpoint.save_results
+
+    async def save_finished(ownership, results):
+        result = await original_save(ownership, results)
+        saved_indices.update(item["index"] for item in results)
+        if {1, 2} <= saved_indices:
+            finished_items.set()
+        return result
+
+    monkeypatch.setattr(evals_endpoint, "save_results", save_finished)
     judged: dict[str, str] = {}
     conversation_ids: list[str] = []
 
@@ -2392,6 +2411,7 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
             )
         )
         await asyncio.wait_for(both_hanging.wait(), timeout=10)
+        await asyncio.wait_for(finished_items.wait(), timeout=10)
         worker.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await worker
@@ -3886,7 +3906,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
         await asyncio.wait_for(worker, timeout=30)
 
         run = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
-        pass_verdict = {"verdict": "pass", "reason": "The answer is 42."}
+        pass_verdict = {"verdict": "pass", "reason": "The answer is 42.", "method": "model"}
         cancelled_chat = ("unknown", "request_cancelled", None, [("not_run", None)])
         assert run["status"] == "cancelled"
         assert slots(run) == [

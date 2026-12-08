@@ -170,7 +170,7 @@ async def test_a_two_turn_question_runs_both_turns_in_one_conversation_and_passe
     ]
     assert _judged(two_turn_attempt) == (
         "completed",
-        {"verdict": "pass", "reason": "Compared every turn with 42."},
+        {"verdict": "pass", "reason": "Compared every turn with 42.", "method": "model"},
         [
             {"turn": 1, "verdict": "pass", "reason": "Turn 1 compared with 42."},
             {"turn": 2, "verdict": "pass", "reason": "Turn 2 compared with 42."},
@@ -178,7 +178,7 @@ async def test_a_two_turn_question_runs_both_turns_in_one_conversation_and_passe
     )
     assert _judged(one_turn_attempt) == (
         "completed",
-        {"verdict": "pass", "reason": "Compared every turn with 42."},
+        {"verdict": "pass", "reason": "Compared every turn with 42.", "method": "model"},
         [{"turn": 1, "verdict": "pass", "reason": "Turn 1 compared with 42."}],
     )
     # The judge saw each turn's own expected and candidate answers, and where each turn's trace begins.
@@ -219,7 +219,7 @@ async def test_a_two_turn_question_runs_both_turns_in_one_conversation_and_passe
     rejudged = await api.process(run_id)
     assert _judged(_attempt(rejudged, 0)) == (
         "completed",
-        {"verdict": "fail", "reason": "Compared every turn with 42."},
+        {"verdict": "fail", "reason": "Compared every turn with 42.", "method": "model"},
         [
             {"turn": 1, "verdict": "pass", "reason": "Turn 1 compared with 42."},
             {"turn": 2, "verdict": "fail", "reason": "Turn 2 compared with 42."},

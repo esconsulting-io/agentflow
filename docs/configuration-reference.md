@@ -171,7 +171,8 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `DB_TENANT_IDLE_TTL_SECONDS` | float | `900.0` |  |  |
 | `DB_TENANT_SWEEP_INTERVAL_SECONDS` | float | `60.0` |  |  |
 | `ENCRYPTION_KEY` | string | `unset` |  |  |
-| `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Work items (a candidate turn and then its judge turns) one evaluation job keeps in flight; the worker claims the next item as each finishes. Concurrent provider calls stay bounded per process by LLM_CONCURRENCY_LIMIT and every call is still admitted against the user, tenant and run budgets. |
+| `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Independently bounded candidate and judge stages per evaluation job. Provider calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. The handoff queue is judge-sized. |
+| `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Maximum concurrent scoring continuations per evaluation job; also bounds its scoring handoff queue. |
 | `GOAL_ATTENTION_NUDGE_AFTER_SECONDS` | string | `str(GOAL_CONTINUATION_STALE_AFTER_SECONDS)` |  |  |
 | `GOAL_ATTENTION_REMINDER_AFTER_SECONDS` | string | `str(2 * 24 * 60 * 60)` |  |  |
 | `GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` | positive int | `"3"` |  |  |

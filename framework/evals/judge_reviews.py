@@ -122,6 +122,7 @@ async def get_run_judge_reviews(run_id: str) -> RunJudgeReviews:
 
 class JudgeCalibrationGroup(BaseModel):
     model_id: str
+    method: Literal["model", "tool_requirements"]
     reasoning: dict[str, Any]
     judge_contract_sha256: str
     serialization_version: str
@@ -148,6 +149,7 @@ async def get_run_judge_calibration(run_id: str) -> RunJudgeCalibration:
             SELECT grouped.* FROM evaluation_runs r LEFT JOIN LATERAL (
                 SELECT j.model_id, j.reasoning, j.judge_contract->>'sha256' AS judge_contract_sha256,
                        j.judge_contract->>'serialization_version' AS serialization_version,
+                       COALESCE(j.verdict->>'method', 'model') AS method,
                        count(*) FILTER (WHERE label.verdict='pass' AND j.verdict->>'verdict'='pass') AS both_pass,
                        count(*) FILTER (WHERE label.verdict='fail' AND j.verdict->>'verdict'='fail') AS both_fail,
                        count(*) FILTER (WHERE label.verdict='fail' AND j.verdict->>'verdict'='pass')
@@ -162,9 +164,9 @@ async def get_run_judge_calibration(run_id: str) -> RunJudgeCalibration:
                     ORDER BY revision DESC LIMIT 1
                 ) label ON true
                 WHERE q.run_id=r.id
-                GROUP BY 1, 2, 3, 4
+                GROUP BY 1, 2, 3, 4, 5
             ) grouped ON true WHERE r.id=:run
-            ORDER BY model_id, reasoning, judge_contract_sha256
+            ORDER BY model_id, reasoning, judge_contract_sha256, method
         """),
                     {"run": run_id},
                 )

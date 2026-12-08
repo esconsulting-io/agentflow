@@ -6,7 +6,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from framework.evals.judge_contract import EvaluationJudgeContract
+from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.llm.reasoning import ReasoningConfig
 
 
@@ -18,6 +18,7 @@ class _Projection(BaseModel):
 class _Verdict(_Projection):
     verdict: Literal["pass", "fail"]
     reason: str
+    method: Literal["model", "tool_requirements"] = "model"
 
 
 class _TurnVerdict(_Verdict):
@@ -112,10 +113,24 @@ def _scored(question: _Question, position: int) -> tuple[_Candidate, _Judge, Eva
         raise IncomparableRuns("An unversioned historical judge attempt is incomparable")
     if not attempt.model_id:
         raise IncomparableRuns("The candidate model identity was not retained")
-    if (
-        judge.turn_verdicts is None
-        or [turn.turn for turn in judge.turn_verdicts] != list(range(1, len(question.turns) + 1))
-        or (judge.verdict.verdict == "pass") != all(turn.verdict == "pass" for turn in judge.turn_verdicts)
+    deterministic = judge.verdict.method == "tool_requirements"
+    if deterministic and judge.judge_contract.serialization_version != JUDGE_SERIALIZATION_VERSION:
+        raise IncomparableRuns("Tool-requirement scores require the versioned deterministic scoring contract")
+    if judge.turn_verdicts is None:
+        raise IncomparableRuns("The judge's per-turn evidence is incomplete or inconsistent")
+    turn_numbers = [turn.turn for turn in judge.turn_verdicts]
+    if deterministic:
+        valid_turns = (
+            bool(turn_numbers)
+            and turn_numbers == sorted(set(turn_numbers))
+            and all(1 <= turn <= len(question.turns) for turn in turn_numbers)
+            and judge.verdict.verdict == "fail"
+            and all(turn.verdict == "fail" for turn in judge.turn_verdicts)
+        )
+    else:
+        valid_turns = turn_numbers == list(range(1, len(question.turns) + 1))
+    if not valid_turns or (judge.verdict.verdict == "pass") != all(
+        turn.verdict == "pass" for turn in judge.turn_verdicts
     ):
         raise IncomparableRuns("The judge's per-turn evidence is incomplete or inconsistent")
     return attempt, judge, judge.judge_contract, judge.verdict
