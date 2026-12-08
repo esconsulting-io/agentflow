@@ -4,11 +4,7 @@
 # runs inside that holder. Holders in tests/ are the test's own structure and are not checked.
 # Shrink-only: make the holder pass its session down (or wrap a reviewed exception in allow_nested_lease(reason)),
 # then delete its line. Never add a line by hand.
-* <- held by app/endpoints/attachments.py in list_attachments
-* <- held by app/endpoints/attachments.py in list_universal_attachments
 * <- held by app/endpoints/catalog_origins.py in get_catalog_origin
-* <- held by app/endpoints/prompt_blocks.py in _update_saved_prompt_block
-* <- held by app/endpoints/tools.py in delete_tool
 * <- held by framework/agents/agent.py in _has_pending_continuation_parts
 * <- held by framework/agents/configuration_service.py in create_agent
 * <- held by framework/batch/job_store.py in create_claimed_job

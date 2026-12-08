@@ -1621,24 +1621,27 @@ async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Respons
         )
     db = await get_database()
     async with db.async_session_factory() as session:
-        if not await ToolService.archive_tool(tool.id, session=session):
-            assigned = await ToolService.count_active_assignments(tool.id)
-            raise ApiError(
-                status.HTTP_409_CONFLICT,
-                ErrorCode.TOOL_ASSIGNED,
-                f"Tool '{tool.name}' is assigned to {assigned} agent(s); unassign it from every agent before deleting.",
-                {"agent_count": assigned},
+        archived = await ToolService.archive_tool(tool.id, session=session)
+        if archived:
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="tool.delete",
+                kind="tool",
+                resource_id=tool.id,
+                before={"name": tool.name, "configuration": tool.configuration, "function_code": tool.function_code},
+                after=None,
             )
-        await record_catalog_mutation(
-            session,
-            current_user,
-            action="tool.delete",
-            kind="tool",
-            resource_id=tool.id,
-            before={"name": tool.name, "configuration": tool.configuration, "function_code": tool.function_code},
-            after=None,
+            await session.commit()
+    if not archived:
+        # The count is for the message only, so it is read after the refused archive's session closes (QRY-2).
+        assigned = await ToolService.count_active_assignments(tool.id)
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            ErrorCode.TOOL_ASSIGNED,
+            f"Tool '{tool.name}' is assigned to {assigned} agent(s); unassign it from every agent before deleting.",
+            {"agent_count": assigned},
         )
-        await session.commit()
     await invalidate_tenant_runtime_caches(tools=True, operation="tool deletion")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

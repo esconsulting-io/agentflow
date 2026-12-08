@@ -115,11 +115,11 @@ def _validate_agent_names(value: Any, *, allow_empty: bool = False) -> list[str]
     return validate_prompt_block_agents(value, allow_empty=allow_empty)
 
 
-async def _validate_tenant_agent_targets(names: list[str] | None) -> None:
+async def _validate_tenant_agent_targets(names: list[str] | None, *, session: DbSession | None = None) -> None:
     if not names:
         return
     db = await get_database()
-    identities = await db.list_agent_identities()
+    identities = await db.list_agent_identities(session=session)
     try:
         validate_prompt_block_agents(names, known_agent_names={name for _, name in identities})
     except PromptBlockContractError as exc:
@@ -806,7 +806,7 @@ async def _update_prompt_block_impl(
 
     Returns the block's row afterwards; ``None`` when a code-registered block has no row and the update was empty.
     """
-    await _validate_tenant_agent_targets(request.agents)
+    await _validate_tenant_agent_targets(request.agents, session=session)
     updates = _validated_update_payload(request)
     expected_revision = request.expected_revision
     _validate_body_payload(block_name, updates)

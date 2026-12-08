@@ -1,5 +1,6 @@
 """Attachment reads preserve live visibility without constructing execution graphs."""
 
+import asyncio
 from contextlib import suppress
 from uuid import uuid4
 
@@ -160,13 +161,17 @@ async def test_attachment_page_and_total_share_snapshot(attachment_catalog, monk
     original = db.count_attachments
     inserted = False
 
+    async def insert_concurrently() -> None:
+        async with db.async_session_factory() as writer:
+            writer.add(attachment_row(agent_id, suffix, user.user_id))
+            await writer.commit()
+
     async def intervening_count(*args, **kwargs):
         nonlocal inserted
         if not inserted:
             inserted = True
-            async with db.async_session_factory() as writer:
-                writer.add(attachment_row(agent_id, suffix, user.user_id))
-                await writer.commit()
+            # A concurrent upload is another request, so it commits on its own task.
+            await asyncio.create_task(insert_concurrently())
         return await original(*args, **kwargs)
 
     monkeypatch.setattr(db, "count_attachments", intervening_count)

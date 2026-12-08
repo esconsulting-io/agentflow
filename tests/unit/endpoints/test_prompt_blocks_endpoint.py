@@ -63,7 +63,7 @@ class _FakePromptBlockDB:
         # These tests own request validation; PG history tests own transaction behavior.
         yield SimpleNamespace(commit=AsyncMock())
 
-    async def list_agent_identities(self):
+    async def list_agent_identities(self, *, session=None):
         return [("qa-agent-id", "ChatCreatedAgent"), ("main-id", "MainAgent"), ("council-id", "ModelCouncilAgent")]
 
     async def list_prompt_blocks(
