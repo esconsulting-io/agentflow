@@ -9,6 +9,7 @@ on:
       - ready_for_review
 
 permissions:
+  actions: read
   contents: read
   issues: write
   pull-requests: write
@@ -31,7 +32,48 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # A rebase-only push (same change, new base) does not need another review: it costs an LLM review and about
+      # seven calls on the repository's shared Actions API quota. Skip when the PR's own diff (merge-base..head) has
+      # the same patch-id as the previous head's AND this workflow already succeeded on that previous head, so a
+      # review cancelled by the rebase push still runs. Anything unexpected reviews.
+      - name: Skip rebase-only pushes
+        id: gate
+        env:
+          EVENT_ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          review=true
+          patch_id() { git diff "$(git merge-base "$BASE" "$1")" "$1" | git patch-id --stable | cut -d' ' -f1; }
+          if [[ "$EVENT_ACTION" == synchronize && -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+            auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+              || git -c http.extraheader="$auth" fetch --quiet --no-tags origin "$BEFORE" 2>/dev/null; then
+              old=$(patch_id "$BEFORE"); new=$(patch_id "$HEAD")
+              if [[ -n "$new" && "$old" == "$new" ]]; then
+                reviewed=$(gh api "repos/$REPO/actions/workflows/code-reviewer.yml/runs?head_sha=$BEFORE&per_page=10" \
+                  --jq '[.workflow_runs[] | select(.conclusion == "success")] | length' 2>/dev/null || echo 0)
+                if [[ "$reviewed" =~ ^[1-9] ]]; then
+                  review=false
+                  echo "::notice::Rebase-only push: the PR's diff matches ${BEFORE:0:9}, which was already reviewed. Skipping the review."
+                else
+                  echo "Same diff as ${BEFORE:0:9}, but no successful review of it was found; reviewing."
+                fi
+              else
+                echo "The PR's diff changed since ${BEFORE:0:9}; reviewing."
+              fi
+            else
+              echo "Previous head ${BEFORE:0:9} is not fetchable; reviewing."
+            fi
+          fi
+          echo "review=$review" >> "$GITHUB_OUTPUT"
+
       - name: Run Code Reviewer
+        if: steps.gate.outputs.review == 'true'
         uses: esconsulting-io/code-reviewer@26895c30495a053a0c5fb707cc894759bd4a0a4f # checkout-based review with bounded coverage
         with:
           openrouter_api_key: ${{ secrets.OPENROUTER_API_KEY }}
@@ -45,7 +87,7 @@ jobs:
           max_cost_usd: "2.00"
 
       - name: Preserve review findings
-        if: always()
+        if: always() && steps.gate.outputs.review == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: code-review-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
