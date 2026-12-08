@@ -387,6 +387,10 @@ merges it, which deploys Syncly dev-next.
 
 ## 4a. Running a release
 
+The migration rehearsal downloads all published baseline assets before starting database work. Each baseline still
+verifies its manifest hashes before installation, and a staging failure remains a failed baseline in the report.
+This keeps long upgrade rehearsals independent of later GitHub API quota exhaustion.
+
 Everything goes through **Release cut** (`.github/workflows/release-cut.yml`). Every run first plans and prints the
 version; `dry_run: true` stops after the build and rehearsal and creates nothing, which is how to check an rc or a
 promotion before doing it.

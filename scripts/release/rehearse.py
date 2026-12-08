@@ -621,6 +621,7 @@ def rehearse_baseline(
     args: argparse.Namespace,
     work: Path,
     logs: Path,
+    download_error: Exception | None,
     provider_url: str | None = None,
 ) -> dict[str, object]:
     """Rehearse one baseline and return its evidence; errors become a failed upgrade with the reason."""
@@ -646,8 +647,9 @@ def rehearse_baseline(
     stage = "download"
     created = False
     try:
+        if download_error is not None:
+            raise download_error
         release_dir = work / f"baseline-{version}"
-        download_release(version, release_dir, repository=args.repository, log=log)
         stage = "install"
         _, baseline = set_up_release(
             version, release_dir, work / f"venv-{version}", python_version=args.python, work=work, log=log
@@ -773,6 +775,15 @@ def rehearse(args: argparse.Namespace, work: Path) -> dict[str, object]:
         report["result"] = "failed"
         return report
     candidate_info["populated"] = args.populate
+    # Stage immutable dependencies before slow database rehearsals can outlive API availability.
+    download_errors: dict[str, Exception] = {}
+    for version in baselines:
+        try:
+            download_release(
+                version, work / f"baseline-{version}", repository=args.repository, log=logs / f"{version}.log"
+            )
+        except (RehearsalError, OSError, ValueError, KeyError) as exc:
+            download_errors[version] = exc
     with contextlib.ExitStack() as stack:
         provider_url = None
         if args.populate and baselines:
@@ -784,7 +795,16 @@ def rehearse(args: argparse.Namespace, work: Path) -> dict[str, object]:
                 report["result"] = "failed"
                 return report
         evidence = [
-            rehearse_baseline(version, index, candidate, args=args, work=work, logs=logs, provider_url=provider_url)
+            rehearse_baseline(
+                version,
+                index,
+                candidate,
+                args=args,
+                work=work,
+                logs=logs,
+                download_error=download_errors.get(version),
+                provider_url=provider_url,
+            )
             for index, version in enumerate(baselines, start=1)
         ]
     return build_report(candidate_info, evidence)

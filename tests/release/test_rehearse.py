@@ -1,11 +1,14 @@
-"""The migration rehearsal's pure logic: baselines, release bytes, verdicts and summary (docs/releasing.md, stage 3)."""
+"""Migration rehearsal staging, release bytes, verdicts and summaries (docs/releasing.md, stage 3)."""
 
+from argparse import Namespace
 import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from scripts.release import rehearse as rehearsal
 from scripts.release.rehearse import (
     RUNTIME_ENV,
     RehearsalError,
@@ -185,6 +188,77 @@ class EnvironmentTest(unittest.TestCase):
         self.assertNotIn("AGENTFLOW_ALLOW_NO_DATABASE", env)
         self.assertEqual(env["AGENTFLOW_EXTENSION_MODULES"], "")
         self.assertLessEqual(RUNTIME_ENV.items(), env.items())
+
+
+class RehearsalStagingTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.baselines = ["0.9.0.dev3", "0.10.0rc2"]
+        self.args = Namespace(
+            candidate_dir=self.work,
+            log_dir=self.work / "logs",
+            python="3.11",
+            baseline=self.baselines,
+            populate=False,
+            repository="esconsulting-io/agentflow",
+            run_id="staging",
+            keep_databases=False,
+        )
+        candidate = rehearsal.Installed("0.10.0rc3", self.work / "venv-candidate", "0457_memory_controls")
+        self.enterContext(patch.object(rehearsal, "set_up_release", return_value=({"source_sha": "a" * 40}, candidate)))
+
+    def test_all_baselines_remain_available_when_api_access_expires_during_migrations(self):
+        api_available = True
+
+        def fetch(version, destination, **_kwargs):
+            if not api_available:
+                raise RehearsalError("GitHub API quota exhausted")
+            destination.mkdir()
+            files = {
+                f"agentflow_backend-{version}-py3-none-any.whl": version.encode(),
+                "core-requirements.txt": b"alembic==1.0\n",
+            }
+            for name, content in files.items():
+                (destination / name).write_bytes(content)
+            (destination / "core-release.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "version": version,
+                        "files": {name: hashlib.sha256(content).hexdigest() for name, content in files.items()},
+                    }
+                )
+            )
+
+        def migrate_offline(version, *_args, **_kwargs):
+            nonlocal api_available
+            api_available = False
+            for baseline in self.baselines:
+                verify_release_files(self.work / f"baseline-{baseline}", version=baseline)
+            return evidence(version)
+
+        with (
+            patch.object(rehearsal, "download_release", side_effect=fetch),
+            patch.object(rehearsal, "rehearse_baseline", side_effect=migrate_offline),
+        ):
+            report = rehearsal.rehearse(self.args, self.work)
+        self.assertEqual(report["result"], "passed")
+        rows = report["baselines"]
+        assert isinstance(rows, list)
+        self.assertEqual([row["version"] for row in rows], self.baselines)
+
+    def test_failed_staging_reports_the_baseline_failure_without_touching_a_database(self):
+        self.args.baseline = [self.baselines[0]]
+        with (
+            patch.object(rehearsal, "download_release", side_effect=RehearsalError("GitHub API quota exhausted")),
+            patch.object(rehearsal, "recreate_database", side_effect=AssertionError("Database touched before staging")),
+        ):
+            report = rehearsal.rehearse(self.args, self.work)
+        self.assertEqual(report["result"], "failed")
+        rows = report["baselines"]
+        assert isinstance(rows, list)
+        self.assertEqual(rows[0]["upgrade"], "failed")
+        self.assertEqual(rows[0]["detail"], "download: GitHub API quota exhausted")
 
 
 if __name__ == "__main__":
