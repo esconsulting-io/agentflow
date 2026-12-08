@@ -20,7 +20,7 @@ This gate:
    other trees and proves each first-party module came from this checkout.
 
     python scripts/check_cold_imports.py               # static cycle ratchet + every module cold
-    python scripts/check_cold_imports.py --shard 2/4    # CI matrix: the second of four slices
+    python scripts/check_cold_imports.py --shard 2/4    # the second of four slices (split a slow local run)
     python scripts/check_cold_imports.py --scope cycles # cold-import only main and the cycle members
     python scripts/check_cold_imports.py --static-only # cycle ratchet + layer contracts (fast, pre-commit)
     python scripts/check_cold_imports.py --update      # drop modules that are no longer in a cycle
