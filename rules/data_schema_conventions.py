@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 import re
 import sys
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -137,69 +138,97 @@ def _script(rule_id: str, holds: Check, fix: str) -> Script:
     return Script(run)
 
 
-def _rule(rule_id: str, title: str, holds: Check, fix: str, rationale: str) -> Rule:
-    return Rule(
-        id=rule_id,
-        title=title,
-        detector=_script(rule_id, holds, fix),
-        mode="ratchet",
-        scope=SCOPE,
-        waivers="none",
-        fix=fix,
-        example=EXAMPLE,
-        rationale=rationale,
-    )
+def _shared(rule_id: str, title: str, holds: Check, fix: str, rationale: str) -> dict[str, Any]:
+    """Every ``Rule`` argument except ``id`` and ``mode``, which each rule states itself so ``--update`` can flip it."""
+    return {
+        "title": title,
+        "detector": _script(rule_id, holds, fix),
+        "scope": SCOPE,
+        "waivers": "none",
+        "fix": fix,
+        "example": EXAMPLE,
+        "rationale": rationale,
+    }
 
 
 RULES = [
-    _rule(
-        "DATA-1/closed-vocabulary",
-        "string status/type/kind column without a closed vocabulary",
-        _closed_vocabulary,
-        "add a CHECK (<column> IN (...)) generated from one Python tuple (_sql_string_values), or "
-        'info={"open_vocabulary": True} if extensions may add values',
-        "A free-text state column accepts typos and values no code handles; the database should reject them.",
+    Rule(
+        id="DATA-1/closed-vocabulary",
+        mode="ratchet",
+        **_shared(
+            "DATA-1/closed-vocabulary",
+            "string status/type/kind column without a closed vocabulary",
+            _closed_vocabulary,
+            "add a CHECK (<column> IN (...)) generated from one Python tuple (_sql_string_values), or "
+            'info={"open_vocabulary": True} if extensions may add values',
+            "A free-text state column accepts typos and values no code handles; the database should reject them.",
+        ),
     ),
-    _rule(
-        "DATA-2/naive-timestamp",
-        "DateTime without a time zone",
-        _aware_timestamp,
-        "use sa.DateTime(timezone=True) and timezone-aware UTC values",
-        "Naive timestamps are read in whatever zone the session happens to use; timestamptz is unambiguous.",
+    Rule(
+        id="DATA-2/naive-timestamp",
+        mode="ratchet",
+        **_shared(
+            "DATA-2/naive-timestamp",
+            "DateTime without a time zone",
+            _aware_timestamp,
+            "use sa.DateTime(timezone=True) and timezone-aware UTC values",
+            "Naive timestamps are read in whatever zone the session happens to use; timestamptz is unambiguous.",
+        ),
     ),
-    _rule(
-        "DATA-3/plain-json",
-        "plain JSON column",
-        _not_plain_json,
-        "use postgresql.JSONB",
-        "Plain JSON cannot be indexed or compared and is re-parsed on every read.",
+    Rule(
+        id="DATA-3/plain-json",
+        mode="ratchet",
+        **_shared(
+            "DATA-3/plain-json",
+            "plain JSON column",
+            _not_plain_json,
+            "use postgresql.JSONB",
+            "Plain JSON cannot be indexed or compared and is re-parsed on every read.",
+        ),
     ),
-    _rule(
-        "DATA-4/tenant-identity",
-        "tenant identity column in a tenant database",
-        _no_tenant_identity,
-        "a tenant database is the tenant: drop the column; tenant identity is provenance only, never a lookup key",
-        "Each tenant has its own database, so a tenant column is redundant and invites cross-tenant lookups.",
+    Rule(
+        id="DATA-4/tenant-identity",
+        mode="ratchet",
+        **_shared(
+            "DATA-4/tenant-identity",
+            "tenant identity column in a tenant database",
+            _no_tenant_identity,
+            "a tenant database is the tenant: drop the column; tenant identity is provenance only, never a lookup key",
+            "Each tenant has its own database, so a tenant column is redundant and invites cross-tenant lookups.",
+        ),
     ),
-    _rule(
-        "DATA-5/fk-or-exempt",
-        "<entity>_id column without a foreign key",
-        _fk_or_exempt,
-        'add sa.ForeignKey(..., ondelete=...) or info={"fk_exempt": "<why this is not a same-DB reference>"}',
-        "A reference without a foreign key dangles silently when its row is deleted.",
+    Rule(
+        id="DATA-5/fk-or-exempt",
+        mode="ratchet",
+        **_shared(
+            "DATA-5/fk-or-exempt",
+            "<entity>_id column without a foreign key",
+            _fk_or_exempt,
+            'add sa.ForeignKey(..., ondelete=...) or info={"fk_exempt": "<why this is not a same-DB reference>"}',
+            "A reference without a foreign key dangles silently when its row is deleted.",
+        ),
     ),
-    _rule(
-        "DATA-5/lifecycle-flag",
-        "is_active/is_deleted/deleted_at lifecycle flag",
-        _no_lifecycle_flag,
-        "soft delete is archived_at timestamptz; one flag per state",
-        "Several overlapping lifecycle flags drift apart; one archived_at timestamp is the single soft-delete state.",
+    Rule(
+        id="DATA-5/lifecycle-flag",
+        mode="ratchet",
+        **_shared(
+            "DATA-5/lifecycle-flag",
+            "is_active/is_deleted/deleted_at lifecycle flag",
+            _no_lifecycle_flag,
+            "soft delete is archived_at timestamptz; one flag per state",
+            "Several overlapping lifecycle flags drift apart; "
+            "one archived_at timestamp is the single soft-delete state.",
+        ),
     ),
-    _rule(
-        "DATA-6/float-money",
-        "money stored as Float",
-        _exact_money,
-        "money is exact sa.Numeric(precision, scale), never Float",
-        "Binary floating point cannot represent cents exactly, so sums of costs drift.",
+    Rule(
+        id="DATA-6/float-money",
+        mode="ratchet",
+        **_shared(
+            "DATA-6/float-money",
+            "money stored as Float",
+            _exact_money,
+            "money is exact sa.Numeric(precision, scale), never Float",
+            "Binary floating point cannot represent cents exactly, so sums of costs drift.",
+        ),
     ),
 ]
