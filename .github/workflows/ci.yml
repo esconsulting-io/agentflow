@@ -120,6 +120,8 @@ jobs:
         run: uv run python scripts/check_extension_api.py
       - name: Configuration reference is generated from config/ (CFG-1, C28)
         run: uv run python scripts/gen_settings_docs.py --check
+      - name: Dead-code candidates only shrink (ORG-3, vulture)
+        run: uv run python scripts/check_dead_code.py
       - name: Lint migrations above the frozen watermark
         run: python scripts/check_migrations.py
       - name: Merged migration history matches migrations/versions.lock (MIG-2)

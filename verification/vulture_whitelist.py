@@ -1,0 +1,31 @@
+"""Names Core reaches dynamically, which vulture cannot see (rulebook ORG-3).
+
+List each name as ``_.name`` in ``DYNAMIC`` with a comment giving how it is reached. Vulture counts ``_.name`` as a use.
+"""
+
+from typing import Any
+
+_: Any = None
+
+DYNAMIC = (
+    _.do_ping,  # SQLAlchemy dialect hook (framework/database/asyncpg_dialect.py) called by the pool's pre-ping
+    _.get_tokenizer,  # chonkie embedding-handler hook (framework/knowledge/chunking.py)
+    _.model_post_init,  # pydantic model hook
+    _.register_scoped_config_section,  # extension contribution API, documented in docs/scope-references.md
+    _.server_info_stamp,  # overrides the MCP SDK server property that stamps server identity
+    _.set_exc_info,  # ddtrace span interface implemented by the no-op span (framework/observability/_noop.py)
+    _.YouTubeClientSingleton,  # registered by the @client decorator; resolved by name "youtube"
+)
+
+# Hooks the test harness (tests/conftest.py) calls on Core modules. Vulture scans Core only, so it cannot see them.
+TEST_HARNESS = (
+    _.recorded_sites,  # tests/conftest.py reads nested-lease sites after each test (QRY-2 detector)
+    _.reset_recorded_sites,  # tests/unit/framework/test_nested_leases.py clears recorded sites around each test (QRY-2)
+    _.set_nested_lease_policy,  # tests/conftest.py sets the nested-lease policy for the session (QRY-2 detector)
+    _.site_key,  # tests/conftest.py keys nested-lease sites without line numbers (QRY-2 detector)
+)
+
+# Reviewed-exception APIs: Core code opts in by calling them; the guard's error message names them.
+ESCAPE_HATCHES = (
+    _.allow_nested_lease,  # named by NestedLeaseError as the way to allow a reviewed nested lease (QRY-2)
+)
