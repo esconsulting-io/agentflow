@@ -140,6 +140,13 @@ jobs:
 
       # Pull-request-only repository policy. These run even when an earlier lint step fails so
       # each finding still shows; lint's full-history checkout covers both diffs.
+      - name: Reject silent reverts from a stale base
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: uv run python scripts/check_stale_base_revert.py --base "refs/remotes/origin/${BASE_REF}" --head "$HEAD_SHA"
+
       - name: Require the latest base migrations for migration changes
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
