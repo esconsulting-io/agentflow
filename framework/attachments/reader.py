@@ -7,7 +7,6 @@ other type are read through their parser.
 
 from __future__ import annotations
 
-from collections import OrderedDict
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +21,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.tools.content_trust import UNTRUSTED_DOCUMENT, content_trust_header
 from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
+from framework.utils.local_ttl_cache import MISSING
+from framework.utils.lru_cache import LruCache
 
 if TYPE_CHECKING:
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -43,28 +44,14 @@ TEXT_FILE_CONTENT_TYPES: dict[str, str] = {
 }
 TEXT_FILE_EXTENSIONS = frozenset(TEXT_FILE_CONTENT_TYPES)
 _TEXT_CACHE_MAX_BYTES = 256 * 1024 * 1024
-_TEXT_CACHE: OrderedDict[tuple[str, ...], str] = OrderedDict()
-_TEXT_CACHE_BYTES = 0
 
 
 def _text_cache_entry_bytes(key: tuple[str, ...], text: str) -> int:
-    # Account for retained strings and tuple, plus OrderedDict node/hash-table overhead per entry.
+    # Account for retained strings and tuple, plus map node/hash-table overhead per entry.
     return sys.getsizeof(text) + sum(sys.getsizeof(part) for part in key) + sys.getsizeof(key) + 128
 
 
-def _cache_text(key: tuple[str, ...], text: str) -> None:
-    global _TEXT_CACHE_BYTES
-    size = _text_cache_entry_bytes(key, text)
-    if size > _TEXT_CACHE_MAX_BYTES:
-        return
-    previous = _TEXT_CACHE.pop(key, None)
-    if previous is not None:
-        _TEXT_CACHE_BYTES -= _text_cache_entry_bytes(key, previous)
-    _TEXT_CACHE[key] = text
-    _TEXT_CACHE_BYTES += size
-    while _TEXT_CACHE_BYTES > _TEXT_CACHE_MAX_BYTES:
-        old_key, old_text = _TEXT_CACHE.popitem(last=False)
-        _TEXT_CACHE_BYTES -= _text_cache_entry_bytes(old_key, old_text)
+_TEXT_CACHE: LruCache[tuple[str, ...], str] = LruCache(max_weight=_TEXT_CACHE_MAX_BYTES, weigh=_text_cache_entry_bytes)
 
 
 _STORAGE_ERRORS = (BotoCoreError, ClientError, TenantStorageNotProvisioned, TenantStorageUnavailable, TimeoutError)
@@ -143,12 +130,11 @@ async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool
         if metadata["content_hash"] is not None
         else None
     )
-    if cache_key is not None and cache_key in _TEXT_CACHE:
-        _TEXT_CACHE.move_to_end(cache_key)
-        return _TEXT_CACHE[cache_key]
+    if cache_key is not None and (cached := _TEXT_CACHE.get(cache_key)) is not MISSING:
+        return cached
     text = await _load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name, uploaded_html=uploaded_html)
     if cache_key is not None:
-        _cache_text(cache_key, text)
+        _TEXT_CACHE.set(cache_key, text)
     return text
 
 

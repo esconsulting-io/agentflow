@@ -9,7 +9,6 @@ analyzer's provider call; everything between runs as in production.
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 import hashlib
@@ -42,6 +41,7 @@ from framework.execution.attachments import gather_attachment_contents
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
+from framework.utils.lru_cache import LruCache
 from framework.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import InMemoryS3, in_memory_s3, isolated_provider_environment
@@ -374,9 +374,9 @@ async def test_reader_cache_bounds_retained_text_and_never_crosses_tenant_or_che
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Pages reuse immutable text only within one tenant/version and within the retained byte budget."""
-    monkeypatch.setattr(attachment_reader, "_TEXT_CACHE", OrderedDict())
-    monkeypatch.setattr(attachment_reader, "_TEXT_CACHE_BYTES", 0)
-    monkeypatch.setattr(attachment_reader, "_TEXT_CACHE_MAX_BYTES", 4096)
+    monkeypatch.setattr(
+        attachment_reader, "_TEXT_CACHE", LruCache(max_weight=4096, weigh=attachment_reader._text_cache_entry_bytes)
+    )
     files = []
     for name, content in (("first.txt", "A" * 2500), ("second.txt", "B" * 2500), ("oversized.txt", "C" * 5000)):
         path = tmp_path / name

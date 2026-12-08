@@ -2,26 +2,21 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 import hashlib
 
 from framework.database.connection import get_current_tenant
 from framework.services.s3_service import get_s3_service
+from framework.utils.local_ttl_cache import MISSING
+from framework.utils.lru_cache import LruCache
 
 _MODULE_SOURCE_CACHE_MAX_BYTES = 32 * 1024 * 1024
-_MODULE_SOURCE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_MODULE_SOURCE_CACHE: LruCache[str, bytes] = LruCache(
+    max_weight=_MODULE_SOURCE_CACHE_MAX_BYTES, weigh=lambda _sha256, source: len(source)
+)
 
 
 class ModuleSourceIntegrityError(RuntimeError):
     """Archived toolkit module bytes do not match the persisted ``module_sha256``."""
-
-
-def _cache_put(sha256: str, source_bytes: bytes) -> None:
-    if len(source_bytes) > _MODULE_SOURCE_CACHE_MAX_BYTES:
-        return
-    _MODULE_SOURCE_CACHE[sha256] = source_bytes
-    while sum(len(cached) for cached in _MODULE_SOURCE_CACHE.values()) > _MODULE_SOURCE_CACHE_MAX_BYTES:
-        _MODULE_SOURCE_CACHE.popitem(last=False)
 
 
 async def load_module_source(metadata: dict[str, object]) -> str:
@@ -37,8 +32,7 @@ async def load_module_source(metadata: dict[str, object]) -> str:
     if not isinstance(sha256, str) or not sha256:
         raise RuntimeError("Customer toolkit tool is missing module_sha256 metadata")
     cached = _MODULE_SOURCE_CACHE.get(sha256)
-    if cached is not None:
-        _MODULE_SOURCE_CACHE.move_to_end(sha256)
+    if cached is not MISSING:
         return cached.decode("utf-8")
     tenant_id = get_current_tenant()
     if not tenant_id:
@@ -51,7 +45,7 @@ async def load_module_source(metadata: dict[str, object]) -> str:
             f"Customer toolkit module {s3_key!r} failed its integrity check: "
             f"expected sha256 {sha256}, downloaded {actual_sha256}"
         )
-    _cache_put(sha256, source_bytes)
+    _MODULE_SOURCE_CACHE.set(sha256, source_bytes)
     return source_bytes.decode("utf-8")
 
 

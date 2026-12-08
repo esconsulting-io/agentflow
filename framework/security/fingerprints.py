@@ -16,6 +16,7 @@ _CREDENTIAL_FINGERPRINT_CONTEXT = b"agentflow-credential-fingerprint-v1"
 _CREDENTIAL_FINGERPRINT_ITERATIONS = 100_000
 _CREDENTIAL_FINGERPRINT_CACHE_MAX_ENTRIES = 1024
 
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: _fingerprint_cache_lock; capped at 1024
 _fingerprint_cache: OrderedDict[bytes, str] = OrderedDict()
 _fingerprint_cache_lock = threading.Lock()
 

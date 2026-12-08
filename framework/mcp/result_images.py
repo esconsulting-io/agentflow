@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections import OrderedDict
 import hashlib
 from pathlib import Path
 import tempfile
 from typing import Any
 
 from framework.document_parsing.native_parser import NativeDocumentParseError, read_native_document
+from framework.utils.local_ttl_cache import MISSING
+from framework.utils.lru_cache import LruCache
 from framework.vision.types import MAX_IMAGE_SIZE
 
 _IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 # Normalized images are at most 3.7MB each, so this cache holds less than 30MB.
-_NORMALIZED: OrderedDict[str, str] = OrderedDict()
+_NORMALIZED: LruCache[str, str] = LruCache(max_weight=8)
 
 
 async def _normalized_image(block: dict[str, Any]) -> str:
@@ -26,9 +27,9 @@ async def _normalized_image(block: dict[str, Any]) -> str:
     if len(data) > ((MAX_IMAGE_SIZE + 2) // 3) * 4:
         raise ValueError("MCP image exceeds the vision image limit")
     key = block["mimeType"] + ":" + hashlib.sha256(data.encode("ascii")).hexdigest()
-    if key in _NORMALIZED:
-        _NORMALIZED.move_to_end(key)
-        return _NORMALIZED[key]
+    cached = _NORMALIZED.get(key)
+    if cached is not MISSING:
+        return cached
     raw = base64.b64decode(data, validate=True)
     if len(raw) > MAX_IMAGE_SIZE:
         raise ValueError("MCP image exceeds the vision image limit")
@@ -39,9 +40,7 @@ async def _normalized_image(block: dict[str, Any]) -> str:
         url, _metadata = await read_native_document("image_normalize", path)
     finally:
         await asyncio.to_thread(Path(path).unlink, missing_ok=True)
-    _NORMALIZED[key] = url
-    if len(_NORMALIZED) > 8:
-        _NORMALIZED.popitem(last=False)
+    _NORMALIZED.set(key, url)
     return url
 
 

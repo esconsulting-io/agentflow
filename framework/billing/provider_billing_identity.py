@@ -26,6 +26,7 @@ from framework.security.fingerprints import credential_fingerprint
 # credentials. Key the bounded cache with a process-private digest so neither
 # credential material nor its unsalted digest remains in cache keys.
 _CREDENTIAL_VERSION_CACHE_SIZE = 256
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: _credential_version_cache_lock; 256 max
 _credential_version_cache: OrderedDict[bytes, str] = OrderedDict()
 _credential_version_cache_key = secrets.token_bytes(32)
 _credential_version_cache_lock = Lock()
