@@ -24,17 +24,7 @@ class _UserContextProbeExecutable(Executable):
 
 @pytest.fixture
 def reset_question_manager_singleton(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(question_manager_module, "_question_manager", None)
-    monkeypatch.setattr(
-        question_manager_module,
-        "_question_managers_by_loop",
-        question_manager_module.WeakKeyDictionary(),
-    )
-    monkeypatch.setattr(
-        question_manager_module,
-        "_question_manager_multi_worker_warning_emitted",
-        False,
-    )
+    monkeypatch.setattr(question_manager_module, "question_managers", question_manager_module.QuestionManagers())
     reset_process_settings(monkeypatch, "UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS")
 
 
@@ -54,7 +44,7 @@ def test_question_manager_warns_for_multi_worker_config(
 ):
     configure_process_settings(monkeypatch, UVICORN_WORKERS="2")
     question_manager_module.get_question_manager()
-    assert question_manager_module._question_manager_multi_worker_warning_emitted is True
+    assert question_manager_module.question_managers.multi_worker_warning_emitted is True
 
 
 @pytest.mark.asyncio

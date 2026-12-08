@@ -549,44 +549,54 @@ def validate_question_answers(
     return normalized
 
 
-# Fallback singleton for call sites that resolve the manager outside an event loop.
-_question_manager: QuestionManager | None = None
-_question_managers_by_loop: WeakKeyDictionary[asyncio.AbstractEventLoop, QuestionManager] = WeakKeyDictionary()
-_question_manager_lock = Lock()
-_question_manager_multi_worker_warning_emitted = False
+class QuestionManagers:
+    """One ``QuestionManager`` per event loop, plus one for callers that resolve it outside any loop.
+
+    A manager's waiters are asyncio futures, so each loop needs its own. Managers for a loop are dropped with the
+    loop. Creation holds a thread lock, so concurrent first calls share one manager.
+    """
+
+    __slots__ = ("_by_loop", "_lock", "_outside_loop", "multi_worker_warning_emitted")
+
+    def __init__(self) -> None:
+        self._by_loop: WeakKeyDictionary[asyncio.AbstractEventLoop, QuestionManager] = WeakKeyDictionary()
+        self._lock = Lock()
+        self._outside_loop: QuestionManager | None = None
+        self.multi_worker_warning_emitted = False
+
+    def get(self) -> QuestionManager:
+        loop: asyncio.AbstractEventLoop | None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        with self._lock:
+            if loop is None:
+                if self._outside_loop is None:
+                    self._outside_loop = self._create()
+                return self._outside_loop
+            manager = self._by_loop.get(loop)
+            if manager is None:
+                manager = self._create()
+                self._by_loop[loop] = manager
+            return manager
+
+    def _create(self) -> QuestionManager:
+        """A new manager; warns once per process when several HTTP workers would each hold their own waiters."""
+        manager = QuestionManager()
+        worker_count = settings.http_worker_count
+        if worker_count > 1 and not self.multi_worker_warning_emitted:
+            logger.warning(
+                f"QuestionManager waiters are process-local; Redis mirroring is used when configured "
+                f"for cross-worker responses (configured_workers={worker_count}).",
+            )
+            self.multi_worker_warning_emitted = True
+        return manager
+
+
+question_managers = QuestionManagers()
 
 
 def get_question_manager() -> QuestionManager:
-    global _question_manager
-    global _question_manager_multi_worker_warning_emitted
-    loop: asyncio.AbstractEventLoop | None
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    with _question_manager_lock:
-        if loop is None:
-            if _question_manager is None:
-                _question_manager = QuestionManager()
-                worker_count = settings.http_worker_count
-                if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
-                    logger.warning(
-                        f"QuestionManager waiters are process-local; Redis mirroring is used when configured "
-                        f"for cross-worker responses (configured_workers={worker_count}).",
-                    )
-                    _question_manager_multi_worker_warning_emitted = True
-            return _question_manager
-
-        manager = _question_managers_by_loop.get(loop)
-        if manager is None:
-            manager = QuestionManager()
-            _question_managers_by_loop[loop] = manager
-            worker_count = settings.http_worker_count
-            if worker_count > 1 and not _question_manager_multi_worker_warning_emitted:
-                logger.warning(
-                    f"QuestionManager waiters are process-local; Redis mirroring is used when configured "
-                    f"for cross-worker responses (configured_workers={worker_count}).",
-                )
-                _question_manager_multi_worker_warning_emitted = True
-        return manager
+    return question_managers.get()
