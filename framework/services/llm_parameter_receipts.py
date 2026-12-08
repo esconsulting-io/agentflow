@@ -202,7 +202,7 @@ async def backfill_parameter_page(*, after: str | None, page_size: int = 200, ap
                 SELECT conversation_id,call_id FROM llm_usage_events
                 WHERE usage_event_key=p.usage_event_key LIMIT 1
             ) u ON true ORDER BY p.usage_event_key
-        """),  # noqa: S608  # QRY-5: cursor_filter is a fixed clause literal; the cursor value is bound
+        """),  # noqa: S608  # QRY-5[literal-fragment]: cursor_filter is a fixed clause literal; the cursor value is bound
                     {"after": after, "page_size": page_size},
                 )
             )

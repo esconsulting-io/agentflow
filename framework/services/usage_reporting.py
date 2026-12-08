@@ -20,4 +20,4 @@ def agent_usage_select(extra_select: str, order_by: str) -> str:
             usage_rows.agent_id,
             COALESCE(usage_rows.agent_id, usage_rows.agent_name, 'unattributed')
         ORDER BY {order_by}
-        """  # noqa: S608  # QRY-5: callers pass fixed select-list and ORDER BY literals, never request values
+        """  # noqa: S608  # QRY-5[sql-builder]: callers pass fixed select-list and ORDER BY literals, never request values

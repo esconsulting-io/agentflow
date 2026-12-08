@@ -114,7 +114,7 @@ async def read_catalog_rows(
                        OR NOT (regexp_replace(d.source_file, '^.*/', '') = ANY(CAST(:denied_files AS text[]))))
             ) indexed ON true
             ORDER BY k.created_at DESC, k.id DESC
-            """  # noqa: S608  # QRY-5: where_clause is fixed SQL built at authorized call sites; values are bound
+            """  # noqa: S608  # QRY-5[sql-builder]: where_clause is fixed SQL built at authorized call sites; values are bound
         ),
         params,
     )
@@ -131,7 +131,7 @@ async def readable_active_kb_ids(
             SELECT k.id::text AS kb_id FROM knowledge_bases k
             WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
               AND k.is_active = true AND k.available = true {access_sql}
-        """),  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
+        """),  # noqa: S608  # QRY-5[sql-builder]: access/where fragments are fixed SQL from catalog_access; values are bound
         {**access_params, "kb_ids": kb_ids},
     )
     return set(result.scalars())
@@ -153,7 +153,7 @@ async def readable_kb_records(
         WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
           AND k.is_active = true {availability_sql} {access_sql}
         ORDER BY k.id
-        """)  # noqa: S608  # QRY-5: access/where fragments are fixed SQL from catalog_access; values are bound
+        """)  # noqa: S608  # QRY-5[sql-builder]: access/where fragments are fixed SQL from catalog_access; values are bound
     )
     return list((await session.execute(statement, {**access_params, "kb_ids": kb_ids})).scalars())
 

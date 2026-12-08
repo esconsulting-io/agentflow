@@ -19,7 +19,7 @@ def managed_file_read_predicate(denied_param: str) -> str:
                 for field in ("filename", "original_filename", "file_name")
             ],
             f"(kb_id::text || '/' || document_id) <> ALL({denied_param})",
-            "NOT EXISTS (SELECT 1 FROM kb_source_files AS denied_source "  # noqa: S608  # QRY-5: denied_param is validated as a $N::text[] placeholder above
+            "NOT EXISTS (SELECT 1 FROM kb_source_files AS denied_source "  # noqa: S608  # QRY-5[bind-placeholder]: denied_param is validated as a $N::text[] placeholder above
             "WHERE denied_source.kb_id = kb_documents.kb_id "
             "AND denied_source.document_id = kb_documents.document_id "
             f"AND denied_source.original_filename = ANY({denied_param}))",

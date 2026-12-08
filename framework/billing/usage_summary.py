@@ -105,7 +105,7 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
         SELECT GREATEST(:today, CAST(:hour AS timestamptz) - INTERVAL '1 hour',
             COALESCE((SELECT covered_before FROM usage_summary_hour_state
             WHERE tenant_name = :tenant), :hour)) AS tail
-    )"""  # noqa: S608  # QRY-5: `scope_sql`/`read_scope` are caller literal predicates; DAILY_* and the projection version are module constants
+    )"""  # noqa: S608  # QRY-5[sql-builder]: `scope_sql`/`read_scope` are caller literal predicates; DAILY_* and the projection version are module constants
         + source
         + f"""
     , coverage AS MATERIALIZED (
@@ -149,7 +149,7 @@ def reporting_windows_cte(*, scope_sql: str = "", include_funder: bool = False) 
         SELECT daily_rows.*, usage_day::timestamp AT TIME ZONE 'UTC' AS created_at
         FROM daily_rows WHERE (SELECT ready FROM coverage) {scope_sql}
     )
-    """  # noqa: S608  # QRY-5: `scope_sql`/`read_scope` are caller literal predicates; DAILY_* and the projection version are module constants
+    """  # noqa: S608  # QRY-5[sql-builder]: `scope_sql`/`read_scope` are caller literal predicates; DAILY_* and the projection version are module constants
     )
 
 
@@ -231,13 +231,13 @@ async def refresh_usage_summary_day(
     )
     await session.execute(
         sa.text(
-            reporting_source_cte(bounded=True)  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
+            reporting_source_cte(bounded=True)  # noqa: S608  # QRY-5[sql-builder]: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
             + f"""
             INSERT INTO usage_summary_daily(
                 tenant_name, {DAILY_COLUMNS}, duration_sum_ms, duration_samples, projection_version)
             SELECT :tenant, day_rows.*, {USAGE_SUMMARY_PROJECTION_VERSION}
             FROM ({_aggregate_select(durations=True)}) day_rows
-        """  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
+        """  # noqa: S608  # QRY-5[sql-builder]: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
         ),
         values,
     )
@@ -330,11 +330,11 @@ async def refresh_usage_summary_hour(
     )
     await session.execute(
         sa.text(
-            reporting_source_cte(bounded=True)  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
+            reporting_source_cte(bounded=True)  # noqa: S608  # QRY-5[sql-builder]: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
             + f"""
         INSERT INTO usage_summary_hourly(tenant_name, {DAILY_COLUMNS}, usage_hour, projection_version)
         SELECT :tenant, hourly.*, :since, {USAGE_SUMMARY_PROJECTION_VERSION} FROM ({DAILY_AGGREGATE_SELECT}) hourly
-    """  # noqa: S608  # QRY-5: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
+    """  # noqa: S608  # QRY-5[sql-builder]: DAILY_COLUMNS/DAILY_AGGREGATE_SELECT/USAGE_SUMMARY_PROJECTION_VERSION are module constants
         ),
         values,
     )

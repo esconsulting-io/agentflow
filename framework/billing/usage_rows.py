@@ -62,7 +62,7 @@ usage_rows AS (
       AND event.created_at >= :since
       {event_until}
 )
-"""  # noqa: S608  # QRY-5: `adjusted_until`/`event_until` are literals picked by the `bounded` bool; the bound binds as :until
+"""  # noqa: S608  # QRY-5[literal-fragment]: `adjusted_until`/`event_until` are literals picked by the `bounded` bool; the bound binds as :until
 
 
 USAGE_ROWS_CTE = usage_rows_cte()

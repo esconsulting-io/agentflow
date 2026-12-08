@@ -63,7 +63,7 @@ _BULK_DURABLE_SOURCE_SQL = sa.text(
     FROM ranked JOIN conversation_parts p USING (id)
     WHERE ranked.rank <= 2
     ORDER BY ranked.cache_id, ranked.rank
-    """  # noqa: S608  # QRY-5: only module constants CACHED_TOOL_RESULT_KEY and _PART_COLUMNS
+    """  # noqa: S608  # QRY-5[module-constant]: only module constants CACHED_TOOL_RESULT_KEY and _PART_COLUMNS
 )
 # A saved response (even revoked) takes precedence over an in-flight request.
 # This is one batched provenance read, never one execution lookup per reference.
@@ -83,7 +83,7 @@ _BULK_PROVENANCE_SQL = sa.text(
     FROM ranked JOIN conversation_parts p USING (id)
     WHERE ranked.rank <= 2
     ORDER BY p.call_id, ranked.rank
-    """  # noqa: S608  # QRY-5: only the module constant _PART_COLUMNS
+    """  # noqa: S608  # QRY-5[module-constant]: only the module constant _PART_COLUMNS
 )
 _CACHE_ID_RE = re.compile(r"cr_[a-f0-9]{12}")
 

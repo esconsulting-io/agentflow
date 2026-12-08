@@ -83,11 +83,11 @@ _PROJECTIONS = {
     "FROM agent_knowledge_bases a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
 }
 _CONFIGURATION_QUERY = text(
-    "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "  # noqa: S608  # QRY-5: joins only the literal _PROJECTIONS entries above
+    "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "  # noqa: S608  # QRY-5[module-constant]: joins only the literal _PROJECTIONS entries above
     "SELECT s.child_id FROM agent_subagents s JOIN reachable r ON r.id=s.parent_id "
     "JOIN agents a ON a.id=s.child_id AND a.is_active WHERE s.is_active) SELECT jsonb_build_object("
     + ",".join(
-        f"'{name}',(SELECT jsonb_agg(value ORDER BY value::text) FROM ({query}) rows)"  # noqa: S608  # QRY-5: name/query are the literal _PROJECTIONS entries
+        f"'{name}',(SELECT jsonb_agg(value ORDER BY value::text) FROM ({query}) rows)"  # noqa: S608  # QRY-5[module-constant]: name/query are the literal _PROJECTIONS entries
         for name, query in _PROJECTIONS.items()
     )
     + ")"

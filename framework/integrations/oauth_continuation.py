@@ -87,7 +87,7 @@ async def _mint_oauth_continuation_authority(
                 WHERE newer.conversation_id = action.conversation_id AND newer.part_type = 'user'
                   AND newer.seq > action.original_user_seq AND {visible_root_message_sql("newer")}
               )
-        """),  # noqa: S608  # QRY-5: visible_root_message_sql('newer') returns a fixed predicate for a literal alias
+        """),  # noqa: S608  # QRY-5[sql-builder]: visible_root_message_sql('newer') returns a fixed predicate for a literal alias
                 {
                     "id": parse_action_request_id(request_id),
                     "user_id": principal.user_id,

@@ -249,7 +249,7 @@ async def update_brand_profile(
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5: set_clauses holds only _UPDATE_SET_CLAUSES[column] entries for validated fields
+            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5[literal-fragment]: set_clauses holds only _UPDATE_SET_CLAUSES[column] entries for validated fields
             params,
         )
         await session.commit()
@@ -284,7 +284,7 @@ async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
-            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5: set_clauses holds only _RESET_SET_CLAUSES entries for BRAND_PROFILE_FIELDS
+            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5[literal-fragment]: set_clauses holds only _RESET_SET_CLAUSES entries for BRAND_PROFILE_FIELDS
             params,
         )
         await session.commit()

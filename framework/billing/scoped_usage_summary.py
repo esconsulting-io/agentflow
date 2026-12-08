@@ -63,7 +63,7 @@ async def load_scoped_usage_summary(
         (
             await session.execute(
                 sa.text(
-                    reporting_windows_cte(scope_sql=predicate, include_funder=True)  # noqa: S608  # QRY-5: `predicate` is the literal attribution/lineage filter built above; keys bind as params
+                    reporting_windows_cte(scope_sql=predicate, include_funder=True)  # noqa: S608  # QRY-5[sql-builder]: `predicate` is the literal attribution/lineage filter built above; keys bind as params
                     + """
         SELECT (SELECT ready FROM coverage) AS ready,
         (SELECT COALESCE(json_agg(r), '[]'::json)::text FROM (

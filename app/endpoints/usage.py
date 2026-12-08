@@ -227,8 +227,8 @@ def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> 
         since = ":earliest" if name == "comparison" else (":month_since" if name.startswith("monthly_") else ":since")
         scoped = f"""WITH usage_rows AS (
             SELECT * FROM reporting_rows WHERE dimension = '{dimension}' AND created_at >= {since}
-        ) {query}"""  # noqa: S608  # QRY-5: dimension/since come from the fixed `dimensions` map and literal bind names in this loop
-        sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")  # noqa: S608  # QRY-5: section alias `name` is a key of the caller's fixed `queries` map
+        ) {query}"""  # noqa: S608  # QRY-5[sql-builder]: dimension/since come from the fixed `dimensions` map and literal bind names in this loop
+        sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")  # noqa: S608  # QRY-5[sql-builder]: section alias `name` is a key of the caller's fixed `queries` map
     return sa.text(windows + "SELECT " + ", ".join(sections))
 
 
@@ -385,7 +385,7 @@ def _usage_entity_query(
         FROM entity_rollup
         LEFT JOIN entity_history USING ({keys})
         ORDER BY {order}
-        """  # noqa: S608  # QRY-5: with_sql/rollup_sql/source/timestamp/identities/volume are literal SQL passed by the two in-module callers
+        """  # noqa: S608  # QRY-5[sql-builder]: with_sql/rollup_sql/source/timestamp/identities/volume are literal SQL passed by the two in-module callers
     )
 
 
@@ -927,7 +927,7 @@ def _successful_execution_flag_expr(
                  WHERE unexecuted_response.id = {resp}id
                    AND unexecuted_response.output_data->>'executed' = 'false'
              )
-            THEN 1 ELSE 0 END"""  # noqa: S608  # QRY-5: req/resp aliases are literals from callers; outcomes is the fixed _non_success_completed_outcomes_sql() list
+            THEN 1 ELSE 0 END"""  # noqa: S608  # QRY-5[sql-builder]: req/resp aliases are literals from callers; outcomes is the fixed _non_success_completed_outcomes_sql() list
 
 
 def _part_duration_ms_expr(alias: str = "") -> str:
@@ -967,7 +967,7 @@ def _tool_call_rows_cte(*, bounded: bool = False) -> str:
             WHERE req.part_type = 'tool_request'
               AND req.started_at >= :history_since
               {until}
-        )"""  # noqa: S608  # QRY-5: until is one of two fixed clauses chosen by `bounded`; other parts are in-module expression helpers
+        )"""  # noqa: S608  # QRY-5[sql-builder]: until is one of two fixed clauses chosen by `bounded`; other parts are in-module expression helpers
 
 
 def _sub_agent_calls_cte(*, bounded: bool = False) -> str:
@@ -991,7 +991,7 @@ def _sub_agent_calls_cte(*, bounded: bool = False) -> str:
             WHERE cp.part_type = 'sub_agent_request'
               AND cp.started_at >= :history_since
               {until}
-        )"""  # noqa: S608  # QRY-5: until is one of two fixed clauses chosen by `bounded`; other parts are in-module expression helpers
+        )"""  # noqa: S608  # QRY-5[sql-builder]: until is one of two fixed clauses chosen by `bounded`; other parts are in-module expression helpers
 
 
 def _sub_agent_tool_counts_cte() -> str:
@@ -1040,7 +1040,7 @@ def _sub_agent_step_breakdown_ctes() -> str:
             FROM sub_agent_calls sa
             LEFT JOIN sub_agent_child_durations sacd ON sacd.sub_agent_part_id = sa.id
             GROUP BY sa.id
-        )"""  # noqa: S608  # QRY-5: only _part_duration_ms_expr("child"), a fixed expression helper, is interpolated
+        )"""  # noqa: S608  # QRY-5[sql-builder]: only _part_duration_ms_expr("child"), a fixed expression helper, is interpolated
 
 
 def _month_start(now: datetime) -> datetime:
@@ -1382,7 +1382,7 @@ async def _query_usage_events(
         FROM page_events event
         LEFT JOIN adjustment_totals adjustments ON adjustments.usage_event_id = event.id
         ORDER BY event.created_at DESC, event.id DESC
-        """  # noqa: S608  # QRY-5: where_sql is the fixed clause list from _event_filters plus the literal cursor clause; values are bound
+        """  # noqa: S608  # QRY-5[sql-builder]: where_sql is the fixed clause list from _event_filters plus the literal cursor clause; values are bound
     )
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -2167,7 +2167,7 @@ def _usage_comparison_queries() -> dict[str, sa.TextClause]:
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_request_duration_ms
         FROM usage_rows
-        """  # noqa: S608  # QRY-5: usage_rows is the fixed usage_rows_cte(bounded=True) CTE text
+        """  # noqa: S608  # QRY-5[sql-builder]: usage_rows is the fixed usage_rows_cte(bounded=True) CTE text
     )
     return {"usage_totals": usage_totals_sql, **_usage_operational_total_queries(bounded=True)}
 
@@ -2196,7 +2196,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
             FROM conversations
             WHERE created_at >= :history_since {conversation_until}
         ) activity_rows
-        """  # noqa: S608  # QRY-5: usage_rows is fixed CTE text; conversation_until is one of two literal clauses chosen by `bounded`
+        """  # noqa: S608  # QRY-5[sql-builder]: usage_rows is fixed CTE text; conversation_until is one of two literal clauses chosen by `bounded`
     )
     tool_totals_sql = sa.text(
         f"""
@@ -2211,7 +2211,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_tool_duration_ms
         FROM tool_call_rows
-        """  # noqa: S608  # QRY-5: only the _tool_call_rows_cte() helper's fixed CTE text is interpolated
+        """  # noqa: S608  # QRY-5[sql-builder]: only the _tool_call_rows_cte() helper's fixed CTE text is interpolated
     )
     latency_totals_sql = sa.text(
         f"""
@@ -2347,7 +2347,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
         CROSS JOIN main_agent_run_totals
         CROSS JOIN main_agent_step_totals
         CROSS JOIN sub_agent_step_totals
-        """  # noqa: S608  # QRY-5: duration exprs come from fixed helpers; run_until/part_until are literal clauses chosen by `bounded`
+        """  # noqa: S608  # QRY-5[sql-builder]: duration exprs come from fixed helpers; run_until/part_until are literal clauses chosen by `bounded`
     )
     return {
         "conversation_activity": conversation_activity_sql,
@@ -2528,7 +2528,7 @@ async def get_skill_usage(
         FROM counts
         ORDER BY calls DESC, skill_name ASC NULLS LAST, file_path ASC NULLS LAST
         LIMIT :limit OFFSET :offset
-    """)  # noqa: S608  # QRY-5: action/file_column/skill_filter are literals chosen by `skill_name is None`; skill_name itself is bound
+    """)  # noqa: S608  # QRY-5[sql-builder]: action/file_column/skill_filter are literals chosen by `skill_name is None`; skill_name itself is bound
     params: dict[str, object] = {
         "tenant": tenant,
         "history_since": _history_since(since),
@@ -2617,7 +2617,7 @@ async def get_usage_metrics(
             AND request_groups.model IS NOT DISTINCT FROM model_history.model
         ORDER BY is_total DESC, requests DESC, request_groups.model ASC, request_groups.provider ASC
         LIMIT (:top_limit + 1)
-        """  # noqa: S608  # QRY-5: only the module constant _USAGE_ENTITY_TREND_LIMIT is interpolated
+        """  # noqa: S608  # QRY-5[sql-builder]: only the module constant _USAGE_ENTITY_TREND_LIMIT is interpolated
     )
     feedback_totals_sql = sa.text(
         """
@@ -2664,7 +2664,7 @@ async def get_usage_metrics(
         LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
         GROUP BY 1
         ORDER BY 1 ASC
-        """  # noqa: S608  # QRY-5: only the fixed _sub_agent_calls_cte()/_sub_agent_tool_counts_cte() CTE texts are interpolated
+        """  # noqa: S608  # QRY-5[sql-builder]: only the fixed _sub_agent_calls_cte()/_sub_agent_tool_counts_cte() CTE texts are interpolated
     )
     by_tool_sql = _usage_entity_query(
         f"WITH {_tool_call_rows_cte()}",
@@ -2717,7 +2717,7 @@ async def get_usage_metrics(
         LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
         LEFT JOIN sub_agent_step_breakdown ssb ON ssb.sub_agent_part_id = sa.id
         GROUP BY 1
-        """,  # noqa: S608  # QRY-5: sub_agent_name is the literal COALESCE template above, formatted with the fixed alias "sa"
+        """,  # noqa: S608  # QRY-5[literal-fragment]: sub_agent_name is the literal COALESCE template above, formatted with the fixed alias "sa"
         source="conversation_parts",
         history_filter="src.part_type = 'sub_agent_request' AND src.started_at >= :history_since",
         timestamp="src.started_at",

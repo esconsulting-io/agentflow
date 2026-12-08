@@ -41,7 +41,7 @@ ELIGIBLE = f"""
                     AND r.status IN ('queued', 'running'))
     AND EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.conversation_id = c.id
                 AND {visible_root_message_sql("cp")} AND cp.part_type = 'user' AND length(cp.content) > 0)
-"""  # noqa: S608  # QRY-5: TOPIC_POPULATION_SQL constant and visible_root_message_sql with literal alias 'cp'
+"""  # noqa: S608  # QRY-5[sql-builder]: TOPIC_POPULATION_SQL constant and visible_root_message_sql with literal alias 'cp'
 RETRYABLE = "p.status = 'retry' AND p.failure_streak < :max_streak AND p.retry_not_before <= now()"
 
 
@@ -236,7 +236,7 @@ async def candidates(limit: int, cutoff: datetime | None = None) -> list[str]:
                 OR c.last_message_at <= CAST(:cutoff AS timestamptz) AT TIME ZONE 'UTC' - interval '24 hours')
             AND (p.conversation_id IS NULL OR ({RETRYABLE}))
             ORDER BY c.last_message_at, c.id LIMIT :limit
-        """),  # noqa: S608  # QRY-5: ELIGIBLE/RETRYABLE module constants
+        """),  # noqa: S608  # QRY-5[module-constant]: ELIGIBLE/RETRYABLE module constants
             {**retry_parameters(), "limit": limit, "cutoff": cutoff},
         )
         return list(rows.scalars())
@@ -256,7 +256,7 @@ async def claim(conversation_id: str) -> str | None:
             ON CONFLICT (conversation_id) DO UPDATE SET status='claimed', claim_token=EXCLUDED.claim_token,
                 updated_at=now()
             WHERE {RETRYABLE}
-            RETURNING conversation_id"""),  # noqa: S608  # QRY-5: ELIGIBLE/RETRYABLE module constants
+            RETURNING conversation_id"""),  # noqa: S608  # QRY-5[module-constant]: ELIGIBLE/RETRYABLE module constants
                 {**retry_parameters(), "id": conversation_id, "token": token},
             )
             owned = result.first() is not None
@@ -282,7 +282,7 @@ async def transcript(conversation_id: str) -> list[dict[str, Any]]:
         result = await session.execute(
             text(f"""SELECT cp.id, cp.seq, cp.part_type, cp.content FROM conversation_parts cp
             WHERE cp.conversation_id=:id AND {visible_root_message_sql("cp")}
-            ORDER BY cp.seq, cp.id"""),  # noqa: S608  # QRY-5: visible_root_message_sql with a literal alias
+            ORDER BY cp.seq, cp.id"""),  # noqa: S608  # QRY-5[sql-builder]: visible_root_message_sql with a literal alias
             {"id": conversation_id},
         )
         return [dict(row) for row in result.mappings()]
@@ -301,7 +301,7 @@ async def prepare(conversation_id: str, token: str, rows: list[dict[str, Any]], 
             FROM conversations c WHERE c.id=p.conversation_id AND c.id=:id AND p.claim_token=CAST(:token AS uuid)
             AND p.status='claimed' AND {ELIGIBLE}
             AND (SELECT enabled AND revision=:revision FROM conversation_topic_settings)
-            RETURNING p.conversation_id"""),  # noqa: S608  # QRY-5: ELIGIBLE module constant
+            RETURNING p.conversation_id"""),  # noqa: S608  # QRY-5[module-constant]: ELIGIBLE module constant
             {
                 "id": conversation_id,
                 "token": token,
@@ -327,7 +327,7 @@ async def finish(
             failure_streak=p.failure_streak + CASE WHEN :benign THEN 0 ELSE 1 END,
             retry_not_before=now() + ({BACKOFF_SECONDS_SQL} * interval '1 second'), updated_at=now()
             WHERE conversation_id=:id AND claim_token=CAST(:token AS uuid) AND status IN ('claimed','dispatching')
-        """),  # noqa: S608  # QRY-5: BACKOFF_SECONDS_SQL module constant
+        """),  # noqa: S608  # QRY-5[module-constant]: BACKOFF_SECONDS_SQL module constant
             {
                 **retry_parameters(),
                 "id": conversation_id,
@@ -377,7 +377,7 @@ async def apply_result(
                 await session.execute(
                     text(f"""SELECT cp.id, cp.seq, cp.part_type, cp.content FROM conversation_parts cp
             WHERE cp.conversation_id=:id AND cp.id=ANY(CAST(:ids AS text[])) AND {visible_root_message_sql("cp")}
-            ORDER BY cp.seq,cp.id FOR UPDATE"""),  # noqa: S608  # QRY-5: visible_root_message_sql with a literal alias
+            ORDER BY cp.seq,cp.id FOR UPDATE"""),  # noqa: S608  # QRY-5[sql-builder]: visible_root_message_sql with a literal alias
                     {"id": conversation_id, "ids": [r["id"] for r in rows]},
                 )
             )

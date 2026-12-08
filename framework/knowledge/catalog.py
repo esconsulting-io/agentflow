@@ -77,7 +77,7 @@ async def list_knowledge_bases(
             params["agent_id"] = agent_id
         result = await scoped_session.execute(
             sa_text(
-                "SELECT kb.id::text, kb.name, kb.description, kb.available, "  # noqa: S608  # QRY-5: literal join/filter clauses chosen here; values are bind params
+                "SELECT kb.id::text, kb.name, kb.description, kb.available, "  # noqa: S608  # QRY-5[sql-builder]: literal join/filter clauses chosen here; values are bind params
                 "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
                 f"FROM knowledge_bases kb{assignment_join} WHERE kb.is_active = true"
                 f"{availability_clause}{assignment_clause} {access_clause}{scope_clause} ORDER BY kb.name"

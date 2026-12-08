@@ -365,7 +365,7 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
     payload_json = json.dumps(payload)
     row = await session.execute(
         sa.text(
-            "INSERT INTO persistence_outbox (handler, payload"  # noqa: S608  # QRY-5: usage_columns/usage_values/conflict_sql are fixed literals
+            "INSERT INTO persistence_outbox (handler, payload"  # noqa: S608  # QRY-5[literal-fragment]: usage_columns/usage_values/conflict_sql are fixed literals
             f"{usage_columns}) VALUES (:handler, CAST(:payload AS jsonb)"
             f"{usage_values}){conflict_sql} RETURNING id"
         ),
@@ -629,7 +629,7 @@ async def drain_outbox(limit: int = 50, *, queue: OutboxQueue = OutboxQueue.ALL)
         async with db.async_session_factory() as session:
             result = await session.execute(
                 sa.text(
-                    "SELECT id, handler, payload, attempts FROM persistence_outbox "  # noqa: S608  # QRY-5: predicate from the closed _OUTBOX_QUEUE_PREDICATES map
+                    "SELECT id, handler, payload, attempts FROM persistence_outbox "  # noqa: S608  # QRY-5[literal-fragment]: predicate from the closed _OUTBOX_QUEUE_PREDICATES map
                     f"WHERE next_retry_at <= NOW(){predicate} AND id != ALL(CAST(:discovered_ids AS uuid[])) "
                     "ORDER BY next_retry_at ASC LIMIT 1"
                 ),

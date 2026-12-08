@@ -517,7 +517,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
         values_sql = ", ".join(f"CAST(:{col} AS jsonb)" if col == "params" else f":{col}" for col in columns)
         await active_session.execute(
             sa.text(
-                f"INSERT INTO llm_request_snapshots ({', '.join(columns)}) VALUES ({values_sql}) "  # noqa: S608  # QRY-5: columns is the fixed literal list above; values bound
+                f"INSERT INTO llm_request_snapshots ({', '.join(columns)}) VALUES ({values_sql}) "  # noqa: S608  # QRY-5[literal-fragment]: columns is the fixed literal list above; values bound
                 "ON CONFLICT (usage_event_key) DO NOTHING"
             ),
             snapshot_params,

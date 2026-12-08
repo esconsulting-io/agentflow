@@ -358,7 +358,7 @@ async def begin_source_processing(
                         SELECT l.*, COALESCE(i.chunk_count, 0) AS chunk_count, i.matches_source
                         FROM locked l LEFT JOIN indexed i USING (document_id)
                         ORDER BY l.document_id
-                        """  # noqa: S608  # QRY-5: SOURCE_FILE_COLUMNS module constant
+                        """  # noqa: S608  # QRY-5[module-constant]: SOURCE_FILE_COLUMNS module constant
                     ),
                     {"kb_id": kb_id, "ids": [version.document_id for version in versions]},
                 )
@@ -516,7 +516,7 @@ async def read_source_file_page(
                     FROM summary s LEFT JOIN page p ON true
                     LEFT JOIN indexed i ON i.document_id = p.document_id
                     ORDER BY p.document_id
-                    """  # noqa: S608  # QRY-5: SOURCE_FILE_COLUMNS module constant
+                    """  # noqa: S608  # QRY-5[module-constant]: SOURCE_FILE_COLUMNS module constant
                     ),
                     {
                         "kb_id": kb_id,

@@ -65,6 +65,10 @@ def _family(*ids: str, ratchet: bool = False) -> dict[str, Rule]:
     return family
 
 
+# QRY-5/S608 blocks now; these tests exercise the ratchet and waiver-twin mechanics on a ratchet copy of it.
+S608_RATCHET = _family("QRY-5/S608", ratchet=True)
+
+
 # ------------------------------------------------------------------------------------------------ ratchet
 
 
@@ -156,7 +160,7 @@ def test_ruff_rules_are_ratcheted(repo: FakeRepo, capsys: pytest.CaptureFixture[
             return json
         """,
     )
-    rules = {**_family("QRY-5/S608"), **_family("LAYER-1/PLC0415")}
+    rules = {**_family("QRY-5/S608", ratchet=True), **_family("LAYER-1/PLC0415")}
     current = core.measure(core.collect(repo, list(rules.values())), rules)
     assert current == {"QRY-5/S608": {"framework/q.py": 1}, "LAYER-1/PLC0415": {"framework/q.py": 1}}
 
@@ -185,7 +189,7 @@ def test_noqa_without_rule_reason_counts_as_a_violation_and_reasoned_waivers_are
     found = sorted(
         (finding.rule, finding.line)
         for rule_id in ("QRY-5/S608", "ORG-1/C901", "LAYER-1/PLC0415", "ASYNC-1/ASYNC")
-        for finding in core.ruff_waivers(file, RULES[rule_id])
+        for finding in core.ruff_waivers(file, {**RULES, **S608_RATCHET}[rule_id])
     )
     assert found == [
         ("ASYNC-1/ASYNC-waived", 8),
@@ -226,7 +230,7 @@ def test_allow_comment_waives_engine_rules_and_needs_a_reason() -> None:
 
 
 def test_waived_count_may_rise_only_by_the_base_rules_drop_in_the_same_file() -> None:
-    rule = RULES["QRY-5/S608-waived"]
+    rule = S608_RATCHET["QRY-5/S608-waived"]
     baseline = {"QRY-5/S608": {"framework/x.py": 3}, "QRY-5/S608-waived": {"framework/x.py": 1}}
 
     # Two violations turned into reasoned waivers: base 3 -> 1, waived 1 -> 3, sum unchanged.
@@ -276,14 +280,15 @@ def test_new_file_may_take_over_violations_that_left_the_rest_of_the_diff() -> N
 
 
 def test_a_drop_spent_on_a_waiver_is_not_also_move_credit() -> None:
-    rule = RULES["QRY-5/S608"]
+    rule = S608_RATCHET["QRY-5/S608"]
     baseline = {"QRY-5/S608": {"framework/old.py": 2}}
     branch = BranchFiles(new=frozenset({"framework/new.py"}), other=frozenset({"framework/old.py"}))
     current = {
         "QRY-5/S608": {"framework/old.py": 0, "framework/new.py": 2},
         "QRY-5/S608-waived": {"framework/old.py": 1},
     }
-    assert core.move_credit(RULES, [rule], baseline, current, branch) == {"QRY-5/S608": {"framework/new.py": 1}}
+    rules = {**RULES, **S608_RATCHET}
+    assert core.move_credit(rules, [rule], baseline, current, branch) == {"QRY-5/S608": {"framework/new.py": 1}}
 
 
 def test_moving_code_into_a_new_file_passes_and_update_records_it(
@@ -525,7 +530,7 @@ def test_hook_mode_reports_to_claude_with_exit_2(
 
 def test_rule_selection_by_rulebook_id_pulls_in_waiver_twins() -> None:
     chosen = {rule.id for rule in cli.select(RULES, ["QRY-5"])}
-    assert chosen == {"QRY-5/S608", "QRY-5/S608-waived"}
+    assert chosen == {"QRY-5/S608", "QRY-5/formatted-sql", "QRY-5/formatted-sql-waived"}
     with pytest.raises(SystemExit):
         cli.select(RULES, ["NOPE-1"])
 

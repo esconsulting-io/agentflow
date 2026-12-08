@@ -53,11 +53,11 @@ async def _upsert_defaults(
                     WHERE existing.name = desired.name AND existing.id != desired.id)
                 ON CONFLICT (id) DO UPDATE SET {assignments}, updated_at = CURRENT_TIMESTAMP
                 WHERE ({current}) IS DISTINCT FROM ({proposed})
-            """),  # noqa: S608  # QRY-5: `table` is checked against `_DEFAULT_TABLES`; `columns` and `updated` passed require_sql_identifiers
+            """),  # noqa: S608  # QRY-5[fixed-identifier]: `table` is checked against `_DEFAULT_TABLES`; `columns` and `updated` passed require_sql_identifiers
             {"rows": json.dumps(rows[offset : offset + _BATCH_SIZE])},
         )
     result = await session.execute(
-        text(f"SELECT id::text, name FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),  # noqa: S608  # QRY-5: `table` is checked against `_DEFAULT_TABLES` by require_sql_identifiers
+        text(f"SELECT id::text, name FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),  # noqa: S608  # QRY-5[fixed-identifier]: `table` is checked against `_DEFAULT_TABLES` by require_sql_identifiers
         {"ids": [row["id"] for row in rows]},
     )
     actual = {row.id: row.name for row in result}

@@ -118,7 +118,7 @@ async def load_artifact_privacy_context(
         WHERE conversation_id = :conversation_id
           AND part_type IN ('tool_response', 'sub_agent_response')
           AND extra_metadata -> :private_result_key = 'true'::jsonb AND call_id IS NOT NULL
-    """)  # noqa: S608  # QRY-5: selected is a fixed clause literal; call IDs use an expanding bind param
+    """)  # noqa: S608  # QRY-5[literal-fragment]: selected is a fixed clause literal; call IDs use an expanding bind param
     parameters: dict[str, Any] = {
         "conversation_id": conversation_id,
         "cached_key": CACHED_TOOL_RESULT_KEY,

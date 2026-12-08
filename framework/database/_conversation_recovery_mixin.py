@@ -167,7 +167,7 @@ class _ConversationRecoveryMixin:
             # transactional index. Initial reads are complete; later reads need only
             # changed identities, including tombstones and out-of-order commits.
             trace_query = text(
-                "SELECT t.part_id, t.content_hash FROM agent_lab_trace_phase_payloads t "  # noqa: S608  # QRY-5: literal optional clause; ids are a bound array
+                "SELECT t.part_id, t.content_hash FROM agent_lab_trace_phase_payloads t "  # noqa: S608  # QRY-5[literal-fragment]: literal optional clause; ids are a bound array
                 "JOIN conversation_parts p ON p.id=t.part_id WHERE p.conversation_id=:conversation_id"
                 + (" AND t.part_id=ANY(:recovery_trace_ids)" if part_ids is not None else "")
             )

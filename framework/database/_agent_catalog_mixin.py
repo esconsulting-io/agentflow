@@ -121,7 +121,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 if assignments:
                     await session.execute(
                         text(
-                            f"UPDATE {table} AS assignment SET is_active = false "  # noqa: S608  # QRY-5: table/column come from the literal tuples of this loop
+                            f"UPDATE {table} AS assignment SET is_active = false "  # noqa: S608  # QRY-5[fixed-identifier]: table/column come from the literal tuples of this loop
                             "FROM agents AS agent, jsonb_to_recordset(CAST(:bindings AS jsonb)) "
                             "AS binding(agent_name text, resource_id text) "
                             "WHERE assignment.agent_id = agent.id AND agent.name = binding.agent_name "
@@ -330,7 +330,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         table, resource_column = _assignment_identifiers(table, resource_column)
         await session.execute(
             text(
-                f"UPDATE {table} SET is_active = ({resource_column} = ANY(CAST(:resource_ids AS uuid[]))), "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
+                f"UPDATE {table} SET is_active = ({resource_column} = ANY(CAST(:resource_ids AS uuid[]))), "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                 "updated_at = CURRENT_TIMESTAMP WHERE agent_id = :agent_id "
                 f"AND is_active IS DISTINCT FROM ({resource_column} = ANY(CAST(:resource_ids AS uuid[])))"
             ),
@@ -353,7 +353,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         )
         await session.execute(
             text(
-                f"INSERT INTO {table} (agent_id, {resource_column}, is_active{source_column}) "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
+                f"INSERT INTO {table} (agent_id, {resource_column}, is_active{source_column}) "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                 f"SELECT :agent_id, desired.resource_id, true{source_value} "
                 f"FROM unnest(CAST(:resource_ids AS uuid[])) AS desired(resource_id) "
                 f"ON CONFLICT (agent_id, {resource_column}) DO UPDATE SET "
@@ -1385,7 +1385,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
                         WHERE a.agent_id = :agent_id AND a.is_active = true
                         ORDER BY g.slug
-                        """  # noqa: S608  # QRY-5: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
+                        """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
                     ),
                     {"agent_id": agent_id},
                 )
@@ -1407,7 +1407,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         FROM agent_guardrails a
                         JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
                         WHERE a.agent_id = :agent_id AND g.slug = :guardrail_slug AND a.is_active = true
-                        """  # noqa: S608  # QRY-5: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
+                        """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
                     ),
                     {"agent_id": agent_id, "guardrail_slug": guardrail_slug},
                 )
@@ -1450,7 +1450,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.is_active = true
                   AND a.agent_id = :agent_id AND a.is_active = true
                 RETURNING {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
-                """  # noqa: S608  # QRY-5: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
+                """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
             ),
             {
                 "agent_id": agent_id,
@@ -1494,7 +1494,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
                 await session.execute(
                     text(
-                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active{source_column}) "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
+                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active{source_column}) "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         f"SELECT agent_id, CAST(:resource_id AS uuid), true{source_value} "
                         "FROM unnest(CAST(:agent_ids AS text[])) AS agent_id "
                         f"ON CONFLICT (agent_id, {resource_col}) DO UPDATE SET "
@@ -1533,7 +1533,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 if table in {"agent_skills", "agent_artifacts"}:
                     catalog_table = "skills" if table == "agent_skills" else "artifacts"
                     name = await session.scalar(
-                        text(f"SELECT name FROM {catalog_table} WHERE id = CAST(:resource_id AS uuid)"),  # noqa: S608  # QRY-5: catalog_table is one of two literals
+                        text(f"SELECT name FROM {catalog_table} WHERE id = CAST(:resource_id AS uuid)"),  # noqa: S608  # QRY-5[fixed-identifier]: catalog_table is one of two literals
                         {"resource_id": resource_id},
                     )
                     if name is not None:
@@ -1542,7 +1542,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         )
                 result = await session.execute(
                     text(
-                        f"UPDATE {table} SET is_active = false{source_update}, updated_at = CURRENT_TIMESTAMP "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
+                        f"UPDATE {table} SET is_active = false{source_update}, updated_at = CURRENT_TIMESTAMP "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         f"WHERE agent_id = :agent_id AND {resource_col} = CAST(:resource_id AS uuid)"
                     ),
                     {
@@ -1567,7 +1567,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             async with session_scope(self, session) as scoped:
                 result = await scoped.execute(
                     text(
-                        f"SELECT {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
+                        f"SELECT {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         f"WHERE agent_id = :agent_id AND is_active = true ORDER BY {resource_col}"
                     ),
                     {"agent_id": agent_id},
@@ -1594,7 +1594,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
                     text(
-                        f"SELECT agent_id, {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
+                        f"SELECT agent_id, {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         "WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND is_active = true "
                         f"ORDER BY agent_id, {resource_col}"
                     ),
@@ -1675,7 +1675,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
                     text(
-                        f"SELECT j.{resource_col}::text, a.id::text, a.name "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
+                        f"SELECT j.{resource_col}::text, a.id::text, a.name "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         f"FROM {table} j JOIN agents a ON a.id = j.agent_id "
                         f"WHERE j.is_active = true AND a.is_active = true "
                         f"AND j.{resource_col} = ANY(:ids) "

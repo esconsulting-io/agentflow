@@ -72,7 +72,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-4/offset](#qry_4_offset) | OFFSET pagination | ratchet | visitor |
 | [QRY-4/per-item-await](#qry_4_per_item_await) | per-item service read in a loop | ratchet | visitor |
 | [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
-| [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | ratchet | ruff |
+| [QRY-5/formatted-sql](#qry_5_formatted_sql) | formatted SQL reaches text()/execute() (shapes S608 misses) | ratchet | visitor |
+| [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | block | ruff |
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside the frame channel | block | visitor |
 | [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | ratchet | visitor |
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | ratchet | visitor |
@@ -2904,16 +2905,101 @@ def head(parts, prefix_end):
     return parts[:prefix_end]
 ```
 
+<a id="qry_5_formatted_sql"></a>
+
+## QRY-5/formatted-sql: formatted SQL reaches text()/execute() (shapes S608 misses)
+
+- Mode: ratchet
+- Detector: visitor in `rules/qry_5_formatted_sql.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-5/formatted-sql:<case>]: <reason>` on the line or the comment line above; allowed cases: `bind-placeholder`: only generated bind-parameter names or positions ($N, :key_N), generated CTE names or int indexes are interpolated; the values themselves bind; `fixed-identifier`: table or column identifiers come from a closed in-code allowlist (literal tuples, a fixed map, ORM column or model field names) or are checked against one (or by require_sql_identifiers / quote_identifier) before interpolation; `literal-fragment`: the interpolated text is a SQL literal chosen or joined in the same function (by a bool or None check, a fixed local list of clauses or a fixed local map); every runtime value binds as a parameter; `module-constant`: only module- or class-level constants are interpolated, and each is built from literals or a fixed in-code set of values (status lists, column lists, SQL fragments); no argument or row value reaches the text; `not-sql`: the formatted string is not SQL (prompt or schema text that happens to contain SQL keywords); `sql-builder`: the interpolated text comes from an in-code SQL builder: a helper that returns fixed SQL for literal arguments (a table alias, a flag), or a private builder whose every caller passes literal SQL; runtime values bind as parameters. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: S608 only recognises SELECT..FROM / INSERT..VALUES / UPDATE..SET / DELETE FROM text; DDL, SET statements and fragments formatted into a variable reach the database unchecked.
+- Fix: Bind every runtime value as a parameter (`text('... = :value')`, `$N` for asyncpg); interpolate identifiers only from a closed allowlist checked at the site. A site that is safe names its case: `# allow[QRY-5/formatted-sql:<case>]: <reason>`.
+- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+from sqlalchemy import text
+
+
+async def set_timeout(session, timeout_ms: int):
+    await session.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+
+
+async def drop(session, table: str):
+    await session.execute(sa.text("DROP TABLE " + table))
+
+
+async def lock(session, key: str):
+    statement = f"SELECT pg_advisory_xact_lock(hashtext('{key}'))"
+    await session.execute(text(statement))
+
+
+async def filtered(session, column: str, base_sql: str):
+    sql = base_sql
+    sql += f" AND {column} IS NOT NULL"
+    await session.execute(text(sql))
+
+
+async def grant(connection, role: str):
+    await connection.exec_driver_sql("GRANT SELECT ON agents TO %s" % role)
+
+
+async def search(conn, ef: int):
+    await conn.execute(f"SET LOCAL hnsw.ef_search = {ef}")
+
+
+async def database_size(conn, name: str):
+    return await conn.fetchval("SELECT pg_database_size('{}')".format(name))
+```
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import text
+
+
+async def analyze(session, table: str):
+    # allow[QRY-5/formatted-sql]: table is internal
+    await session.execute(text(f"ANALYZE {table}"))
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import text
+
+
+async def set_timeout(session, timeout_ms: int):
+    # Values bind; SET takes no bind, so use set_config with a parameter.
+    await session.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(timeout_ms)})
+
+
+async def plain(session):
+    await session.execute(text(f"SELECT 1"))  # an f-string without a field is a literal
+
+
+async def owned_by_s608(session, user_id: str):
+    # SELECT .. FROM text is ruff S608's; this rule does not count it a second time.
+    await session.execute(text(f"SELECT id FROM agents WHERE owner = '{user_id}'"))  # noqa: S608
+
+
+async def passed_through(session, statement):
+    await session.execute(text(statement))  # nothing is formatted here
+```
+
 <a id="qry_5_s608"></a>
 
 ## QRY-5/S608: SQL text built from runtime values
 
-- Mode: ratchet
+- Mode: block
 - Detector: ruff `S608`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# noqa: S608  # QRY-5[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# noqa: S608  # QRY-5[<case>]: <reason>`; allowed cases: `bind-placeholder`: only generated bind-parameter names or positions ($N, :key_N), generated CTE names or int indexes are interpolated; the values themselves bind; `fixed-identifier`: table or column identifiers come from a closed in-code allowlist (literal tuples, a fixed map, ORM column or model field names) or are checked against one (or by require_sql_identifiers / quote_identifier) before interpolation; `literal-fragment`: the interpolated text is a SQL literal chosen or joined in the same function (by a bool or None check, a fixed local list of clauses or a fixed local map); every runtime value binds as a parameter; `module-constant`: only module- or class-level constants are interpolated, and each is built from literals or a fixed in-code set of values (status lists, column lists, SQL fragments); no argument or row value reaches the text; `not-sql`: the formatted string is not SQL (prompt or schema text that happens to contain SQL keywords); `sql-builder`: the interpolated text comes from an in-code SQL builder: a helper that returns fixed SQL for literal arguments (a table alias, a flag), or a private builder whose every caller passes literal SQL; runtime values bind as parameters. A waiver without an allowed case is debt (a violation).
 - Why: String-built SQL is an injection risk and defeats plan caching; bind parameters are neither.
-- Fix: Make every runtime value a bind parameter (text(...) with :name params). Interpolate identifiers only from a closed allowlist checked at the site. A true false positive (module constant) gets `# noqa: S608  # QRY-5: <reason>`.
+- Fix: Make every runtime value a bind parameter (text(...) with :name params). Interpolate identifiers only from a closed allowlist checked at the site. A site that is safe names its case: `# noqa: S608  # QRY-5[<case>]: <reason>`.
 - Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
 
 Violation (`framework/rules_fixture.py`):

@@ -84,7 +84,7 @@ async def guard_owned_catalog_write(
         table = _TABLES[kind]
         exists = (
             await session.execute(
-                text(f"SELECT 1 FROM {table} WHERE id=CAST(:id AS uuid)"),  # noqa: S608  # QRY-5: table = _TABLES[kind], the closed CatalogKind map
+                text(f"SELECT 1 FROM {table} WHERE id=CAST(:id AS uuid)"),  # noqa: S608  # QRY-5[fixed-identifier]: table = _TABLES[kind], the closed CatalogKind map
                 {"id": resource_id},
             )
         ).first()
@@ -123,7 +123,7 @@ async def catalog_owners(
              AND b.binding_document @> '{{"scoped_creation": true}}'::jsonb
             WHERE c.id IN (SELECT value::uuid FROM jsonb_array_elements_text(:ids))
             GROUP BY c.id, c.owner_scope
-        """).bindparams(  # noqa: S608  # QRY-5: table is looked up from the closed _TABLES map; IDs bound
+        """).bindparams(  # noqa: S608  # QRY-5[fixed-identifier]: table is looked up from the closed _TABLES map; IDs bound
             bindparam("ids", type_=JSONB)
         ),
         {"kind": kind, "ids": resource_ids},

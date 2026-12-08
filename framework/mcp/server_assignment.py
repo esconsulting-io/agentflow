@@ -41,7 +41,7 @@ async def load_assigned_mcp_server(
         row = (
             await scoped.execute(
                 text(
-                    f"SELECT s.* FROM mcp_servers s JOIN agents a ON a.id = :agent_id "  # noqa: S608  # QRY-5: `predicate` is an id-or-name literal (value binds as :server); `_EFFECTIVE_SERVER_ASSIGNMENT` is a module CTE
+                    f"SELECT s.* FROM mcp_servers s JOIN agents a ON a.id = :agent_id "  # noqa: S608  # QRY-5[literal-fragment]: `predicate` is an id-or-name literal (value binds as :server); `_EFFECTIVE_SERVER_ASSIGNMENT` is a module CTE
                     f"WHERE a.is_active AND a.available AND s.available AND {predicate} "
                     f"AND ({_EFFECTIVE_SERVER_ASSIGNMENT})"
                 ),
@@ -63,7 +63,7 @@ async def list_assigned_mcp_server_ids(
         rows = (
             await scoped.execute(
                 text(
-                    f"SELECT a.id AS agent_id, s.id::text AS server_id FROM agents a CROSS JOIN mcp_servers s "  # noqa: S608  # QRY-5: `_EFFECTIVE_SERVER_ASSIGNMENT` is a module-level CTE
+                    f"SELECT a.id AS agent_id, s.id::text AS server_id FROM agents a CROSS JOIN mcp_servers s "  # noqa: S608  # QRY-5[module-constant]: `_EFFECTIVE_SERVER_ASSIGNMENT` is a module-level CTE
                     f"WHERE a.id = ANY(CAST(:agent_ids AS text[])) AND a.is_active AND a.available AND s.available "
                     f"AND ({_EFFECTIVE_SERVER_ASSIGNMENT})"
                 ),

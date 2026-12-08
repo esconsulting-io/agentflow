@@ -876,7 +876,7 @@ class PostgreSQLDatabase(
                     SET extra_metadata = ({merged}),
                     updated_at = :updated_at
                     WHERE id = :conversation_id
-                    """  # noqa: S608  # QRY-5: fixed jsonb merge expressions chosen by a bool
+                    """  # noqa: S608  # QRY-5[literal-fragment]: fixed jsonb merge expressions chosen by a bool
                 )
                 result = await session.execute(
                     stmt,
@@ -2146,7 +2146,7 @@ class PostgreSQLDatabase(
                         )
                       )
                     RETURNING run.conversation_id
-                    """  # noqa: S608  # QRY-5: RECOVERABLE_FOREGROUND_STEP_SQL module constant
+                    """  # noqa: S608  # QRY-5[module-constant]: RECOVERABLE_FOREGROUND_STEP_SQL module constant
                 ),
                 {
                     "run_id": run_id,
@@ -2211,7 +2211,7 @@ class PostgreSQLDatabase(
                         FOR UPDATE OF run SKIP LOCKED
                     )
                     RETURNING run.conversation_id
-                    """  # noqa: S608  # QRY-5: RECOVERABLE_FOREGROUND_STEP_SQL module constant
+                    """  # noqa: S608  # QRY-5[module-constant]: RECOVERABLE_FOREGROUND_STEP_SQL module constant
                 ),
                 {
                     "stale_before": stale_before,
@@ -4886,7 +4886,7 @@ class PostgreSQLDatabase(
             )
             await session.execute(
                 text(
-                    "UPDATE conversations "  # noqa: S608  # QRY-5: structural_clause is '' or the literal structural_version bump
+                    "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: structural_clause is '' or the literal structural_version bump
                     "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
                     "    replay_version = replay_version + 1, "
                     "    append_seq = append_seq + 1"

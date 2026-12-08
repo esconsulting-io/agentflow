@@ -729,7 +729,7 @@ async def _retire_failed_attempt_parts(
                    structural_version = structural_version + 1,
                    updated_at = :now
              WHERE id = :conversation_id
-            """  # noqa: S608  # QRY-5: metadata_expr chains only ":key_N" bind placeholders built in the loop above
+            """  # noqa: S608  # QRY-5[bind-placeholder]: metadata_expr chains only ":key_N" bind placeholders built in the loop above
         ),
         params,
     )

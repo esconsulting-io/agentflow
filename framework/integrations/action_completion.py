@@ -237,7 +237,7 @@ async def _resolve_request_in_session(
     newer_user = bool(
         await session.scalar(
             sa.text(
-                "SELECT EXISTS (SELECT 1 FROM conversation_parts part "  # noqa: S608  # QRY-5: visible_root_message_sql('part') returns a fixed predicate for a literal alias
+                "SELECT EXISTS (SELECT 1 FROM conversation_parts part "  # noqa: S608  # QRY-5[sql-builder]: visible_root_message_sql('part') returns a fixed predicate for a literal alias
                 "WHERE part.conversation_id = :conversation_id AND part.part_type = 'user' "
                 f"AND part.seq > :seq AND {visible_root_message_sql('part')})"
             ),

@@ -238,7 +238,7 @@ async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: i
                   AND g.status IN {_active_status_sql()}
                 ORDER BY COALESCE(c.health_check_at, c.created_at) ASC, c.created_at ASC
                 LIMIT :limit
-                """  # noqa: S608  # QRY-5: _active_status_sql() renders the GOAL_ACTIVE_STATUSES constant
+                """  # noqa: S608  # QRY-5[module-constant]: _active_status_sql() renders the GOAL_ACTIVE_STATUSES constant
             ),
             {"now": now, "legacy_cutoff": legacy_cutoff, "limit": limit},
         )
@@ -266,7 +266,7 @@ async def _list_overdue_goal_ids(*, limit: int) -> list[str]:
                   AND g.status IN {_active_status_sql()}
                 ORDER BY g.deadline_at ASC, g.updated_at ASC
                 LIMIT :limit
-                """  # noqa: S608  # QRY-5: _active_status_sql() renders the GOAL_ACTIVE_STATUSES constant
+                """  # noqa: S608  # QRY-5[module-constant]: _active_status_sql() renders the GOAL_ACTIVE_STATUSES constant
             ),
             {"now": now, "limit": limit},
         )
@@ -362,7 +362,7 @@ async def _list_attention_reminder_goal_ids(
                       ) <= :cutoff
                 ORDER BY m.created_at ASC
                 LIMIT :limit
-                """  # noqa: S608  # QRY-5: ATTENTION_REMINDERS_METADATA_KEY is an imported module constant; cutoff/limits bound
+                """  # noqa: S608  # QRY-5[module-constant]: ATTENTION_REMINDERS_METADATA_KEY is an imported module constant; cutoff/limits bound
             ),
             {
                 "cutoff": cutoff,

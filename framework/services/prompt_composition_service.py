@@ -131,7 +131,7 @@ def prompt_composition_query(scope_sql: str) -> sa.TextClause:
                     AND embedding.created_at<:until AND embedding.id=e.id
                     AND COALESCE(embedding.metadata->>'operation', '')='embedding'
               )
-        ), scoped AS (SELECT * FROM events WHERE TRUE """  # noqa: S608  # QRY-5: scope_sql is a code-built predicate with bind placeholders only
+        ), scoped AS (SELECT * FROM events WHERE TRUE """  # noqa: S608  # QRY-5[sql-builder]: scope_sql is a code-built predicate with bind placeholders only
         + scope_sql
         + """), measured AS (
             SELECT e.created_at, e.input_tokens, s.usage_event_key AS snapshot_key,

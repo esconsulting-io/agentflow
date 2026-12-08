@@ -121,7 +121,7 @@ def classification_format(topics: list[Topic], settings: TopicSettings) -> dict:
                 "maxItems": 3 if selectable else 0,
                 "items": {"type": "string", **({"enum": [t.id for t in selectable]} if selectable else {})},
                 "description": (
-                    "Select relevant IDs from this catalog:\n" + catalog  # noqa: S608  # QRY-5: not SQL: JSON-schema description text
+                    "Select relevant IDs from this catalog:\n" + catalog  # noqa: S608  # QRY-5[not-sql]: not SQL: JSON-schema description text
                     if selectable
                     else "No existing topics are available. Propose a new topic."
                 ),

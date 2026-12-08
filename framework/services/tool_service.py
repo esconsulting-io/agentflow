@@ -1512,7 +1512,7 @@ class ToolService:
         async def execute_update(write_session: AsyncSession) -> None:
             await acquire_locks(write_session, [tool_lock_key(tool.name)])
             result = await write_session.execute(
-                sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),  # noqa: S608  # QRY-5: set_parts/where_parts hold only fixed clause literals with bind params
+                sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),  # noqa: S608  # QRY-5[literal-fragment]: set_parts/where_parts hold only fixed clause literals with bind params
                 params,
             )
             if getattr(result, "rowcount", None) == 0:

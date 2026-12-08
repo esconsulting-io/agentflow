@@ -45,7 +45,7 @@ _USER_EXPOSURE_EXISTS = sa.text(
                  OR (u.principal_type='service' AND u.user_id LIKE ANY(CAST(:bot_patterns AS text[]))))
             AND coalesce(u.budget_period_start, date_trunc('month',u.created_at AT TIME ZONE 'UTC')::date)=:period
     )
-    """  # noqa: S608  # QRY-5: `_EXPOSED_PHASES` is a module-level literal phase list
+    """  # noqa: S608  # QRY-5[module-constant]: `_EXPOSED_PHASES` is a module-level literal phase list
 )
 
 _RUN_EXPOSURE_EXISTS = sa.text(
@@ -55,7 +55,7 @@ _RUN_EXPOSURE_EXISTS = sa.text(
         WHERE p.tenant_name=:tenant AND p.phase IN {_EXPOSED_PHASES}
             AND (p.evidence #>> '{{dispatch_evidence,funding,run_budget,run_id}}') IS NOT NULL
     )
-    """  # noqa: S608  # QRY-5: `_EXPOSED_PHASES` is a module-level literal phase list
+    """  # noqa: S608  # QRY-5[module-constant]: `_EXPOSED_PHASES` is a module-level literal phase list
 )
 
 

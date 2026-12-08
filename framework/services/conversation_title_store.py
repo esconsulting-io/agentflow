@@ -64,7 +64,7 @@ async def refresh_seed(conversation_id: str, *, after_seq: int, through_seq: int
                 WHERE p.conversation_id=:id AND p.seq>:after AND p.seq<=:through AND {_HUMAN_USER_SQL}
                 LIMIT :interval
             ) eligible
-        """),  # noqa: S608  # QRY-5: _HUMAN_USER_SQL is a module constant (visible_root_message_sql("p") + fixed predicates)
+        """),  # noqa: S608  # QRY-5[module-constant]: _HUMAN_USER_SQL is a module constant (visible_root_message_sql("p") + fixed predicates)
             {"id": conversation_id, "after": after_seq, "through": through_seq, "interval": interval},
         )
         if count != interval:
@@ -77,7 +77,7 @@ async def refresh_seed(conversation_id: str, *, after_seq: int, through_seq: int
             WHERE p.conversation_id=:id AND p.seq<=:through AND {_HUMAN_USER_SQL}
                 AND length(trim(p.content))>0
             ORDER BY p.seq DESC LIMIT 6
-        """),  # noqa: S608  # QRY-5: _HUMAN_USER_SQL is a module constant (visible_root_message_sql("p") + fixed predicates)
+        """),  # noqa: S608  # QRY-5[module-constant]: _HUMAN_USER_SQL is a module constant (visible_root_message_sql("p") + fixed predicates)
                     {"id": conversation_id, "through": through_seq},
                 )
             )

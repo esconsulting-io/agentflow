@@ -237,7 +237,7 @@ async def update_brand_assets(
     async with db.async_session_factory() as session:
         await session.execute(
             # Columns are restricted to BRAND_ASSET_FIELDS above; values stay bound.
-            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # nosec B608  # QRY-5: set_clauses holds only _BRAND_ASSET_SET_CLAUSES constants
+            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # nosec B608  # QRY-5[literal-fragment]: set_clauses holds only _BRAND_ASSET_SET_CLAUSES constants
             {**validated, "id": _SINGLETON_ID, "updated_by": updated_by},
         )
         await session.commit()

@@ -130,7 +130,7 @@ ORDER BY
     updated_at DESC,
     id
 LIMIT :limit
-"""  # noqa: S608  # QRY-5: _ARCHIVAL_SCOPE_FILTER and FTS_QUERY_TSQUERY_SQL are module constants
+"""  # noqa: S608  # QRY-5[module-constant]: _ARCHIVAL_SCOPE_FILTER and FTS_QUERY_TSQUERY_SQL are module constants
 
 
 # Core memories have no embeddings, so they are matched by keyword only. Every active core row in the scope union
@@ -158,7 +158,7 @@ ORDER BY
     CASE WHEN scope = 'user' THEN 0 ELSE 1 END,
     updated_at DESC,
     id
-"""  # noqa: S608  # QRY-5: FTS_QUERY_TSQUERY_SQL constant and _recall_scope_filter('core') fixed SQL
+"""  # noqa: S608  # QRY-5[sql-builder]: FTS_QUERY_TSQUERY_SQL constant and _recall_scope_filter('core') fixed SQL
 
 
 # Exact ranking within the authorized scope. The materialized boundary prevents
@@ -181,7 +181,7 @@ FROM scoped
 WHERE (1 - distance) >= CAST(:min_score AS double precision)
 ORDER BY distance, id
 LIMIT :limit
-"""  # noqa: S608  # QRY-5: _ARCHIVAL_SCOPE_FILTER is a module constant
+"""  # noqa: S608  # QRY-5[module-constant]: _ARCHIVAL_SCOPE_FILTER is a module constant
 
 # Sleep-time consolidation candidate selection: the unexpired archival rows in exactly one scope (``agent_id`` is
 # NULL for user scope and matched exactly for agent scope) nearest the conversation slice's embedding.
@@ -1377,7 +1377,7 @@ class _MemoryMixin(SessionHost):
                     WHERE {_recall_scope_filter()}
                     ORDER BY updated_at DESC, id DESC
                     LIMIT :limit OFFSET :offset
-                """),  # noqa: S608  # QRY-5: _recall_scope_filter() returns fixed SQL; values are bind params
+                """),  # noqa: S608  # QRY-5[sql-builder]: _recall_scope_filter() returns fixed SQL; values are bind params
                 parameters,
             )
             matches = [_recall_match(row) for row in result.mappings().all()]
@@ -1385,7 +1385,7 @@ class _MemoryMixin(SessionHost):
             if not matches and offset:
                 stored = (
                     await scoped.execute(
-                        text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_recall_scope_filter()})"),  # noqa: S608  # QRY-5: fixed SQL from _recall_scope_filter()
+                        text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_recall_scope_filter()})"),  # noqa: S608  # QRY-5[sql-builder]: fixed SQL from _recall_scope_filter()
                         parameters,
                     )
                 ).scalar_one()
@@ -1466,7 +1466,7 @@ class _MemoryMixin(SessionHost):
         try:
             async with session_scope(self, session) as scoped:
                 result = await scoped.execute(
-                    text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_ARCHIVAL_NEEDS_EMBEDDING_SQL})"),  # noqa: S608  # QRY-5: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
+                    text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_ARCHIVAL_NEEDS_EMBEDDING_SQL})"),  # noqa: S608  # QRY-5[module-constant]: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     {"embedding_model": embedding_model},
                 )
                 return result.scalar_one()
@@ -1493,7 +1493,7 @@ class _MemoryMixin(SessionHost):
                           AND (CAST(:after_id AS text) IS NULL OR id > CAST(:after_id AS uuid))
                         ORDER BY id
                         LIMIT :limit
-                        """  # noqa: S608  # QRY-5: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
+                        """  # noqa: S608  # QRY-5[module-constant]: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     ),
                     {"embedding_model": embedding_model, "after_id": after_id, "limit": ARCHIVAL_REEMBED_PAGE_SIZE},
                 )
@@ -1549,7 +1549,7 @@ class _MemoryMixin(SessionHost):
                           AND memories.content = payload.embedded_content
                           AND {_ARCHIVAL_NEEDS_EMBEDDING_SQL}
                         RETURNING memories.id
-                        """  # noqa: S608  # QRY-5: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
+                        """  # noqa: S608  # QRY-5[module-constant]: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     ),
                     {"payload": json.dumps(payload), "embedding_model": embedding_model},
                 )

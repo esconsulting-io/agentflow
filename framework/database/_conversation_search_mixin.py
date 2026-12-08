@@ -405,7 +405,7 @@ class _ConversationSearchMixin(ConversationSearchHost):
                 ) top
                 JOIN conversation_parts p ON p.id = top.part_id
                 ORDER BY top.all_terms DESC, top.score DESC, top.anchor_seq ASC
-                """  # noqa: S608  # QRY-5: literal fragments chosen by conversation scope; values are bind params
+                """  # noqa: S608  # QRY-5[sql-builder]: literal fragments chosen by conversation scope; values are bind params
             ),
             {
                 "query": query,

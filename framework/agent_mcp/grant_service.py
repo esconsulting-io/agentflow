@@ -119,7 +119,7 @@ async def get_active_grant_for_exposure(
     async with get_async_session() as session:
         result = await session.execute(
             sa_text(
-                f"SELECT e.*, {_GRANT_SELECT} "  # nosec B608 - column list is a module constant  # noqa: S608  # QRY-5: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
+                f"SELECT e.*, {_GRANT_SELECT} "  # nosec B608 - column list is a module constant  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
                 "FROM agent_mcp_grants g JOIN agent_mcp_exposures e ON e.agent_id = g.agent_id "
                 "WHERE g.id = :grant_id AND g.public_id = :public_id AND e.public_id = :public_id "
                 "AND e.enabled AND g.revoked_at IS NULL"
@@ -201,7 +201,7 @@ async def create_grant_with_code(
 
 
 _LOCK_GRANT_WITH_EXPOSURE = (
-    f"SELECT {_GRANT_SELECT}, g.code_challenge AS g_code_challenge, "  # nosec B608 - column list is a module constant  # noqa: S608  # QRY-5: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
+    f"SELECT {_GRANT_SELECT}, g.code_challenge AS g_code_challenge, "  # nosec B608 - column list is a module constant  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
     "g.code_expires_at AS g_code_expires_at, g.refresh_token_hash AS g_refresh_token_hash, "
     "e.enabled AS exposure_enabled, e.public_id AS exposure_public_id, now() AS db_now "
     "FROM agent_mcp_grants g JOIN agent_mcp_exposures e ON e.agent_id = g.agent_id "
@@ -266,7 +266,7 @@ async def redeem_authorization_code(
             else:
                 updated = await session.execute(
                     sa_text(
-                        "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "  # noqa: S608  # QRY-5: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
+                        "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
                         "code_challenge = NULL, code_expires_at = NULL, "
                         "refresh_token_hash = :refresh_token_hash, previous_refresh_token_hash = NULL, "
                         "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "
@@ -361,7 +361,7 @@ async def rotate_refresh_token(
             else:
                 updated = await session.execute(
                     sa_text(
-                        "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "  # noqa: S608  # QRY-5: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
+                        "UPDATE agent_mcp_grants g SET user_permissions = CAST(:permissions AS jsonb), "  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
                         "previous_refresh_token_hash = g.refresh_token_hash, "
                         "refresh_token_hash = :new_hash, "
                         "refresh_expires_at = now() + make_interval(secs => CAST(:refresh_ttl_seconds AS integer)), "

@@ -37,7 +37,7 @@ async def sample_chunk_metadata(
     A KB without readable chunks maps to an empty list.
     """
     rows = await conn.fetch(
-        "SELECT k.kb_id::text AS kb_id, d.chunk_metadata, d.document_id, d.chunk_index, d.source_file, d.s3_key "  # noqa: S608  # QRY-5: managed_file_read_predicate with a literal placeholder
+        "SELECT k.kb_id::text AS kb_id, d.chunk_metadata, d.document_id, d.chunk_index, d.source_file, d.s3_key "  # noqa: S608  # QRY-5[sql-builder]: managed_file_read_predicate with a literal placeholder
         "FROM unnest($1::uuid[]) AS k(kb_id) CROSS JOIN LATERAL ("
         "SELECT id, chunk_metadata, document_id, chunk_index, source_file, s3_key FROM kb_documents "
         f"WHERE kb_id = k.kb_id AND {managed_file_read_predicate('$2::text[]')} "

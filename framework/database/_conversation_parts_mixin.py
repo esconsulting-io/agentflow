@@ -230,7 +230,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         # the row-with-NULL case (no prior bump) so the first writer wins.
         await session.execute(
             text(
-                "UPDATE conversations "  # noqa: S608  # QRY-5: structural_clause is '' or the literal structural_version bump; values are binds
+                "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: structural_clause is '' or the literal structural_version bump; values are binds
                 "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
                 "    last_message_at = CASE "
                 "        WHEN :is_visible "
@@ -757,7 +757,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     replay_clause = ", structural_version = structural_version + 1"
                 await active_session.execute(
                     text(
-                        "UPDATE conversations "  # noqa: S608  # QRY-5: replay_clause is built from literal replay/structural_version bumps; values are binds
+                        "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: replay_clause is built from literal replay/structural_version bumps; values are binds
                         "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
                         "    last_message_at = CASE "
                         "        WHEN :is_visible "
@@ -776,7 +776,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 structural_clause = ", structural_version = structural_version + 1" if structural_bump else ""
                 await active_session.execute(
                     text(
-                        "UPDATE conversations "  # noqa: S608  # QRY-5: structural_clause is '' or the literal structural_version bump
+                        "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: structural_clause is '' or the literal structural_version bump
                         "SET replay_version = replay_version + 1 "
                         f"{structural_clause} "
                         "WHERE id = :conversation_id"
@@ -929,7 +929,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 history_cursor_clauses.append("structural_version = structural_version + 1")
             await active_session.execute(
                 text(
-                    "UPDATE conversations "  # noqa: S608  # QRY-5: history_cursor_clauses holds only literal version-bump clauses; values are binds
+                    "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: history_cursor_clauses holds only literal version-bump clauses; values are binds
                     "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
                     f"    {', '.join(history_cursor_clauses)} "
                     "WHERE id = :conversation_id"
@@ -1488,7 +1488,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                                 aggregate_summary.streaming_text_signature,
                                 aggregate_summary.pending_execution_count,
                                 pending_summary.pending_rows,
-                                ("""  # noqa: S608  # QRY-5: PENDING_ROOT_WAKE_SQL is a module SQL constant; conversation_id is bound
+                                ("""  # noqa: S608  # QRY-5[module-constant]: PENDING_ROOT_WAKE_SQL is a module SQL constant; conversation_id is bound
                                 + PENDING_ROOT_WAKE_SQL
                                 + """) AS pending_collaboration
                             FROM type_summary
@@ -1566,7 +1566,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     (
                         await session.execute(
                             text(
-                                "SELECT c.replay_version, c.updated_at, "  # noqa: S608  # QRY-5: RECOVERY_CHANGE_IDS_SQL module constant
+                                "SELECT c.replay_version, c.updated_at, "  # noqa: S608  # QRY-5[module-constant]: RECOVERY_CHANGE_IDS_SQL module constant
                                 "       (SELECT cr.updated_at FROM conversation_runs cr "
                                 "        WHERE cr.conversation_id = c.id "
                                 "        ORDER BY cr.updated_at DESC, cr.id DESC LIMIT 1) AS runs_updated_at, "
@@ -2139,7 +2139,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                         "updated_at = :now",
                     ]
                     set_clauses.append(metadata_assignment)
-                    update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"  # noqa: S608  # QRY-5: literal SET clauses; metadata keys are bind params
+                    update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"  # noqa: S608  # QRY-5[literal-fragment]: literal SET clauses; metadata keys are bind params
                     await session.execute(text(update_sql), params)
             if replaced_parts:
                 await notify_conversation_stream_changed(conversation_id)
