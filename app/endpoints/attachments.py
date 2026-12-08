@@ -11,7 +11,6 @@ import os
 import shutil
 import tempfile
 from typing import Annotated, Any, Literal, overload
-import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
@@ -47,6 +46,7 @@ from framework.attachments import (
     ingest_file,
     search_attachment_files,
 )
+from framework.attachments.ingestion import attachment_temp_path
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
@@ -266,9 +266,9 @@ async def _write_upload_to_temp(file: UploadFile, original_filename: str) -> tup
         raise _upload_size_error(file.size)
 
     temp_dir = tempfile.mkdtemp(prefix="agentflow_upload_")
-    file_path = os.path.join(temp_dir, f"{uuid.uuid4()}_{original_filename}")
     bytes_written = 0
     try:
+        file_path = str(attachment_temp_path(temp_dir, original_filename))
         buffer = await asyncio.to_thread(open, file_path, "wb")
         with buffer:
             while chunk := await file.read(1024 * 1024):

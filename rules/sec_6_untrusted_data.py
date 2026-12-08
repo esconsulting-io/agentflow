@@ -105,7 +105,7 @@ RULES = [
     Rule(
         id="SEC-6/unsanitised-path-join",
         title="caller-supplied file name joined into a path",
-        mode="ratchet",
+        mode="block",
         detector=Visitor(check_path_joins),
         scope=PRODUCTION,
         fixtures="sec_6_unsanitised_path_join",

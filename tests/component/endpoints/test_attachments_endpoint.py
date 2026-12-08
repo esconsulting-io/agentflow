@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import Path
+import shutil
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException, UploadFile
@@ -80,6 +82,21 @@ async def test_upload_stream_rejects_oversized_body_without_buffering_the_full_p
     assert "max: 100MB" in exc_info.value.detail
     assert upload.read_sizes == [1024 * 1024] * 101
     assert upload.chunks == [b"unread"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "staged_name"),
+    [("notes.txt", "notes.txt"), ("../../escape.txt", "escape.txt"), ("/etc/passwd", "passwd")],
+)
+async def test_upload_stream_stages_the_file_under_its_own_temp_dir(filename, staged_name):
+    temp_dir, file_path = await attachments._write_upload_to_temp(_file(), filename)
+    try:
+        staged = Path(file_path)
+        assert staged.parent == Path(temp_dir).resolve()
+        assert staged.name == staged_name
+        assert staged.read_bytes() == b"hello"
+    finally:
+        shutil.rmtree(temp_dir)
 
 
 async def test_universal_upload_rejects_padded_conversation_id_before_access_check():

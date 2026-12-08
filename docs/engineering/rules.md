@@ -84,7 +84,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | block | ruff |
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside the frame channel | block | visitor |
 | [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | ratchet | visitor |
-| [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | ratchet | visitor |
+| [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | block | visitor |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
 | [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
 | [TEST-2/unconditional-skip](#test_2_unconditional_skip) | unconditional pytest skip | block | visitor |
@@ -4061,10 +4061,10 @@ async def run(proc, response):
 
 ## SEC-6/unsanitised-path-join: caller-supplied file name joined into a path
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/sec_6_untrusted_data.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[SEC-6/unsanitised-path-join:<case>]: <reason>` on the line or the comment line above; allowed cases: `code-owned-name`: the file name is a literal or constant chosen in this repo, never a request, upload, tool argument or remote listing. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[SEC-6/unsanitised-path-join:<case>]: <reason>` on the line or the comment line above; allowed cases: `code-owned-name`: the file name is a literal or constant chosen in this repo, never a request, upload, tool argument or remote listing. A waiver without an allowed case is debt (a violation).
 - Why: A file name such as `../../etc/cron.d/x` joined into a temp or storage path writes outside the intended directory. The check belongs where the path is built, not in every caller.
 - Fix: Build the path inside the function that writes it with `resolve_path_under_root(root, ...)` (framework/knowledge/upload_staging.py), which resolves the path and rejects anything that escapes the root. Never rely on callers to have cleaned the name.
 - Good example in the tree: `framework/knowledge/upload_staging.py:100`

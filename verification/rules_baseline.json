@@ -1630,12 +1630,6 @@
       "framework/spreadsheets/engine.py": 1
     },
     "SEC-6/unbounded-pipe-read-waived": {},
-    "SEC-6/unsanitised-path-join": {
-      "app/endpoints/attachments.py": 1,
-      "framework/attachments/ingestion.py": 1,
-      "framework/slack/file_ingest.py": 1
-    },
-    "SEC-6/unsanitised-path-join-waived": {},
     "STRM-1/streaming-response": {
       "app/endpoints/knowledge_bases/preview.py": 1
     },

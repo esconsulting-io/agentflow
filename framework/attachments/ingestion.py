@@ -50,6 +50,7 @@ from framework.database import connection
 from framework.database.base import AttachmentData
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.knowledge.sources.slide_deck import asset_key, load_slide_deck
+from framework.knowledge.upload_staging import resolve_path_under_root
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
@@ -68,6 +69,33 @@ _TOKEN_COUNT_MODEL = "gpt-5.4"
 # ``str`` patterns ``\s`` is exactly ``str.isspace()``, so collapsing these
 # runs is the same normalization ``" ".join(text.split())`` performs.
 _EXCERPT_WORD = re.compile(r"\S+")
+
+_PATH_SEPARATORS = re.compile(r"[/\\]")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+# One path component; most filesystems cap it at 255 bytes.
+_MAX_TEMP_NAME_BYTES = 255
+_MAX_TEMP_SUFFIX_BYTES = 16
+_FALLBACK_TEMP_NAME = "attachment"
+
+
+def attachment_temp_path(temp_dir: str, filename: str) -> Path:
+    """The staging path for ``filename`` inside the fresh, single-file ``temp_dir``.
+
+    Only the name's last segment is used, with control characters replaced and over-long names shortened, and the
+    result is resolved and checked to stay inside ``temp_dir``. The extension survives because parsers and the S3
+    content type read it from the path. Callers keep the original name for display and metadata.
+    """
+    name = _CONTROL_CHARS.sub("_", _PATH_SEPARATORS.split(filename)[-1]).strip()
+    if name in {"", ".", ".."}:
+        name = _FALLBACK_TEMP_NAME
+    if len(name.encode()) > _MAX_TEMP_NAME_BYTES:
+        suffix = Path(name).suffix
+        if len(suffix.encode()) > _MAX_TEMP_SUFFIX_BYTES:
+            suffix = ""
+        stem = name[: len(name) - len(suffix)] if suffix else name
+        stem_budget = _MAX_TEMP_NAME_BYTES - len(suffix.encode())
+        name = stem.encode()[:stem_budget].decode(errors="ignore") + suffix
+    return resolve_path_under_root(Path(temp_dir), name, detail="Attachment filename cannot escape its temp directory")
 
 
 def _normalize_excerpt_prefix(text: str) -> str:
@@ -756,8 +784,8 @@ async def ingest_bytes(
     ext = Path(cleaned_filename).suffix.lower()
 
     temp_dir = tempfile.mkdtemp(prefix="agentflow_save_as_file_")
-    temp_path = os.path.join(temp_dir, f"{file_id}_{cleaned_filename}")
     try:
+        temp_path = str(attachment_temp_path(temp_dir, cleaned_filename))
         await asyncio.to_thread(Path(temp_path).write_bytes, content_bytes)
 
         s3_service = get_s3_service(normalized_tenant)

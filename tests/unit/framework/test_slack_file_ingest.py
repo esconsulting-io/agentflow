@@ -100,6 +100,33 @@ async def test_ingest_slack_file_downloads_with_auth_persists_sanitized_provenan
 
 
 @pytest.mark.asyncio
+async def test_ingest_slack_file_stages_a_hostile_name_inside_its_temp_dir_and_keeps_the_original() -> None:
+    hostile_name = "..\\..\\re\x00port.txt"
+    session = _FakeSession(file_info=_files_info(name=hostile_name), download_content=b"hello from slack")
+    captured: dict[str, Any] = {}
+
+    async def fake_ingest_file(**kwargs: Any) -> dict[str, Any]:
+        path = Path(kwargs["file_path"])
+        captured.update(kwargs, staged_bytes=path.read_bytes(), staged_name=path.name, staged_dir=path.parent.name)
+        return {"file_id": "attachment-1"}
+
+    await file_ingest.ingest_slack_file(
+        "F123",
+        agent_id="MainAgent",
+        conversation_id="conv-1",
+        tenant="tenant-a",
+        session=session,
+        bearer_token="xoxb-secret",
+        ingest_file_fn=fake_ingest_file,
+    )
+
+    assert captured["staged_name"] == "re_port.txt"
+    assert captured["staged_dir"].startswith("agentflow_slack_file_")
+    assert captured["staged_bytes"] == b"hello from slack"
+    assert captured["original_filename"] == hostile_name
+
+
+@pytest.mark.asyncio
 async def test_ingest_slack_file_rejects_unsupported_type_before_download() -> None:
     session = _FakeSession(
         file_info=_files_info(name="payload.exe", mimetype="application/x-msdownload", filetype="exe")

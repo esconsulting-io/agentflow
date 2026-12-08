@@ -3,9 +3,11 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 import sys
 import tracemalloc
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -1244,3 +1246,73 @@ async def test_ingest_file_still_tokenizes_a_preview_within_the_guard(monkeypatc
 
     assert tokenizer_calls == [len(parsed_text)]
     assert result["metadata"]["estimated_tokens"] == 42
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected_name"),
+    [
+        ("report.pdf", "report.pdf"),
+        ("../../etc/passwd", "passwd"),
+        ("/etc/cron.d/job.txt", "job.txt"),
+        ("..\\..\\windows\\evil.docx", "evil.docx"),
+        ("nested/dir/notes.md", "notes.md"),
+        ("rep\x00ort\n.csv", "rep_ort_.csv"),
+        ("..", "attachment"),
+        ("../", "attachment"),
+        ("", "attachment"),
+        (f"{'é' * 200}.xlsx", f"{'é' * 125}.xlsx"),
+    ],
+)
+def test_attachment_temp_path_keeps_only_a_contained_basename_with_its_extension(tmp_path, filename, expected_name):
+    temp_path = ingestion_module.attachment_temp_path(str(tmp_path), filename)
+
+    assert temp_path.parent == tmp_path.resolve()
+    assert temp_path.name == expected_name
+
+
+@pytest.mark.asyncio
+async def test_ingest_bytes_stages_a_traversal_name_inside_its_temp_dir_and_keeps_the_original_name(monkeypatch):
+    staged: dict[str, Any] = {}
+    stored_rows = []
+
+    class _FakeS3:
+        async def upload_file(self, local_file_path: str, _file_type: str, *path_parts: str, **kwargs):
+            staged["path"] = Path(local_file_path)
+            staged["bytes"] = Path(local_file_path).read_bytes()
+            staged["original_name"] = kwargs["metadata"]["original_name"]
+            return "/".join(path_parts)
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.ingest_bytes(
+        content_bytes=b"payload",
+        filename="../../escape.txt",
+        content_type="text/plain",
+        agent_id="universal",
+        conversation_id=None,
+        tenant="tenant-a",
+        source="test",
+    )
+
+    staged_path = staged["path"]
+    assert staged_path.name == "escape.txt"
+    assert staged_path.parent.name.startswith("agentflow_save_as_file_")
+    assert staged["bytes"] == b"payload"
+    assert not staged_path.parent.exists()
+    assert staged["original_name"] == "../../escape.txt"
+    assert [row.filename for row in stored_rows] == ["../../escape.txt"]
+    assert result["name"] == "../../escape.txt"

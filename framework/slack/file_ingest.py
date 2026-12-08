@@ -11,7 +11,7 @@ import re
 import tempfile
 from typing import Any
 
-from framework.attachments.ingestion import ingest_file
+from framework.attachments.ingestion import attachment_temp_path, ingest_file
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.models.enums import FileType
 from framework.security.redaction import redact_text
@@ -413,7 +413,7 @@ async def ingest_slack_file(
         raise SlackFileIngestError("An HTTP session with get() is required to download Slack files")
 
     with tempfile.TemporaryDirectory(prefix="agentflow_slack_file_") as temp_dir:
-        temp_path = Path(temp_dir) / metadata.filename
+        temp_path = attachment_temp_path(temp_dir, metadata.filename)
         await download_slack_file_to_path(
             metadata,
             temp_path,
