@@ -21,6 +21,21 @@ class _ExecuteResult:
         return self._grant
 
 
+class _Transaction:
+    """``session.begin()``: commits on a clean exit, as the real transaction does."""
+
+    def __init__(self, session) -> None:
+        self._session = session
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            await self._session.commit()
+        return False
+
+
 class _GrantSession:
     def __init__(self, grant: object | None, captured: dict[str, object]) -> None:
         self._grant = grant
@@ -38,6 +53,9 @@ class _GrantSession:
 
     async def commit(self):
         self._captured["committed"] = True
+
+    def begin(self):
+        return _Transaction(self)
 
 
 class _GrantSessionFactory:

@@ -28,6 +28,7 @@ from framework.database.migration_models import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
@@ -86,6 +87,8 @@ class _ConversationSearchMixin:
         exclude_origin_type: str | None = None,
         min_score: float = 0.0,
         scope_partition_key: str | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content using Postgres full-text search.
 
@@ -101,7 +104,7 @@ class _ConversationSearchMixin:
         applies to the part-level ``ts_rank``; title-only matches are not
         score-gated.
         """
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped:
             scoped_user_id = _validate_optional_scope_filter(user_id, "user_id")
             scoped_agent_id = _validate_optional_scope_filter(agent_id, "agent_id")
             search_text = query.strip()
@@ -109,7 +112,7 @@ class _ConversationSearchMixin:
                 return []
 
             ranked = await self._fts_rank_conversation_parts(
-                session,
+                scoped,
                 search_text,
                 limit=limit * 2,
                 user_id=scoped_user_id,
@@ -137,8 +140,8 @@ class _ConversationSearchMixin:
             ranked_by_id: dict[str, Conversation] = {}
             if ranked_ids:
                 ranked_stmt = select(Conversation).where(and_(*scope_filters, Conversation.id.in_(ranked_ids)))
-                ranked_result = await session.execute(ranked_stmt)
-                ranked_by_id = {row.id: row for row in ranked_result.scalars().all()}
+                ranked_result = await scoped.execute(ranked_stmt)
+                ranked_by_id = {str(row.id): row for row in ranked_result.scalars().all()}
 
             ordered: list[Conversation] = []
             for row in ranked:
@@ -169,11 +172,11 @@ class _ConversationSearchMixin:
                     .order_by(desc(Conversation.updated_at))
                     .limit(remaining)
                 )
-                title_result = await session.execute(title_stmt)
+                title_result = await scoped.execute(title_stmt)
                 ordered.extend(title_result.scalars().all())
 
             return await self._list_conversation_data_with_run_flags(
-                session,
+                scoped,
                 ordered,
                 include_message_counts=False,
                 attention_user_id=attention_user_id,
@@ -194,6 +197,7 @@ class _ConversationSearchMixin:
         started_after: datetime | None = None,
         started_before: datetime | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank persisted parts into recall anchors.
 
@@ -222,9 +226,9 @@ class _ConversationSearchMixin:
         if scoped_parent_call_id is not None and scoped_conversation_id is None:
             raise ValueError("parent_call_id requires exact conversation_id scope")
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 ranked = await self._fts_rank_conversation_parts(
-                    session,
+                    scoped,
                     search_text,
                     limit=limit,
                     user_id=scoped_user_id,
@@ -252,7 +256,7 @@ class _ConversationSearchMixin:
                     ),
                     Conversation.id.in_(ranked_ids),
                 ]
-                conv_rows = (await session.execute(select(Conversation).where(and_(*conditions)))).scalars().all()
+                conv_rows = (await scoped.execute(select(Conversation).where(and_(*conditions)))).scalars().all()
                 conv_by_id = {row.id: row for row in conv_rows}
 
                 matches: list[ConversationRecallMatch] = []

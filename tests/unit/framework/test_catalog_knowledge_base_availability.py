@@ -23,6 +23,21 @@ class _Result:
         return self.row
 
 
+class _Transaction:
+    """``session.begin()``: commits on a clean exit, as the real transaction does."""
+
+    def __init__(self, session) -> None:
+        self._session = session
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            await self._session.commit()
+        return False
+
+
 class _Session:
     def __init__(self, row: dict[str, Any] | None) -> None:
         self.row = row
@@ -33,6 +48,9 @@ class _Session:
 
     async def commit(self) -> None:
         self.committed = True
+
+    def begin(self) -> "_Transaction":
+        return _Transaction(self)
 
 
 class _SessionContext:

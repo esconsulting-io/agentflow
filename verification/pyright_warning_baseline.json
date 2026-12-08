@@ -2256,22 +2256,10 @@
     "count": 18
   },
   {
-    "message": "Cannot access attribute \"async_session_factory\" for class \"_ContentCatalogMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",
-    "path": "framework/database/_catalog_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 10
-  },
-  {
     "message": "Cannot access attribute \"async_session_factory\" for class \"_ConversationPartsMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",
     "path": "framework/database/_conversation_parts_mixin.py",
     "rule": "reportAttributeAccessIssue",
     "count": 31
-  },
-  {
-    "message": "Cannot access attribute \"async_session_factory\" for class \"_ConversationSearchMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",
-    "path": "framework/database/_conversation_search_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 2
   },
   {
     "message": "Cannot access attribute \"async_session_factory\" for class \"_ConversationTimelineMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",

@@ -41,7 +41,7 @@ from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, ac
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.skills.history import archive_skill_definition
 from framework.skills.validation import validate_skill_frontmatter
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -275,9 +275,11 @@ class _ContentCatalogMixin:
         self,
         knowledge_base_id: str,
         available: bool,
+        *,
+        session: AsyncSession | None = None,
     ) -> dict[str, Any] | None:
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 result = await session.execute(
                     text(
@@ -334,7 +336,6 @@ class _ContentCatalogMixin:
                         )
                     # Ownerless KBs cannot enter a signed runtime projection,
                     # so they have no runtime authority to revoke.
-                await session.commit()
                 if not row:
                     return None
                 response = dict(row)
@@ -350,15 +351,14 @@ class _ContentCatalogMixin:
                 ) from e
             raise
 
-    async def _delete_by_id(self, model: type, row_id: str, label: str) -> bool:
+    async def _delete_by_id(self, model: type, row_id: str, label: str, *, session: AsyncSession | None = None) -> bool:
         """Delete a row by primary key. Returns True if a row was deleted."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 row = await session.get(model, row_id)
                 if not row:
                     return False
                 await session.delete(row)
-                await session.commit()
                 return True
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete {label} {row_id}")
@@ -900,7 +900,12 @@ class _ContentCatalogMixin:
         "created_by_user_id, updated_by_user_id, created_at, updated_at"
     )
 
-    async def upsert_db_guardrails(self, definitions: Sequence[tuple[GuardrailDefinition, str | None]]) -> None:
+    async def upsert_db_guardrails(
+        self,
+        definitions: Sequence[tuple[GuardrailDefinition, str | None]],
+        *,
+        session: AsyncSession | None = None,
+    ) -> None:
         """Converge the code-declared guardrails into the catalog in one statement.
 
         Each entry is a definition with the default model resolved for this tenant. New rows start with effective
@@ -917,12 +922,11 @@ class _ContentCatalogMixin:
             return
         rows = [_guardrail_catalog_row(definition, default_model) for definition, default_model in definitions]
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 await session.execute(
                     text(_UPSERT_GUARDRAILS_SQL),
                     {"rows": json.dumps(rows)},
                 )
-                await session.commit()
         except SQLAlchemyError as e:
             e.add_note("Failed to upsert guardrail catalog")
             raise
@@ -1329,10 +1333,12 @@ class _ContentCatalogMixin:
             await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
         return archived
 
-    async def get_db_mention_type_availability(self, mention_type_key: str) -> bool | None:
+    async def get_db_mention_type_availability(
+        self, mention_type_key: str, *, session: AsyncSession | None = None
+    ) -> bool | None:
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text("SELECT available FROM mention_type_availability WHERE mention_type_key = :mention_type_key"),
                     {"mention_type_key": mention_type_key},
                 )
@@ -1352,9 +1358,11 @@ class _ContentCatalogMixin:
             e.add_note("Failed to list mention type availability")
             raise
 
-    async def set_db_mention_type_available(self, mention_type_key: str, available: bool) -> None:
+    async def set_db_mention_type_available(
+        self, mention_type_key: str, available: bool, *, session: AsyncSession | None = None
+    ) -> None:
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 await session.execute(
                     text(
                         """
@@ -1366,7 +1374,6 @@ class _ContentCatalogMixin:
                     ),
                     {"mention_type_key": mention_type_key, "available": available},
                 )
-                await session.commit()
         except SQLAlchemyError as e:
             e.add_note(f"Failed to set mention type {mention_type_key!r} available={available}")
             raise
@@ -1388,6 +1395,7 @@ class _ContentCatalogMixin:
         enrichment_config: dict[str, Any] | None = None,
         created_by_user_id: str | None,
         agent_ids: Sequence[str],
+        session: AsyncSession | None = None,
     ) -> dict[str, Any]:
         """Insert a mention type and assign it to ``agent_ids`` in one transaction.
 
@@ -1411,7 +1419,7 @@ class _ContentCatalogMixin:
             "created_by_user_id": created_by_user_id,
         }
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 result = await session.execute(
                     text(
                         """
@@ -1441,15 +1449,15 @@ class _ContentCatalogMixin:
                     )
                 ]
                 if missing:
-                    await session.rollback()
                     raise AgentsNotFoundError(tuple(missing))
-                await session.commit()
                 return dict(row._mapping)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create mention type {mention_type_id!r}")
             raise
 
-    async def get_db_mention_type(self, *, id: str | None = None, key: str | None = None) -> dict[str, Any] | None:
+    async def get_db_mention_type(
+        self, *, id: str | None = None, key: str | None = None, session: AsyncSession | None = None
+    ) -> dict[str, Any] | None:
         if not (id or key):
             raise ValueError("get_db_mention_type requires id= or key=")
         cols = (
@@ -1458,14 +1466,14 @@ class _ContentCatalogMixin:
             "created_by_user_id, created_at, updated_at"
         )
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 if id:
-                    result = await session.execute(
+                    result = await scoped.execute(
                         text(f"SELECT {cols} FROM mention_types WHERE id = CAST(:id AS uuid) AND is_active = true"),  # noqa: S608  # QRY-5: cols is the fixed mention_types column string above
                         {"id": id},
                     )
                 else:
-                    result = await session.execute(
+                    result = await scoped.execute(
                         text(f"SELECT {cols} FROM mention_types WHERE key = :key AND is_active = true"),  # noqa: S608  # QRY-5: cols is the fixed mention_types column string above
                         {"key": key},
                     )
@@ -1506,6 +1514,7 @@ class _ContentCatalogMixin:
         drawer_config: dict[str, Any] | None = None,
         hover_config: dict[str, Any] | None = None,
         enrichment_config: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: dict[str, Any] = {"id": mention_type_id}
@@ -1531,19 +1540,18 @@ class _ContentCatalogMixin:
                 sets.append(f"{column} = CAST(:{column} AS jsonb)")
                 params[column] = json.dumps(value)
         if not sets:
-            return await self.get_db_mention_type(id=mention_type_id)
+            return await self.get_db_mention_type(id=mention_type_id, session=session)
         sets.append("updated_at = CURRENT_TIMESTAMP")
 
         try:
-            async with self.async_session_factory() as session:
-                await session.execute(
+            async with write_scope(self, session) as scoped_session:
+                await scoped_session.execute(
                     text(
                         f"UPDATE mention_types SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"  # noqa: S608  # QRY-5: SET columns come from literal tuples; values are bind params
                     ),
                     params,
                 )
-                await session.commit()
-            return await self.get_db_mention_type(id=mention_type_id)
+            return await self.get_db_mention_type(id=mention_type_id, session=session)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update mention type {mention_type_id!r}")
             raise
@@ -1575,14 +1583,16 @@ class _ContentCatalogMixin:
             raise
 
     async def update_agent_mention_type_selection(
-        self, agent_id: str, update: Callable[[list[str] | None], list[str] | None]
+        self,
+        agent_id: str,
+        update: Callable[[list[str] | None], list[str] | None],
+        *,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Apply ``update`` to the agent's mention type selection under a row lock; ``False`` if it is not active."""
         try:
-            async with self.async_session_factory() as session:
-                updated = await self._update_agent_mention_selection_in_session(session, agent_id, update)
-                await session.commit()
-                return updated
+            async with write_scope(self, session) as session:
+                return await self._update_agent_mention_selection_in_session(session, agent_id, update)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update mention type selection for agent {agent_id!r}")
             raise
@@ -1621,9 +1631,9 @@ class _ContentCatalogMixin:
         )
         return True
 
-    async def delete_db_mention_type(self, mention_type_id: str) -> bool:
+    async def delete_db_mention_type(self, mention_type_id: str, *, session: AsyncSession | None = None) -> bool:
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 result = await session.execute(
                     text(
                         """
@@ -1659,7 +1669,6 @@ class _ContentCatalogMixin:
                         ),
                         {"mention_type_key": mention_type_key},
                     )
-                await session.commit()
                 return mention_type_key is not None
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete mention type {mention_type_id!r}")

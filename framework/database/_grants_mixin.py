@@ -30,7 +30,7 @@ from framework.database.migration_models import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -209,10 +209,12 @@ class _GrantsMixin(SessionHost):
     def _user_state_id(conversation_id: str, user_id: str) -> str:
         return f"cus_{uuid.uuid5(uuid.NAMESPACE_URL, f'{conversation_id}:{user_id}').hex[:24]}"
 
-    async def list_conversation_grants(self, conversation_id: str) -> list[ConversationGrantData]:
+    async def list_conversation_grants(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> list[ConversationGrantData]:
         """List active access grants for a conversation."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ConversationGrant)
                     .where(
@@ -221,13 +223,15 @@ class _GrantsMixin(SessionHost):
                     )
                     .order_by(ConversationGrant.created_at.asc())
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return [self._conversation_grant_to_data(grant) for grant in result.scalars().all()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list conversation grants for {conversation_id}: {e}")
             raise
 
-    async def upsert_conversation_grant(self, grant: ConversationGrantData) -> ConversationGrantData:
+    async def upsert_conversation_grant(
+        self, grant: ConversationGrantData, *, session: AsyncSession | None = None
+    ) -> ConversationGrantData:
         """Create or update an active conversation grant."""
         grantee_type, grantee_id, access_level = validate_conversation_grant_values(
             grant.grantee_type,
@@ -237,7 +241,7 @@ class _GrantsMixin(SessionHost):
         grant_source = validate_conversation_grant_source(grant.grant_source)
         now = utc_now_naive()
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 stmt = (
                     select(ConversationGrant)
                     .where(
@@ -273,23 +277,23 @@ class _GrantsMixin(SessionHost):
                     db_grant.granted_by_user_id = grant.granted_by_user_id
                     db_grant.revoked_at = None
                     db_grant.updated_at = now
-                await session.commit()
                 return self._conversation_grant_to_data(db_grant)
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert conversation grant for {grant.conversation_id}: {e}")
             raise
 
-    async def revoke_conversation_grant(self, conversation_id: str, grant_id: str) -> bool:
+    async def revoke_conversation_grant(
+        self, conversation_id: str, grant_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """Soft-revoke an active conversation grant."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 db_grant = await session.get(ConversationGrant, grant_id)
                 if db_grant is None or db_grant.conversation_id != conversation_id or db_grant.revoked_at is not None:
                     return False
                 now = utc_now_naive()
                 db_grant.revoked_at = now
                 db_grant.updated_at = now
-                await session.commit()
                 return True
         except SQLAlchemyError as e:
             logger.error(f"Failed to revoke conversation grant {grant_id} for {conversation_id}: {e}")
@@ -301,6 +305,7 @@ class _GrantsMixin(SessionHost):
         desired_grants: Sequence[ConversationGrantData],
         *,
         managed_sources: Collection[str],
+        session: AsyncSession | None = None,
     ) -> None:
         """Atomically replace API-managed grants while preserving user-controlled rows.
 
@@ -341,7 +346,7 @@ class _GrantsMixin(SessionHost):
 
         now = utc_now_naive()
         try:
-            async with self.async_session_factory() as session, session.begin():
+            async with write_scope(self, session) as session:
                 await session.execute(
                     select(Conversation.id).where(Conversation.id == conversation_id).with_for_update()
                 )
@@ -359,11 +364,11 @@ class _GrantsMixin(SessionHost):
             logger.error(f"Failed to reconcile managed conversation grants for {conversation_id}: {e}")
             raise
 
-    async def conversation_exists(self, conversation_id: str) -> bool:
+    async def conversation_exists(self, conversation_id: str, *, session: AsyncSession | None = None) -> bool:
         """Return whether a conversation row exists in the current tenant."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(select(Conversation.id).where(Conversation.id == conversation_id))
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(select(Conversation.id).where(Conversation.id == conversation_id))
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
             logger.error(f"Failed to check conversation existence conversation_id={conversation_id} error={e}")
@@ -457,15 +462,17 @@ class _GrantsMixin(SessionHost):
         conversation_id: str,
         artifact_id: str,
         user_id: str,
+        *,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Authorize artifact writes for editors or workflow reviewers with an active marker on that artifact."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
                     self._conversation_mutation_grant(user_id=user_id, artifact_id=artifact_id),
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
             logger.error(
@@ -480,17 +487,18 @@ class _GrantsMixin(SessionHost):
         user_id: str,
         *,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Authorize adding a file to a conversation for editors or workflow reviewers with an active marker."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
                     self._conversation_mutation_grant(user_id=user_id, artifact_id=None),
                 )
                 if scope_partition_key is not None:
                     stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
             logger.error(
@@ -505,10 +513,11 @@ class _GrantsMixin(SessionHost):
         user_id: str,
         *,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> datetime | None:
         """Stamp per-user ``last_read_at`` for a grant-visible conversation."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 now = utc_now_naive()
                 access_stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
@@ -517,7 +526,6 @@ class _GrantsMixin(SessionHost):
                     self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
                 )
                 if (await session.execute(access_stmt)).scalar_one_or_none() is None:
-                    await session.commit()
                     return None
 
                 await session.execute(
@@ -539,7 +547,6 @@ class _GrantsMixin(SessionHost):
                     )
                 )
 
-                await session.commit()
                 return now
         except SQLAlchemyError as e:
             logger.error(

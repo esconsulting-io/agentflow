@@ -20,6 +20,21 @@ class _FakeExecuteResult:
         return self._scalar
 
 
+class _Transaction:
+    """``session.begin()``: commits on a clean exit, as the real transaction does."""
+
+    def __init__(self, session) -> None:
+        self._session = session
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            await self._session.commit()
+        return False
+
+
 class _FakeSession:
     def __init__(self, captured: dict[str, object], *, access_conversation_id=None) -> None:
         self._captured = captured
@@ -42,6 +57,9 @@ class _FakeSession:
 
     async def commit(self):
         self._captured["committed"] = True
+
+    def begin(self):
+        return _Transaction(self)
 
 
 class _FakeSessionFactory:
