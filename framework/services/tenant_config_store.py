@@ -25,7 +25,7 @@ TENANT_CONFIG_ID = "00000000-0000-0000-0000-000000000001"
 BRAND_ASSET_FIELDS = ("website_url", "favicon_url", "logo_url", "icon_url")
 
 
-def apply_runtime_brand_assets(assets: dict[str, Any], principal: Any) -> dict[str, Any]:
+def apply_runtime_brand_assets(assets: dict[str, str | None], principal: Any) -> dict[str, str | None]:
     """Overlay public brand asset URLs from the authenticated scope snapshot."""
     if not has_runtime_scope_context(principal):
         return assets

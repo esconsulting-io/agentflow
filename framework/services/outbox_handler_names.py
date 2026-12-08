@@ -7,8 +7,9 @@ neither module has to import the other to agree on them.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
+from framework.json_types import JsonObject
 from framework.services.conversation_root_turn_service import WriterIntentTarget
 
 # Handler names are stored in the DB as strings; changing them is a
@@ -30,7 +31,7 @@ HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
 
 
-def protected_outbox_target(handler_name: str, payload: dict[str, Any]) -> WriterIntentTarget | None:
+def protected_outbox_target(handler_name: str, payload: JsonObject) -> WriterIntentTarget | None:
     """Select only the four original conversation-writer intents from actual producer facts."""
     kinds: dict[str, Literal["execution_part", "text", "reasoning", "snapshot"]] = {
         HANDLER_COMPLETE_EXECUTION_PART: "execution_part",

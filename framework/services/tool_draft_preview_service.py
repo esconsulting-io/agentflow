@@ -13,6 +13,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ConversationPart
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.security.redaction import is_sensitive_key, redact_known_secrets, redact_text, redact_value
 from framework.services.catalog_draft_service import CatalogDraftError, lock_catalog_draft, require_catalog_draft
 from framework.services.conversation_service import ConversationService
@@ -100,9 +101,9 @@ async def execute_preview(
     principal: AuthenticatedPrincipal,
     request_id: UUID,
     permission_review_fingerprint: str,
-    arguments: dict[str, Any],
+    arguments: JsonObject,
     timeout_seconds: int,
-    content: dict[str, Any],
+    content: JsonObject,
     export_name: str,
     param_names: list[str],
 ) -> ToolDraftPreviewReceipt:

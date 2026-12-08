@@ -405,7 +405,7 @@ async def _load_agent_prompt_values(agent_id: str, paths: tuple[str, ...]) -> di
         raise RuntimeError("agent prompt snapshot is unavailable")
     runtime_config = prompt_config_service.to_runtime_config(prompt_config)
     return {
-        "prompts.blockIds": runtime_config["block_ids"],
+        "prompts.blockIds": list[JsonValue](runtime_config["block_ids"]),
         "prompts.configurationSource": runtime_config["configuration_source"],
         "prompts.revision": runtime_config["revision"],
     }

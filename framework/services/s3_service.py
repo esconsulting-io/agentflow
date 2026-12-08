@@ -19,7 +19,7 @@ import os
 from pathlib import Path, PurePosixPath
 import tempfile
 import threading
-from typing import Any, Literal, overload
+from typing import Any, Literal, TypedDict, overload
 import unicodedata
 from urllib.parse import urlparse
 from uuid import UUID
@@ -47,6 +47,22 @@ _DEFAULT_BUCKET_PREFIX = "agentflow"
 _LOCAL_S3_COMPATIBILITY_ENVIRONMENTS = {"dev", "development", "local", "test", "testing"}
 _LOOPBACK_S3_COMPATIBILITY_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _UNSUPPORTED_S3_HARDENING_ERROR_CODES = {"MalformedXML", "NotImplemented", "XNotImplemented"}
+
+
+class S3ObjectSummary(TypedDict):
+    """One listed object: its key, byte size, ISO last-modified time and unquoted ETag."""
+
+    key: str
+    size: int
+    last_modified: str
+    etag: str
+
+
+class S3ObjectMetadata(S3ObjectSummary):
+    """HeadObject facts for one object, including its user metadata."""
+
+    content_type: str
+    metadata: dict[str, str]
 
 
 class S3PurgeIncomplete(RuntimeError):
@@ -740,7 +756,7 @@ class S3Service:
                 return False
             raise
 
-    async def list_files(self, prefix: str = "", max_keys: int | None = None) -> list[dict[str, Any]]:
+    async def list_files(self, prefix: str = "", max_keys: int | None = None) -> list[S3ObjectSummary]:
         """List files in S3 with optional prefix filter.
 
         When ``max_keys`` is ``None`` (default), all matching objects are returned by
@@ -793,7 +809,7 @@ class S3Service:
             ExpiresIn=expiration,
         )
 
-    async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
+    async def get_file_metadata(self, s3_key: str) -> S3ObjectMetadata:
         """Get metadata for a file in S3."""
 
         def head_sync():
@@ -849,7 +865,7 @@ class S3Service:
 
         await await_cancellation_safe(settle())
 
-    async def list_kb_files(self, kb_id: str) -> list[dict[str, Any]]:
+    async def list_kb_files(self, kb_id: str) -> list[S3ObjectSummary]:
         """List all files for a knowledge base."""
         return await self.list_files(self._get_s3_key("knowledge_bases", kb_id, ""))
 

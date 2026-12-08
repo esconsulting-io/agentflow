@@ -16,6 +16,7 @@ from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.scoped_config import ScopedConfigSectionHandler
+from framework.json_types import JsonObject
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
@@ -135,7 +136,7 @@ class ScopedConfigOverrideService:
         provider: str,
         scope_type: str,
         scope_id: str,
-        override_document: dict[str, Any],
+        override_document: JsonObject,
         expected_lock_version: int = 0,
         display_name: str | None = None,
         user_id: str | None = None,
@@ -228,7 +229,7 @@ class ScopedConfigOverrideService:
         scope_type: str,
         scope_id: str,
         section: str,
-        fields: dict[str, Any],
+        fields: JsonObject,
         expected_lock_version: int,
         display_name: str | None = None,
         user_id: str | None = None,

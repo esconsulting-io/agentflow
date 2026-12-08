@@ -38,6 +38,7 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
+from framework.json_types import JsonObject
 from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
@@ -361,7 +362,7 @@ def _provider_for_assistant_metadata(metrics: dict[str, Any], model: Any, call_i
 def build_assistant_metadata(
     metric: Any | None,
     call_id: str | None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Build flat metadata dict for an assistant message.
 
     Uses only primary per-request values from custom_metrics (persisted during
@@ -449,13 +450,13 @@ class TimelineBuilder:
         parts: list[ConversationPartData],
         metrics: list[Any],
         attachments: list[Any] | None = None,
-        conversation_metadata: dict[str, Any] | None = None,
+        conversation_metadata: JsonObject | None = None,
         runs: list[ConversationRunData] | None = None,
         memory_recall_viewer_user_id: str | None = None,
-        budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
+        budget_warnings_by_part_id: dict[str, JsonObject] | None = None,
         approval_states: list[ApprovalTimelineState] | None = None,
         conversation_origin_type: str | None = None,
-        conversation_origin_metadata: dict[str, Any] | None = None,
+        conversation_origin_metadata: JsonObject | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
@@ -507,7 +508,7 @@ class TimelineBuilder:
     # Public entry point
     # ------------------------------------------------------------------
 
-    def build(self) -> list[dict[str, Any]]:
+    def build(self) -> list[JsonObject]:
         """Build and return the full timeline message list."""
         if not self._parts:
             return []
@@ -1366,8 +1367,8 @@ class TimelineBuilder:
             # showed via variant_index.
             asst_metadata["root_call_id"] = root_call_id
             compare_group_id = compare_variant_group(root_call_id)
-            identity_run = self._runs_by_root_call_id.get(root_call_id) or self._runs_by_root_call_id.get(
-                compare_group_id
+            identity_run = self._runs_by_root_call_id.get(root_call_id) or (
+                self._runs_by_root_call_id.get(compare_group_id) if compare_group_id is not None else None
             )
             agent_id = identity_run.metadata.get("agent_id") if identity_run is not None else None
             if isinstance(agent_id, str) and agent_id:
@@ -1758,9 +1759,9 @@ class TimelineBuilder:
                         end
                         for end in (
                             approval.ended_at,
-                            self._execution_ends.get(call_id),
-                            self._execution_stops.get(parent_call_id),
-                            self._execution_stops.get(root_call_id),
+                            self._execution_ends.get(call_id) if call_id is not None else None,
+                            self._execution_stops.get(parent_call_id) if parent_call_id is not None else None,
+                            self._execution_stops.get(root_call_id) if root_call_id is not None else None,
                         )
                         if end is not None
                     ]

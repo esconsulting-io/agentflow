@@ -3,6 +3,7 @@ Settings service for application and user settings.
 """
 
 import asyncio
+from collections.abc import Mapping
 from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import settings as app_settings
 from framework.database.connection import get_database, require_current_tenant
 from framework.extensions.registry import extension_registry
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import (
     DEFAULT_PERSONALIZATION,
@@ -132,7 +134,7 @@ class SettingsPatch(_SettingsSectionPatch):
                 raise ValueError(f"settings.{section_name} must be an object")
         return value
 
-    def to_update_dict(self) -> dict[str, Any]:
+    def to_update_dict(self) -> JsonObject:
         """Serialize only fields explicitly supplied by a PATCH caller."""
         return self.model_dump(mode="python", by_alias=True, exclude_unset=True)
 
@@ -340,7 +342,7 @@ class SettingsService:
         user_id: str,
         *,
         client_timezone: str | None = None,
-        user_settings: dict[str, Any] | None = None,
+        user_settings: Mapping[str, Any] | None = None,
     ) -> str | None:
         """Resolve a user's effective timezone: the request's own, then the stored one, then none.
 
@@ -365,7 +367,7 @@ class SettingsService:
         user_id: str,
         *,
         client_timezone: str | None,
-        user_settings: dict[str, Any],
+        user_settings: Mapping[str, Any],
     ) -> asyncio.Task[None] | None:
         """Record the client timezone an authenticated request carried.
 

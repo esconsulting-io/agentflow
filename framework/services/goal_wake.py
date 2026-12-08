@@ -10,6 +10,7 @@ from typing import Any, Mapping
 from framework.database.connection import get_current_tenant
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.goals.models import GoalContinuationRequest, GoalSnapshot
+from framework.json_types import JsonObject
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.goal_service import (
     GoalContinuationRequestRecord,
@@ -32,7 +33,7 @@ async def wake_goal(
     goal_id: str,
     *,
     reason: WakeReason,
-    payload: dict[str, Any],
+    payload: JsonObject,
     continuation_id: str | None = None,
     branch_id: str | None = None,
 ) -> WakeResult:

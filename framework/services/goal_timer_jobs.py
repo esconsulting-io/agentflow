@@ -12,6 +12,7 @@ from framework.execution.runtime_budget_snapshot import capture_current_runtime_
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.goals.models import GoalContinuationData
+from framework.json_types import JsonObject
 from framework.utils.datetime_utils import as_utc_aware
 
 GOAL_TIMER_OPERATION = "goal_timer"
@@ -33,7 +34,7 @@ async def enqueue_goal_timer(
     continuation_id: str,
     branch_id: str,
     reason: str,
-    payload: dict[str, Any],
+    payload: JsonObject,
     user_id: str,
     run_after: datetime,
     session: Any | None = None,
@@ -84,7 +85,7 @@ def timed_branch_ids(continuation: GoalContinuationData) -> list[str]:
     return [branch_id for branch_id, _config in timed_branch_configs(config)]
 
 
-def timed_branch_configs(config: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+def timed_branch_configs(config: JsonObject) -> list[tuple[str, JsonObject]]:
     if "durationMs" in config:
         return [("delay", config)]
     branches = config.get("branches")

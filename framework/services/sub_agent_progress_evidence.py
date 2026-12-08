@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
-from typing import Any
+from typing import Any, TypedDict
 
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
@@ -241,12 +242,31 @@ def _recorded_activity_statement(
     )
 
 
+class CompletedDescendantToolExecution(TypedDict):
+    task_id: str
+    part_id: str
+    call_id: str
+    tool_name: str
+    status: str
+    completed_at: str
+
+
+class ClosedTaskEvidence(TypedDict):
+    """Bounded recorded evidence of a closed background task, merged into its progress snapshot."""
+
+    summary_mode: str
+    summary: str
+    recorded_activity: list[dict[str, Any]]
+    completed_descendant_tool_executions: list[CompletedDescendantToolExecution]
+    completed_descendant_tool_executions_truncated: bool
+
+
 async def closed_task_evidence(
     *,
     task_id: str,
-    job: dict[str, Any],
+    job: Mapping[str, Any],
     runtime: ToolRuntimeContext,
-) -> dict[str, Any]:
+) -> ClosedTaskEvidence:
     """Four bounded reads, independent of transcript size and descendant count; never invokes a child."""
     config = job["metadata"]["config"]
     conversation_id, call_id, root_call_id = (

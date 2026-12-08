@@ -126,12 +126,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"Awaitable[None]\" cannot be assigned to parameter \"coro\" of type \"Coroutine[Any, Any, Any]\" in function \"fire_and_forget\"\n\u00a0\u00a0\"Awaitable[None]\" is not assignable to \"Coroutine[Any, Any, Any]\"",
-    "path": "framework/services/outbox_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"Awaitable[None]\" cannot be assigned to parameter \"coro\" of type \"_CoroutineLike[_T@create_task]\" in function \"create_task\"\n\u00a0\u00a0Type \"Awaitable[None]\" is not assignable to type \"_CoroutineLike[_T@create_task]\"\n\u00a0\u00a0\u00a0\u00a0\"Awaitable[None]\" is not assignable to \"Coroutine[Any, Any, _T@create_task]\"\n\u00a0\u00a0\u00a0\u00a0\"Awaitable[None]\" is incompatible with protocol \"Generator[Any, None, _T@create_task]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__next__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"send\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"throw\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"close\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__iter__\" is not present",
     "path": "app/endpoints/chat_preparation.py",
     "rule": "reportArgumentType",
@@ -234,42 +228,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"PromptScope | Any | None\" cannot be assigned to parameter \"scope\" of type \"PromptScope\" in function \"default_prompt_block_message\"\n\u00a0\u00a0Type \"PromptScope | Any | None\" is not assignable to type \"PromptScope\"\n\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"PromptScope\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"Literal['conversation']\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"Literal['turn']\"",
-    "path": "framework/services/prompt_config_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"PromptScope | Any | None\" cannot be assigned to parameter \"scope\" of type \"PromptScope\" in function \"default_prompt_block_mode\"\n\u00a0\u00a0Type \"PromptScope | Any | None\" is not assignable to type \"PromptScope\"\n\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"PromptScope\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"Literal['conversation']\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"Literal['turn']\"",
-    "path": "framework/services/prompt_config_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"RowMapping\" cannot be assigned to parameter \"row\" of type \"Mapping[str, Any]\" in function \"_continuation_from_row\"\n\u00a0\u00a0\"RowMapping\" is not assignable to \"Mapping[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_KT@Mapping\" is invariant, but \"_KeyType\" is not the same as \"str\"",
-    "path": "framework/services/goal_continuation_reconciliation.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"RowMapping\" cannot be assigned to parameter \"row\" of type \"Mapping[str, Any]\" in function \"_continuation_from_row\"\n\u00a0\u00a0\"RowMapping\" is not assignable to \"Mapping[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_KT@Mapping\" is invariant, but \"_KeyType\" is not the same as \"str\"",
-    "path": "framework/services/goal_service.py",
-    "rule": "reportArgumentType",
-    "count": 2
-  },
-  {
-    "message": "Argument of type \"RowMapping\" cannot be assigned to parameter \"row\" of type \"Mapping[str, Any]\" in function \"_event_from_row\"\n\u00a0\u00a0\"RowMapping\" is not assignable to \"Mapping[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_KT@Mapping\" is invariant, but \"_KeyType\" is not the same as \"str\"",
-    "path": "framework/services/goal_service.py",
-    "rule": "reportArgumentType",
-    "count": 2
-  },
-  {
-    "message": "Argument of type \"RowMapping\" cannot be assigned to parameter \"row\" of type \"Mapping[str, Any]\" in function \"_goal_from_row\"\n\u00a0\u00a0\"RowMapping\" is not assignable to \"Mapping[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_KT@Mapping\" is invariant, but \"_KeyType\" is not the same as \"str\"",
-    "path": "framework/services/goal_service.py",
-    "rule": "reportArgumentType",
-    "count": 2
-  },
-  {
     "message": "Argument of type \"RowMapping\" cannot be assigned to parameter \"row\" of type \"Mapping[str, Any]\" in function \"_usage_event_from_row\"\n\u00a0\u00a0\"RowMapping\" is not assignable to \"Mapping[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_KT@Mapping\" is invariant, but \"_KeyType\" is not the same as \"str\"",
     "path": "app/endpoints/usage.py",
     "rule": "reportArgumentType",
@@ -344,12 +302,6 @@
   {
     "message": "Argument of type \"Unknown | dict[Unknown, Unknown] | None\" cannot be assigned to parameter \"response\" of type \"dict[str, Any]\" in function \"_normalize_gemini_usage\"\n\u00a0\u00a0Type \"Unknown | dict[Unknown, Unknown] | None\" is not assignable to type \"dict[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"dict[str, Any]\"",
     "path": "framework/batch/provider_batches.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"WriterIntentTarget | None\" cannot be assigned to parameter \"target\" of type \"WriterIntentTarget\"\n\u00a0\u00a0Type \"WriterIntentTarget | None\" is not assignable to type \"WriterIntentTarget\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"WriterIntentTarget\"",
-    "path": "framework/services/outbox_service.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -538,12 +490,6 @@
     "path": "framework/agents/configuration_service.py",
     "rule": "reportArgumentType",
     "count": 1
-  },
-  {
-    "message": "Argument of type \"list[PromptBlockData]\" cannot be assigned to parameter \"rows\" of type \"list[PromptBlockDefinition]\" in function \"_project_prompt_rows\"\n\u00a0\u00a0\"list[PromptBlockData]\" is not assignable to \"list[PromptBlockDefinition]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_T@list\" is invariant, but \"PromptBlockData\" is not the same as \"PromptBlockDefinition\"\n\u00a0\u00a0\u00a0\u00a0Consider switching from \"list\" to \"Sequence\" which is covariant",
-    "path": "framework/services/prompt_config_service.py",
-    "rule": "reportArgumentType",
-    "count": 2
   },
   {
     "message": "Argument of type \"list[Unknown] | Any | None\" cannot be assigned to parameter \"block_ids\" of type \"list[str]\" in function \"apply_source_change\"\n\u00a0\u00a0Type \"list[Unknown] | Any | None\" is not assignable to type \"list[str]\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"list[str]\"",
@@ -745,12 +691,6 @@
   },
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"get\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/timeline_service.py",
-    "rule": "reportArgumentType",
-    "count": 4
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"get\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/vision/attachment_images.py",
     "rule": "reportArgumentType",
     "count": 1
@@ -810,12 +750,6 @@
     "count": 3
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"root_call_id\" of type \"str\" in function \"enqueue_goal_start_follow_up\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/goal_start_follow_up.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"runtime_visibility\" of type \"ToolRuntimeVisibility\" in function \"__init__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"ToolRuntimeVisibility\"\n\u00a0\u00a0\u00a0\u00a0Type \"str\" is not assignable to type \"ToolRuntimeVisibility\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['always']\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['goal_mode']\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['direct_only']\"",
     "path": "framework/mcp/runtime_tool.py",
     "rule": "reportArgumentType",
@@ -856,12 +790,6 @@
     "path": "framework/agents/agent.py",
     "rule": "reportArgumentType",
     "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"tenant_name\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/response_write_fences.py",
-    "rule": "reportArgumentType",
-    "count": 2
   },
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"thread_ts\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
@@ -908,12 +836,6 @@
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"require_source_unchanged\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "app/agent_lab_sessions.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"start_conversation_run\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/services/goal_continuation_runner.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1034,12 +956,6 @@
   {
     "message": "Argument of type \"str\" cannot be assigned to parameter \"retrieval_mode\" of type \"RetrievalMode | None\" in function \"__init__\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"RetrievalMode | None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['automatic']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tool_calls']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['both']\"",
     "path": "app/endpoints/chat_preparation.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str\" cannot be assigned to parameter \"source\" of type \"IntegrationDependencySource\" in function \"__init__\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"IntegrationDependencySource\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tenant']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['platform']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['default']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['shared']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['mixed']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['none']\"",
-    "path": "framework/services/slack_integration_service.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1267,12 +1183,6 @@
   },
   {
     "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
-    "path": "framework/services/runtime_scope_policy_snapshot_service.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"rowcount\" for class \"Result[Any]\"\n\u00a0\u00a0Attribute \"rowcount\" is unknown",
     "path": "framework/workers/scheduled_job_handlers.py",
     "rule": "reportAttributeAccessIssue",
     "count": 2
@@ -1286,12 +1196,6 @@
   {
     "message": "Cannot access attribute \"success\" for class \"object*\"\n\u00a0\u00a0Attribute \"success\" is unknown",
     "path": "framework/tools/tool.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot access attribute \"type\" for class \"PromptBlockRegistration\"\n\u00a0\u00a0Attribute \"type\" is unknown",
-    "path": "framework/services/prompt_config_service.py",
     "rule": "reportAttributeAccessIssue",
     "count": 1
   },
@@ -1446,12 +1350,6 @@
     "count": 1
   },
   {
-    "message": "\"block_type\" is not a known attribute of \"None\"",
-    "path": "framework/services/prompt_config_service.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
     "message": "\"bootstrap_current_tenant\" is not a known attribute of \"None\"",
     "path": "framework/bootstrap/startup.py",
     "rule": "reportOptionalMemberAccess",
@@ -1480,18 +1378,6 @@
     "path": "connection_providers/notion/tools.py",
     "rule": "reportOptionalMemberAccess",
     "count": 3
-  },
-  {
-    "message": "\"consumed_at\" is not a known attribute of \"None\"",
-    "path": "framework/services/slack_integration_service.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"content\" is not a known attribute of \"None\"",
-    "path": "framework/services/prompt_config_service.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
   },
   {
     "message": "\"content_digest\" is not a known attribute of \"None\"",
@@ -1578,12 +1464,6 @@
     "count": 1
   },
   {
-    "message": "\"max_tokens\" is not a known attribute of \"None\"",
-    "path": "framework/services/image_generation_service.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
     "message": "\"model_copy\" is not a known attribute of \"None\"",
     "path": "app/endpoints/agent_lab.py",
     "rule": "reportOptionalMemberAccess",
@@ -1620,12 +1500,6 @@
     "count": 1
   },
   {
-    "message": "\"provider\" is not a known attribute of \"None\"",
-    "path": "framework/services/image_generation_service.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 6
-  },
-  {
     "message": "\"qualities\" is not a known attribute of \"None\"",
     "path": "framework/llm/image_generation.py",
     "rule": "reportOptionalMemberAccess",
@@ -1640,12 +1514,6 @@
   {
     "message": "\"question_set_ids\" is not a known attribute of \"None\"",
     "path": "app/endpoints/evals.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"root_call_id\" is not a known attribute of \"None\"",
-    "path": "framework/services/response_write_fences.py",
     "rule": "reportOptionalMemberAccess",
     "count": 1
   },

@@ -8,6 +8,7 @@ from typing import Any
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
+from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
@@ -43,7 +44,7 @@ async def run_goal_progress_follow_up(
     run_user_id: str | None = None,
     expected_start_version: int | None = None,
     wake_reason: str | None = None,
-    wake_payload: dict[str, Any] | None = None,
+    wake_payload: JsonObject | None = None,
     fallback_knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> GoalSnapshot | None:
     """Run one hidden follow-up turn for an active goal."""
@@ -210,7 +211,7 @@ def goal_progress_follow_up_prompt(
     *,
     seed_note: str | None = None,
     wake_reason: str | None = None,
-    wake_payload: dict[str, Any] | None = None,
+    wake_payload: JsonObject | None = None,
 ) -> str:
     if (wake_reason is None) != (wake_payload is None):
         raise ValueError("wake_reason and wake_payload must be provided together")

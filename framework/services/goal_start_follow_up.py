@@ -10,6 +10,7 @@ from framework.database.base import ConversationRunData
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.goals.models import GoalSnapshot
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_value
 from framework.services.agent_chat_runtime import settle_conversation_run, start_conversation_run
@@ -78,6 +79,8 @@ async def create_and_enqueue_goal_start_follow_up(
         user_id=user_id,
         agent_id=agent_id,
     )
+    if run.root_call_id is None:
+        raise RuntimeError("Goal start run has no root call id")  # created and looked up by its root call id
     await enqueue_goal_start_follow_up(
         goal_id=snapshot.goal.id,
         conversation_id=snapshot.goal.conversation_id,
@@ -256,7 +259,7 @@ async def _record_start_block(
 
 async def record_goal_start_follow_up_failure(
     snapshot: GoalSnapshot,
-    error: dict[str, Any] | None,
+    error: JsonObject | None,
 ) -> GoalSnapshot | None:
     return await _record_follow_up_failure(snapshot, error)
 

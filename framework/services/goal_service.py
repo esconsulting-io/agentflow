@@ -3495,7 +3495,7 @@ class GoalService:
         )
 
     @staticmethod
-    def _goal_from_row(row: Mapping[str, Any]) -> GoalRunData:
+    def _goal_from_row(row: Mapping[str, Any] | sa.RowMapping) -> GoalRunData:
         return GoalRunData(
             id=str(row["id"]),
             conversation_id=str(row["conversation_id"]),
@@ -3534,7 +3534,7 @@ class GoalService:
         )
 
     @staticmethod
-    def _event_from_row(row: Mapping[str, Any]) -> GoalEventData:
+    def _event_from_row(row: Mapping[str, Any] | sa.RowMapping) -> GoalEventData:
         return GoalEventData(
             id=str(row["id"]),
             goal_id=str(row["goal_id"]),
@@ -3558,7 +3558,7 @@ class GoalService:
         )
 
     @staticmethod
-    def _continuation_from_row(row: Mapping[str, Any]) -> GoalContinuationData:
+    def _continuation_from_row(row: Mapping[str, Any] | sa.RowMapping) -> GoalContinuationData:
         return GoalContinuationData(
             id=str(row["id"]),
             goal_id=str(row["goal_id"]),

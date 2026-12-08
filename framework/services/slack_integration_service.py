@@ -14,7 +14,7 @@ import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 import uuid
 
@@ -48,6 +48,7 @@ from framework.integrations.shared_grants import (
     register_shared_integration_requirement,
     resolve_shared_integration_grant,
 )
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import redact_text, redact_value
@@ -438,7 +439,7 @@ class SlackIntegrationService:
                         raise ValueError("Slack app creation is in progress; wait before editing its configuration.")
                     if provisioning.stage == "configured":
                         metadata[PROVISIONING_KEY] = provisioning.model_copy(update={"stage": "created"}).model_dump()
-                        cast(Any, bot).credentials_metadata = metadata
+                        bot.credentials_metadata = metadata
             bot.agent_id = agent_id
             bot.name = name
             bot.commands = commands
@@ -734,7 +735,7 @@ class SlackIntegrationService:
         async with self._database_for_tenant(tenant) as db, write_scope(db, session) as session:
             result = await session.execute(self._valid_oauth_state_query(normalized_state).with_for_update())
             oauth_state = result.scalar_one_or_none()
-            if self._oauth_state_is_invalid(
+            if oauth_state is None or self._oauth_state_is_invalid(
                 oauth_state,
                 tenant=tenant,
                 admin=admin,
@@ -762,13 +763,12 @@ class SlackIntegrationService:
     ) -> bool:
         if oauth_state is None:
             return True
-        row = cast(Any, oauth_state)
         return (
-            row.tenant_id != tenant
-            or row.admin_user_id != admin
-            or row.redirect_uri != expected_redirect_uri
-            or row.consumed_at is not None
-            or row.expires_at <= now
+            oauth_state.tenant_id != tenant
+            or oauth_state.admin_user_id != admin
+            or oauth_state.redirect_uri != expected_redirect_uri
+            or oauth_state.consumed_at is not None
+            or oauth_state.expires_at <= now
         )
 
     async def exchange_oauth_code(
@@ -816,7 +816,7 @@ class SlackIntegrationService:
         self,
         *,
         tenant_id: str,
-        oauth_response: dict[str, Any],
+        oauth_response: JsonObject,
         installed_by_user_id: str,
     ) -> SlackInstallation:
         team = oauth_response.get("team")
@@ -856,8 +856,8 @@ class SlackIntegrationService:
         bot_scopes: str | Iterable[str] | None = None,
         user_scopes: str | Iterable[str] | None = None,
         installed_by_slack_user_id: str | None = None,
-        incoming_webhook: dict[str, Any] | None = None,
-        response_metadata: dict[str, Any] | None = None,
+        incoming_webhook: JsonObject | None = None,
+        response_metadata: JsonObject | None = None,
         session: AsyncSession | None = None,
     ) -> SlackInstallation:
         team_id = _normalize_non_empty(slack_team_id or "", field_name="slack_team_id", max_length=64)
@@ -1250,7 +1250,7 @@ class SlackIntegrationService:
         slack_team_id: str,
         slack_event_id: str,
         slack_event_type: str | None = None,
-        payload: dict[str, Any] | None = None,
+        payload: JsonObject | None = None,
         session: AsyncSession | None = None,
     ) -> tuple[SlackEventReceipt, bool]:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
@@ -1275,7 +1275,7 @@ class SlackIntegrationService:
         slack_team_id: str,
         slack_event_id: str,
         processing_status: str,
-        error_info: dict[str, Any] | None = None,
+        error_info: JsonObject | None = None,
         session: AsyncSession | None = None,
     ) -> SlackEventReceipt | None:
         event_receipts.validate_processing_status(processing_status)
@@ -1440,7 +1440,7 @@ class SlackIntegrationService:
         conversation_id: str,
         created_by_slack_user_id: str | None = None,
         created_by_user_id: str | None = None,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
         session: AsyncSession | None = None,
     ) -> SlackThreadBinding:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
@@ -1474,7 +1474,7 @@ class SlackIntegrationService:
         conversation_id: str,
         created_by_slack_user_id: str | None = None,
         created_by_user_id: str | None = None,
-        extra_metadata: dict[str, Any] | None = None,
+        extra_metadata: JsonObject | None = None,
     ) -> tuple[SlackThreadBinding, bool]:
         existing = await self.get_thread_binding(
             tenant_id=tenant_id,
@@ -1516,7 +1516,7 @@ class SlackIntegrationService:
         slack_team_id: str,
         slack_channel_id: str,
         slack_thread_ts: str,
-        extra_metadata: dict[str, Any],
+        extra_metadata: JsonObject,
         last_slack_message_ts: str | None = None,
         session: AsyncSession | None = None,
     ) -> SlackThreadBinding | None:
@@ -1614,7 +1614,7 @@ def _slack_dependency_availability(
         visibility=dependency.visibility,
         configured=configured,
         available=configured or not dependency.required,
-        source=source if source in {"tenant", "platform", "default", "shared", "mixed"} else "none",
+        source=source if source in ("tenant", "platform", "default", "shared", "mixed") else "none",
         missing_fields=(),
         fields=(),
         missing_capabilities=missing_capabilities,

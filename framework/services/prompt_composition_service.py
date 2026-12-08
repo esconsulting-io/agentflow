@@ -5,17 +5,39 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
+from framework.json_types import JsonObject
 from framework.llm.model_registry import get_model_spec
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 BATCH_SIZE = 64
+
+
+class PromptCompositionUnavailable(TypedDict):
+    """A retained snapshot whose composition cannot be estimated honestly."""
+
+    version: Literal[1]
+    status: Literal["unavailable"]
+    reason: str
+
+
+class PromptCompositionAvailable(TypedDict):
+    """Local token estimates for one retained request, split into marginal components."""
+
+    version: Literal[1]
+    status: Literal["available"]
+    system_tokens: int
+    tool_tokens: int
+    conversation_tokens: int
+
+
+PromptCompositionEstimate = PromptCompositionAvailable | PromptCompositionUnavailable
 
 
 def _has_media(value: Any) -> bool:
@@ -27,7 +49,9 @@ def _has_media(value: Any) -> bool:
     return isinstance(value, list) and any(_has_media(item) for item in value)
 
 
-def estimate_prompt_composition(*, model: str, messages: list[dict], tools: list[dict] | None) -> dict[str, Any]:
+def estimate_prompt_composition(
+    *, model: str, messages: list[dict], tools: list[dict] | None
+) -> PromptCompositionEstimate:
     """Attribute message framing to conversation/runtime; tools are the marginal schema cost.
 
     Independent category counts would duplicate request framing. Instead take the
@@ -79,7 +103,7 @@ def _estimate_batch(rows: list[dict]) -> list[dict]:
     return updates
 
 
-async def handle_prompt_composition(_tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
+async def handle_prompt_composition(_tenant_id: str, _config: JsonObject) -> dict[str, int]:
     """One indexed bounded batch per tick; no blob reads or tokenization on HTTP paths."""
     async with get_async_session() as session:
         rows = (

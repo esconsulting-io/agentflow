@@ -88,7 +88,7 @@ class WriterIssuer(BaseModel):
     job_owner_id: str | None = None
     job_request_call_id: str | None = None
 
-    def to_payload(self) -> dict[str, Any]:
+    def to_payload(self) -> dict[str, object]:
         return self.model_dump(mode="json")
 
     @classmethod
@@ -117,7 +117,7 @@ class WriterIssuer(BaseModel):
             _identity(self.job_owner_id)
             _identity(self.job_request_call_id)
 
-    def root_payload(self) -> dict[str, Any]:
+    def root_payload(self) -> dict[str, object]:
         payload = self.to_payload()
         return {
             key: payload[key]
@@ -222,7 +222,7 @@ def bind_response_root(root_call_id: str) -> Iterator[None]:
         _response_root.reset(token)
 
 
-def public_writer_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+def public_writer_metadata(metadata: Mapping[str, object]) -> dict[str, object]:
     return {key: value for key, value in metadata.items() if key not in PRIVATE_WRITER_METADATA_KEYS}
 
 
@@ -1110,7 +1110,7 @@ async def guard_saved_writer_in_session(
 class _TerminalJobSource:
     session: Any
     transaction: Any
-    tenant_name: str
+    tenant_name: str | None
     job_id: str
     owner_id: str | None
     metadata_json: bytes
@@ -1520,7 +1520,7 @@ async def _terminal_job_settlement_in_session(
 
 @asynccontextmanager
 async def cancelled_job_settlement_in_session(
-    session: Any, *, job_id: str, owner_id: str | None, metadata: dict[str, Any]
+    session: Any, *, job_id: str, owner_id: str | None, metadata: Mapping[str, object]
 ) -> AsyncIterator[datetime | None]:
     """Settle only this actual cancellation; absent targets grant no frame or write authority."""
     from framework.batch.background_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle with background_follow_up
@@ -1651,8 +1651,8 @@ async def fence_execution_completion_in_session(
     session: Any,
     request: Any,
     response_id: str,
-    request_updates: dict[str, Any],
-    response_updates: dict[str, Any],
+    request_updates: Mapping[str, object],
+    response_updates: Mapping[str, object],
 ) -> None:
     """Recovery settles only its exact pair; other completions need their actual writer."""
     terminal_frame = _terminal_job_settlement.get()
@@ -1772,8 +1772,7 @@ async def fence_generated_writer_in_session(
             kind="scope",
             conversation_id=conversation_id,
             root_call_id=root_call_id,
-            call_id=call_id
-            or (_response_root.get() or (current_root_turn().root_call_id if current_root_turn() else None)),
+            call_id=call_id or (_response_root.get() or (turn.root_call_id if (turn := current_root_turn()) else None)),
             part_id=part_id,
             parent_call_id=parent_call_id,
         ),
@@ -1817,8 +1816,8 @@ async def register_response_roots_in_session(
 
 
 async def seal_root_writer_in_session(
-    session: Any, run_id: str, *, outcome: str, error_info: dict[str, Any] | None = None
-) -> tuple[str, dict[str, Any] | None]:
+    session: Any, run_id: str, *, outcome: str, error_info: dict[str, object] | None = None
+) -> tuple[str, dict[str, object] | None]:
 
     lease = current_root_turn()
     if lease is None or lease.run_id != run_id:

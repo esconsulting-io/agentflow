@@ -36,6 +36,7 @@ from framework.execution.runtime_sessions import (
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.display import ProfileObservation, extract_standard_profile_name, record_profiles
 from framework.identity.principal import PrincipalRef
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -69,7 +70,7 @@ class RuntimeSessionResult(BaseModel):
 
     @computed_field
     @property
-    def scopedContext(self) -> dict[str, Any]:
+    def scopedContext(self) -> JsonObject:
         """Client projection; full authority stays in server_scoped_context."""
         allowed = {
             "provider",
@@ -201,7 +202,7 @@ def _tenant_mapping_payload(mapping: TenantMapping | None) -> dict[str, Any] | N
     )
 
 
-def runtime_effective_config_payload(effective_config: EffectiveScopedConfig | None) -> dict[str, Any] | None:
+def runtime_effective_config_payload(effective_config: EffectiveScopedConfig | None) -> JsonObject | None:
     if effective_config is None:
         return None
     try:
@@ -427,7 +428,7 @@ def build_runtime_scoped_context(
     effective_config: EffectiveScopedConfig | None,
     budget_context: BudgetContext,
     warnings: list[str],
-) -> dict[str, Any]:
+) -> JsonObject:
     effective_payload = runtime_effective_config_payload(effective_config)
     fallback_reason = warnings[0] if warnings and scope_path is None else None
     account_id = _account_id(principal, scope_path)
@@ -524,7 +525,7 @@ async def issue_runtime_session(
     *,
     principal: AuthPrincipal,
     tenant_name: str,
-    scoped_context: dict[str, Any],
+    scoped_context: JsonObject,
     session_family: uuid.UUID | None = None,
     lifetime_seconds: int | None = None,
     client_id: str | None = None,

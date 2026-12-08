@@ -5,8 +5,9 @@ Service for persisted per-agent prompt assembly config.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +37,15 @@ _RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {
 }
 
 
+class RuntimePromptConfig(TypedDict):
+    """The effective prompt config one agent runs with."""
+
+    block_ids: list[str]
+    last_updated: str
+    configuration_source: Literal["system", "user"]
+    revision: int
+
+
 def require_prompt_cache_tenant_name() -> str:
     tenant_name = get_current_tenant()
     if tenant_name is None:
@@ -53,18 +63,18 @@ async def invalidate_prompt_block_caches(block_ids: set[str], *, tenant_name: st
 class PromptConfigService:
     """Owns prompt config persistence and runtime precedence resolution."""
 
-    async def get_effective_prompt_config(self, *, agent_id: str, user_id: str) -> dict[str, Any] | None:
+    async def get_effective_prompt_config(self, *, agent_id: str, user_id: str) -> Mapping[str, Any] | None:
         configs = await self.list_effective_prompt_configs(user_id=user_id)
         return configs.get(agent_id)
 
-    async def list_effective_prompt_configs(self, *, user_id: str | None = None) -> dict[str, dict[str, Any]]:
+    async def list_effective_prompt_configs(self, *, user_id: str | None = None) -> dict[str, RuntimePromptConfig]:
         try:
             async with asyncio.timeout(_PROMPT_CONFIG_READ_TIMEOUT_SECONDS):
                 db = await get_database()
                 configs = await db.list_prompt_configs_with_defaults(user_id)
         except TimeoutError as exc:
             raise PromptConfigReadTimeout from exc
-        resolved: dict[str, dict[str, Any]] = {
+        resolved: dict[str, RuntimePromptConfig] = {
             config.agent_id: self.to_runtime_config(config) for config in configs if config.user_id is None
         }
         for config in configs:
@@ -86,7 +96,7 @@ class PromptConfigService:
         block_ids: list[str],
         actor_user_id: str,
         expected_revision: int,
-        block_mutations: list[dict[str, Any]],
+        block_mutations: Sequence[Mapping[str, Any]],
         audit_principal: AuthenticatedPrincipal | None = None,
     ) -> PromptConfigData:
         """Publish a tenant-default prompt config."""
@@ -138,9 +148,9 @@ class PromptConfigService:
         agent_name: str,
         role: ExecutionType | str,
         block_ids: list[str],
-        block_mutations: list[dict[str, Any]],
+        block_mutations: Sequence[Mapping[str, Any]],
         session: AsyncSession | None = None,
-    ) -> tuple[dict[str, Any], list[PromptBlockDefinition]]:
+    ) -> tuple[dict[str, list[str]], list[PromptBlockDefinition]]:
         """Apply one unpublished Prompt Builder draft entirely in memory."""
         db = await get_database()
         rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id, session=session)
@@ -161,7 +171,7 @@ class PromptConfigService:
 
     @staticmethod
     def _project_prompt_rows(
-        *, agent_id: str, rows: list[PromptBlockDefinition], materialized: list[dict[str, Any]]
+        *, agent_id: str, rows: Sequence[PromptBlockDefinition], materialized: list[dict[str, Any]]
     ) -> list[PromptBlockDefinition]:
         drafted = {mutation["block_id"] for mutation in materialized}
         projected: list[PromptBlockDefinition] = [
@@ -198,7 +208,7 @@ class PromptConfigService:
         agent_name: str,
         role: ExecutionType | str,
         rows: list[Any],
-        block_mutations: list[dict[str, Any]],
+        block_mutations: Sequence[Mapping[str, Any]],
     ) -> list[dict[str, Any]]:
         rows = [row for row in rows if can_read_catalog_owner(row.owner_scope)]
         shared_by_name = {row.name: row for row in rows if row.owner_agent_id is None}
@@ -216,12 +226,12 @@ class PromptConfigService:
                 registration = registrations_by_name.get(block_id)
                 if owned is None:
                     raise ValueError(f"Prompt block {block_id!r} has no agent override to reset")
-                if shared is None and registration is None:
+                if shared is not None:
+                    baseline, block_type, body = shared, shared.type, shared.body
+                elif registration is not None:
+                    baseline, block_type, body = registration, registration.block_type, registration.content
+                else:
                     raise ValueError(f"Prompt block {block_id!r} has no shared baseline")
-                baseline = shared or registration
-                assert baseline is not None
-                block_type = baseline.type if shared is not None else registration.block_type
-                body = baseline.body if shared is not None else registration.content
                 if block_type == "static" and not isinstance(body, str):
                     raise ValueError(f"Prompt block {block_id!r} shared baseline has no body")
                 if block_type == "dynamic" and isinstance(body, str):
@@ -270,23 +280,18 @@ class PromptConfigService:
             else:
                 assert requested_type is not None
                 block_type = requested_type
-            default_scope = (
-                base.scope if base is not None else registration.scope if registration is not None else "conversation"
-            )
-            default_message = (
-                base.message
-                if base is not None
-                else registration.message
-                if registration is not None
-                else default_prompt_block_message(default_scope)
-            )
-            default_mode = (
-                base.mode
-                if base is not None
-                else registration.mode
-                if registration is not None
-                else default_prompt_block_mode(default_scope)
-            )
+            if base is not None:
+                default_scope, default_message, default_mode = base.scope, base.message, base.mode
+            elif registration is not None:
+                default_scope, default_message, default_mode = (
+                    registration.scope,
+                    registration.message,
+                    registration.mode,
+                )
+            else:
+                default_scope = "conversation"
+                default_message = default_prompt_block_message(default_scope)
+                default_mode = default_prompt_block_mode(default_scope)
             placement_updates = {
                 key: value
                 for key, value in mutation.items()
@@ -339,7 +344,7 @@ class PromptConfigService:
             materialized.append(materialized_mutation)
         return materialized
 
-    def to_runtime_config(self, config: PromptConfigData) -> dict[str, Any]:
+    def to_runtime_config(self, config: PromptConfigData) -> RuntimePromptConfig:
         return {
             "block_ids": validate_prompt_block_ids(config.block_ids, field_name="block_ids"),
             "last_updated": config.updated_at.isoformat(),

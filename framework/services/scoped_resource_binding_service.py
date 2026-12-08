@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from framework.database.migration_models import ArtifactModel, ScopedResourceBindingModel, SkillModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
+from framework.json_types import JsonObject
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.security.redaction import is_sensitive_key
 from framework.services._scoped_storage_common import (
@@ -126,7 +127,7 @@ async def upsert_scoped_resource_binding_in_session(
     resource_type: str,
     resource_id: str,
     binding_action: str = "add",
-    binding_document: dict[str, Any] | None = None,
+    binding_document: JsonObject | None = None,
     inheritance_policy: str = "inherit",
     included_external_scope_ids: Sequence[object] | None = None,
     excluded_external_scope_ids: Sequence[object] | None = None,
@@ -220,7 +221,7 @@ class ScopedResourceBindingService:
         resource_type: str,
         resource_id: str,
         binding_action: str = "add",
-        binding_document: dict[str, Any] | None = None,
+        binding_document: JsonObject | None = None,
         inheritance_policy: str = "inherit",
         included_external_scope_ids: Sequence[object] | None = None,
         excluded_external_scope_ids: Sequence[object] | None = None,

@@ -17,6 +17,7 @@ from framework.goals.models import (
     GoalContinuationCreate,
     GoalContinuationData,
 )
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_timer_jobs import enqueue_goal_timer
@@ -43,7 +44,7 @@ async def request_goal_workflow_primitive(
     payload: GoalContinuationCreate,
     *,
     primitive: GoalWorkflowPrimitiveType,
-    config: dict[str, Any],
+    config: JsonObject,
     user_id: str,
 ) -> GoalWorkflowPrimitiveResult:
     """Create one continuation and arm its timer and event transports."""
@@ -224,7 +225,7 @@ async def start_goal_external_wait(
     continuation: GoalContinuationData,
     *,
     primitive: GoalWorkflowPrimitiveType,
-    config: dict[str, Any],
+    config: JsonObject,
     user_id: str,
 ) -> WorkflowEventWaitHandle:
     """Ask the configured provider to compile and arm an external event wait."""

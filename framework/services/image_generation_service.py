@@ -25,6 +25,7 @@ from framework.billing.usage_recording import record_llm_usage_event
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions, ImageModelUnavailableError
 from framework.llm.model_registry import (
+    ModelSpec,
     get_image_generation_model_ids,
     get_model_spec,
     validate_image_generation_model_id,
@@ -98,8 +99,17 @@ async def resolve_image_generation_model(tenant_id: str, model: str | None) -> s
     raise ImageGenerationError(f"Credentials for image model {requested!r} are unavailable. {available_label}")
 
 
-def _request(model: str, prompt: str, options: ImageGenerationOptions, safety_identifier: str):
+def _catalog_spec(model: str) -> ModelSpec:
     spec = get_model_spec(model)
+    if spec is None:
+        # Callers only reach here with a model ImageGenerationOptions.for_model() validated; the old
+        # attribute access on None failed the same way, with an AttributeError.
+        raise RuntimeError(f"Image model {model!r} has no catalog spec")
+    return spec
+
+
+def _request(model: str, prompt: str, options: ImageGenerationOptions, safety_identifier: str):
+    spec = _catalog_spec(model)
     if spec.provider == "openai":
         params = {
             "model": model.split("/", 1)[1],
@@ -162,7 +172,7 @@ class _GeminiUsage(BaseModel):
 
 
 def _usage(model: str, payload: dict[str, Any]) -> tuple[dict[str, int], int]:
-    if get_model_spec(model).provider == "openai":
+    if _catalog_spec(model).provider == "openai":
         usage = _OpenAIUsage.model_validate(payload["usage"])
         details = usage.input_tokens_details
         if (
@@ -190,7 +200,7 @@ def _usage(model: str, payload: dict[str, Any]) -> tuple[dict[str, int], int]:
 
 
 def _decode(model: str, payload: dict[str, Any], options: ImageGenerationOptions) -> GeneratedImage:
-    if get_model_spec(model).provider == "openai":
+    if _catalog_spec(model).provider == "openai":
         encoded = [item["b64_json"] for item in payload["data"]]
     else:
         encoded = [
@@ -212,7 +222,7 @@ def _decode(model: str, payload: dict[str, Any], options: ImageGenerationOptions
         if image.format != expected or image.width * image.height > 32 * 1024 * 1024:
             raise ImageGenerationError("Image provider returned an unexpected format or size.")
         width, height = image.size
-        if get_model_spec(model).provider == "openai" and f"{width}x{height}" != options.size:
+        if _catalog_spec(model).provider == "openai" and f"{width}x{height}" != options.size:
             raise ImageGenerationError("Image provider returned an unexpected size.")
         image.verify()
     return GeneratedImage(data, content_type, options.output_format, width, height, model)

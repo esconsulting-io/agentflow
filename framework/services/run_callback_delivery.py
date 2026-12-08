@@ -9,10 +9,10 @@ are quarantined rather than delivered. Permanent remote rejection stops retry.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 import hmac
 import json
-from typing import Any
 
 import aiohttp
 
@@ -23,6 +23,7 @@ from framework.execution.run_callback_registry import (
     read_callback_delivery,
     read_legacy_run_callback,
 )
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.url_safety import (
@@ -59,7 +60,7 @@ _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _PERMANENT_CLIENT_ERRORS = frozenset({400, 401, 403, 404, 405, 409, 410, 413, 414, 415, 422, 451})
 
 
-def canonical_callback_body(payload: dict[str, Any]) -> bytes:
+def canonical_callback_body(payload: Mapping[str, object]) -> bytes:
     """Serialize a callback body deterministically.
 
     Sorted keys and no incidental whitespace so the sender and any receiver
@@ -110,7 +111,7 @@ async def _deliver(url: str, secret: str, body: bytes) -> None:
         await resolver.close()
 
 
-async def deliver_run_callback(payload: dict[str, Any]) -> None:
+async def deliver_run_callback(payload: JsonObject) -> None:
     """Outbox handler: POST a run's terminal outcome to its registered callback.
 
     Raises to let the outbox worker retry on a transient delivery failure.

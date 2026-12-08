@@ -39,6 +39,7 @@ from markdown_it.utils import EnvType, OptionsDict
 from mdit_py_plugins.footnote import footnote_plugin
 
 from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -99,13 +100,13 @@ _MARKDOWN.add_render_rule("ordered_list_open", _render_markdown_list)
 _MARKDOWN.add_render_rule("bullet_list_open", _render_markdown_list)
 
 
-def render_markdown_to_html(md_text: str) -> tuple[list[dict[str, Any] | None], str]:
+def render_markdown_to_html(md_text: str) -> tuple[list[JsonObject | None], str]:
     """Parse one document, preserving literal examples and document-wide references.
 
     Document-level chart fences render as sentinels for each exporter's image
     walker. Per-render state keeps concurrent exports' chart indices isolated.
     """
-    chart_specs: list[dict[str, Any] | None] = []
+    chart_specs: list[JsonObject | None] = []
     html = _MARKDOWN.render(md_text, {"chart_specs": chart_specs})
     return chart_specs, html
 
@@ -133,7 +134,7 @@ def render_markdown_to_text(md_text: str) -> str:
 
 
 def collect_referenced_file_ids(
-    chart_specs: list[dict[str, Any] | None],
+    chart_specs: list[JsonObject | None],
     soup: BeautifulSoup,
 ) -> set[str]:
     """Collect every attachment file_id referenced by chart specs or img tags."""
@@ -155,7 +156,7 @@ def collect_referenced_file_ids(
     return ids
 
 
-def extract_chart_file_id(spec: dict[str, Any]) -> str | None:
+def extract_chart_file_id(spec: JsonObject) -> str | None:
     """Read the ``_rendered_png_file_id`` field off a chart spec."""
     return _validate_file_id(spec.get("_rendered_png_file_id"))
 

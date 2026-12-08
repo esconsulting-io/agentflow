@@ -163,6 +163,9 @@ async def _create_continuation_run(
         raise ValueError(
             f"Conversation '{snapshot.goal.conversation_id}' is missing an agent_id required for continuation."
         )
+    if snapshot.goal.created_by_user_id is None:
+        # start_conversation_run rejects a missing user_id with the same ValueError.
+        raise ValueError("user_id must be a non-empty canonical string")
 
     return await start_conversation_run(
         conversation_id=snapshot.goal.conversation_id,

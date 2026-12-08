@@ -33,6 +33,7 @@ from PIL import Image
 from xhtml2pdf import pisa
 
 from framework.exceptions import ToolError
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
@@ -136,7 +137,7 @@ async def markdown_to_pdf(
     return render_report_pdf(chart_specs, soup, title=title, image_bytes_by_id=image_bytes_by_id)
 
 
-def prepare_report_pdf(md_text: str) -> tuple[list[dict[str, Any] | None], BeautifulSoup]:
+def prepare_report_pdf(md_text: str) -> tuple[list[JsonObject | None], BeautifulSoup]:
     """Parse report Markdown into the chart specs and the print-safe HTML tree the PDF is drawn from."""
     chart_specs, body_html = render_markdown_to_html(md_text)
     soup = BeautifulSoup(body_html, "html.parser")
@@ -149,7 +150,7 @@ def prepare_report_pdf(md_text: str) -> tuple[list[dict[str, Any] | None], Beaut
 
 
 def render_report_pdf(
-    chart_specs: list[dict[str, Any] | None],
+    chart_specs: list[JsonObject | None],
     soup: BeautifulSoup,
     *,
     title: str | None,

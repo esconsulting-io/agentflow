@@ -6,6 +6,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from framework.json_types import JsonObject
 from framework.plugins.contracts import ResourceDecisionStrategy, ScopeRef
 from framework.plugins.registry import scoped_resource_remove_is_terminal, scoped_resource_strategy
 from framework.services._scoped_storage_common import validate_json_object, validate_key, validate_scope_path
@@ -210,7 +211,7 @@ class ScopedConfigEffectiveService:
         *,
         provider: str,
         path: list[ScopeRef] | tuple[ScopeRef, ...],
-        tenant_baseline: dict[str, Any] | None = None,
+        tenant_baseline: JsonObject | None = None,
     ) -> EffectiveScopedConfig:
         normalized_provider = validate_key(provider, "provider")
         normalized_path = validate_scope_path(provider=normalized_provider, path=path)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
@@ -20,6 +20,7 @@ from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn, check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import reserve_owned_seq_block
 from framework.security.redaction import error_payload_from_exception
@@ -64,8 +65,8 @@ async def remove_seed_part_from_history(
     *,
     conversation_id: str,
     seed_part_id: str,
-    history: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    history: list[JsonObject],
+) -> list[JsonObject]:
     """Remove an already-persisted seed part from preloaded history by seq.
 
     Matches against the per-message ``_seq`` stamped by the history rebuilder.
@@ -94,11 +95,11 @@ async def trigger_agent_follow_up(
     trigger_display: str,
     call_id_prefix: str,
     root_call_id: str | None = None,
-    extra_metadata: dict[str, Any] | None = None,
+    extra_metadata: JsonObject | None = None,
     run_on_duplicate_seed: bool = False,
     run_on_incomplete_duplicate_seed: bool = False,
-    run_kwargs: dict[str, Any] | None = None,
-    prepare_run_kwargs: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    run_kwargs: Mapping[str, object] | None = None,
+    prepare_run_kwargs: Callable[[], Awaitable[Mapping[str, object]]] | None = None,
     conversation_run_id: str | None = None,
     run_user_id: str | None = None,
     expected_agent_id: str | None = None,
@@ -352,8 +353,8 @@ async def _run_follow_up_turn(
     extra_metadata: dict[str, Any] | None,
     run_on_duplicate_seed: bool,
     run_on_incomplete_duplicate_seed: bool,
-    run_kwargs: dict[str, Any] | None,
-    prepare_run_kwargs: Callable[[], Awaitable[dict[str, Any]]] | None,
+    run_kwargs: Mapping[str, object] | None,
+    prepare_run_kwargs: Callable[[], Awaitable[Mapping[str, object]]] | None,
     expected_agent_id: str | None,
     conversation_run_id: str | None,
     tenant_id: str | None,
@@ -385,7 +386,7 @@ async def _run_follow_up_turn(
         if prepared is None:
             return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
         prompt = prepared
-    run_options = dict(run_kwargs or {})
+    run_options: dict[str, Any] = dict(run_kwargs or {})
     if prepare_run_kwargs is not None:
         run_options.update(await prepare_run_kwargs())
 

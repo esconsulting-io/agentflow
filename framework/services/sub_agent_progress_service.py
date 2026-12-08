@@ -9,6 +9,7 @@ then the newest activity parts and one status count, gathered.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -17,6 +18,7 @@ from framework.batch.subtree_cancellation import has_unfinished_background_desce
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_async_session
+from framework.json_types import JsonObject
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
@@ -56,7 +58,7 @@ def _seconds_since(value: datetime, now: datetime) -> int:
     return int(max((now - _utc(value)).total_seconds(), 0))
 
 
-def _required_job_datetime(job: dict[str, Any], field_name: str) -> datetime:
+def _required_job_datetime(job: Mapping[str, Any], field_name: str) -> datetime:
     value = job.get(field_name)
     if not isinstance(value, datetime):
         raise ValueError(f"Background job {job.get('id')!r} has no {field_name}")
@@ -116,12 +118,12 @@ def _pending_parent_question(
 async def build_progress_snapshot(
     *,
     task_id: str,
-    job: dict[str, Any],
+    job: Mapping[str, Any],
     conversation_id: str,
     scope_call_id: str,
     tool_name: str,
     runtime: ToolRuntimeContext,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Return the progress digest for one background sub-agent job the caller already authorized."""
     raw_status = str(job["status"])
     snapshot: dict[str, Any] = {

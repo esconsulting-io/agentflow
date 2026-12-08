@@ -6,7 +6,7 @@ Handler budgets, replay authority and operator recovery are described in docs/as
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 import contextlib
 from dataclasses import dataclass
 from enum import Enum
@@ -23,6 +23,7 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.security.redaction import redact_text
@@ -49,7 +50,7 @@ logger = get_logger()
 class OutboxPostCommit:
     """An optional low-latency action backed by a side effect committed by the handler."""
 
-    callback: Callable[[], Awaitable[None]]
+    callback: Callable[[], Coroutine[Any, Any, None]]
     description: str
 
 
@@ -283,7 +284,7 @@ def _handler_transaction_scope(session: Any) -> Any:
 
 async def enqueue_outbox(
     handler_name: str,
-    payload: dict[str, Any],
+    payload: JsonObject,
     *,
     apply_inline: bool = True,
 ) -> str:
@@ -324,7 +325,7 @@ async def enqueue_outbox(
     return outbox_id
 
 
-async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: dict[str, Any]) -> str:
+async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: JsonObject) -> str:
     """Insert an outbox row using the caller's transaction."""
     if handler_name not in _handlers:
         raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
@@ -431,7 +432,7 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
     return str(existing_row["id"])
 
 
-def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> asyncio.Task[None]:
+def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: JsonObject) -> asyncio.Task[None]:
     """Apply a committed row; callers may await the task before returning to their consumer."""
     if handler_name not in _handlers:
         raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
@@ -446,7 +447,7 @@ def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, 
     )
 
 
-async def enqueue_outbox_and_apply(handler_name: str, payload: dict[str, Any]) -> str:
+async def enqueue_outbox_and_apply(handler_name: str, payload: JsonObject) -> str:
     """Enqueue a durable outbox row and apply it before returning.
 
     Same crash-durability as ``enqueue_outbox`` (the INSERT commits
@@ -511,6 +512,8 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
     try:
         payload = _coerce_payload(hint["payload"])
         intent, issuer, target = _decode_writer_intent(handler_name, payload)
+        if issuer is not None and target is None:
+            raise TerminalOutboxError("A writer issuer requires its protected target")
     except TerminalOutboxError as exc:
         await _park_hint(session, hint, str(exc), terminal=True)
         return False
@@ -537,7 +540,7 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
         async with _handler_transaction_scope(session):
             guard = (
                 guard_saved_writer_in_session(session, issuer, target, outbox_id=str(hint["id"]))
-                if issuer is not None
+                if issuer is not None and target is not None  # an issuer without a target was parked above
                 else contextlib.nullcontext()
             )
             async with guard:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
@@ -23,6 +23,7 @@ from framework.integrations.action_completion import (
 )
 from framework.integrations.action_requests import parse_action_request_id
 from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
+from framework.json_types import JsonObject
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
@@ -68,7 +69,7 @@ async def _completion_prompt(
     return record.content
 
 
-async def enqueue_integration_connected_follow_up(payload: dict[str, Any]) -> str:
+async def enqueue_integration_connected_follow_up(payload: JsonObject) -> str:
     tenant_id = get_current_tenant()
     if not tenant_id:
         raise ValueError("Integration follow-up requires tenant context")

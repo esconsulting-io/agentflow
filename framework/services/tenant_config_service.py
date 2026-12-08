@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from typing import cast
 
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import require_brand_capability
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.web_search import validate_web_search_provider
+from framework.json_types import JsonObject
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -43,7 +44,7 @@ logger = get_logger()
 _SINGLETON_ID = TENANT_CONFIG_ID
 
 
-async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> dict[str, Any]:
+async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> JsonObject:
     """Read shared preferences without creating state or caching across workers."""
     db = await get_database()
     async with session_scope(db, session) as scoped:
@@ -55,9 +56,7 @@ async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> di
         ).scalar_one()
 
 
-async def update_tenant_chat_settings(
-    settings: dict[str, Any], *, updated_by: str, replace: bool = False
-) -> dict[str, Any]:
+async def update_tenant_chat_settings(settings: JsonObject, *, updated_by: str, replace: bool = False) -> JsonObject:
     """Serialize shared PATCH/reset operations on the existing tenant singleton."""
     from framework.services.settings_service import SettingsService
 

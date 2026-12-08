@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, NoReturn, NotRequired, TypedDict
 import uuid
 
 from pydantic import Field
@@ -60,6 +60,7 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -104,13 +105,23 @@ AgentMessage = Annotated[str, Field(min_length=1, max_length=MESSAGE_MAX_CHARS, 
 BackgroundTaskId = Annotated[str, Field(min_length=1, max_length=TASK_ID_MAX_CHARS)]
 
 
+class StopAgentResult(TypedDict):
+    """``stop_agent``'s tool result: whether a stop was issued, the public status and whether it is confirmed."""
+
+    task_id: str
+    stopped: bool
+    status: str
+    confirmed: NotRequired[bool]
+    note: NotRequired[str]
+
+
 def raise_task_error(
     tool_name: str,
     error_type: str,
     message: str,
     *,
     task_id: str | None = None,
-    details: dict[str, Any] | None = None,
+    details: JsonObject | None = None,
 ) -> NoReturn:
     """Log ``<tool>.rejected`` and raise the non-retryable, redacted tool error."""
     logger.info(
@@ -764,7 +775,7 @@ async def delegated_conversation_is_stopped(session: AsyncSession, task_id: str,
     return (await delegated_conversation_stop_call_id(session, task_id, scope)) is not None
 
 
-async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> dict[str, Any]:
+async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResult:
     """Stop a background child the way the UI run-stop path does; ``stopped: false`` only for a finished task.
 
     A queued task is cancelled on its row. A running one gets ``cancel_call``, and only that delivered stop is
@@ -901,7 +912,7 @@ def _log_stopped(task_id: str, *, confirmed: bool) -> None:
     )
 
 
-def _already_finished_stop_result(task_id: str, raw_status: str) -> dict[str, Any]:
+def _already_finished_stop_result(task_id: str, raw_status: str) -> StopAgentResult:
     status = public_async_job_status(raw_status)
     logger.info(
         f"stop_agent: task already {status}",

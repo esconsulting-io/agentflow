@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Any, cast
 
 import sqlalchemy as sa
+from sqlalchemy.engine import CursorResult
 
 from config.settings import RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE
 from framework.database.connection import get_database, tenant_context
@@ -75,4 +77,5 @@ class RuntimeScopePolicySnapshotService:
                     ),
                     {"cutoff": cutoff, "batch_limit": batch_limit},
                 )
-        return int(result.rowcount or 0)
+        # AsyncSession.execute erases CursorResult for non-returning DML (SQLAlchemy stub gap).
+        return int(cast(CursorResult[Any], result).rowcount or 0)

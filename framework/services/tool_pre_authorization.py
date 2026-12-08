@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 import hashlib
 import json
-from typing import Any
+from typing import TypedDict
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -56,13 +56,22 @@ class ToolPreAuthorization(BaseModel):
         return value
 
 
+class ApprovalContract(TypedDict):
+    """What an owner can pre-authorize for one tool."""
+
+    tool_name: str
+    approval_required: bool
+    pre_authorizable: bool
+    approval_fingerprint: str | None
+
+
 def approval_fingerprint(tool_name: str, approval_config: ApprovalConfig) -> str:
     """A stable fingerprint of a tool's declared approval contract."""
     document = {"tool": tool_name, "approval": approval_config.model_dump(mode="json")}
     return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()[:32]
 
 
-def approval_contract(tool_name: str, approval_config: ApprovalConfig | None) -> dict[str, Any]:
+def approval_contract(tool_name: str, approval_config: ApprovalConfig | None) -> ApprovalContract:
     """What an owner can pre-authorize for one tool."""
     required = approval_config is not None and approval_config.enabled
     fingerprint = approval_fingerprint(tool_name, approval_config) if required and approval_config else None

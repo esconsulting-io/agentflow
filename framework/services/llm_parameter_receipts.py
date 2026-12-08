@@ -2,13 +2,14 @@
 
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
+from framework.json_types import JsonObject
 from framework.llm.response_formats import validate_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.models.saved_agent_definition import SavedAgentDefinition
@@ -27,24 +28,50 @@ class LLMRequestParameters(BaseModel):
     response_format_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
-def response_format_digest(value: dict[str, Any]) -> str:
+class DispatchedGenerationParameters(TypedDict):
+    """The effective wire settings of one provider call, under the common Lab and replay field names."""
+
+    model: str
+    max_tokens: int | None
+    response_format: JsonObject | None
+    temperature: float | None
+    top_p: float | None
+    frequency_penalty: float | None
+    presence_penalty: float | None
+
+
+class ParameterBackfillPage(TypedDict):
+    """Outcome of one ``backfill_parameter_page`` pass."""
+
+    scanned: int
+    eligible: int
+    skipped: int
+    applied: bool
+    next_after: str | None
+    complete: bool
+
+
+def response_format_digest(value: object) -> str:
     validated = validate_response_format(value)
     return hashlib.sha256(json.dumps(validated, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def dispatched_generation_parameters(
-    params: dict[str, Any], *, model: str, max_tokens: int | None, response_format: dict[str, Any] | None
-) -> dict[str, Any]:
+    params: JsonObject, *, model: str, max_tokens: int | None, response_format: JsonObject | None
+) -> DispatchedGenerationParameters:
     """Retain the effective wire settings under the common Lab and replay field names."""
     return {
         "model": model,
         "max_tokens": max_tokens,
         "response_format": response_format,
-        **{name: params.get(name) for name in ("temperature", "top_p", "frequency_penalty", "presence_penalty")},
+        "temperature": params.get("temperature"),
+        "top_p": params.get("top_p"),
+        "frequency_penalty": params.get("frequency_penalty"),
+        "presence_penalty": params.get("presence_penalty"),
     }
 
 
-def parameters_from_request(params: dict[str, Any]) -> LLMRequestParameters:
+def parameters_from_request(params: JsonObject) -> LLMRequestParameters:
     response_format = params.get("response_format")
     return LLMRequestParameters.model_validate(
         {
@@ -59,7 +86,7 @@ def parameters_from_request(params: dict[str, Any]) -> LLMRequestParameters:
     )
 
 
-async def record_parameters(*, tenant_id: str, context: Any, usage_event_key: str, params: dict[str, Any]) -> None:
+async def record_parameters(*, tenant_id: str, context: Any, usage_event_key: str, params: JsonObject) -> None:
     conversation_id = getattr(context, "conversation_id", None)
     call_id = getattr(context, "call_id", None)
     if not conversation_id or not call_id:
@@ -108,9 +135,7 @@ async def record_parameters(*, tenant_id: str, context: Any, usage_event_key: st
                     raise ValueError("The provider call already has different retained parameters")
 
 
-async def retain_parameters(
-    *, tenant_id: str | None, context: Any, usage_event_key: str, params: dict[str, Any]
-) -> None:
+async def retain_parameters(*, tenant_id: str | None, context: Any, usage_event_key: str, params: JsonObject) -> None:
     if tenant_id is None:
         return
     try:
@@ -176,7 +201,9 @@ async def get_parameters(conversation_id: str, call_id: str | None = None) -> li
     return [None if row["model_id"] is None else LLMRequestParameters.model_validate(dict(row)) for row in rows]
 
 
-async def backfill_parameter_page(*, after: str | None, page_size: int = 200, apply: bool = False) -> dict[str, Any]:
+async def backfill_parameter_page(
+    *, after: str | None, page_size: int = 200, apply: bool = False
+) -> ParameterBackfillPage:
     """Inspect one indexed page, release source locks, then commit its verified scalar projection."""
     if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1000:
         raise ValueError("page_size must be between 1 and 1000")

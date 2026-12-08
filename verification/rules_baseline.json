@@ -1213,7 +1213,7 @@
       "framework/services/conversation_service.py": 2489,
       "framework/services/evaluation_run_service.py": 2941,
       "framework/services/goal_service.py": 3587,
-      "framework/services/response_write_fences.py": 2391,
+      "framework/services/response_write_fences.py": 2390,
       "framework/services/tenant_llm_service.py": 3536,
       "framework/streaming/artifact_middleware.py": 2726,
       "framework/tools/tool.py": 2670

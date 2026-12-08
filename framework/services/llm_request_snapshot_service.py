@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
-from typing import Any, Literal, get_args
+from typing import Any, Literal, TypedDict, get_args
 
 import sqlalchemy as sa
 
@@ -45,6 +45,7 @@ from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_database, tenant_context
 from framework.execution.root_turn_authority import current_root_turn
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import replay_turn_content
@@ -94,7 +95,15 @@ def _sha256(data: bytes) -> bytes:
     return hashlib.sha256(data).digest()
 
 
-def provider_request_blob(value: Any) -> dict[str, Any]:
+class RequestBlobValues(TypedDict):
+    """One ``llm_request_blobs`` row: content-addressed gzip bytes and their uncompressed size."""
+
+    hash: bytes
+    content: bytes
+    byte_size: int
+
+
+def provider_request_blob(value: Any) -> RequestBlobValues:
     """Encode an already redacted provider request carried by the durable outbox."""
     content = canonical_json_bytes(value, coerce_unserializable=True)
     return {"hash": _sha256(content), "content": gzip.compress(content, mtime=0), "byte_size": len(content)}
@@ -328,9 +337,9 @@ async def record_llm_request_snapshot(
     tenant_id: str | None,
     context: Any | None,
     usage_event_key: str,
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]] | None,
-    params: dict[str, Any],
+    messages: list[JsonObject],
+    tools: list[JsonObject] | None,
+    params: JsonObject,
 ) -> bool:
     """Capture one request-input snapshot for the call identified by ``usage_event_key``.
 

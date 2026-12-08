@@ -712,8 +712,8 @@ async def _update_prompt_composition(
     await _record_agent_settings_audit(
         runtime=runtime,
         agent_id=agent.id,
-        before={"prompts.blockIds": before["block_ids"], "prompts.revision": before["revision"]},
-        after={"prompts.blockIds": after["block_ids"], "prompts.revision": after["revision"]},
+        before={"prompts.blockIds": list[JsonValue](before["block_ids"]), "prompts.revision": before["revision"]},
+        after={"prompts.blockIds": list[JsonValue](after["block_ids"]), "prompts.revision": after["revision"]},
     )
     return EditAgentPromptSettingsResult(
         agent_id=agent.id,

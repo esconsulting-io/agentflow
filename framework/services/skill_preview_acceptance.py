@@ -1,5 +1,6 @@
 """Accepting a private skill draft preview inside the evaluation run's own transaction."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import select
@@ -19,7 +20,7 @@ class SkillPreviewReplay(Exception):
         self.run_id = run_id
 
 
-def preview_plan(configuration: dict[str, Any] | None) -> SkillPreviewRun | None:
+def preview_plan(configuration: Mapping[str, object] | None) -> SkillPreviewRun | None:
     value = configuration.get("skill_preview") if configuration is not None else None
     return SkillPreviewRun.model_validate(value) if value is not None else None
 

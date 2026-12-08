@@ -35,6 +35,7 @@ from framework.goals.models import (
     GoalSnapshot,
     merge_json_objects,
 )
+from framework.json_types import JsonObject
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
 from framework.services.goal_wake_types import WakeReason
@@ -57,9 +58,7 @@ def goal_wait_setup_job_id(continuation_id: str) -> str:
     return f"goal_wait_setup_{continuation_id}"
 
 
-async def request_durable_goal_wait(
-    payload: GoalContinuationCreate, *, primitive, config: dict[str, Any], user_id: str
-):
+async def request_durable_goal_wait(payload: GoalContinuationCreate, *, primitive, config: JsonObject, user_id: str):
     db = await get_database()
     async with db.async_session_factory() as session:
         created = await GoalService._create_continuation_in_session(session, payload)
@@ -143,7 +142,7 @@ _WORKFLOW_EVENT_WAIT_REQUEST_ADAPTER = TypeAdapter(WorkflowEventWaitRequest)
 
 
 async def process_goal_wait_setup_job(
-    *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str | None
+    *, job_id: str, request_payload: JsonObject, tenant_id: str, user_id: str | None
 ) -> None:
     if user_id is None:
         raise PermissionError("Goal setup has no accepted actor")
@@ -292,7 +291,7 @@ def build_goal_external_wait_request(
     continuation: GoalContinuationData,
     *,
     primitive: GoalWorkflowPrimitiveType,
-    config: dict[str, Any],
+    config: JsonObject,
     user_id: str,
 ) -> WorkflowEventWaitRequest:
     return WorkflowEventWaitRequest(

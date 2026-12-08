@@ -2,6 +2,7 @@
 A simple service registry for managing and accessing shared services.
 """
 
+from collections.abc import Mapping
 from typing import Any, TypeVar
 
 T = TypeVar("T")
@@ -46,7 +47,7 @@ class ServiceRegistry:
         return name in cls._services
 
     @classmethod
-    def all(cls) -> dict[str, Any]:
+    def all(cls) -> Mapping[str, Any]:
         """Get all registered services."""
         return cls._services
 

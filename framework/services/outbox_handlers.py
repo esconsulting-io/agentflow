@@ -84,7 +84,7 @@ from framework.services.child_message_wake_jobs import (
 )
 from framework.services.execution_service import ExecutionService
 from framework.services.integration_connected_follow_up import enqueue_integration_connected_follow_up
-from framework.services.llm_request_snapshot_service import provider_request_blob
+from framework.services.llm_request_snapshot_service import RequestBlobValues, provider_request_blob
 from framework.services.outbox_handler_names import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_CLEANUP_DELETED_CONVERSATIONS,
@@ -415,7 +415,7 @@ def _missing_llm_request_snapshot_fields(payload: dict[str, Any], fields: tuple[
     return [field for field in fields if field not in payload or payload[field] is None or payload[field] == ""]
 
 
-def _request_blob_values(*, blob_hash_hex: str, blob_b64: str, byte_size: Any) -> dict[str, Any]:
+def _request_blob_values(*, blob_hash_hex: str, blob_b64: str, byte_size: Any) -> RequestBlobValues:
     if type(byte_size) is not int or byte_size < 0:
         raise ValueError(f"record_llm_request_snapshot blob byte_size must be a non-negative int, got {byte_size!r}")
     return {"hash": bytes.fromhex(blob_hash_hex), "content": base64.b64decode(blob_b64), "byte_size": byte_size}
