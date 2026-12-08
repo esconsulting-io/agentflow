@@ -17,7 +17,6 @@ import pytest
 from sqlalchemy import text
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -73,28 +72,24 @@ _ADMIN_DENIAL = {
 }
 
 
-def _principal(subject: str):
+def _principal(subject: str, *, scopes: tuple[str, ...] = ()):
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id(subject),
         email=f"{subject.split('|')[-1]}@example.com",
         tenant_name=os.environ["TENANT"],
         principal_type="user",
-        token_scopes=[],
+        token_scopes=list(scopes),
     )
 
 
-# The development bypass principal is the tenant admin; any other user is not. Built per test so
+# A tenant admin holds the signed admin scope; any other user is not an admin. Built per test so
 # collection never reads TENANT, which the session database sets after collection-time imports.
 def _admin():
-    return _principal("dev|local-dev-user")
+    return _principal("auth0|tenant-admin", scopes=("agentflow:admin",))
 
 
 def _member():
     return _principal("auth0|artifact-types-member")
-
-
-def _act_as(principal) -> None:
-    app.dependency_overrides[get_current_user] = lambda: principal
 
 
 @pytest.fixture
@@ -105,7 +100,6 @@ async def client() -> AsyncIterator[AsyncClient]:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
             yield http_client
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         await close_database()
         set_current_tenant(None)
 
@@ -162,8 +156,8 @@ async def _id_by_name(client: AsyncClient, name: str) -> str:
     return row["id"]
 
 
-async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     created = await _create(client)
     try:
         assert set(created) == _DETAIL_FIELDS
@@ -205,8 +199,10 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
 
 
 @pytest.mark.parametrize("mdx", [False, True])
-async def test_custom_artifact_export_recreates_the_renderer_without_grants(client: AsyncClient, mdx: bool) -> None:
-    _act_as(_admin())
+async def test_custom_artifact_export_recreates_the_renderer_without_grants(
+    act_as, client: AsyncClient, mdx: bool
+) -> None:
+    act_as(_admin())
     fields = (
         {
             "body": None,
@@ -241,15 +237,15 @@ async def test_custom_artifact_export_recreates_the_renderer_without_grants(clie
 
 
 async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
-    client: AsyncClient, agent: tuple[str, str]
+    act_as, client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     """A non-admin gets the same 403 body for existing and missing types and agents, so it learns nothing."""
     agent_id, _name = agent
-    _act_as(_admin())
+    act_as(_admin())
     created = await _create(client)
     missing_type, missing_agent = str(uuid4()), str(uuid4())
     try:
-        _act_as(_member())
+        act_as(_member())
         requests: list[tuple[str, str, dict | None]] = [
             ("POST", "/api/v1/artifact-types/from-draft", {"draft_id": str(uuid4())}),
         ]
@@ -283,9 +279,9 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
         await _purge(created["id"])
 
 
-async def test_missing_resources_return_the_api_error_body(client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_missing_resources_return_the_api_error_body(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, _name = agent
-    _act_as(_admin())
+    act_as(_admin())
     missing_type, missing_agent = str(uuid4()), str(uuid4())
     for method, url in [
         ("GET", f"/api/v1/artifact-types/{missing_type}"),
@@ -331,10 +327,10 @@ async def test_missing_resources_return_the_api_error_body(client: AsyncClient, 
     )
 
 
-async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_create_assigns_agent_ids_atomically(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, agent_name = agent
     db = await get_database()
-    _act_as(_admin())
+    act_as(_admin())
     rolled_back_name = f"rollback_{uuid4().hex[:12]}"
     missing_agent = str(uuid4())
     rejected = await client.post(
@@ -396,10 +392,10 @@ async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: t
         await _purge(created["id"])
 
 
-async def test_agent_assignment_is_idempotent(client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_agent_assignment_is_idempotent(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, agent_name = agent
     db = await get_database()
-    _act_as(_admin())
+    act_as(_admin())
     created = await _create(client)
     path = f"/api/v1/agents/{agent_id}/artifact-types/{created['id']}"
     try:
@@ -426,10 +422,10 @@ async def test_agent_assignment_is_idempotent(client: AsyncClient, agent: tuple[
 
 
 async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assigned(
-    client: AsyncClient, agent: tuple[str, str]
+    act_as, client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     agent_id, _name = agent
-    _act_as(_admin())
+    act_as(_admin())
     created = await _create(client, agent_ids=[agent_id])
     other_agent, _other_name = await _create_agent()
     try:
@@ -447,7 +443,7 @@ async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assig
         assert await (await get_database()).get_artifacts(other_agent) == []
 
         # Saved artifacts of a paused type still render, so every caller can read it.
-        _act_as(_member())
+        act_as(_member())
         member_rows = await client.get(
             "/api/v1/artifact-types", params={"name": created["name"], "include_unavailable": "true"}
         )
@@ -459,8 +455,8 @@ async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assig
         await _purge(created["id"])
 
 
-async def test_system_types_accept_only_availability_changes(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_system_types_accept_only_availability_changes(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     type_id = await _id_by_name(client, "report")
     before = await (await get_database()).get_db_artifact(id=type_id, include_unavailable=True)
     assert before is not None
@@ -494,9 +490,10 @@ async def test_system_types_accept_only_availability_changes(client: AsyncClient
 
 
 async def test_custom_type_patch_updates_definition_and_availability_then_delete_returns_204(
+    act_as,
     client: AsyncClient,
 ) -> None:
-    _act_as(_admin())
+    act_as(_admin())
     created = await _create(client)
     try:
         empty = await client.patch(f"/api/v1/artifact-types/{created['id']}", json={})
@@ -525,11 +522,11 @@ async def test_custom_type_patch_updates_definition_and_availability_then_delete
 
 
 async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read_only(
-    client: AsyncClient, agent: tuple[str, str]
+    act_as, client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     """Saved artifacts of a deleted custom type keep rendering: the list returns it on request, nothing else does."""
     agent_id, _name = agent
-    _act_as(_admin())
+    act_as(_admin())
     created = await _create(client)
     try:
         assert created["archived"] is False
@@ -538,7 +535,7 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
 
         params = {"name": created["name"], "include_unavailable": "true"}
         assert (await client.get("/api/v1/artifact-types", params=params)).json() == []
-        _act_as(_member())
+        act_as(_member())
         archived = await client.get("/api/v1/artifact-types", params={**params, "include_archived": "true"})
         assert archived.status_code == 200, archived.text
         [row] = archived.json()
@@ -551,7 +548,7 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
             "Contract",
         )
 
-        _act_as(_admin())
+        act_as(_admin())
         for method, url, body in [
             ("GET", f"/api/v1/artifact-types/{created['id']}", None),
             ("PATCH", f"/api/v1/artifact-types/{created['id']}", {"available": False}),
@@ -566,11 +563,11 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
 
 
 async def test_catalog_mutations_roll_back_when_audit_fails_and_persist_content_free_evidence(
-    client: AsyncClient, agent: tuple[str, str], monkeypatch
+    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch
 ) -> None:
     from app.endpoints import artifact_types
 
-    _act_as(_admin())
+    act_as(_admin())
     db = await get_database()
     real_audit = artifact_types.record_catalog_mutation
     created = await _create(client)

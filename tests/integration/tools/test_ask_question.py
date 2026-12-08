@@ -12,17 +12,13 @@ from collections.abc import AsyncIterator, Callable
 import time
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
 from framework.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
-from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.tools.background_children import BackgroundChildren, background_children
 
 pytestmark = [pytest.mark.integration]
@@ -89,19 +85,6 @@ class Asked:
         await asyncio.wait_for(self.task, 30)
         (error,) = [event.content for event in self.events if event.type == EventType.ERROR]
         return error
-
-
-def _client(harness: BackgroundChildren, user_id: str) -> AsyncClient:
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=user_id, tenant_name=harness.tenant, principal_type="user", token_scopes=[]
-    )
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-
-
-@pytest.fixture(autouse=True)
-def _clear_overrides() -> Any:
-    yield
-    app.dependency_overrides.pop(get_current_user, None)
 
 
 async def test_malformed_questions_are_rejected_without_echoing_input(children) -> None:

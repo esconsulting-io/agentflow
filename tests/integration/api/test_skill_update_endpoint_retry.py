@@ -48,19 +48,15 @@ async def _fresh_db_instance():
 
 
 @pytest.fixture
-def admin_client():
-    # Exercise the existing development-only admin bypass.
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+def admin_client(app_dependency_overrides):
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 async def _agent_tool_names(db, agent_id: str) -> set[str]:

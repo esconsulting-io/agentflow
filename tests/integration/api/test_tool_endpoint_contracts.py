@@ -18,7 +18,6 @@ import pytest
 from sqlalchemy import text
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.integrations import availability as integration_availability
 from framework.llm.model_registry import (
@@ -95,27 +94,23 @@ _DETAIL_FIELDS = _SUMMARY_FIELDS | {
 }
 
 
-def _principal(subject: str):
+def _principal(subject: str, *, scopes: tuple[str, ...] = ()):
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id(subject),
         email=f"{subject.split('|')[-1]}@example.com",
         tenant_name=os.environ["TENANT"],
         principal_type="user",
-        token_scopes=[],
+        token_scopes=list(scopes),
     )
 
 
-# The development bypass principal is the tenant admin; any other user is not.
+# A tenant admin holds the signed admin scope; any other user is not an admin.
 def _admin():
-    return _principal("dev|local-dev-user")
+    return _principal("auth0|tenant-admin", scopes=("agentflow:admin",))
 
 
 def _member():
     return _principal("auth0|tools-member")
-
-
-def _act_as(principal) -> None:
-    app.dependency_overrides[get_current_user] = lambda: principal
 
 
 async def _delete_contract_rows() -> None:
@@ -129,16 +124,15 @@ async def _delete_contract_rows() -> None:
 
 
 @pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
+async def client(act_as) -> AsyncIterator[AsyncClient]:
     set_current_tenant(os.environ["TENANT"])
     await close_database()
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
-            _act_as(_admin())
+            act_as(_admin())
             yield http_client
             await _delete_contract_rows()
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         await close_database()
         set_current_tenant(None)
 
@@ -365,7 +359,7 @@ async def _system_tool(client: AsyncClient, name: str) -> dict:
 
 @pytest.mark.usefixtures("argument_lock_probes")
 async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_defaults(
-    client: AsyncClient, agent: str, monkeypatch: pytest.MonkeyPatch
+    act_as, client: AsyncClient, agent: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an invalid lock or a lock on a model the workspace has not enabled is saved, a save does not
     replace the whole map, a system-tool sync drops a lock,
@@ -473,9 +467,9 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
         assigned = await client.put(f"/api/v1/agents/{agent}/tools/{probe['id']}")
         assert assigned.status_code == 200, assigned.text
         assert assigned.json()["locked_arguments"] == {"model": other_model, "reasoning_effort": "high"}
-        _act_as(_member())
+        act_as(_member())
         as_member = await client.get(f"/api/v1/agents/{agent}/tools")
-        _act_as(_admin())
+        act_as(_admin())
         assert as_member.status_code == 200, as_member.text
         [member_view] = [tool for tool in as_member.json() if tool["id"] == probe["id"]]
         assert (member_view["locked_arguments"], member_view["lockable_arguments"]) == ({}, [])
@@ -489,7 +483,7 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["locked_arguments"] == {}
 
-    _act_as(_member())
+    act_as(_member())
     assert (await client.patch(path, json={"locked_arguments": {"model": None}})).status_code == 403
 
 
@@ -514,10 +508,12 @@ async def test_catalog_resolves_lockable_defaults_from_one_model_policy_read(
     assert policy_reads == 1
 
 
-async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(client: AsyncClient, agent: str) -> None:
+async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(
+    act_as, client: AsyncClient, agent: str
+) -> None:
     creator = _member()
     elevated = creator.model_copy(update={"token_scopes": ("agentflow:admin",)})
-    _act_as(elevated)
+    act_as(elevated)
     created = await _create(client, agent_ids=[agent])
     refused = await client.delete(f"/api/v1/tools/{created['id']}")
     assert refused.status_code == 409
@@ -538,12 +534,12 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(clie
     assert (await client.delete(f"/api/v1/agents/{agent}/tools/{created['id']}")).status_code == 204
 
     # The original author's current tenant role controls deletion after demotion.
-    _act_as(creator)
+    act_as(creator)
     denied_creator = await client.delete(f"/api/v1/tools/{created['id']}")
     assert denied_creator.status_code == 403, denied_creator.text
     assert denied_creator.json()["code"] == "permission_denied"
 
-    _act_as(elevated)
+    act_as(elevated)
     assert (await client.delete(f"/api/v1/tools/{created['id']}")).status_code == 204
     missing = await client.get(f"/api/v1/tools/{created['id']}")
     assert missing.status_code == 404
@@ -560,13 +556,15 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(clie
     assert recreated.json()["available"] is True
 
 
-async def test_export_keeps_tool_source_and_approval_without_transferring_grants(client: AsyncClient, agent) -> None:
+async def test_export_keeps_tool_source_and_approval_without_transferring_grants(
+    act_as, client: AsyncClient, agent
+) -> None:
     original = await _create(client, agent_ids=[agent], approval_required=True)
     route = f"/api/v1/tools/{original['id']}/export"
-    _act_as(_member())
+    act_as(_member())
     denied = await client.get(route)
     assert denied.status_code == 403, denied.text
-    _act_as(_admin())
+    act_as(_admin())
     exported = await client.get(route)
     assert exported.status_code == 200, exported.text
     document = exported.json()
@@ -604,8 +602,8 @@ async def test_create_with_unknown_agent_writes_nothing(client: AsyncClient) -> 
         assert await session.scalar(text("SELECT count(*) FROM tools WHERE name = :name"), {"name": name}) == 0
 
 
-async def test_non_admin_is_refused_before_the_tool_is_loaded(client: AsyncClient, agent: str) -> None:
-    _act_as(_member())
+async def test_non_admin_is_refused_before_the_tool_is_loaded(act_as, client: AsyncClient, agent: str) -> None:
+    act_as(_member())
     unknown = uuid4()
     for response in (
         await client.get(f"/api/v1/tools/{unknown}"),
@@ -698,17 +696,17 @@ def _admin_machine(*scopes: str):
     )
 
 
-async def test_admin_machine_needs_the_tool_scope_for_each_kind_of_write(client: AsyncClient) -> None:
+async def test_admin_machine_needs_the_tool_scope_for_each_kind_of_write(act_as, client: AsyncClient) -> None:
     created = await _create(client)
     path = f"/api/v1/tools/{created['id']}"
 
-    _act_as(_admin_machine())
+    act_as(_admin_machine())
     assert (await client.patch(path, json={"available": False})).json()["code"] == "permission_denied"
-    _act_as(_admin_machine("tools:write"))
+    act_as(_admin_machine("tools:write"))
     assert (await client.patch(path, json={"approval_required": True})).json()["code"] == "permission_denied"
     paused = await client.patch(path, json={"available": False})
     assert paused.status_code == 200, paused.text
-    _act_as(_admin_machine("tools:approve-config"))
+    act_as(_admin_machine("tools:approve-config"))
     approved = await client.patch(path, json={"approval_required": True})
     assert approved.status_code == 200, approved.text
     assert approved.json()["approval_required"] is True

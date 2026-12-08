@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _VISION_MODEL = "openai/gpt-5.4"
 # The development bypass principal is the tenant admin that prompt preview requires.
-_ADMIN_SUBJECT = "dev|local-dev-user"
+_ADMIN_SUBJECT = "auth0|tenant-admin"
 
 
 def _png() -> bytes:
@@ -59,16 +59,16 @@ def provider_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-async def client(provider_boundary: None) -> AsyncIterator[AsyncClient]:
+async def client(app_dependency_overrides, provider_boundary: None) -> AsyncIterator[AsyncClient]:
     tenant = os.environ["TENANT"]
     set_current_tenant(tenant)
     await close_database()
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id(_ADMIN_SUBJECT),
-        email="local-dev-user@example.com",
+        email="tenant-admin@example.com",
         tenant_name=tenant,
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
     try:
         previous_registry = shared_endpoint.get_agent_registry()
@@ -80,7 +80,6 @@ async def client(provider_boundary: None) -> AsyncIterator[AsyncClient]:
             yield http_client
     finally:
         shared_endpoint.set_agent_registry(previous_registry)
-        app.dependency_overrides.pop(get_current_user, None)
         await close_database()
         set_current_tenant(None)
 

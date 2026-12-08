@@ -32,19 +32,16 @@ async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..
 
 
 @pytest_asyncio.fixture
-async def admin(children) -> AsyncIterator[tuple[BackgroundChildren, AsyncClient]]:
+async def admin(app_dependency_overrides, children) -> AsyncIterator[tuple[BackgroundChildren, AsyncClient]]:
     harness: BackgroundChildren = await children(lambda _call: ["unused"])
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id="artifact-type-admin",
         tenant_name=harness.tenant,
         principal_type="user",
         token_scopes=["agentflow:admin"],
     )
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            yield harness, client
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield harness, client
 
 
 def _create(name: str, **body: Any) -> dict[str, Any]:

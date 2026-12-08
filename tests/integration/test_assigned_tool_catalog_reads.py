@@ -60,15 +60,17 @@ async def _seed(monkeypatch, size: int) -> tuple[str, list]:
     return agent_id, tool_ids
 
 
-async def test_assigned_tool_list_is_one_bounded_read_with_fresh_overrides(monkeypatch) -> None:
+async def test_assigned_tool_list_is_one_bounded_read_with_fresh_overrides(
+    app_dependency_overrides, monkeypatch
+) -> None:
     set_current_tenant(os.environ["TENANT"])
     await close_database()
     admin = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         tenant_name=os.environ["TENANT"],
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
-    app.dependency_overrides[get_current_user] = lambda: admin
+    app_dependency_overrides[get_current_user] = lambda: admin
 
     async def forbidden(*_args, **_kwargs):
         raise AssertionError("The assigned-tool list built an execution graph")
@@ -132,7 +134,6 @@ async def test_assigned_tool_list_is_one_bounded_read_with_fresh_overrides(monke
     finally:
         event.remove(engine, "before_cursor_execute", query)
         event.remove(engine, "checkout", checkout)
-        app.dependency_overrides.pop(get_current_user, None)
         async with (await get_database()).async_session_factory() as session:
             await session.execute(
                 text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [agent_id for agent_id, _ in seeded]}

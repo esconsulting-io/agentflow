@@ -18,7 +18,6 @@ import pytest
 from sqlalchemy import text
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
@@ -86,28 +85,24 @@ _ADMIN_DENIAL = {
 }
 
 
-def _principal(subject: str):
+def _principal(subject: str, *, scopes: tuple[str, ...] = ()):
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id(subject),
         email=f"{subject.split('|')[-1]}@example.com",
         tenant_name=os.environ["TENANT"],
         principal_type="user",
-        token_scopes=[],
+        token_scopes=list(scopes),
     )
 
 
-# The development bypass principal is the tenant admin; any other user is not. Built per test so
+# A tenant admin holds the signed admin scope; any other user is not an admin. Built per test so
 # collection never reads TENANT, which the session database sets after collection-time imports.
 def _admin():
-    return _principal("dev|local-dev-user")
+    return _principal("auth0|tenant-admin", scopes=("agentflow:admin",))
 
 
 def _member():
     return _principal("auth0|guardrails-member")
-
-
-def _act_as(principal) -> None:
-    app.dependency_overrides[get_current_user] = lambda: principal
 
 
 @pytest.fixture
@@ -120,7 +115,6 @@ async def client() -> AsyncIterator[AsyncClient]:
         ) as http_client:
             yield http_client
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         await close_database()
         set_current_tenant(None)
 
@@ -143,14 +137,14 @@ async def agent(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
 
 
 @pytest.fixture
-async def restore_tenant_setting(client: AsyncClient) -> AsyncIterator[None]:
+async def restore_tenant_setting(act_as, client: AsyncClient) -> AsyncIterator[None]:
     """Put the built-in guardrail's tenant settings back to their values before the test."""
-    _act_as(_admin())
+    act_as(_admin())
     before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
     try:
         yield
     finally:
-        _act_as(_admin())
+        act_as(_admin())
         restored = await client.patch(
             f"/api/v1/guardrails/{_SLUG}",
             json={
@@ -168,8 +162,8 @@ async def restore_tenant_setting(client: AsyncClient) -> AsyncIterator[None]:
         assert restored.status_code == 200, restored.text
 
 
-async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
-    _act_as(_member())
+async def test_catalog_and_detail_wire_shapes(act_as, client: AsyncClient) -> None:
+    act_as(_member())
     listed = await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})
     assert listed.status_code == 200, listed.text
     rows = {row["id"]: row for row in listed.json()}
@@ -192,7 +186,7 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
     assert (body["config"], body["config_schema"]["properties"]) == ({}, {})
     assert body["editable"] is False
 
-    _act_as(_admin())
+    act_as(_admin())
     admin_detail = (await client.get(f"/api/v1/guardrails/{PII_GUARDRAIL_ID}")).json()
     assert admin_detail["editable"] is True
     # Built-ins are code-owned: not even a tenant admin may delete one.
@@ -218,9 +212,9 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
     )
 
 
-async def test_writes_authorize_before_loading(client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_writes_authorize_before_loading(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, _name = agent
-    _act_as(_member())
+    act_as(_member())
     for method, url, body in (
         ("PATCH", "/api/v1/guardrails/not_a_guardrail", {"available": False}),
         ("PATCH", f"/api/v1/guardrails/{_SLUG}", {"available": False}),
@@ -232,8 +226,10 @@ async def test_writes_authorize_before_loading(client: AsyncClient, agent: tuple
         assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
 
 
-async def test_partial_update_keeps_unchanged_settings(client: AsyncClient, restore_tenant_setting: None) -> None:
-    _act_as(_admin())
+async def test_partial_update_keeps_unchanged_settings(
+    act_as, client: AsyncClient, restore_tenant_setting: None
+) -> None:
+    act_as(_admin())
     before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
 
     edited = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"replacement_message": "Not in this workspace."})
@@ -272,10 +268,10 @@ async def test_partial_update_keeps_unchanged_settings(client: AsyncClient, rest
 
 
 async def test_agent_assignment_is_idempotent_assign_or_update(
-    client: AsyncClient, agent: tuple[str, str], restore_tenant_setting: None
+    act_as, client: AsyncClient, agent: tuple[str, str], restore_tenant_setting: None
 ) -> None:
     agent_id, agent_name = agent
-    _act_as(_admin())
+    act_as(_admin())
     url = f"/api/v1/agents/{agent_id}/guardrails/{_SLUG}"
     assert (await client.get(f"/api/v1/agents/{agent_id}/guardrails")).json() == []
     tenant_setting = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
@@ -386,7 +382,7 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
 
 
 async def test_custom_guardrail_keeps_its_assignment_until_reset(
-    client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     probe = AsyncMock()
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", probe)
@@ -402,11 +398,11 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
         "on_violation": "replace",
     }
     path = "/api/v1/guardrails"
-    _act_as(_member())
+    act_as(_member())
     assert (await client.post(path, json=payload)).status_code == 403
     probe.assert_not_awaited()
 
-    _act_as(_admin())
+    act_as(_admin())
     models = await client.get(f"{path}/models")
     assert models.status_code == 200
     assert payload["model"] in models.json()
@@ -489,7 +485,7 @@ async def _workspace_guardrail(created_by: str) -> str:
 
 
 async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creator(
-    client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", AsyncMock())
     creator, stranger = _member(), _principal("auth0|guardrails-stranger")
@@ -499,12 +495,12 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
     slugs = (by_creator, for_admin)
     assignment_path = f"/api/v1/agents/{agent[0]}/guardrails/{by_creator}"
     try:
-        _act_as(_admin())
+        act_as(_admin())
         assert (await client.put(assignment_path)).status_code == 200
         plan = await resolve_guardrail_execution_plan(agent[0])
         assert by_creator in {item.slug for item in plan.response_background}
 
-        _act_as(stranger)
+        act_as(stranger)
         listed = {row["id"]: row for row in (await client.get("/api/v1/guardrails")).json()}
         assert (listed[by_creator]["can_delete"], listed[_SLUG]["can_delete"]) == (False, False)
         refused = await client.delete(f"/api/v1/guardrails/{by_creator}")
@@ -512,7 +508,7 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
         built_in_for_member = await client.delete(f"/api/v1/guardrails/{_SLUG}")
         assert (built_in_for_member.status_code, built_in_for_member.json()["code"]) == (403, "permission_denied")
 
-        _act_as(creator)
+        act_as(creator)
         detail = (await client.get(f"/api/v1/guardrails/{by_creator}")).json()
         assert (detail["can_delete"], detail["editable"]) == (True, False)
         deleted = await client.delete(f"/api/v1/guardrails/{by_creator}")
@@ -525,7 +521,7 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
         again = await client.delete(f"/api/v1/guardrails/{by_creator}")
         assert (again.status_code, again.json()["code"]) == (404, "guardrail_not_found")
 
-        _act_as(_admin())
+        act_as(_admin())
         held = await client.get(f"/api/v1/agents/{agent[0]}/guardrails", params={"include_unavailable": "true"})
         assert held.json() == []
         reassigned = await client.put(assignment_path)
@@ -596,14 +592,14 @@ def test_no_built_in_slug_is_shadowed_by_a_guardrail_sub_path() -> None:
 
 
 async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned_guards(
-    client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No eligible evaluator must not turn the admin catalog into a 500 or disable existing guards."""
     from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
     from framework.guardrails.constants import ROOST_OPEN_SAFETY_GUARDRAIL_ID
     from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-    _act_as(_admin())
+    act_as(_admin())
     db = await get_database()
     retained = (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID)
     before = {slug: await db.get_db_guardrail(slug) for slug in retained}

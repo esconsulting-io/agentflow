@@ -48,7 +48,7 @@ from tests.integration.tools.kb_files_world import InMemoryS3, in_memory_s3, iso
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_ADMIN_SUBJECT = "dev|local-dev-user"
+_ADMIN_SUBJECT = "auth0|tenant-admin"
 # Contains "unavailable": a real description is stored whatever words it uses.
 _DESCRIPTION = "A red rectangle above a banner reading 'Service unavailable'."
 
@@ -108,7 +108,7 @@ def vision(monkeypatch: pytest.MonkeyPatch) -> Iterator[Vision]:
 
 
 @pytest.fixture
-async def world(vision: Vision) -> AsyncIterator[World]:
+async def world(app_dependency_overrides, vision: Vision) -> AsyncIterator[World]:
     tenant = os.environ["TENANT"]
     with in_memory_s3(tenant) as s3:
         set_current_tenant(tenant)
@@ -116,12 +116,12 @@ async def world(vision: Vision) -> AsyncIterator[World]:
         user_id = canonical_test_user_id(_ADMIN_SUBJECT)
         principal = authenticated_principal_fixture(
             user_id=user_id,
-            email="local-dev-user@example.com",
+            email="tenant-admin@example.com",
             tenant_name=tenant,
             principal_type="user",
-            token_scopes=[],
+            token_scopes=["agentflow:admin"],
         )
-        app.dependency_overrides[get_current_user] = lambda: principal
+        app_dependency_overrides[get_current_user] = lambda: principal
         set_full_context_fixture(None, tenant, user_id, auth_principal=principal, is_tenant_admin=True)
         try:
             previous_registry = shared_endpoint.get_agent_registry()
@@ -151,7 +151,6 @@ async def world(vision: Vision) -> AsyncIterator[World]:
                 await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
                 await session.commit()
             shared_endpoint.set_agent_registry(previous_registry)
-            app.dependency_overrides.pop(get_current_user, None)
             clear_context()
             await close_database()
             set_current_tenant(None)

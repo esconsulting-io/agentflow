@@ -5,16 +5,14 @@ Real PostgreSQL and ASGI own authorization, catalog reads and chunk storage; no 
 
 from uuid import UUID
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session
 from framework.knowledge.base import Document
 from framework.services.s3_service import S3Service
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.test_kb_source_custody import _register, _source
@@ -34,15 +32,8 @@ def owner(processing_tenant, monkeypatch):
 
 
 async def _get(principal, path):
-    async def authenticated_user():
-        return principal
-
-    app.dependency_overrides[get_current_user] = authenticated_user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.get(f"/api/v1/knowledge-bases{path}")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal) as client:
+        return await client.get(f"/api/v1/knowledge-bases{path}")
 
 
 async def _index(database, kb_id, *, file_size):

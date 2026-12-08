@@ -5,21 +5,20 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
 from app.api_errors import ApiError
-from app.asgi import app
 from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
 from app.endpoints.knowledge_bases.authorization import resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.processors import validate_kb_config
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -152,15 +151,8 @@ async def test_chat_turn_kb_authorization_applies_signed_runtime_decisions(proce
 
 
 async def _request(principal, method: str, path: str):
-    async def authenticated_user():
-        return principal
-
-    app.dependency_overrides[get_current_user] = authenticated_user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.request(method, f"/api/v1/knowledge-bases{path}")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal) as client:
+        return await client.request(method, f"/api/v1/knowledge-bases{path}")
 
 
 @pytest.mark.protected_behavior("security-0046")
@@ -491,18 +483,11 @@ def searchable_kb_policy(monkeypatch):
 
 
 async def _search(principal, kb_ids: list[str]):
-    async def authenticated_user():
-        return principal
-
-    app.dependency_overrides[get_current_user] = authenticated_user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.post(
-                "/api/v1/knowledge-bases/search",
-                json={"query": "policy", "search_type": "keyword", "kb_ids": kb_ids},
-            )
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal) as client:
+        return await client.post(
+            "/api/v1/knowledge-bases/search",
+            json={"query": "policy", "search_type": "keyword", "kb_ids": kb_ids},
+        )
 
 
 def _assert_refused(response) -> None:

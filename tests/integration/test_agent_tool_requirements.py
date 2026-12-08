@@ -1045,7 +1045,6 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints import agent_assignment_routes, skills
     from app.middleware.auth0_middleware import get_current_user
-    from config.settings import settings
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, root, _ = state
@@ -1056,10 +1055,9 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
     await db.assign_skill(root, skill["id"])
     await db.update_db_skill(skill["id"], available=False)
     admin = authenticated_principal_fixture(
-        user_id="dev|local-dev-user", tenant_name=os.environ["TENANT"], token_scopes=("agentflow:admin",)
+        user_id="auth0|tenant-admin", tenant_name=os.environ["TENANT"], token_scopes=("agentflow:admin",)
     )
     ordinary = authenticated_principal_fixture(user_id="ordinary-user", tenant_name=os.environ["TENANT"])
-    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
 
     async def database():
         return db

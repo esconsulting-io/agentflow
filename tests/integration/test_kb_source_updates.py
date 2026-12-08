@@ -9,18 +9,16 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.batch.job_store import get_status
 from framework.batch.processor import process_kb_ingest_job
 from framework.database.connection import get_async_session
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import read_source_file_page
 from framework.services.s3_service import build_s3_key
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.vector_store import document_chunks
 from tests.integration.test_kb_source_custody import _register, _source, _write
@@ -80,15 +78,8 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
 
 
 async def _request(owner, method, path, **kwargs):
-    async def user():
-        return owner
-
-    app.dependency_overrides[get_current_user] = user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.request(method, "/api/v1" + path, **kwargs)
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(owner) as client:
+        return await client.request(method, "/api/v1" + path, **kwargs)
 
 
 async def _incumbent(kb, database, owner):

@@ -44,7 +44,7 @@ def _tenant_context(monkeypatch: pytest.MonkeyPatch):
     set_current_tenant(None)
 
 
-async def test_multi_kb_search_serializes_the_fused_contract() -> None:
+async def test_multi_kb_search_serializes_the_fused_contract(app_dependency_overrides) -> None:
     """POST /knowledge-bases/search end to end: real rows, real fusion, and the
     strict response model validating the handler's own payload. A metadata
     field fusion emits that the contract does not declare fails here as a 500."""
@@ -68,7 +68,7 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
         set_current_tenant(TENANT)
         return principal
 
-    app.dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_user] = _current_user
     try:
         for name, _content in contents.items():
             kb = make_knowledge_base(
@@ -126,7 +126,6 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
         assert all(timing["duration_ms"] is None for timing in metadata["kb_timings"])
         assert all(timing["result_count"] == 1 for timing in metadata["kb_timings"])
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         async with get_async_session() as session:
             await session.execute(
                 sa.text("DELETE FROM knowledge_bases WHERE id = ANY(CAST(:ids AS uuid[]))"),
@@ -135,7 +134,7 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
             await session.commit()
 
 
-async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_kb() -> None:
+async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_kb(app_dependency_overrides) -> None:
     """Fails when a one-KB selection answers in a different shape, when an unreadable or unknown KB is silently
     dropped instead of failing the whole request with 404, or when a non-UUID or repeated KB id is accepted."""
     from app.asgi import app
@@ -153,7 +152,7 @@ async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_
         return principal
 
     kb_ids: list[str] = []
-    app.dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_user] = _current_user
     try:
         for name, is_public in ((f"seam-readable-{marker}", True), (f"seam-private-{marker}", False)):
             kb = make_knowledge_base(
@@ -186,7 +185,6 @@ async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_
         for ids in ([readable, "seam-readable"], [readable, readable]):
             assert (await search(ids)).status_code == 422
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         async with get_async_session() as session:
             await session.execute(
                 sa.text("DELETE FROM knowledge_bases WHERE id = ANY(CAST(:ids AS uuid[]))"),

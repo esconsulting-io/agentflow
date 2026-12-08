@@ -8,16 +8,14 @@ import hashlib
 from uuid import UUID, uuid4
 
 from botocore.exceptions import ClientError
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
 from app.endpoints import document_viewer
-from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session
 from framework.knowledge.base import Document
 from framework.knowledge.source_files import read_source_file_page
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
 from tests.integration.test_kb_source_inventory import _set_access, _with_denials
@@ -61,18 +59,11 @@ def store(monkeypatch, processing_tenant):
 
 
 async def _request(principal, kb_id, document_id, *, route="download", **params):
-    async def user():
-        return principal
-
-    app.dependency_overrides[get_current_user] = user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.get(
-                f"/api/v1/documents/{route}",
-                params={"source": "knowledge_base", "kb_id": kb_id, "document_id": document_id, **params},
-            )
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal) as client:
+        return await client.get(
+            f"/api/v1/documents/{route}",
+            params={"source": "knowledge_base", "kb_id": kb_id, "document_id": document_id, **params},
+        )
 
 
 async def _admit(kb, database, store, *, content=b"%PDF-1.7\n\x00\xff", state="empty", filename="Quarterly résumé.pdf"):

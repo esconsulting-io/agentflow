@@ -17,7 +17,6 @@ import pytest
 from sqlalchemy import text
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.models.agent_models import AgentConfig
@@ -59,27 +58,23 @@ _ADMIN_DENIAL = {
 _OPTIONS = {"options": [{"id": "ada", "name": "Ada Smith"}]}
 
 
-def _principal(subject: str):
+def _principal(subject: str, *, scopes: tuple[str, ...] = ()):
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id(subject),
         email=f"{subject.split('|')[-1]}@example.com",
         tenant_name=os.environ["TENANT"],
         principal_type="user",
-        token_scopes=[],
+        token_scopes=list(scopes),
     )
 
 
-# The development bypass principal is the tenant admin; any other user is not.
+# A tenant admin holds the signed admin scope; any other user is not an admin.
 def _admin():
-    return _principal("dev|local-dev-user")
+    return _principal("auth0|tenant-admin", scopes=("agentflow:admin",))
 
 
 def _member():
     return _principal("auth0|mention-types-member")
-
-
-def _act_as(principal) -> None:
-    app.dependency_overrides[get_current_user] = lambda: principal
 
 
 @pytest.fixture
@@ -90,7 +85,6 @@ async def client() -> AsyncIterator[AsyncClient]:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
             yield http_client
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         await close_database()
         set_current_tenant(None)
 
@@ -147,8 +141,8 @@ async def _create(client: AsyncClient, **fields) -> dict:
     return created.json()
 
 
-async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     created = await _create(client)
     try:
         assert set(created) == _DETAIL_FIELDS
@@ -171,7 +165,7 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
         assert detail.json() == created
 
         # A member sees the type but not its provider configuration.
-        _act_as(_member())
+        act_as(_member())
         member_detail = (await client.get(f"/api/v1/mention-types/{created['id']}")).json()
         assert (member_detail["editable"], member_detail["source_config"]) == (False, None)
 
@@ -194,7 +188,7 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
             },
         }
 
-        _act_as(_admin())
+        act_as(_admin())
         taken = await client.post("/api/v1/mention-types", json={"name": created["name"], "label": "Again"})
         assert (taken.status_code, taken.json()["code"]) == (409, "mention_type_name_taken")
         invalid = await client.post(
@@ -210,10 +204,10 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: As
         await _purge(created)
 
 
-async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(client: AsyncClient) -> None:
+async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(act_as, client: AsyncClient) -> None:
     system_id = get_builtin_mention_definitions()[0].id
     missing_type, missing_agent = str(uuid4()), str(uuid4())
-    _act_as(_member())
+    act_as(_member())
     requests: list[tuple[str, str, dict | None]] = [
         (
             "POST",
@@ -234,10 +228,12 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(client
         ), (method, path)
 
 
-async def test_system_type_takes_only_availability_and_unavailable_types_gate_new_use(client: AsyncClient) -> None:
+async def test_system_type_takes_only_availability_and_unavailable_types_gate_new_use(
+    act_as, client: AsyncClient
+) -> None:
     system = get_builtin_mention_definitions()[0]
     agent_id, _name = await _create_agent()
-    _act_as(_admin())
+    act_as(_admin())
     try:
         renamed = await client.patch(f"/api/v1/mention-types/{system.id}", json={"label": "Renamed"})
         assert (renamed.status_code, renamed.json()["code"]) == (409, "mention_type_not_editable")
@@ -270,8 +266,8 @@ async def test_system_type_takes_only_availability_and_unavailable_types_gate_ne
         await _delete_agent(agent_id)
 
 
-async def test_agent_assignment_edits_the_stored_selection(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_agent_assignment_edits_the_stored_selection(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     open_agent, _ = await _create_agent()
     created = await _create(client)
     listed_agent, _name = await _create_agent({"mention_type_keys": [created["name"]]})
@@ -321,8 +317,8 @@ async def test_agent_assignment_edits_the_stored_selection(client: AsyncClient) 
         await _delete_agent(listed_agent)
 
 
-async def test_create_assigns_agent_ids_atomically_and_delete_unassigns(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_create_assigns_agent_ids_atomically_and_delete_unassigns(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     agent_id, _name = await _create_agent({"mention_type_keys": []})
     name = f"contract_{uuid4().hex[:12]}"
     try:
@@ -347,8 +343,8 @@ async def test_create_assigns_agent_ids_atomically_and_delete_unassigns(client: 
         await _delete_agent(agent_id)
 
 
-async def test_saved_mentions_of_an_unavailable_type_still_resolve(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_saved_mentions_of_an_unavailable_type_still_resolve(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     created = await _create(client)
     try:
         paused = await client.patch(f"/api/v1/mention-types/{created['id']}", json={"available": False})

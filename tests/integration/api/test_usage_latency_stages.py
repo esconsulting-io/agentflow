@@ -47,17 +47,14 @@ async def _cleanup_execution_metrics(_tenant_context):
 
 
 @pytest.fixture
-def authed_client():
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+def authed_client(app_dependency_overrides):
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 @pytest.fixture

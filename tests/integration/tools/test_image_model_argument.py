@@ -235,10 +235,10 @@ async def _catalog_model_argument(workspace: _Workspace, tool_name: str) -> dict
     app = FastAPI()
     app.include_router(tools_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         tenant_name=workspace.tenant,
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         listed = await client.get("/api/v1/tools", params={"name": tool_name})

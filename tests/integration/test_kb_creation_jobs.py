@@ -39,7 +39,7 @@ _DELETE_BINDINGS = sa.text("DELETE FROM scoped_resource_bindings WHERE resource_
 
 
 @pytest.fixture
-def api(processing_tenant, pipeline, monkeypatch, tmp_path):
+def api(app_dependency_overrides, processing_tenant, pipeline, monkeypatch, tmp_path):
     """An admin client on the processing tenant; every KB and job it creates is removed afterwards."""
     monkeypatch.chdir(tmp_path)
     principal = authenticated_principal_fixture(
@@ -51,12 +51,9 @@ def api(processing_tenant, pipeline, monkeypatch, tmp_path):
     async def user():
         return principal
 
-    app.dependency_overrides[get_current_user] = user
+    app_dependency_overrides[get_current_user] = user
     created: list[str] = []
-    try:
-        yield SimpleNamespace(tenant=processing_tenant, created=created)
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield SimpleNamespace(tenant=processing_tenant, created=created)
 
 
 @pytest.fixture

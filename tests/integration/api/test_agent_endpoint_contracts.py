@@ -19,7 +19,6 @@ from sqlalchemy import text
 from app.asgi import app
 from app.endpoints.agents import AgentDetail, AgentSummary
 from app.endpoints.shared import get_agent_by_id
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
@@ -44,28 +43,23 @@ _TEMPLATE_FIELDS = {
 }
 
 
-def _principal(subject: str):
+def _principal(subject: str, *, scopes: tuple[str, ...] = ()):
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id(subject),
         email=f"{subject.split('|')[-1]}@example.com",
         tenant_name=os.environ["TENANT"],
         principal_type="user",
-        token_scopes=[],
+        token_scopes=list(scopes),
     )
 
 
-# The development bypass principal is the tenant admin; any other user is not.
+# A tenant admin holds the signed admin scope; any other user is not an admin.
 def _admin():
-    return _principal("dev|local-dev-user")
+    return _principal("auth0|tenant-admin", scopes=("agentflow:admin",))
 
 
 def _member():
     return _principal("auth0|agents-member")
-
-
-def _act_as(principal) -> None:
-    app.dependency_overrides[get_current_user] = lambda: principal
-    app.dependency_overrides[get_current_principal] = lambda: principal
 
 
 @pytest.fixture
@@ -79,8 +73,6 @@ async def client() -> AsyncIterator[AsyncClient]:
             http_client.created_agent_ids = created  # type: ignore[attr-defined]
             yield http_client
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
-        app.dependency_overrides.pop(get_current_principal, None)
         if created:
             async with (await get_database()).async_session_factory() as session:
                 await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": created})
@@ -106,8 +98,8 @@ async def _create(client: AsyncClient, **body) -> dict:
     return response.json()
 
 
-async def test_agent_creation_distinguishes_catalog_conflict_from_storage_failure(client, monkeypatch):
-    _act_as(_admin())
+async def test_agent_creation_distinguishes_catalog_conflict_from_storage_failure(act_as, client, monkeypatch):
+    act_as(_admin())
     agent = await _create(client)
     conflict = await client.post("/api/v1/agents", json={"name": agent["name"], "description": "Duplicate"})
     assert (conflict.status_code, conflict.json()["code"]) == (409, "agent_conflict")
@@ -127,8 +119,8 @@ async def test_agent_creation_distinguishes_catalog_conflict_from_storage_failur
         assert await session.scalar(text("SELECT count(*) FROM agents WHERE name=:name"), {"name": name}) == 0
 
 
-async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_list_and_detail_wire_shape(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     listing = await client.get("/api/v1/agents")
     assert listing.status_code == 200, listing.text
     main = next(row for row in listing.json() if row["name"] == MAIN_AGENT_NAME)
@@ -141,14 +133,14 @@ async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
     assert set(detail.json()) == set(AgentDetail.model_fields)
     assert {key: detail.json()[key] for key in main} == main
 
-    _act_as(_member())
+    act_as(_member())
     member_detail = await client.get(f"/api/v1/agents/{main['id']}")
     assert member_detail.status_code == 200, member_detail.text
     assert member_detail.json()["editable"] is False
     denied = await client.patch(f"/api/v1/agents/{main['id']}", json={"description": "Member edit"})
     assert denied.status_code == 403, denied.text
 
-    _act_as(_admin())
+    act_as(_admin())
     missing = await client.get(f"/api/v1/agents/{uuid4()}")
     assert missing.status_code == 404
     assert missing.json()["code"] == "agent_not_found"
@@ -156,11 +148,11 @@ async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
 
 @pytest.mark.parametrize("enabled", [set(), {"openai/gpt-5.4-mini"}])
 async def test_catalog_output_limit_tracks_whether_a_model_can_run(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, enabled: set[str]
+    act_as, client: AsyncClient, monkeypatch: pytest.MonkeyPatch, enabled: set[str]
 ) -> None:
     """An unconfigured workspace remains browsable without inventing an output budget."""
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=enabled))
-    _act_as(_admin())
+    act_as(_admin())
     listing = await client.get("/api/v1/agents")
     assert listing.status_code == 200, listing.text
     main = next(row for row in listing.json() if row["name"] == MAIN_AGENT_NAME)
@@ -181,15 +173,15 @@ async def test_catalog_output_limit_tracks_whether_a_model_can_run(
             assert config["max_tokens"] is None
 
 
-async def test_new_agent_template_is_what_create_applies_to_omitted_lists(client: AsyncClient) -> None:
-    _act_as(_member())
+async def test_new_agent_template_is_what_create_applies_to_omitted_lists(act_as, client: AsyncClient) -> None:
+    act_as(_member())
     denied = await client.get("/api/v1/agents/new-agent-template")
     assert denied.status_code == 403
     assert denied.json()["code"] == "permission_denied"
     denied_create = await client.post("/api/v1/agents", json={"name": "Denied", "description": "No"})
     assert denied_create.status_code == 403
 
-    _act_as(_admin())
+    act_as(_admin())
     main_id = await _main_agent_id(client)
     template = await client.get("/api/v1/agents/new-agent-template")
     assert template.status_code == 200, template.text
@@ -228,8 +220,8 @@ async def test_new_agent_template_is_what_create_applies_to_omitted_lists(client
     )
 
 
-async def test_create_uses_explicit_lists_exactly(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_create_uses_explicit_lists_exactly(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     created = await _create(client, **dict.fromkeys(_TEMPLATE_FIELDS - {"prompt_block_ids", "resolved_llm_config"}, []))
     assert created["agents"] == []
     for segment in ("skills", "artifact-types", "knowledge-bases", "guardrails"):
@@ -243,8 +235,8 @@ async def test_create_uses_explicit_lists_exactly(client: AsyncClient) -> None:
     assert retired.status_code == 422
 
 
-async def test_availability_gates_listing_chat_delegation_and_assignment(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_availability_gates_listing_chat_delegation_and_assignment(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     main_id = await _main_agent_id(client)
     agent = await _create(client)
 
@@ -272,11 +264,11 @@ async def test_availability_gates_listing_chat_delegation_and_assignment(client:
     assert unassignable.status_code == 409
     assert unassignable.json()["code"] == "agent_unavailable"
 
-    _act_as(_member())
+    act_as(_member())
     member_listing = await client.get("/api/v1/agents", params={"include_unavailable": True})
     assert member_listing.status_code == 403
 
-    _act_as(_admin())
+    act_as(_admin())
     resumed = await client.patch(f"/api/v1/agents/{agent['id']}", json={"available": True})
     assert resumed.json()["available"] is True
     assert executable_is_enabled_by_runtime_decisions(
@@ -284,8 +276,10 @@ async def test_availability_gates_listing_chat_delegation_and_assignment(client:
     )
 
 
-async def test_main_agent_is_always_available_and_code_defined_fields_are_read_only(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_main_agent_is_always_available_and_code_defined_fields_are_read_only(
+    act_as, client: AsyncClient
+) -> None:
+    act_as(_admin())
     main_id = await _main_agent_id(client)
     unavailable = await client.patch(f"/api/v1/agents/{main_id}", json={"available": False})
     assert unavailable.status_code == 409
@@ -304,8 +298,8 @@ async def test_main_agent_is_always_available_and_code_defined_fields_are_read_o
             await session.execute(text("UPDATE agents SET available = false WHERE id = :id"), {"id": main_id})
 
 
-async def test_sub_agent_links_are_idempotent_assignments(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_sub_agent_links_are_idempotent_assignments(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     main_id = await _main_agent_id(client)
     parent = await _create(client, parent_ids=[])
     child = await _create(client, parent_ids=[])
@@ -324,11 +318,11 @@ async def test_sub_agent_links_are_idempotent_assignments(client: AsyncClient) -
     assert main_as_child.status_code == 409
     assert main_as_child.json()["code"] == "agent_not_assignable"
 
-    _act_as(_member())
+    act_as(_member())
     denied = await client.delete(f"/api/v1/agents/{parent['id']}/sub-agents/{child['id']}")
     assert denied.status_code == 403
 
-    _act_as(_admin())
+    act_as(_admin())
     for _ in range(2):
         removed = await client.delete(f"/api/v1/agents/{parent['id']}/sub-agents/{child['id']}")
         assert removed.status_code == 204, removed.text
@@ -336,8 +330,8 @@ async def test_sub_agent_links_are_idempotent_assignments(client: AsyncClient) -
     assert listed.json() == []
 
 
-async def test_delete_rules(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _act_as(_admin())
+async def test_delete_rules(act_as, client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    act_as(_admin())
     main_id = await _main_agent_id(client)
     agent = await _create(client)
 
@@ -348,12 +342,12 @@ async def test_delete_rules(client: AsyncClient, monkeypatch: pytest.MonkeyPatch
         assert denied_creator.status_code == 403, denied_creator.text
         assert denied_creator.json()["code"] == "permission_denied"
 
-    _act_as(_member())
+    act_as(_member())
     denied = await client.delete(f"/api/v1/agents/{agent['id']}")
     assert denied.status_code == 403
     assert denied.json()["code"] == "permission_denied"
 
-    _act_as(_admin())
+    act_as(_admin())
     system = await client.delete(f"/api/v1/agents/{main_id}")
     assert system.status_code == 409
     assert system.json()["code"] == "agent_system_readonly"
@@ -365,8 +359,8 @@ async def test_delete_rules(client: AsyncClient, monkeypatch: pytest.MonkeyPatch
     assert agent["id"] not in {row["id"] for row in sub_agents.json()}
 
 
-async def test_assigning_a_guardrail_again_takes_the_current_tenant_settings(client: AsyncClient) -> None:
-    _act_as(_admin())
+async def test_assigning_a_guardrail_again_takes_the_current_tenant_settings(act_as, client: AsyncClient) -> None:
+    act_as(_admin())
     setting_path = f"/api/v1/guardrails/{PII_GUARDRAIL_ID}"
     editable = ("replacement_message", "cadence", "check_every_n_messages", "on_violation")
     before = (await client.get(setting_path)).json()

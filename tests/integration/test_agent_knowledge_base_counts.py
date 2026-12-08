@@ -3,16 +3,14 @@
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_management_catalog import _assert_retained_source_counts
@@ -57,18 +55,11 @@ async def owned_count_kb(requires_database):
 
 
 async def _agent_request(owned, principal, *, include_unavailable=False):
-    async def authenticated_user():
-        return principal
-
-    app.dependency_overrides[get_current_user] = authenticated_user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.get(
-                f"/api/v1/agents/{owned.agent_id}/knowledge-bases",
-                params={"include_unavailable": include_unavailable},
-            )
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal) as client:
+        return await client.get(
+            f"/api/v1/agents/{owned.agent_id}/knowledge-bases",
+            params={"include_unavailable": include_unavailable},
+        )
 
 
 @pytest.mark.parametrize("source_count", [1, 128])

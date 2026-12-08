@@ -313,7 +313,9 @@ async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope
 
 
 @pytest.mark.asyncio
-async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attribution(authed_client, monkeypatch):
+async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attribution(
+    app_dependency_overrides, authed_client, monkeypatch
+):
     from framework.billing.scoped_usage_summary import load_scoped_usage_summary
     from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
     from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
@@ -378,11 +380,11 @@ async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attri
 
     monkeypatch.setattr(budget_endpoints, "resolve_budget_reporting_entitlement", entitlement_provider)
     monkeypatch.setattr(budget_endpoints, "datetime", usage_endpoints.datetime)
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
         runtime_budget_context=pooled,
     )
     async with authed_client as client:
@@ -727,36 +729,30 @@ def known_price_model(monkeypatch):
 
 
 @pytest.fixture
-def authed_client():
+def authed_client(app_dependency_overrides):
     """Client with Auth0 dependency overridden to ``TENANT``.
 
     See test_brand_profile_endpoints.py admin_client for the dev-bypass rationale.
     """
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 @pytest.fixture
-def non_admin_client():
+def non_admin_client(app_dependency_overrides):
     """Client with a non-admin user override."""
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|viewer"),
         email="viewer@example.com",
         tenant_name=TENANT,
         token_scopes=[],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 async def test_usage_summary_rejects_non_admin_users(non_admin_client):
@@ -2120,7 +2116,7 @@ async def test_by_user_preserves_exact_recorded_user_ids(authed_client):
 
 
 @pytest.mark.asyncio
-async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
+async def test_by_user_reports_user_and_tenant_caps_separately(app_dependency_overrides, authed_client):
     """Human and bot rows expose real spend, labels and separate caps, including unused bots."""
     from framework.budget.policy import BudgetPolicyDocument
     from framework.budget.policy_store import ensure_budget_policy_in_session
@@ -2136,10 +2132,11 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
     agent_id = f"usage-bot-agent-{uuid.uuid4().hex}"
     policy_id = f"slack-usage-{uuid.uuid4().hex}"
     context = tenant_budget_context(TENANT).model_copy(update={"policy_template_id": policy_id})
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
+        token_scopes=["agentflow:admin"],
         runtime_budget_context=context,
     )
     db = await get_database()
@@ -2210,15 +2207,20 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("user_cap", [Decimal(0), Decimal(4)])
-async def test_summary_uses_scoped_policy_default_for_human_without_override(authed_client, user_cap):
+async def test_summary_uses_scoped_policy_default_for_human_without_override(
+    app_dependency_overrides, authed_client, user_cap
+):
     from framework.budget.policy import BudgetPolicyDocument
     from framework.budget.policy_store import ensure_budget_policy_in_session
     from framework.budget.providers import tenant_budget_context
 
     policy_id = f"usage-scoped-{uuid.uuid4().hex}"
     context = tenant_budget_context(TENANT).model_copy(update={"policy_template_id": policy_id})
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"), tenant_name=TENANT, runtime_budget_context=context
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
+        tenant_name=TENANT,
+        token_scopes=["agentflow:admin"],
+        runtime_budget_context=context,
     )
     db = await get_database()
     async with db.async_session_factory() as session:

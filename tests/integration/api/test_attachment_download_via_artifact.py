@@ -47,7 +47,7 @@ async def _fresh_db_instance():
 
 
 @pytest.fixture
-def viewer_client(monkeypatch):
+def viewer_client(app_dependency_overrides, monkeypatch):
     """Viewer is the conversation owner but NOT the original uploader —
     isolates the artifact-anchored auth path from the legacy uploader fallback."""
 
@@ -60,8 +60,8 @@ def viewer_client(monkeypatch):
             token_scopes=[],
         )
 
-    monkeypatch.setitem(app.dependency_overrides, get_current_user, current_viewer)
-    monkeypatch.setitem(app.dependency_overrides, get_current_principal, current_viewer)
+    app_dependency_overrides[get_current_user] = current_viewer
+    app_dependency_overrides[get_current_principal] = current_viewer
     yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 

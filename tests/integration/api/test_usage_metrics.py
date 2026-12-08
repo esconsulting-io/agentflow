@@ -82,32 +82,25 @@ async def _cleanup_usage_metric_sources(_tenant_context):
 
 
 @pytest.fixture
-def authed_client():
-    # See test_brand_profile_endpoints.py admin_client for the dev-bypass rationale.
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+def authed_client(app_dependency_overrides):
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 @pytest.fixture
-def non_admin_client():
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+def non_admin_client(app_dependency_overrides):
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|viewer"),
         email="viewer@example.com",
         tenant_name=TENANT,
         token_scopes=[],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -362,7 +355,9 @@ async def _insert_part(
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client, monkeypatch):
+async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(
+    app_dependency_overrides, authed_client, monkeypatch
+):
     agent = "usage_metrics_agent_scope"
     await _insert_agent(agent_id=agent, agent_name="Scoped metrics")
     now = datetime.now(timezone.utc) - timedelta(days=1)
@@ -464,14 +459,11 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
         return selected["value"]
 
     monkeypatch.setattr(usage_endpoints, "_reporting_entitlement", entitlement)
-    monkeypatch.setitem(
-        app.dependency_overrides,
-        usage_endpoints.resolve_scoped_budget_principal,
-        lambda: authenticated_principal_fixture(
-            user_id=canonical_test_user_id("dev|local-dev-user"),
-            tenant_name=TENANT,
-        ).model_copy(update={"runtime_budget_context": contexts["account-a1"]}),
-    )
+    app_dependency_overrides[usage_endpoints.resolve_scoped_budget_principal] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
+        tenant_name=TENANT,
+        token_scopes=["agentflow:admin"],
+    ).model_copy(update={"runtime_budget_context": contexts["account-a1"]})
     async with authed_client as client:
         for hq, accounts, expected, request_change, chat_change in (
             ("hq-a", ("account-a1", "account-a2"), (3, 2, 3, 3), 0, 50),
@@ -1962,7 +1954,9 @@ async def test_skill_usage_separates_operations_files_outcomes_and_paginates(aut
 
 
 @pytest.mark.asyncio
-async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_requests(authed_client, monkeypatch):
+async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_requests(
+    app_dependency_overrides, authed_client, monkeypatch
+):
     from framework.database.migration_models import ConversationPart
 
     now = datetime.now(timezone.utc)
@@ -1985,14 +1979,11 @@ async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_request
         return entitlement
 
     monkeypatch.setattr(usage_endpoints, "_reporting_entitlement", selected_entitlement)
-    monkeypatch.setitem(
-        app.dependency_overrides,
-        usage_endpoints.resolve_scoped_budget_principal,
-        lambda: authenticated_principal_fixture(
-            user_id=canonical_test_user_id("dev|local-dev-user"),
-            tenant_name=TENANT,
-        ).model_copy(update={"runtime_budget_context": context}),
-    )
+    app_dependency_overrides[usage_endpoints.resolve_scoped_budget_principal] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
+        tenant_name=TENANT,
+        token_scopes=["agentflow:admin"],
+    ).model_copy(update={"runtime_budget_context": context})
     db = await get_database()
     for partition in (selected_partition, other_partition):
         conversation = f"skill-scope-{uuid.uuid4().hex}"

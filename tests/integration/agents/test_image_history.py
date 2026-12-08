@@ -125,11 +125,11 @@ def provider_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-async def client(provider_boundary: None) -> AsyncIterator[AsyncClient]:
+async def client(app_dependency_overrides, provider_boundary: None) -> AsyncIterator[AsyncClient]:
     tenant = os.environ["TENANT"]
     set_current_tenant(tenant)
     await close_database()
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=_USER_ID,
         email="local-dev-user@example.com",
         tenant_name=tenant,
@@ -146,7 +146,6 @@ async def client(provider_boundary: None) -> AsyncIterator[AsyncClient]:
             yield http_client
     finally:
         shared_endpoint.set_agent_registry(previous_registry)
-        app.dependency_overrides.pop(get_current_user, None)
         clear_context()
         await close_database()
         set_current_tenant(None)

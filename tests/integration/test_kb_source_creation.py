@@ -236,7 +236,7 @@ async def create_from_staged(kb, sources, storage, tenant: str) -> str:
 
 @pytest.mark.parametrize("include_pdf", [False, True])
 async def test_standard_upload_creation_retains_every_original_for_management_preview_and_download(
-    processing_tenant, pipeline, tmp_path, monkeypatch, include_pdf
+    app_dependency_overrides, processing_tenant, pipeline, tmp_path, monkeypatch, include_pdf
 ):
     """The default HTTP form must not publish an index without manageable originals."""
     monkeypatch.chdir(tmp_path)
@@ -273,7 +273,7 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
             AsyncMock(side_effect=TenantModelPolicyError("No vision models available")),
         )
-    app.dependency_overrides[get_current_user] = user
+    app_dependency_overrides[get_current_user] = user
     kb_id = None
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -340,7 +340,6 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
             finally:
                 await fresh.close()
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         if kb_id is not None:
             registered = kb_registry.unregister(kb_id, "Managed standard upload")
             if registered is not None:

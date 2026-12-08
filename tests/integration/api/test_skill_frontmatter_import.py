@@ -17,17 +17,18 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_import_create_reload_and_edit_preserve_frontmatter() -> None:
+async def test_import_create_reload_and_edit_preserve_frontmatter(app_dependency_overrides) -> None:
     tenant = os.environ["TENANT"]
     name = f"portable-{uuid4().hex[:12]}"
     set_current_tenant(tenant)
     await close_database()
     principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=tenant,
+        token_scopes=["agentflow:admin"],
     )
-    app.dependency_overrides[get_current_user] = lambda: principal
+    app_dependency_overrides[get_current_user] = lambda: principal
     skill_id = copy_id = None
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -111,6 +112,5 @@ Instructions only.
         if skill_id is not None:
             db = await get_database()
             await db.delete_db_skill(skill_id)
-        app.dependency_overrides.pop(get_current_user, None)
         await close_database()
         set_current_tenant(None)

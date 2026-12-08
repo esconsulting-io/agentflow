@@ -163,55 +163,45 @@ async def enrolled_budget(_isolated_budget_database, _tenant_context, monkeypatc
 
 
 @pytest.fixture
-def authed_client(enrolled_budget):
+def authed_client(app_dependency_overrides, enrolled_budget):
     """AsyncClient with a stubbed Auth0 dependency tied to ``TENANT``.
 
-    Uses the ``dev|local-dev-user`` ID to exercise the development-only admin
-    bypass for every admin-gated assertion below.
+    The caller holds the signed tenant-admin scope every admin-gated assertion below needs.
     """
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
         runtime_budget_context=enrolled_budget[0],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 @pytest.fixture
-def non_admin_client():
+def non_admin_client(app_dependency_overrides):
     """AsyncClient authenticated as a non-admin user principal."""
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|viewer"),
         email="viewer@example.com",
         tenant_name=TENANT,
         principal_type="user",
         token_scopes=[],
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 @pytest.fixture
-def machine_client():
+def machine_client(app_dependency_overrides):
     """AsyncClient authenticated as a machine principal — PUT must be rejected."""
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("svc|robot"),
         email="robot@example.com",
         tenant_name=TENANT,
         principal_type="machine",
     )
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 # ---------------------------------------------------------------------------

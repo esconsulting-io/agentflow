@@ -311,7 +311,7 @@ async def test_upgrade_folds_section_title_into_title_and_keeps_every_index_curr
 
 
 @pytest.fixture
-def create_client(processing_tenant):
+def create_client(app_dependency_overrides, processing_tenant):
     async def _current_user():
         return authenticated_principal_fixture(
             user_id=f"vector-fields-{uuid.uuid4().hex[:8]}",
@@ -319,11 +319,8 @@ def create_client(processing_tenant):
             token_scopes=("agentflow:admin",),
         )
 
-    app.dependency_overrides[get_current_user] = _current_user
-    try:
-        yield httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver/api/v1")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    app_dependency_overrides[get_current_user] = _current_user
+    yield httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver/api/v1")
 
 
 @pytest.mark.parametrize(

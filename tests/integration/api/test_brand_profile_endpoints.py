@@ -100,22 +100,17 @@ async def _wipe_state() -> None:
 
 
 @pytest.fixture
-def admin_client():
-    # Exercise the existing development-only admin bypass.
+def admin_client(app_dependency_overrides):
     principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
-    app.dependency_overrides[get_current_user] = lambda: principal
-    app.dependency_overrides[get_current_principal] = lambda: principal
-    try:
-        yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-        app.dependency_overrides.pop(get_current_principal, None)
+    app_dependency_overrides[get_current_user] = lambda: principal
+    app_dependency_overrides[get_current_principal] = lambda: principal
+    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 # ---------------------------------------------------------------------------

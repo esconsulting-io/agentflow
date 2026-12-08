@@ -2,16 +2,14 @@
 
 from uuid import UUID, uuid4
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from framework.services.s3_service import S3Service
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
@@ -31,15 +29,8 @@ def owner(processing_tenant, monkeypatch):
 
 
 async def _request(principal, method, path="", **kwargs):
-    async def authenticated_user():
-        return principal
-
-    app.dependency_overrides[get_current_user] = authenticated_user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.request(method, f"/api/v1/knowledge-bases{path}", **kwargs)
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal) as client:
+        return await client.request(method, f"/api/v1/knowledge-bases{path}", **kwargs)
 
 
 async def _publish_empty(kb, database):

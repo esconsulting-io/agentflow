@@ -7,15 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.asgi import app
 from app.endpoints.knowledge_bases import filter as metadata_routes, list_get
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -116,17 +115,8 @@ async def catalog(monkeypatch):
 
 
 async def request(principal, method, path="/metadata-schema", **kwargs):
-    async def user():
-        return principal
-
-    previous = app.dependency_overrides.copy()
-    app.dependency_overrides[get_current_user] = user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.request(method, f"/api/v1/knowledge-bases{path}", **kwargs)
-    finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous)
+    async with authenticated_client(principal) as client:
+        return await client.request(method, f"/api/v1/knowledge-bases{path}", **kwargs)
 
 
 def runtime_principal(principal, *, scope=False, decisions=(), bindings=None):

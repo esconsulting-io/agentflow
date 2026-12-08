@@ -2,15 +2,14 @@
 
 from uuid import UUID, uuid4
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.vector_store import document_chunks, ranked_chunks
@@ -119,15 +118,8 @@ async def _set_access(kb, owner, *, public=True, available=True, scope_id=None):
 
 
 async def _get(kb_id, principal, **params):
-    async def authenticated_user():
-        return principal
-
-    app.dependency_overrides[get_current_user] = authenticated_user
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.get(f"/api/v1/knowledge-bases/{kb_id}/sources", params=params)
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal) as client:
+        return await client.get(f"/api/v1/knowledge-bases/{kb_id}/sources", params=params)
 
 
 def _with_denials(principal, resource_ids, *, resource_type="managed_file"):

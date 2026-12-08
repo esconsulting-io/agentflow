@@ -160,10 +160,10 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
     app.include_router(tools_endpoint.router, prefix="/api/v1")
     owner = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
     admin = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         tenant_name=state.tenant,
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
     app.dependency_overrides[execution_routes.get_current_principal] = lambda: owner
     app.dependency_overrides[get_current_user] = lambda: admin
@@ -596,7 +596,7 @@ async def test_stored_mcp_tool_declaring_blocking_is_excluded_without_stopping_t
         app.add_exception_handler(ApiError, api_error_handler)
         app.include_router(tools_endpoint.router, prefix="/api/v1")
         app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-            user_id=canonical_test_user_id("dev|local-dev-user"), tenant_name=tenant, token_scopes=[]
+            user_id=canonical_test_user_id("auth0|tenant-admin"), tenant_name=tenant, token_scopes=["agentflow:admin"]
         )
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
             detail = await client.get(f"/api/v1/tools/{stored.id}")

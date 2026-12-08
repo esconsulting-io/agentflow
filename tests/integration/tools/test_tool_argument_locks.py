@@ -105,10 +105,10 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     app.include_router(tools_endpoint.router, prefix="/api/v1")
     owner = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
     admin = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
+        user_id=canonical_test_user_id("auth0|tenant-admin"),
         tenant_name=state.tenant,
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"],
     )
     app.dependency_overrides[execution_routes.get_current_principal] = lambda: owner
     app.dependency_overrides[get_current_user] = lambda: admin
