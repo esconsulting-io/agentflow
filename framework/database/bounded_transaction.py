@@ -76,22 +76,6 @@ async def apply_profile(target: AsyncSession | AsyncConnection, profile: Timeout
     await target.execute(profile_statement(profile))
 
 
-@asynccontextmanager
-async def bounded_transaction(session: AsyncSession, profile: TimeoutProfile) -> AsyncIterator[AsyncSession]:
-    """Run a transaction on ``session`` under ``profile``.
-
-    Owns the transaction when ``session`` has none (begin, commit or roll back); joins the caller's transaction
-    otherwise, and the bounds then last until that transaction ends.
-    """
-    if session.in_transaction():
-        await apply_profile(session, profile)
-        yield session
-        return
-    async with session.begin():
-        await apply_profile(session, profile)
-        yield session
-
-
 _LOCK_WAIT = sa.text(
     "SELECT current_setting('lock_timeout') AS previous, set_config('lock_timeout', :lock, true) AS applied"
 )

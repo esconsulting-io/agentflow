@@ -38,6 +38,7 @@ from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDat
 from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.db_session import require_open_transaction
 
 logger = get_logger()
 
@@ -335,6 +336,27 @@ async def get_async_session():
     db = await get_database()
     async with db.async_session_factory() as session:
         yield session
+
+
+@contextlib.asynccontextmanager
+async def tenant_session_scope(session: AsyncSession | None) -> AsyncIterator[AsyncSession]:
+    """``session_scope`` against the current tenant: join the caller's session, or open one for the call (QRY-1)."""
+    if session is not None:
+        yield session
+        return
+    async with get_async_session() as owned_session:
+        yield owned_session
+
+
+@contextlib.asynccontextmanager
+async def tenant_write_scope(session: AsyncSession | None) -> AsyncIterator[AsyncSession]:
+    """``write_scope`` against the current tenant: join the caller's open transaction, or own one for the block."""
+    if session is not None:
+        require_open_transaction(session)
+        yield session
+        return
+    async with get_async_session() as owned_session, owned_session.begin():
+        yield owned_session
 
 
 @contextlib.asynccontextmanager
