@@ -924,7 +924,6 @@
       "framework/connections/workspace_keys.py": 1,
       "framework/conversation_topics/analytics.py": 1,
       "framework/conversation_topics/store.py": 13,
-      "framework/database/_agent_catalog_mixin.py": 17,
       "framework/database/_conversation_parts_mixin.py": 25,
       "framework/database/_conversation_recovery_mixin.py": 1,
       "framework/database/_conversation_timeline_mixin.py": 1,

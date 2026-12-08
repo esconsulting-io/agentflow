@@ -6,6 +6,7 @@ from typing import Any, cast
 import uuid
 
 from sqlalchemy import desc, func, select, text
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,7 +51,7 @@ from framework.tools.assignment import (
     ToolAssignmentSource,
 )
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -102,12 +103,16 @@ class _AgentCatalogMixin:
             await get_tenant_llm_service().validate_agent_model_selection_in_session(session, model)
 
     async def apply_resource_assignment_exclusions(
-        self, *, skill_assignments: list[tuple[str, str]], artifact_assignments: list[tuple[str, str]]
+        self,
+        *,
+        skill_assignments: list[tuple[str, str]],
+        artifact_assignments: list[tuple[str, str]],
+        session: AsyncSession | None = None,
     ) -> None:
         """Apply installation exclusions to system agents in at most two statements."""
         if not skill_assignments and not artifact_assignments:
             return
-        async with self.async_session_factory() as session:
+        async with write_scope(self, session) as session:
             for table, column, assignments in (
                 ("agent_skills", "skill_id", skill_assignments),
                 ("agent_artifacts", "artifact_id", artifact_assignments),
@@ -128,7 +133,6 @@ class _AgentCatalogMixin:
                             )
                         },
                     )
-            await session.commit()
 
     async def _assert_agent_name_available(
         self,
@@ -189,12 +193,12 @@ class _AgentCatalogMixin:
         session.add(db_agent)
         return db_agent
 
-    async def create_agent(self, agent: AgentConfig) -> AgentConfig:
+    async def create_agent(self, agent: AgentConfig, *, session: AsyncSession | None = None) -> AgentConfig:
         """Create a new agent."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 db_agent = await self.create_agent_in_session(session, agent)
-                await session.commit()
+                await session.flush()  # load server defaults (revision, timestamps) before the scope commits
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
@@ -216,16 +220,16 @@ class _AgentCatalogMixin:
             e.add_note(f"Failed to get agent {agent_id}")
             raise
 
-    async def get_agent_by_name(self, name: str) -> AgentConfig | None:
+    async def get_agent_by_name(self, name: str, *, session: AsyncSession | None = None) -> AgentConfig | None:
         """Get an agent by name."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 agent_name = _validate_agent_name(name)
                 stmt = select(Agent).where(
                     func.lower(Agent.name) == agent_name.lower(),
                     Agent.is_active,
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 db_agent = result.scalar_one_or_none()
                 return self._agent_to_data(db_agent) if db_agent else None
 
@@ -296,14 +300,16 @@ class _AgentCatalogMixin:
         db_agent.updated_at = utc_now_naive()
         return db_agent
 
-    async def update_agent(self, agent_id: str, updates: dict[str, Any]) -> AgentConfig | None:
+    async def update_agent(
+        self, agent_id: str, updates: dict[str, Any], *, session: AsyncSession | None = None
+    ) -> AgentConfig | None:
         """Update an agent."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 db_agent = await self._update_agent_in_session(session, agent_id, updates)
                 if db_agent is None:
                     return None
-                await session.commit()
+                await session.flush()  # load server defaults (revision, timestamps) before the scope commits
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
@@ -495,10 +501,11 @@ class _AgentCatalogMixin:
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
+        session: AsyncSession | None = None,
     ) -> AgentConfig | None:
         """Persist one exact agent configuration snapshot atomically."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 updated = await self.update_agent_configuration_in_session(
                     session,
                     agent_id,
@@ -511,24 +518,25 @@ class _AgentCatalogMixin:
                 )
                 if updated is None:
                     return None
-                await session.commit()
                 return updated
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update agent configuration for {agent_id}")
             raise
 
-    async def list_agent_identities(self) -> list[tuple[str, str]]:
+    async def list_agent_identities(self, *, session: AsyncSession | None = None) -> list[tuple[str, str]]:
         """Read active names and IDs without hydrating executable agent configuration."""
-        async with self.async_session_factory() as session:
-            rows = await session.execute(
+        async with session_scope(self, session) as scoped:
+            rows = await scoped.execute(
                 select(Agent.id, Agent.name).where(Agent.is_active).order_by(desc(Agent.updated_at))
             )
             return [(row.id, row.name) for row in rows]
 
-    async def list_agents(self, limit: int | None = 50, active_only: bool = True) -> list[AgentConfig]:
+    async def list_agents(
+        self, limit: int | None = 50, active_only: bool = True, *, session: AsyncSession | None = None
+    ) -> list[AgentConfig]:
         """List the most recently updated agents, up to ``limit``."""
         try:
-            async with self.async_session_factory() as scoped_session:
+            async with session_scope(self, session) as scoped_session:
                 stmt = select(Agent)
 
                 if active_only:
@@ -546,10 +554,10 @@ class _AgentCatalogMixin:
             e.add_note("Failed to list agents")
             raise
 
-    async def delete_agent(self, agent_id: str) -> bool:
+    async def delete_agent(self, agent_id: str, *, session: AsyncSession | None = None) -> bool:
         """Delete an agent."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 await acquire_locks(session, [agent_lock_key(agent_id)])
                 row = await session.get(Agent, agent_id)
                 if not row:
@@ -566,7 +574,6 @@ class _AgentCatalogMixin:
                 await session.delete(row)
                 await session.flush()
                 await sync_agent_tool_requirements(self, agent_ids=parents, session=session)
-                await session.commit()
                 return True
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete agent {agent_id}")
@@ -578,6 +585,7 @@ class _AgentCatalogMixin:
         *,
         clear_none_keys: set[str] | None = None,
         preserve_system_overrides: bool = False,
+        session: AsyncSession | None = None,
     ) -> AgentConfig:
         """
         Insert or update an agent based on agent_id or name.
@@ -604,7 +612,7 @@ class _AgentCatalogMixin:
             raise TypeError("clear_none_keys must be a set[str] when provided")
 
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 await self.lock_agent_model_policy_in_session(session)
                 db_agent = None
 
@@ -634,8 +642,8 @@ class _AgentCatalogMixin:
                                 exclude_agent_id=str(db_agent.id),
                             )
 
-                    if preserve_system_overrides and db_agent.is_system_agent:
-                        current_metadata = db_agent.extra_metadata or {}
+                    if preserve_system_overrides and cast(bool, db_agent.is_system_agent):
+                        current_metadata = cast(dict[str, Any], db_agent.extra_metadata or {})
                         overridden = set(current_metadata.get(SYSTEM_AGENT_OVERRIDDEN_FIELDS, ()))
                         defaults = agent_data["metadata"]
                         agent_data = {key: value for key, value in agent_data.items() if key not in overridden}
@@ -697,18 +705,18 @@ class _AgentCatalogMixin:
                     session.add(db_agent)
                     logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.id})")
 
-                await session.commit()
+                await session.flush()  # load server defaults (revision, timestamps) before the scope commits
                 return self._agent_to_data(db_agent)
 
         except SQLAlchemyError as e:
             e.add_note("Failed to upsert agent")
             raise
 
-    async def count_agents(self) -> int:
+    async def count_agents(self, *, session: AsyncSession | None = None) -> int:
         """Return the total number of agents."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(select(func.count(Agent.id)))
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(select(func.count(Agent.id)))
                 return result.scalar_one()
         except SQLAlchemyError as e:
             e.add_note("Failed to count agents")
@@ -956,21 +964,24 @@ class _AgentCatalogMixin:
         )
         await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
 
-    async def replace_agent_tool_assignments(self, agent_id: str, tool_ids: list[str]) -> None:
+    async def replace_agent_tool_assignments(
+        self, agent_id: str, tool_ids: list[str], *, session: AsyncSession | None = None
+    ) -> None:
         """Replace an agent's selection with an exact, user-owned catalog snapshot."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 await self._replace_agent_tool_assignments_in_session(session, agent_id, tool_ids)
-                await session.commit()
         except SQLAlchemyError as e:
             e.add_note(f"Failed to replace tool assignments for agent {agent_id}")
             raise
 
-    async def get_agent_tool_configs(self, agent_id: str) -> dict[str, dict[str, Any]]:
+    async def get_agent_tool_configs(
+        self, agent_id: str, *, session: AsyncSession | None = None
+    ) -> dict[str, dict[str, Any]]:
         """Get config for all tools assigned to an agent. Returns {tool_name: config_dict}."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(
                         "SELECT tools.name, agent_tools.config FROM agent_tools "
                         "JOIN tools ON tools.id = agent_tools.tool_id "
@@ -1031,12 +1042,13 @@ class _AgentCatalogMixin:
         *,
         skill_assignments: list[tuple[str, str]],
         artifact_assignments: list[tuple[str, str]],
+        session: AsyncSession | None = None,
     ) -> tuple[int, int]:
         """Seed skill and artifact defaults with bounded session and query use."""
         if not skill_assignments and not artifact_assignments:
             return 0, 0
 
-        async with self.async_session_factory() as session:
+        async with write_scope(self, session) as session:
             await lock_catalog_resource_assignments(
                 session,
                 skill_ids=[resource_id for _, resource_id in skill_assignments],
@@ -1095,7 +1107,6 @@ class _AgentCatalogMixin:
                 )
                 inserted_artifacts = len(result.all())
 
-            await session.commit()
             return inserted_skills, inserted_artifacts
 
     async def unassign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
@@ -1301,14 +1312,16 @@ class _AgentCatalogMixin:
         )
         return result.rowcount > 0
 
-    async def unassign_guardrail(self, agent_id: str, guardrail_slug: str) -> bool:
+    async def unassign_guardrail(
+        self, agent_id: str, guardrail_slug: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """Deactivate an ACTIVE guardrail instance; return whether one was deactivated.
 
         Requires ``is_active = true`` so detaching an already-inactive or never-assigned guardrail returns ``False``
         and leaves the row untouched.
         """
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 result = await session.execute(
                     text(
                         """
@@ -1326,17 +1339,19 @@ class _AgentCatalogMixin:
                         "assignment_source": USER_ASSIGNMENT_SOURCE,
                     },
                 )
-                await session.commit()
-                return result.rowcount > 0
+                # AsyncSession.execute erases CursorResult for non-returning DML.
+                return cast(CursorResult[Any], result).rowcount > 0
         except SQLAlchemyError as e:
             e.add_note(f"Failed to unassign guardrail {guardrail_slug!r} from agent {agent_id}")
             raise
 
-    async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, Any]]:
+    async def list_active_agent_guardrails(
+        self, agent_id: str, *, session: AsyncSession | None = None
+    ) -> list[dict[str, Any]]:
         """Active instances for runtime enforcement: the catalog's code-owned fields plus the instance settings."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(
                         """
                         SELECT g.slug, g.stage, g.execution_mode, g.evaluator_type, g.available,
@@ -1378,10 +1393,12 @@ class _AgentCatalogMixin:
             e.add_note(f"Failed to list guardrail instances for agent {agent_id}")
             raise
 
-    async def get_agent_guardrail_instance(self, agent_id: str, guardrail_slug: str) -> dict[str, Any] | None:
+    async def get_agent_guardrail_instance(
+        self, agent_id: str, guardrail_slug: str, *, session: AsyncSession | None = None
+    ) -> dict[str, Any] | None:
         """Return one active, agent-owned guardrail instance by its guardrail's slug."""
         try:
-            async with self.async_session_factory() as scoped_session:
+            async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
                     text(
                         f"""
@@ -1541,11 +1558,13 @@ class _AgentCatalogMixin:
             e.add_note(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}")
             raise
 
-    async def _get_resource_ids(self, table: str, resource_col: str, agent_id: str) -> list[str]:
+    async def _get_resource_ids(
+        self, table: str, resource_col: str, agent_id: str, *, session: AsyncSession | None = None
+    ) -> list[str]:
         table, resource_col = _assignment_identifiers(table, resource_col)
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(
                         f"SELECT {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5: table/column checked by _assignment_identifiers
                         f"WHERE agent_id = :agent_id AND is_active = true ORDER BY {resource_col}"

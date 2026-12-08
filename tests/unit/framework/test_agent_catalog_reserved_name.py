@@ -49,6 +49,24 @@ class _RecordingSession:
     async def commit(self) -> None:
         self.committed = True
 
+    def begin(self) -> _RecordingTransaction:
+        return _RecordingTransaction(self)
+
+
+class _RecordingTransaction:
+    """Commit the recording session when the transaction block exits cleanly."""
+
+    def __init__(self, session: _RecordingSession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> _RecordingTransaction:
+        return self
+
+    async def __aexit__(self, exc_type, *_exc) -> bool:
+        if exc_type is None:
+            await self.session.commit()
+        return False
+
 
 class _Catalog(_AgentCatalogMixin):
     def __init__(self, existing: Agent | None = None) -> None:
