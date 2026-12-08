@@ -21,7 +21,6 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import connections as connections_endpoints
-from framework.connections import oauth_broker
 from framework.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
 from framework.connections.requirements import Connection
 from framework.connections.store import get_connection
@@ -50,7 +49,6 @@ def _tenant_context() -> Iterator[None]:
     finally:
         clear_context()
         set_current_tenant(None)
-        oauth_broker._reset_local_refresh_locks_for_testing()
 
 
 class Member:

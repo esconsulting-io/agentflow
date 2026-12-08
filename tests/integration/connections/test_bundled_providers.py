@@ -24,7 +24,6 @@ import pytest_asyncio
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import connections as connections_endpoints
-from framework.connections import oauth_broker
 from framework.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
 from framework.connections.providers import (
     BUNDLED_CONNECTION_PROVIDERS_PACKAGE,
@@ -103,7 +102,6 @@ def _tenant_context() -> Iterator[None]:
     finally:
         clear_context()
         set_current_tenant(None)
-        oauth_broker._reset_local_refresh_locks_for_testing()
 
 
 def _unload(provider_ids: tuple[str, ...]) -> None:

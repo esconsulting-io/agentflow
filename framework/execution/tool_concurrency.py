@@ -15,7 +15,6 @@ from contextlib import asynccontextmanager, suppress
 import hashlib
 from typing import Any
 import uuid
-import weakref
 
 from config import settings
 from config.settings import production_like_environment
@@ -23,6 +22,7 @@ from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import every
+from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
@@ -123,19 +123,11 @@ class _LocalPool:
             self.condition.notify_all()
 
 
-_local_pools: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.ReferenceType[_LocalPool]] = (
-    weakref.WeakKeyDictionary()
-)
+_local_pools: LoopLocal[_LocalPool] = LoopLocal(_LocalPool, while_used=True)
 
 
 def _local_pool() -> _LocalPool:
-    loop = asyncio.get_running_loop()
-    reference = _local_pools.get(loop)
-    pool = reference() if reference is not None else None
-    if pool is None:
-        pool = _LocalPool()
-        _local_pools[loop] = weakref.ref(pool)
-    return pool
+    return _local_pools.get()
 
 
 class _ToolSlot:

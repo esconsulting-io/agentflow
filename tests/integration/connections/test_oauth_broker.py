@@ -47,7 +47,6 @@ def _tenant_context():
         yield
     finally:
         set_current_tenant(None)
-        oauth_broker._reset_local_refresh_locks_for_testing()
 
 
 class _Browser:

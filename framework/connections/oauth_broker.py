@@ -72,6 +72,7 @@ from framework.oauth.state import base64url_encode, derive_signing_key, sign_sta
 from framework.security.redaction import redact_text
 from framework.utils import redis_pool
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.loop_local import LoopKeyed
 
 logger = get_logger()
 
@@ -80,7 +81,7 @@ REFRESH_SKEW_SECONDS = 60
 _REFRESH_LEASE_SECONDS = 30.0
 _STATE_PURPOSE = b"agentflow:connections:oauth-state"
 
-_local_refresh_locks: dict[str, asyncio.Lock] = {}
+_local_refresh_locks: LoopKeyed[str, asyncio.Lock] = LoopKeyed(asyncio.Lock)
 
 RevocationOutcome = Literal["revoked", "not_supported", "not_attempted", "failed"]
 
@@ -725,7 +726,7 @@ async def fresh_connection_secret(
                 return await _refresh_under_lock(record=record, force=force, http=http)
             finally:
                 await release_redis_lock(redis_client, key, owner_token)
-    async with _local_refresh_locks.setdefault(key, asyncio.Lock()):
+    async with _local_refresh_locks.get(key):
         return await _refresh_under_lock(record=record, force=force, http=http)
 
 
@@ -830,10 +831,6 @@ async def _revoke(
         data={"http_status": response.status_code, "oauth_error": safe_oauth_error_code(response)},
     )
     return "failed"
-
-
-def _reset_local_refresh_locks_for_testing() -> None:
-    _local_refresh_locks.clear()
 
 
 __all__ = [

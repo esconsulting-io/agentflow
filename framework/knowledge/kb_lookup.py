@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import AsyncIterator, Sequence
 import uuid
@@ -26,32 +26,20 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
+from framework.utils.loop_local import LoopKeyed
 
 logger = get_logger()
 
 
-@dataclass
-class _LoadGate:
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    users: int = 0
-
-
-_load_gates: dict[tuple[str, str], _LoadGate] = {}
+# A KB's gate lives only while a load holds or awaits it.
+_load_gates: LoopKeyed[tuple[str, str], asyncio.Lock] = LoopKeyed(asyncio.Lock)
 
 
 @asynccontextmanager
 async def _single_flight_kb_load(kb_id: str) -> AsyncIterator[None]:
     """Serialize one KB's hydration without blocking other tenants or KBs."""
-    key = (kb_registry._tenant_key(), kb_id)
-    gate = _load_gates.setdefault(key, _LoadGate())
-    gate.users += 1
-    try:
-        async with gate.lock:
-            yield
-    finally:
-        gate.users -= 1
-        if gate.users == 0 and _load_gates.get(key) is gate:
-            _load_gates.pop(key, None)
+    async with _load_gates.get((kb_registry._tenant_key(), kb_id)):
+        yield
 
 
 async def resolve_knowledge_base_record(

@@ -9,13 +9,11 @@ public URL, never by a server path.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 import uuid
-from weakref import WeakKeyDictionary
 
 from config.settings import settings
 from framework.citations.handles import PageCitation
@@ -42,6 +40,7 @@ from framework.tools.result_serialization import READ_PAGE_CHARS
 if TYPE_CHECKING:
     from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
+from framework.utils.loop_local import LoopLocal
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
@@ -50,8 +49,13 @@ TOOL_NAME = "read_kb_document"
 MAX_KB_DOCUMENT_BYTES = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES
 _HEADER_BUDGET_CHARS = 4096
 # Per-worker interim reuse for strongly identified legacy sources; full-text publication remains ingestion-owned.
-_legacy_text_caches: WeakKeyDictionary[asyncio.AbstractEventLoop, SingleFlightTtlCache[tuple[object, ...], str]] = (
-    WeakKeyDictionary()
+_legacy_text_caches: LoopLocal[SingleFlightTtlCache[tuple[object, ...], str]] = LoopLocal(
+    lambda: SingleFlightTtlCache[tuple[object, ...], str](
+        name="knowledge.legacy_document_text",
+        max_entries=16,
+        ttl_seconds=300,
+        should_cache=lambda text: len(text) <= 1_000_000,
+    )
 )
 assert READ_PAGE_CHARS + _HEADER_BUDGET_CHARS <= MAX_TOOL_EVENT_CONTENT_CHARS, (
     "A knowledge-base document page must fit one tool event"
@@ -179,17 +183,7 @@ async def load_kb_document_text(
     )
     if source_text is not None or not cacheable_identity:
         return await load()
-    loop = asyncio.get_running_loop()
-    cache = _legacy_text_caches.get(loop)
-    if cache is None:
-        cache = SingleFlightTtlCache[tuple[object, ...], str](
-            name="knowledge.legacy_document_text",
-            max_entries=16,
-            ttl_seconds=300,
-            should_cache=lambda text: len(text) <= 1_000_000,
-        )
-        _legacy_text_caches[loop] = cache
-    return await cache.get_or_load(
+    return await _legacy_text_caches.get().get_or_load(
         (tenant_id, kb_id, kb_created_at, document_id, reference["s3_key"], original_sha256, reference["source_file"]),
         load,
     )

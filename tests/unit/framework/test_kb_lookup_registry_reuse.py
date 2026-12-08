@@ -443,7 +443,7 @@ async def test_failed_runtime_publication_closes_unpublished_resources(monkeypat
         fresh.close.assert_awaited_once()
         stale.close.assert_not_awaited()
         assert kb_registry.get_by_id("kb-1") is (stale if replace else None)
-        assert kb_lookup._load_gates == {}
+        assert not kb_lookup._load_gates.get((kb_registry._tenant_key(), "kb-1")).locked()
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
