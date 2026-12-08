@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+import contextlib
 from functools import lru_cache
 from typing import Any
 import uuid
@@ -44,6 +45,18 @@ def register_slack_turn_handler_factory(factory: SlackTurnHandlerFactory) -> Non
     """Register the app-owned turn-handler factory used by callback processing."""
     global _turn_handler_factory
     _turn_handler_factory = factory
+
+
+@contextlib.contextmanager
+def slack_turn_handler_factory_for_testing(factory: SlackTurnHandlerFactory) -> Iterator[None]:
+    """Route turns and actions to ``factory`` inside the block, then restore the registered factory."""
+    global _turn_handler_factory
+    previous = _turn_handler_factory
+    _turn_handler_factory = factory
+    try:
+        yield
+    finally:
+        _turn_handler_factory = previous
 
 
 class SlackHttpDispatcher:

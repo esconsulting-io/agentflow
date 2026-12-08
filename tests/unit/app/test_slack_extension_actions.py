@@ -13,8 +13,9 @@ from framework.slack.http_dispatcher import SlackHttpDispatcher
 
 
 @pytest.fixture(autouse=True)
-def isolated_handlers(monkeypatch):
-    monkeypatch.setattr(actions, "_handlers", {})
+def isolated_handlers():
+    with actions.isolated_slack_actions_for_testing():
+        yield
 
 
 def payload():
@@ -74,13 +75,13 @@ async def test_dispatcher_routes_registered_button_only_through_installed_app(mo
         get_installation=AsyncMock(return_value=SimpleNamespace(is_enabled=True, app_id="A123")),
     )
     handler = SimpleNamespace(handle_action=AsyncMock())
-    monkeypatch.setattr("framework.slack.http_dispatcher._build_turn_handler", lambda *_args: handler)
     dispatcher = SlackHttpDispatcher(integration_service=service)
-    await dispatcher.dispatch_interactivity(payload(), "tenant_a")
-    assert handler.handle_action.await_args.args[0].value == "saved-item"
-    service.get_installation.return_value.app_id = "A999"
-    handler.handle_action.reset_mock()
-    await dispatcher.dispatch_interactivity(payload(), "tenant_a")
+    with http_dispatcher.slack_turn_handler_factory_for_testing(lambda **_kwargs: handler):
+        await dispatcher.dispatch_interactivity(payload(), "tenant_a")
+        assert handler.handle_action.await_args.args[0].value == "saved-item"
+        service.get_installation.return_value.app_id = "A999"
+        handler.handle_action.reset_mock()
+        await dispatcher.dispatch_interactivity(payload(), "tenant_a")
     handler.handle_action.assert_not_awaited()
 
 

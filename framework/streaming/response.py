@@ -81,7 +81,9 @@ def _encode_sse_frame(payload: Any, *, include_id: bool = True) -> str:
 _SSE_CLEANUP_TIMEOUT_SECONDS = 5.0
 
 
-async def _shielded_bounded_cleanup(cleanup: Any, *, step: str) -> None:
+async def _shielded_bounded_cleanup(
+    cleanup: Any, *, step: str, timeout_seconds: float = _SSE_CLEANUP_TIMEOUT_SECONDS
+) -> None:
     """Run one cleanup coroutine to completion or its deadline, despite cancellation.
 
     Starlette cancels the response task group when the client disconnects, and
@@ -92,7 +94,7 @@ async def _shielded_bounded_cleanup(cleanup: Any, *, step: str) -> None:
     """
     task = asyncio.ensure_future(cleanup)
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _SSE_CLEANUP_TIMEOUT_SECONDS
+    deadline = loop.time() + timeout_seconds
     cancelled = False
     with anyio.CancelScope(shield=True):
         while not task.done() and (remaining := deadline - loop.time()) > 0:
@@ -105,7 +107,7 @@ async def _shielded_bounded_cleanup(cleanup: Any, *, step: str) -> None:
         logger.warning(
             "SSE cleanup step timed out",
             event="sse.cleanup_timeout",
-            data={"step": step, "timeout_seconds": _SSE_CLEANUP_TIMEOUT_SECONDS},
+            data={"step": step, "timeout_seconds": timeout_seconds},
         )
     elif not task.cancelled() and (exc := task.exception()) is not None:
         logger.warning(

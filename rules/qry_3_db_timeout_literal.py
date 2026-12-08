@@ -19,8 +19,8 @@ RULE = Rule(
         ]
     ),
     fix=(
-        "Use `bounded_transaction(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a "
-        "profile there if none fits."
+        "Use `apply_profile(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile "
+        "there if none fits."
     ),
     example="framework/budget/funder_delivery.py:34",
     rationale=("Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely."),

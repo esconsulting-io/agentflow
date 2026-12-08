@@ -39,9 +39,15 @@ async def test_bolt_socket_mode_worker_requires_bot_token() -> None:
         await run_bolt_socket_mode_worker(app_token="xapp-token", bot_token=None, turn_handler=handle_turn)
 
 
+@pytest.fixture
+def no_slack_actions():
+    with actions.isolated_slack_actions_for_testing():
+        yield
+
+
+@pytest.mark.usefixtures("no_slack_actions")
 async def test_bolt_socket_mode_worker_passes_normalized_tokens_to_bolt(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
-    monkeypatch.setattr(actions, "_handlers", {})
 
     class FakeAsyncApp:
         def __init__(self, *, token: str, process_before_response: bool) -> None:

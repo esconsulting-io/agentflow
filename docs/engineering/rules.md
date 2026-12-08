@@ -1854,7 +1854,7 @@ async def get_agent_route(agent_id: str):
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/bounded_transaction.py, config/settings.py, config/tenant_database.py
 - Waiver: `# allow[QRY-3/db-timeout-literal:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely.
-- Fix: Use `bounded_transaction(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile there if none fits.
+- Fix: Use `apply_profile(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile there if none fits.
 - Good example in the tree: `framework/budget/funder_delivery.py:34`
 
 Violation (`framework/rules_fixture.py`):
@@ -1880,8 +1880,8 @@ LABEL = "lock_timeout"
 
 
 async def f(session):
-    async with bounded_transaction(session, TimeoutProfile.FAST_READ):
-        return await session.execute(text("SELECT 1"))
+    await apply_profile(session, TimeoutProfile.FAST_READ)
+    return await session.execute(text("SELECT 1"))
 ```
 
 <a id="qry_3_hnsw_without_timeout"></a>
@@ -1893,7 +1893,7 @@ async def f(session):
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-3/hnsw-without-timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: Raising ef_search makes one vector query arbitrarily slow; without a bound it holds a connection indefinitely.
-- Fix: Run the search inside `bounded_transaction(session, TimeoutProfile.X)` or set statement_timeout next to the hnsw setting.
+- Fix: Call `apply_profile(session, TimeoutProfile.X)` in the search's transaction or set statement_timeout next to the hnsw setting.
 - Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
 
 Violation (`framework/rules_fixture.py`):
@@ -1907,8 +1907,8 @@ Compliant (`framework/rules_fixture.py`):
 
 ```python
 async def search(session):
-    async with bounded_transaction(session, TimeoutProfile.DIAGNOSTIC_READ):
-        await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+    await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
+    await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
 
 
 async def search_inline(session):

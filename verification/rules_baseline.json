@@ -758,7 +758,7 @@
       "framework/services/slack_integration_service.py": 1,
       "framework/services/tenant_llm_service.py": 8,
       "framework/services/timeline_service.py": 5,
-      "framework/streaming/artifact_middleware.py": 13,
+      "framework/streaming/artifact_middleware.py": 12,
       "framework/streaming/artifact_parsers.py": 2,
       "framework/streaming/capacity.py": 2,
       "framework/streaming/event_collection.py": 1,
@@ -856,7 +856,7 @@
       "framework/services/goal_service.py": 3587,
       "framework/services/response_write_fences.py": 2391,
       "framework/services/tenant_llm_service.py": 3536,
-      "framework/streaming/artifact_middleware.py": 2727,
+      "framework/streaming/artifact_middleware.py": 2726,
       "framework/tools/tool.py": 2670
     },
     "ORG-2/services-files": {
@@ -1563,7 +1563,7 @@
       "tests/unit/framework/test_litellm_raw_embedding_accounting.py": 1,
       "tests/unit/framework/test_litellm_tool_catalog_diagnostics.py": 1,
       "tests/unit/framework/test_llm_request_snapshot_gate.py": 4,
-      "tests/unit/framework/test_llmobs_set_tags.py": 4,
+      "tests/unit/framework/test_llmobs_set_tags.py": 2,
       "tests/unit/framework/test_machine_runtime_sessions.py": 1,
       "tests/unit/framework/test_maintenance_claim_evidence.py": 6,
       "tests/unit/framework/test_max_turns_resilience.py": 32,

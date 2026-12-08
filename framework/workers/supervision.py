@@ -80,15 +80,16 @@ def heartbeat(interval_seconds: float = 0.0) -> None:
         record.interval_seconds = max(record.interval_seconds, interval_seconds)
 
 
-def report_heartbeats(now: float | None = None) -> tuple[str, ...]:
+def report_heartbeats(now: float | None = None, *, loops: Collection[SupervisedLoop] | None = None) -> tuple[str, ...]:
     """Emit ``worker.heartbeat_age_seconds`` per supervised loop and warn once when a loop goes stale.
 
     Returns the names of the stale loops. Run it periodically (the lifespan's ``workers.heartbeat_monitor``).
+    ``loops`` defaults to every supervised loop.
     """
     now = time.monotonic() if now is None else now
     metrics = MetricsClient.get()
     stale: list[str] = []
-    for record in tuple(_loops.values()):
+    for record in tuple(_loops.values() if loops is None else loops):
         age = record.heartbeat_age_seconds(now)
         metrics.gauge("worker.heartbeat_age_seconds", age, tags=[f"loop:{record.name}"], include_tenant=False)
         if age <= record.stale_after_seconds():

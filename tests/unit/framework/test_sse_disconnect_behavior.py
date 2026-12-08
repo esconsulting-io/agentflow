@@ -194,13 +194,12 @@ async def test_disconnect_cleanup_finishes_under_repeated_cancellation(monkeypat
     assert finished.is_set()
 
 
-async def test_disconnect_cleanup_is_bounded(monkeypatch):
+async def test_disconnect_cleanup_is_bounded():
     from framework.streaming import response
 
-    monkeypatch.setattr(response, "_SSE_CLEANUP_TIMEOUT_SECONDS", 0.05)
     never = asyncio.Event()
 
     async def stuck():
         await never.wait()
 
-    await asyncio.wait_for(response._shielded_bounded_cleanup(stuck(), step="test"), timeout=1)
+    await asyncio.wait_for(response._shielded_bounded_cleanup(stuck(), step="test", timeout_seconds=0.05), timeout=1)

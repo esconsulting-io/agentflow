@@ -199,16 +199,16 @@ def test_report_heartbeats_publishes_ages_and_warns_once_per_stale_episode(monke
     monkeypatch.setattr(supervision.logger, "info", lambda *_args, **_kwargs: None)
     fresh = supervision.SupervisedLoop(name="test.fresh", started_monotonic=0.0, last_heartbeat_monotonic=990.0)
     stuck = supervision.SupervisedLoop(name="test.stuck", started_monotonic=0.0, interval_seconds=30.0)
-    monkeypatch.setattr(supervision, "_loops", {loop.name: loop for loop in (fresh, stuck)})
+    loops = (fresh, stuck)
 
-    assert supervision.report_heartbeats(now=1000.0) == ("test.stuck",)
-    assert supervision.report_heartbeats(now=1001.0) == ("test.stuck",)
+    assert supervision.report_heartbeats(now=1000.0, loops=loops) == ("test.stuck",)
+    assert supervision.report_heartbeats(now=1001.0, loops=loops) == ("test.stuck",)
     assert warnings == ["worker.supervised.heartbeat_stale:test.stuck"]
     assert ("worker.heartbeat_age_seconds", 10.0, ["loop:test.fresh"]) in gauges
     assert ("worker.heartbeat_age_seconds", 1000.0, ["loop:test.stuck"]) in gauges
 
     stuck.last_heartbeat_monotonic = 1001.0
-    assert supervision.report_heartbeats(now=1002.0) == ()
+    assert supervision.report_heartbeats(now=1002.0, loops=loops) == ()
     assert stuck.stale_reported is False
 
 

@@ -13,8 +13,14 @@ from framework.slack import actions
 from scripts import run_slack_socket_worker
 
 
+@pytest.fixture
+def no_slack_actions():
+    with actions.isolated_slack_actions_for_testing():
+        yield
+
+
+@pytest.mark.usefixtures("no_slack_actions")
 async def test_cold_start_has_extension_actions_available_to_socket_workers(monkeypatch):
-    monkeypatch.setattr(actions, "_handlers", {})
 
     async def choose(_context):
         return None

@@ -1,6 +1,7 @@
 """Code-owned message button handlers, executed after Slack installation and user checks."""
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
@@ -72,6 +73,18 @@ class SlackActionContext:
 
 SlackActionHandler = Callable[[SlackActionContext], Awaitable[str | None]]
 _handlers: dict[str, SlackActionHandler] = {}
+
+
+@contextlib.contextmanager
+def isolated_slack_actions_for_testing() -> Iterator[None]:
+    """Run with an empty action registry, then restore the handlers registered before."""
+    saved = dict(_handlers)
+    _handlers.clear()
+    try:
+        yield
+    finally:
+        _handlers.clear()
+        _handlers.update(saved)
 
 
 def register_slack_action(action_id: str, handler: SlackActionHandler) -> None:

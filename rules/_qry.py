@@ -259,7 +259,7 @@ def _docstring_ids(tree: ast.Module) -> set[int]:
 
 
 def db_timeout_literals(file: SourceFile) -> list[Hit]:
-    """QRY-3: Postgres timeouts are spelled only in the module that owns them (``bounded_transaction``)."""
+    """QRY-3: Postgres timeouts are spelled only in the module that owns them (``bounded_transaction.py``)."""
     found: list[Hit] = []
     docstrings = _docstring_ids(file.tree)
     for constant, text in _string_constants(file.tree):
@@ -268,7 +268,7 @@ def db_timeout_literals(file: SourceFile) -> list[Hit]:
         match = _TIMEOUT_SETTING.search(text)
         # A bare setting name (e.g. a dict key) is not SQL; flag text that sets or reads the setting.
         if match and ("set_config" in text or "SET" in text.upper().split(match.group(1))[0]):
-            found.append((constant.lineno, f"hand-set {match.group(1)}; use bounded_transaction()"))
+            found.append((constant.lineno, f"hand-set {match.group(1)}; use apply_profile()"))
     return found
 
 
@@ -282,8 +282,7 @@ def hnsw_without_timeout(file: SourceFile) -> list[Hit]:
             if isinstance(child, ast.Constant) and isinstance(child.value, str)
         ]
         bounded = any("statement_timeout" in text for text in texts) or any(
-            isinstance(child, ast.Call) and _call_name(child.func) in {"bounded_transaction", "apply_profile"}
-            for child in _own_nodes(node)
+            isinstance(child, ast.Call) and _call_name(child.func) == "apply_profile" for child in _own_nodes(node)
         )
         if not bounded and any(_HNSW_SET.search(text) for text in texts):
             found.append((node.lineno, f"{node.name}() sets hnsw.* with no statement bound"))

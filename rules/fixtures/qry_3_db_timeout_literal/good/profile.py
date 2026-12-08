@@ -4,5 +4,5 @@ LABEL = "lock_timeout"
 
 
 async def f(session):
-    async with bounded_transaction(session, TimeoutProfile.FAST_READ):
-        return await session.execute(text("SELECT 1"))
+    await apply_profile(session, TimeoutProfile.FAST_READ)
+    return await session.execute(text("SELECT 1"))
