@@ -86,9 +86,7 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import EvaluationLabRunReference
-from framework.services.evaluation_config_integrity import (
-    resolve_run_agent_configuration,
-)
+from framework.services.evaluation_config_integrity import resolve_run_agent_configuration
 from framework.services.evaluation_dataset_sources import (
     DatasetQuestionSource,
     DatasetSourceChanged,
