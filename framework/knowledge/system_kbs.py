@@ -37,6 +37,7 @@ from sqlalchemy.exc import DBAPIError
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.content_layout import validate_agent_names
+from framework.database.bounded_transaction import lock_wait
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import KnowledgeBaseError
 from framework.knowledge.kb_config import KnowledgeBaseSettings
@@ -252,17 +253,12 @@ def _system_kb_config(spec: SystemKBSpec, *, embedding_model: str, extra_metadat
 
 async def _acquire_catalog_lock(session: Any) -> bool:
     """Take the tenant's catalog advisory lock within the bounded wait; False when another converger holds it."""
-    lock_timeout_ms = max(1, int(_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS * 1000))
     try:
-        await session.execute(
-            text("SELECT set_config('lock_timeout', :lock_timeout, true)"),
-            {"lock_timeout": f"{lock_timeout_ms}ms"},
-        )
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-            {"lock_key": _SYSTEM_KB_CATALOG_LOCK_KEY},
-        )
-        await session.execute(text("SELECT set_config('lock_timeout', '0', true)"))
+        async with lock_wait(session, _SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS):
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                {"lock_key": _SYSTEM_KB_CATALOG_LOCK_KEY},
+            )
     except DBAPIError as error:
         await session.rollback()
         if getattr(error.orig, "sqlstate", None) != "55P03":

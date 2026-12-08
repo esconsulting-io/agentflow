@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.billing.usage_rows import USAGE_ROWS_CTE
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_async_session
 
 USAGE_SUMMARY_PROJECTION_VERSION = 3
@@ -169,8 +170,7 @@ async def refresh_usage_summary_day(
     await session.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
     # Background work may read a large closed day, but cannot run indefinitely.
     # The reporting HTTP deadline remains independently bounded at 15 seconds.
-    await session.execute(sa.text("SET LOCAL statement_timeout = '120s'"))
-    await session.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
+    await apply_profile(session, TimeoutProfile.REPORTING_SCAN)
     locked = await session.scalar(
         sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"usage-summary:{tenant}"},
@@ -285,8 +285,7 @@ async def refresh_usage_summary_hour(
     only from this snapshot, exactly like the daily worker. No event-row locks.
     """
     await session.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
-    await session.execute(sa.text("SET LOCAL statement_timeout = '120s'"))
-    await session.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
+    await apply_profile(session, TimeoutProfile.REPORTING_SCAN)
     if not await session.scalar(
         sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"usage-summary:{tenant}"}
     ):

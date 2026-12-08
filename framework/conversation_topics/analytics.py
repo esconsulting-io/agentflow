@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from framework.conversation_topics.population import TOPIC_POPULATION_SQL
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_async_session
 from framework.database.migration_models import visible_root_message_sql
 
@@ -48,7 +49,7 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
         AND c.created_at >= :start AND c.created_at < :end"""
     params = {"start": start, "end": end}
     async with get_async_session() as session:
-        await session.execute(text("SET LOCAL statement_timeout = '5s'"))
+        await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
         aggregate_rows = (
             (
                 await session.execute(

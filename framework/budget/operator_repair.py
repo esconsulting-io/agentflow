@@ -36,6 +36,7 @@ from framework.budget.identity import TenantShardIdentity, canonical_budget_subj
 from framework.budget.initialization_status import inspect_budget_initialization, inspect_initialization_row
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.budget.policy_store import get_active_budget_policy_in_session
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant, validate_tenant_name
 from framework.extensions.budget_context import ScopedBudgetFundingDefinition
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
@@ -145,7 +146,7 @@ async def verify_database_binding(sessions: SessionFactory, target: InventoryTar
     target.verify_binding()
     async with asyncio.timeout(10), sessions() as session:
         await session.execute(sa.text("SET TRANSACTION READ ONLY"))
-        await session.execute(sa.text("SELECT set_config('statement_timeout','5s',true)"))
+        await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
         if await session.scalar(sa.text("SELECT current_database()")) != target.tenant:
             raise RepairRefused("database_binding_mismatch")
 
@@ -207,7 +208,7 @@ async def _read_page(
     """One keyset query and one batched policy query, independent of page size."""
     async with asyncio.timeout(10), sessions() as session:
         await session.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-        await session.execute(sa.text("SELECT set_config('statement_timeout','5s',true)"))
+        await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
         rows = (
             (
                 await session.execute(
@@ -365,7 +366,7 @@ async def inventory_budget(
 async def _read_cap_owner(sessions: SessionFactory, scope: ScopeRef) -> dict[str, Any]:
     async with asyncio.timeout(10), sessions() as session:
         await session.execute(sa.text("SET TRANSACTION READ ONLY"))
-        await session.execute(sa.text("SELECT set_config('statement_timeout','5s',true)"))
+        await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
         document = await session.scalar(
             sa.text("""SELECT override_document FROM scoped_config_overrides
             WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),

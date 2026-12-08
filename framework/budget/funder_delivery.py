@@ -23,6 +23,7 @@ from framework.budget.policy import exact_usd
 from framework.budget.principals import has_individual_budget
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -36,9 +37,7 @@ logger = get_logger()
 async def bounded_session(sessions: SessionFactory):
     """Recovery never inherits an unbounded database statement/lock timeout."""
     async with sessions() as session:
-        await session.execute(
-            sa.text("SELECT set_config('statement_timeout','10s',true), set_config('lock_timeout','2s',true)")
-        )
+        await apply_profile(session, TimeoutProfile.RECOVERY)
         yield session
 
 

@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_async_session, resolved_tenant_name
 from framework.database.migration_models import ConversationRootTurnLease
 from framework.execution.root_turn_authority import (
@@ -69,13 +70,7 @@ def _matches(authority: RootTurnAuthority):
 
 async def _bound_transaction(session: AsyncSession) -> None:
     """Bound a transaction this module owns end to end."""
-    await session.execute(
-        sa.text(
-            "SELECT set_config('lock_timeout', '5s', true), "
-            "set_config('statement_timeout', '10s', true), "
-            "set_config('idle_in_transaction_session_timeout', '10s', true)"
-        )
-    )
+    await apply_profile(session, TimeoutProfile.OWNED_WRITE)
 
 
 async def acquire_root_turn(

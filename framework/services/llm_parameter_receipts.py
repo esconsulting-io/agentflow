@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
 from framework.llm.response_formats import validate_response_format
 from framework.logging.enhanced_logger import get_logger
@@ -182,8 +183,7 @@ async def backfill_parameter_page(*, after: str | None, page_size: int = 200, ap
     db = await get_database()
     cursor_filter = "WHERE usage_event_key > :after" if after is not None else ""
     async with db.async_session_factory() as session, session.begin():
-        await session.execute(text("SET LOCAL lock_timeout='5s'"))
-        await session.execute(text("SET LOCAL statement_timeout='10s'"))
+        await apply_profile(session, TimeoutProfile.MAINTENANCE_PAGE)
         rows = (
             (
                 await session.execute(
@@ -229,8 +229,7 @@ async def backfill_parameter_page(*, after: str | None, page_size: int = 200, ap
         )
     if values:
         async with db.async_session_factory() as session, session.begin():
-            await session.execute(text("SET LOCAL lock_timeout='5s'"))
-            await session.execute(text("SET LOCAL statement_timeout='10s'"))
+            await apply_profile(session, TimeoutProfile.MAINTENANCE_PAGE)
             if apply:
                 await session.execute(
                     text("""

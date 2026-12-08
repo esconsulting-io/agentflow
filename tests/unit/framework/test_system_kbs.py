@@ -35,6 +35,9 @@ class _Result:
     def all(self) -> list[Any]:
         return self._rows
 
+    def scalar_one(self) -> Any:
+        return "0"
+
 
 class _Session:
     def __init__(self) -> None:
@@ -156,18 +159,13 @@ async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
     assert "|| EXCLUDED.extra_metadata" in kb_upsert
     assert "owner_provider" not in kb_upsert
     assert "available =" not in kb_upsert
-    assert db.session.executed[0] == (
-        "SELECT set_config('lock_timeout', :lock_timeout, true)",
-        {"lock_timeout": "5000ms"},
-    )
+    # The catalog lock waits at most 5s, then the transaction's previous lock_timeout comes back.
+    assert db.session.executed[0][1] == {"lock": "5000ms"}
     assert db.session.executed[1] == (
         "SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))",
         {"lock_key": "agentflow:system-kb-catalog-sync:v1"},
     )
-    assert db.session.executed[2] == (
-        "SELECT set_config('lock_timeout', '0', true)",
-        None,
-    )
+    assert db.session.executed[2][1] == {"previous": "0"}
     assert db.session.commits == 1
     assert db.session.rollbacks == 0
 

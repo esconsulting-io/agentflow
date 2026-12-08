@@ -16,6 +16,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderFence,
 from framework.budget.funder_delivery import SessionFactory, fence_from_row, require_tenant
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.policy import BudgetPolicyDocument, require_single_funder_policy
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant
 
 PolicyState = Literal["present", "missing", "inconsistent"]
@@ -88,7 +89,7 @@ async def inspect_budget_initialization(
     try:
         async with asyncio.timeout(10), sessions() as session:
             await session.execute(sa.text("SET TRANSACTION READ ONLY"))
-            await session.execute(sa.text("SELECT set_config('statement_timeout','5s',true)"))
+            await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
             row = (
                 (
                     await session.execute(

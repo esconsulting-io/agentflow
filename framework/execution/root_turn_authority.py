@@ -76,6 +76,7 @@ def root_turn_authority_errors() -> Iterator[None]:
 # takeover, renewal and release until the caller commits without serializing
 # the owner's own concurrent writers.
 _FENCE_SQL = sa.text(
+    # allow[QRY-3/db-timeout-literal]: bounding, locking and restoring in one statement keeps the fence one round trip
     """
     SELECT
         lease.owner_id = :owner_id

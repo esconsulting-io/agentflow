@@ -5,6 +5,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_async_session, require_resolved_tenant_name
 from framework.identity.principal import PrincipalKind
 from framework.security.redaction import redact_text
@@ -82,7 +83,7 @@ async def retry_parked_outbox(
     if type(reason) is not str or not reason.strip() or len(reason) > 1000:
         raise ValueError("A nonempty retry reason of at most 1000 characters is required")
     async with get_async_session() as session:
-        await session.execute(sa.text("SET LOCAL lock_timeout='2s'"))
+        await apply_profile(session, TimeoutProfile.QUEUE_CLAIM)
         row = (
             (
                 await session.execute(

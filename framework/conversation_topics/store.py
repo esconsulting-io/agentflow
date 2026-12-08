@@ -20,6 +20,7 @@ from framework.conversation_topics.models import (
     TopicWrite,
 )
 from framework.conversation_topics.population import TOPIC_POPULATION_SQL
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_async_session
 from framework.database.migration_models import visible_root_message_sql
 from framework.logging.enhanced_logger import get_logger
@@ -63,7 +64,7 @@ async def overview() -> TopicOverview:
 async def processing_status() -> TopicProcessingStatus:
     """Bounded read-only diagnostics; never classifies or retries conversations."""
     async with get_async_session() as session:
-        await session.execute(text("SET LOCAL statement_timeout = '5s'"))
+        await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
         row = (
             (
                 await session.execute(
@@ -226,7 +227,7 @@ async def end_run(claim: RunClaim, result: dict[str, int], error: str | None = N
 async def candidates(limit: int, cutoff: datetime | None = None) -> list[str]:
     async with get_async_session() as session:
         # Bound database work even when most historical conversations are already terminal.
-        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+        await apply_profile(session, TimeoutProfile.FAST_READ)
         rows = await session.execute(
             text(f"""SELECT c.id FROM conversations c
             LEFT JOIN conversation_topic_progress p ON p.conversation_id=c.id

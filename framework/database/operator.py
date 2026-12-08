@@ -13,6 +13,7 @@ from framework.database.base import (
     db_pgbouncer_mode_enabled,
     with_pgbouncer_dialect_args,
 )
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database_endpoint import DatabaseEndpoint
 from framework.tenant_discovery import reject_control_database_tenants
 
@@ -47,13 +48,7 @@ async def readonly_tenant_connection(tenant: str) -> AsyncIterator[AsyncConnecti
             await connection.execute(text("SET TRANSACTION READ ONLY"))
             # Only UTC uses the runtime's tracked startup setting. Keep bounds
             # local to this transaction without requiring proxy configuration.
-            await connection.execute(
-                text(
-                    "SELECT set_config('statement_timeout', '30000', true), "
-                    "set_config('lock_timeout', '1000', true), "
-                    "set_config('idle_in_transaction_session_timeout', '30000', true)"
-                )
-            )
+            await apply_profile(connection, TimeoutProfile.OPERATOR_AUDIT)
             yield connection
     finally:
         await engine.dispose()
