@@ -9,6 +9,7 @@ from framework.extensions.registry import extension_registry
 
 ToolAuth: TypeAlias = Literal["user", "service", "internal"]
 TOOL_AUTH_VALUES: frozenset[str] = frozenset(("user", "service", "internal"))
+ADMIN_RESOURCE_TOOL_NAMES = frozenset({"read_resource", "create_resource", "update_resource", "delete_resource"})
 
 
 def validate_tool_auth(auth: Any, *, tool_name: str) -> ToolAuth | None:

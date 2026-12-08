@@ -2,6 +2,7 @@
 description: Design or revise a JavaScript tool definition when a user asks to create or update a reusable tool.
 agents:
   - ResourceAuthorAgent
+  - AgentflowDesigner
 tags:
   - tools
   - authoring

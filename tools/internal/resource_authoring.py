@@ -1,4 +1,4 @@
-"""One consistent catalog tool family; only ResourceAuthorAgent receives it."""
+"""Approval-gated catalog tools for tenant administrators."""
 
 from typing import Annotated
 

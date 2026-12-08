@@ -2,6 +2,7 @@
 description: Design or revise a declarative A2MDX definition when a user asks to create a reusable custom artifact.
 agents:
   - ResourceAuthorAgent
+  - AgentflowDesigner
 tags:
   - artifacts
   - authoring

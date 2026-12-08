@@ -18,9 +18,11 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.extensions import contributions
 from framework.extensions.registry import extension_registry
+from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.registry import is_builtin_provider
 from framework.services.tenant_llm_service import TenantModelPolicy
+from framework.tools.auth import ADMIN_RESOURCE_TOOL_NAMES
 from framework.utils.json_merge import merge_json_objects
 
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
@@ -614,6 +616,12 @@ def executable_is_enabled_by_runtime_decisions(
         if not agent_is_accessible(resource_name, tool_context.get_auth_principal()):
             return False
     resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None
+    if (
+        resource_type == "tool"
+        and resource_name in ADMIN_RESOURCE_TOOL_NAMES
+        and not principal_can_administer_agent_resources(tool_context.get_auth_principal())
+    ):
+        return False
     if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
         decisions,
         resource_type=resource_type,

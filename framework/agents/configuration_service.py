@@ -15,7 +15,7 @@ from framework.agents.configuration_errors import (
     AgentConfigurationTargetMissing,
     AgentNotAssignableError,
 )
-from framework.agents.identity import is_main_agent
+from framework.agents.identity import is_agent_deletion_protected, is_main_agent
 from framework.database._sqlstate import constraint_name
 from framework.database.agent_definition_history import (
     AGENT_NULLABLE_DEFINITION_FIELDS,
@@ -1008,7 +1008,7 @@ class AgentConfigurationService:
             agent = await db.get_agent(agent_id, session=session, for_update=True)
             if agent is None or (audit_principal is not None and not agent.is_active):
                 return False
-            if is_main_agent(agent) or agent.is_system_agent:
+            if is_agent_deletion_protected(agent):
                 raise PermissionError("Cannot delete code-defined agents")
             parent_result = await session.execute(
                 select(AgentSubagents.parent_id)

@@ -590,9 +590,9 @@ async def test_agent_registry_covers_agent_owned_configuration_domains() -> None
     )
 
 
-async def test_tool_is_seeded_only_to_main_and_resource_author_agents() -> None:
+async def test_tool_is_seeded_only_to_main_and_authoring_agents() -> None:
     consumers = {
         agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "read_settings" in tool_names
     }
 
-    assert consumers == {MAIN_AGENT_NAME, "ResourceAuthorAgent"}
+    assert consumers == {MAIN_AGENT_NAME, "ResourceAuthorAgent", "AgentflowDesigner"}

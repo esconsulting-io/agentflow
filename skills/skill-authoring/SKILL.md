@@ -2,6 +2,7 @@
 description: Create concise, valid AgentFlow skill drafts from a user's goal, examples, or imported skill files. Use when authoring or revising a skill.
 agents:
   - ResourceAuthorAgent
+  - AgentflowDesigner
 tags:
   - skills
   - authoring

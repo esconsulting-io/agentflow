@@ -15,6 +15,7 @@ from framework.database.connection import _tenant_database_registry, get_current
 from framework.database.tenant_provisioning import TenantProvisioner
 
 EXPECTED_CORE_AGENTS = {
+    "AgentflowDesigner": "35e3fbd6-e145-46f2-b091-8db7e53b4ea2",
     "ResourceAuthorAgent": "3795144a-9d91-47b2-a5f0-928f82a9fd21",
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",

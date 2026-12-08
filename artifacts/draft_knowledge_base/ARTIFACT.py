@@ -34,7 +34,7 @@ from framework.services.resource_drafts import KnowledgeBaseDraftContent, Resour
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
-    agent=["ResourceAuthorAgent"],
+    agent=["ResourceAuthorAgent", "AgentflowDesigner"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     definition = content.get("definition", {})

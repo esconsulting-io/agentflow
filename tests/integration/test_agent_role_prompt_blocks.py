@@ -32,6 +32,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("bootstrapped_tenant")]
 
 AGENT_ROLE_BLOCKS = {
+    "AgentflowDesigner": "agentflow_designer_role",
     "ResearchAgent": "research_role",
     "SlackAgent": "slack_role",
     "ResourceAuthorAgent": "resource_author_role",
