@@ -35,7 +35,35 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      # The comment is advisory. When the repository's Actions installation is short of API quota (many PRs
+      # rebasing at once), skip it with a notice instead of failing the run: a red run here only sends email.
+      - name: Check the installation's API quota
+        id: quota
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // GET /rate_limit does not count against the quota.
+            try {
+              const { data } = await github.rest.rateLimit.get();
+              const { remaining, limit, reset } = data.resources.core;
+              core.info(`Installation API quota: ${remaining}/${limit}, resets ${new Date(reset * 1000).toISOString()}`);
+              if (remaining < 100) {
+                core.notice(`Skipping the API contract comment: only ${remaining} API calls left this hour.`);
+                core.setOutput("ok", "false");
+                return;
+              }
+            } catch (error) {
+              core.notice(`Skipping the API contract comment: rate-limit check failed (${error.status ?? error.message}).`);
+              core.setOutput("ok", "false");
+              return;
+            }
+            core.setOutput("ok", "true");
+
       - name: Download contract impact report
+        id: download
+        if: steps.quota.outputs.ok == 'true'
+        # Listing and downloading another run's artifact goes through the REST API; a 403 on quota skips the comment.
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: api-contract-impact
@@ -44,7 +72,12 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
+      - name: Note a skipped download
+        if: steps.quota.outputs.ok == 'true' && steps.download.outcome != 'success'
+        run: echo "::notice::Skipping the API contract comment; the analysis report could not be downloaded (see the step above)."
+
       - name: Render PR comment
+        if: steps.download.outcome == 'success'
         env:
           ANALYSIS_RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
@@ -54,6 +87,7 @@ jobs:
             --run-url "$ANALYSIS_RUN_URL"
 
       - name: Post or update PR comment
+        if: steps.download.outcome == 'success'
         uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
