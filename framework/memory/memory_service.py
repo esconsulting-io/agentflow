@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal, TypedDict, get_args
 from uuid import UUID
 
 from pydantic import AwareDatetime, BeforeValidator, Field
@@ -108,7 +108,11 @@ class MemoryScopePartition:
             raise ValueError("scope_partition_key must be a non-empty exact string or null")
 
 
-def _resolved_partition_kwargs(partition: MemoryScopePartition | None) -> dict[str, str | None]:
+class _PartitionKwargs(TypedDict, total=False):
+    scope_partition_key: str | None
+
+
+def _resolved_partition_kwargs(partition: MemoryScopePartition | None) -> _PartitionKwargs:
     """Database partition kwargs: the explicit partition, else the request's personal partition (omitted when none)."""
     if partition is not None:
         return {"scope_partition_key": partition.scope_partition_key}

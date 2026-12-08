@@ -1494,12 +1494,6 @@
     "count": 1
   },
   {
-    "message": "Cannot access attribute \"async_session_factory\" for class \"_MemoryMixin*\"\n\u00a0\u00a0Attribute \"async_session_factory\" is unknown",
-    "path": "framework/database/_memory_mixin.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 16
-  },
-  {
     "message": "Cannot access attribute \"error\" for class \"object*\"\n\u00a0\u00a0Attribute \"error\" is unknown",
     "path": "framework/tools/tool.py",
     "rule": "reportAttributeAccessIssue",

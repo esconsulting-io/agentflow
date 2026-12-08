@@ -50,7 +50,7 @@ from framework.memory.recall import (
 )
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -304,17 +304,22 @@ class _ShorthandWrite:
 
 class _MemoryMixin:
     async def get_memory(
-        self, owner_user_id: str, memory_id: str, *, scope_partition_key: str | None = None
+        self,
+        owner_user_id: str,
+        memory_id: str,
+        *,
+        scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> MemoryData | None:
         """Get a memory by id."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(Memory).where(
                     Memory.owner_user_id == owner_user_id,
                     Memory.id == uuid.UUID(memory_id),
                     Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                 )
-                row = (await session.execute(stmt)).scalar_one_or_none()
+                row = (await scoped.execute(stmt)).scalar_one_or_none()
                 return _memory_to_data(row) if row else None
         except SQLAlchemyError as e:
             _log_memory_db_error("get", e)
@@ -326,12 +331,13 @@ class _MemoryMixin:
         memory_ids: Sequence[str],
         *,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[MemoryData]:
         """Bulk-load user-owned memory rows by id."""
         if not memory_ids:
             return []
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(Memory)
                     .prefix_with("/* memory_target_preload */")
@@ -342,7 +348,7 @@ class _MemoryMixin:
                     )
                     .order_by(Memory.id)
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return [_memory_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
             _log_memory_db_error("get_many", e)
@@ -600,10 +606,11 @@ class _MemoryMixin:
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> MemoryCreateResult:
         """Create a memory row, or resolve to the exact duplicate it repeats."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 is_shorthand = content.startswith(SHORTHAND_MEMORY_PREFIX)
                 if kind == "core" or is_shorthand:
                     await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
@@ -626,7 +633,6 @@ class _MemoryMixin:
                         duplicate.updated_at = now
                         if source_conversation_id is not None:
                             duplicate.source_conversation_id = source_conversation_id
-                    await session.commit()
                     return MemoryCreateResult(memory=_memory_to_data(duplicate), outcome="unchanged_duplicate")
                 if kind == "core":
                     scope_rows = await self._core_scope_rows(
@@ -663,7 +669,8 @@ class _MemoryMixin:
                         owner_user_id,
                         [(row, content_embedding, content_embedding_model)],
                     )
-                await session.commit()
+                # The scope commits on exit; flush now so the server-generated id is loaded before the row is read.
+                await session.flush()
                 return MemoryCreateResult(memory=_memory_to_data(row), outcome="created")
         except SQLAlchemyError as e:
             _log_memory_db_error("create", e)
@@ -686,10 +693,11 @@ class _MemoryMixin:
         expected_updated_at: datetime | None = None,
         requesting_agent_id: str | None = None,
         enforce_agent_scope: bool = False,
+        session: AsyncSession | None = None,
     ) -> MemoryData | None:
         """Update a memory by id, rewriting its ``content_embedding`` when content or kind changes."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 memory_uuid = uuid.UUID(memory_id)
                 probe = (
                     await session.execute(
@@ -736,7 +744,7 @@ class _MemoryMixin:
                 final_kind = kind if kind is not None else typing_cast(str, row.kind)
                 if final_kind == "core":
                     final_content = content if content is not None else typing_cast(str, row.content)
-                    scope_key: CoreScopeKey = (typing_cast(str, row.scope), row.agent_id)
+                    scope_key: CoreScopeKey = (typing_cast(str, row.scope), typing_cast(str | None, row.agent_id))
                     key = _memory_duplicate_key(scope_key[0], scope_key[1], "core", final_content, None, None)
                     duplicate = (
                         await self._find_memory_duplicates(
@@ -798,7 +806,6 @@ class _MemoryMixin:
                         owner_user_id,
                         [(row, content_embedding, content_embedding_model)],
                     )
-                await session.commit()
                 return _memory_to_data(row)
         except SQLAlchemyError as e:
             _log_memory_db_error("update", e)
@@ -873,10 +880,11 @@ class _MemoryMixin:
         offset: int = 0,
         after: MemoryListPosition | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[MemoryData]:
         """List a user's memories, expired archival rows included, optionally filtered by scope/kind."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 kind_rank = literal_column("CASE WHEN kind = 'core' THEN 1 ELSE 0 END")
                 scope_rank = literal_column("CASE WHEN scope = 'user' THEN 1 ELSE 0 END")
                 stmt = (
@@ -913,7 +921,7 @@ class _MemoryMixin:
                     stmt = stmt.offset(offset)
                 if limit is not None:
                     stmt = stmt.limit(limit)
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return [_memory_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
             _log_memory_db_error("list", e)
@@ -927,10 +935,11 @@ class _MemoryMixin:
         agent_id: str | None = None,
         kind: str | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count a user's memories, expired archival rows included, optionally filtered by scope/kind."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(func.count())
                     .select_from(Memory)
@@ -944,7 +953,7 @@ class _MemoryMixin:
                         )
                     )
                 )
-                return (await session.execute(stmt)).scalar_one()
+                return (await scoped.execute(stmt)).scalar_one()
         except SQLAlchemyError as e:
             _log_memory_db_error("count", e)
             raise
@@ -957,10 +966,11 @@ class _MemoryMixin:
         requesting_agent_id: str | None = None,
         enforce_agent_scope: bool = False,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> MemoryData | None:
         """Delete a memory row and its embedding; return the row as it was, or None when none matched."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 access_filters = [
                     Memory.owner_user_id == owner_user_id,
                     Memory.id == uuid.UUID(memory_id),
@@ -986,7 +996,6 @@ class _MemoryMixin:
                     return None
                 deleted = _memory_to_data(row)
                 await session.delete(row)
-                await session.commit()
                 return deleted
         except SQLAlchemyError as e:
             _log_memory_db_error("delete", e)
@@ -999,6 +1008,7 @@ class _MemoryMixin:
         *,
         scope_partition_key: str | None = None,
         on_applied: Callable[[AsyncSession], Awaitable[None]] | None = None,
+        session: AsyncSession | None = None,
     ) -> MemoryBatchResult:
         """Apply memory row mutations in one transaction; an add reuses only an exact duplicate.
 
@@ -1007,7 +1017,7 @@ class _MemoryMixin:
         ``ShorthandMemoryError`` is raised. ``on_applied`` runs inside the transaction after the rows are written.
         """
         try:
-            async with self.async_session_factory() as session, session.begin():
+            async with write_scope(self, session) as session:
                 await self._lock_memory_write_scopes(session, owner_user_id, operations, scope_partition_key)
                 target_ids, existing_by_id = await self._lock_memory_targets(
                     session, owner_user_id, operations, scope_partition_key
@@ -1241,10 +1251,11 @@ class _MemoryMixin:
         *,
         agent_id: str | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Whether ``user_id`` has an unexpired archival memory in the user scope or ``agent_id``'s agent scope."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 user_scope = Memory.scope == "user"
                 if agent_id is not None:
                     scope_filter = or_(user_scope, and_(Memory.scope == "agent", Memory.agent_id == agent_id))
@@ -1261,7 +1272,7 @@ class _MemoryMixin:
                     )
                     .limit(1)
                 )
-                return (await session.execute(presence_stmt)).first() is not None
+                return (await scoped.execute(presence_stmt)).first() is not None
         except SQLAlchemyError as e:
             _log_memory_db_error("recall_presence", e)
             raise
@@ -1277,6 +1288,7 @@ class _MemoryMixin:
         query_embedding: list[float] | None,
         query_embedding_model: str | None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> ArchivalRecall:
         """Rank unexpired archival memories for ``user_id``.
 
@@ -1296,11 +1308,11 @@ class _MemoryMixin:
         # rerank across them before truncating (mirrors KB hybrid search).
         candidate_limit = limit * 4 if search_text else limit
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 # Keyword branch always runs: it owns the empty-query ordering
                 # and supplies the lexical side of fusion. No ``min_score`` floor
                 # here — the floor lives on the semantic branch.
-                keyword_result = await session.execute(
+                keyword_result = await scoped.execute(
                     text(ARCHIVAL_RECALL_SQL),
                     {
                         "user_id": user_id,
@@ -1314,7 +1326,7 @@ class _MemoryMixin:
                 if query_embedding is None:
                     return ArchivalRecall(matches=keyword_matches, search="list")
 
-                vector_result = await session.execute(
+                vector_result = await scoped.execute(
                     text(ARCHIVAL_VECTOR_SQL),
                     {
                         "user_id": user_id,
@@ -1343,6 +1355,7 @@ class _MemoryMixin:
         limit: int,
         offset: int,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> MemoryListingPage:
         """Page active user/agent memories by updated_at DESC, id DESC; offsets reflect the current live store."""
         if limit <= 0 or offset < 0:
@@ -1354,8 +1367,8 @@ class _MemoryMixin:
             "limit": limit + 1,
             "offset": offset,
         }
-        async with self.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(self, session) as scoped:
+            result = await scoped.execute(
                 text(f"""
                     SELECT id::text AS id, scope, agent_id, kind, content, source_conversation_id,
                            valid_until, updated_at, 1.0 AS score
@@ -1370,7 +1383,7 @@ class _MemoryMixin:
             stored = bool(matches)
             if not matches and offset:
                 stored = (
-                    await session.execute(
+                    await scoped.execute(
                         text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_recall_scope_filter()})"),  # noqa: S608  # QRY-5: fixed SQL from _recall_scope_filter()
                         parameters,
                     )
@@ -1388,14 +1401,15 @@ class _MemoryMixin:
         *,
         agent_id: str | None = None,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> CoreRecall:
         """Keyword-match core memories in the user scope plus ``agent_id``'s agent scope.
 
         Core rows carry no embeddings, so matching is FTS only. An empty/whitespace query returns every core memory.
         """
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(CORE_RECALL_SQL),
                     {
                         "user_id": user_id,
@@ -1420,13 +1434,14 @@ class _MemoryMixin:
         query_embedding_model: str,
         limit: int,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[MemoryData]:
         """Return the ``limit`` unexpired archival rows in one scope nearest ``query_embedding``."""
         if limit <= 0:
             raise ValueError(f"select_archival_candidates: limit must be a positive integer, got {limit}")
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(ARCHIVAL_SCOPE_CANDIDATES_SQL),
                     {
                         "user_id": user_id,
@@ -1443,11 +1458,13 @@ class _MemoryMixin:
             _log_memory_db_error("select_archival_candidates", e)
             raise
 
-    async def has_archival_memories_to_embed(self, embedding_model: str) -> bool:
+    async def has_archival_memories_to_embed(
+        self, embedding_model: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """Whether any archival row, across every owner, has a missing vector or one from another model."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_ARCHIVAL_NEEDS_EMBEDDING_SQL})"),  # noqa: S608  # QRY-5: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     {"embedding_model": embedding_model},
                 )
@@ -1457,12 +1474,16 @@ class _MemoryMixin:
             raise
 
     async def list_archival_memories_to_embed(
-        self, embedding_model: str, *, after_id: str | None
+        self,
+        embedding_model: str,
+        *,
+        after_id: str | None,
+        session: AsyncSession | None = None,
     ) -> list[tuple[str, str]]:
         """``(id, content)`` of the next page of archival rows to embed with ``embedding_model``, in id order."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(
                         f"""
                         SELECT id::text AS id, content
@@ -1481,7 +1502,11 @@ class _MemoryMixin:
             raise
 
     async def store_archival_memory_embeddings(
-        self, embeddings: Sequence[tuple[str, str, list[float]]], *, embedding_model: str
+        self,
+        embeddings: Sequence[tuple[str, str, list[float]]],
+        *,
+        embedding_model: str,
+        session: AsyncSession | None = None,
     ) -> int:
         """Write ``(id, embedded_content, vector)`` for rows still archival with exactly that content.
 
@@ -1496,7 +1521,7 @@ class _MemoryMixin:
             for memory_id, content, vector in embeddings
         ]
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 # Model changes take FOR UPDATE on this singleton before queuing replacement work. Take the
                 # compatible read lock first: no provider request runs while holding it, only this bulk write.
                 selected_models = (
@@ -1528,7 +1553,6 @@ class _MemoryMixin:
                     {"payload": json.dumps(payload), "embedding_model": embedding_model},
                 )
                 written = len(result.all())
-                await session.commit()
                 return written
         except SQLAlchemyError as e:
             _log_memory_db_error("store_archival_embeddings", e)
