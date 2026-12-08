@@ -11,7 +11,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
-from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
+from app.authorization import TENANT_ADMIN, authorize
+from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database._sqlstate import constraint_name
 from framework.database.connection import get_async_session
@@ -23,6 +24,14 @@ from framework.services.admin_audit_log_service import record_audit_event_in_ses
 router = APIRouter(prefix="/icons", tags=["icons"])
 _IMAGE_PROCESSING = asyncio.Semaphore(4)
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+IconAdmin = Annotated[
+    AuthenticatedPrincipal,
+    authorize(
+        TENANT_ADMIN,
+        detail="Tenant admin permission required to manage icons.",
+        principal=Depends(get_current_user),
+    ),
+]
 AssetId = Annotated[UUID, Path()]
 IconName = Annotated[str, AfterValidator(validate_icon_name)]
 
@@ -43,10 +52,6 @@ class IconLibrary(BaseModel):
 class IconRename(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: IconName
-
-
-async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required to manage icons.")
 
 
 async def _audit(
@@ -83,11 +88,10 @@ async def list_icons(current_user: CurrentUser) -> IconLibrary:
 
 @router.post("", response_model=IconRecord, status_code=201, responses=api_error_responses(401, 403, 409, 422))
 async def upload_icon(
-    current_user: CurrentUser,
+    current_user: IconAdmin,
     name: Annotated[IconName, Form()],
     file: Annotated[UploadFile, File()],
 ) -> IconRecord:
-    await _require_admin(current_user)
     content = await file.read(MAX_ICON_UPLOAD_BYTES + 1)
     try:
         async with _IMAGE_PROCESSING:
@@ -130,8 +134,7 @@ async def get_icon_image(asset_id: AssetId, current_user: CurrentUser) -> Respon
 
 
 @router.patch("/{asset_id}", response_model=IconRecord, responses=api_error_responses(401, 403, 404, 422))
-async def rename_icon(asset_id: AssetId, body: IconRename, current_user: CurrentUser) -> IconRecord:
-    await _require_admin(current_user)
+async def rename_icon(asset_id: AssetId, body: IconRename, current_user: IconAdmin) -> IconRecord:
     async with get_async_session() as session, session.begin():
         previous = await session.scalar(select(IconAsset.name).where(IconAsset.id == asset_id).with_for_update())
         row = (
@@ -148,8 +151,7 @@ async def rename_icon(asset_id: AssetId, body: IconRename, current_user: Current
 
 
 @router.delete("/{asset_id}", status_code=204, responses=api_error_responses(401, 403, 404, 409))
-async def delete_icon(asset_id: AssetId, current_user: CurrentUser) -> Response:
-    await _require_admin(current_user)
+async def delete_icon(asset_id: AssetId, current_user: IconAdmin) -> Response:
     try:
         async with get_async_session() as session, session.begin():
             removed = await session.scalar(delete(IconAsset).where(IconAsset.id == asset_id).returning(IconAsset.name))

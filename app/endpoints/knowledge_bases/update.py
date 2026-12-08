@@ -7,6 +7,7 @@ from fastapi import Depends, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import (
     KnowledgeBaseNotFound,
@@ -157,6 +158,7 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     summary="Update a knowledge base",
     response_model=KnowledgeBaseDetail,
     responses=api_error_responses(400, 403, 404, 409, 422, 503),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def update_knowledge_base(
     request: Request,

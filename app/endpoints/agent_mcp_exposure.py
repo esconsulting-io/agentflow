@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.mcp_server.delegation import end_upstream_session
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -148,10 +149,9 @@ async def get_agent_mcp_server(
 async def put_agent_mcp_server(
     update: AgentMcpExposureUpdate,
     agent_id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = authorize(AGENT_RESOURCE_ADMIN, detail=_ADMIN_MESSAGE),
 ) -> AgentMcpExposureResponse:
     """Enable, disable, or reconfigure this agent's MCP server (full replacement)."""
-    await _require_admin(current_user)
     view = await _require_exposure_view(agent_id)
     agent_db_id, agent_name, before = view.agent_id, view.agent_name, view.exposure
     exposure = await upsert_agent_mcp_exposure(
@@ -181,10 +181,9 @@ async def put_agent_mcp_server(
 @router.delete("/agents/{agent_id}/mcp-server", status_code=204)
 async def delete_agent_mcp_server(
     agent_id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = authorize(AGENT_RESOURCE_ADMIN, detail=_ADMIN_MESSAGE),
 ) -> None:
     """Remove this agent's MCP exposure. Connected clients get 404 on their next request."""
-    await _require_admin(current_user)
     agent_db_id = (await _require_exposure_view(agent_id)).agent_id
     if not await delete_agent_mcp_exposure(agent_db_id):
         raise HTTPException(status_code=404, detail="MCP server exposure not found")
@@ -243,7 +242,7 @@ async def get_my_mcp_connections(
 @router.delete("/agent-mcp-connections/{grant_id}", status_code=204)
 async def delete_my_mcp_connection(
     grant_id: Annotated[UUID, Path()],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedPrincipal, authorize(HUMAN_USER, detail="A signed-in user is required")],
 ) -> None:
     """Revoke a connection belonging to the signed-in user, including its upstream session."""
     subject = _connection_subject(current_user)

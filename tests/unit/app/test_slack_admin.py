@@ -25,12 +25,24 @@ def configured_slack_identity_provider(monkeypatch):
 
 def _api_client(principal: AuthenticatedPrincipal) -> TestClient:
     app = FastAPI()
+    from app.api_errors import ApiError, api_error_handler
     from app.endpoints.slack_events import router as slack_events_router
 
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(slack_admin.router, prefix="/api/v1")
     app.include_router(slack_events_router, prefix="/api/v1")
     app.dependency_overrides[slack_admin.get_current_principal] = lambda: principal
     return TestClient(app)
+
+
+_SLACK_ADMIN_DENIED = "Tenant admin permission required for Slack integration settings."
+
+
+def _denied_body(response) -> tuple[str, str]:
+    """Policy refusals are coded ``ApiError`` bodies (no legacy ``detail`` key)."""
+    body = response.json()
+    assert "detail" not in body
+    return body["code"], body["message"]
 
 
 def _admin_user() -> AuthenticatedPrincipal:
@@ -544,7 +556,7 @@ def test_member_cannot_remove_account_links(monkeypatch):
     member = _admin_user().model_copy(update={"token_scopes": ()})
     response = _api_client(member).delete(f"/api/v1/admin/slack/user-links/{uuid4()}")
     assert response.status_code == 403
-    assert response.json() == {"detail": "Tenant admin permission required for Slack integration settings."}
+    assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
     factory.assert_not_called()
 
 
@@ -633,7 +645,10 @@ def test_members_cannot_manage_slack_creation_authority_or_create_apps(monkeypat
             json={"redirect_uri": "https://app.example.com/slack/oauth/callback", "bot_username": "assistant"},
         )
     assert response.status_code == 403
-    assert response.json() == {"detail": "Tenant admin permission required for Slack integration settings."}
+    if operation == "read":
+        assert response.json() == {"detail": _SLACK_ADMIN_DENIED}
+    else:
+        assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
     factory.assert_not_called()
 
 
@@ -789,5 +804,8 @@ def test_members_cannot_read_or_change_slack_bot_appearance(monkeypatch, operati
     else:
         response = client.put(path + "/icon", files={"image": ("pic.png", b"image", "image/png")})
     assert response.status_code == 403
-    assert response.json() == {"detail": "Tenant admin permission required for Slack integration settings."}
+    if operation == "appearance_read":
+        assert response.json() == {"detail": _SLACK_ADMIN_DENIED}
+    else:
+        assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
     factory.assert_not_called()

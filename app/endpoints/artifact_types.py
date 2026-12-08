@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import authorize, resource_writer
 from app.conversation_access import require_conversation_access
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentId, agent_assignment_router
 from app.endpoints.catalog_scope import (
@@ -119,6 +120,7 @@ ArtifactDisplayMode = Literal["panel", "inline"]
 ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_complete"]
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+_ARTIFACT_TYPE_WRITER = resource_writer("artifacts:write", "artifacts:admin", "artifacts:*")
 ArtifactTypeIdPath = Annotated[UUID, Path(description="The artifact type id")]
 
 
@@ -622,6 +624,7 @@ async def export_artifact_type(
     status_code=status.HTTP_201_CREATED,
     response_model=ArtifactTypeDetail,
     responses=api_error_responses(403, 404, 409, 422, 503),
+    dependencies=[authorize(_ARTIFACT_TYPE_WRITER, detail=_ARTIFACT_TYPE_ADMIN_MESSAGE)],
 )
 async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user: CurrentUser) -> ArtifactTypeDetail:
     """Create a custom artifact type and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
@@ -712,6 +715,7 @@ def _name_taken(name: str) -> ApiError:
     status_code=status.HTTP_201_CREATED,
     response_model=ArtifactTypeDetail,
     responses=api_error_responses(403, 404, 409, 422, 503),
+    dependencies=[authorize(_ARTIFACT_TYPE_WRITER, detail=_ARTIFACT_TYPE_ADMIN_MESSAGE)],
 )
 async def create_artifact_type_from_draft(
     request: ArtifactTypeFromDraftRequest, current_user: CurrentUser, http_request: Request
@@ -720,7 +724,6 @@ async def create_artifact_type_from_draft(
 
     Saving an already-saved draft returns its type unchanged (``agent_ids`` apply to the first save only).
     """
-    await _require_artifact_type_write(current_user)
     selection = cached_catalog_scope_selection(http_request, current_user)
     if selection is None and selected_scope_headers_present(http_request):
         selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Artifact creation")
@@ -864,6 +867,7 @@ def _review_marker_projection_factory(
     summary="Update an artifact type",
     response_model=ArtifactTypeDetail,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(_ARTIFACT_TYPE_WRITER, detail=_ARTIFACT_TYPE_ADMIN_MESSAGE)],
 )
 async def update_artifact_type(
     request: ArtifactTypeUpdateRequest, artifact_type_id: ArtifactTypeIdPath, current_user: CurrentUser
@@ -942,6 +946,7 @@ async def _update_artifact_type(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
+    dependencies=[authorize(_ARTIFACT_TYPE_WRITER, detail=_ARTIFACT_TYPE_ADMIN_MESSAGE)],
 )
 async def delete_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_user: CurrentUser) -> Response:
     """Delete a custom artifact type. Saved artifacts keep their content; the type leaves the catalog."""

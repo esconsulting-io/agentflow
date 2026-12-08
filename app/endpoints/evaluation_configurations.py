@@ -8,9 +8,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.requests import Request
 
+from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.extensions.eval_environments import EvalEnvironmentError
 from framework.llm.reasoning import ReasoningConfig
@@ -114,9 +114,15 @@ async def adopt_evaluation_configuration(
     request: EvaluationConfigurationAdoptionRequest,
     run_id: Annotated[str, Path(min_length=1)],
     candidate_position: Annotated[int, Path(ge=0)],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            TENANT_ADMIN,
+            detail="Tenant admin permission required to create an agent.",
+            principal=Depends(get_current_principal),
+        ),
+    ],
 ) -> lab.AgentLabPromotedAgent:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required to create an agent.")
     _, attempt, configuration = await _selected_configuration(run_id, candidate_position, current_user)
     overrides = attempt.request_overrides if attempt.request_overrides is not None else {}
     evals.require_recorded_model_in_catalog(attempt.model_id)
@@ -152,7 +158,14 @@ async def validate_evaluation_configuration(
     run_id: Annotated[str, Path(min_length=1)],
     candidate_position: Annotated[int, Path(ge=0)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            HUMAN_USER,
+            detail="Evaluation runs require a user principal.",
+            principal=Depends(get_current_principal),
+        ),
+    ],
 ) -> evals.EvaluationRunResponse:
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(400, "Idempotency-Key must not include surrounding whitespace")

@@ -18,6 +18,7 @@ from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import TENANT_ADMIN, authorize, scope_or_tenant_admin
 from app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentId,
@@ -676,6 +677,7 @@ async def _mention_type_keys(mention_type_ids: list[str]) -> list[str]:
     status_code=status.HTTP_201_CREATED,
     response_model=AgentDetail,
     responses=api_error_responses(403, 409, 422, 503),
+    dependencies=[authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)],
 )
 async def create_agent(request: AgentCreateRequest, http_request: Request, current_user: CurrentUser) -> AgentDetail:
     return await _create_agent(request, http_request, current_user)
@@ -790,6 +792,7 @@ async def get_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> AgentDe
     summary="Update an agent",
     response_model=AgentDetail,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(scope_or_tenant_admin(AGENT_IDENTITY_WRITE_SCOPE), detail=_ADMIN_MESSAGE)],
 )
 async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, current_user: CurrentUser) -> AgentDetail:
     return await _update_agent(agent_id, request, current_user)
@@ -855,9 +858,11 @@ async def _update_agent(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
+    dependencies=[authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)],
 )
 async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Response:
     """Tenant admins can delete active, workspace-created agents."""
+    # Kept for the direct (non-HTTP) caller in app.resource_authoring; the route gates via its dependency.
     await _require_admin(current_user)
     db = await get_database()
     config = await db.get_agent(agent_id)

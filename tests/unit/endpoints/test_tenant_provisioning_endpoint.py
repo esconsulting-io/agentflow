@@ -163,16 +163,31 @@ async def test_provision_tenant_passes_s3_skip_option(monkeypatch):
     )
 
 
-async def test_provision_tenant_rejects_unscoped_machine_principal():
-    with pytest.raises(HTTPException) as exc:
-        await provision_tenant(
-            "tenant-a",
-            TenantProvisionRequest(),
-            current_principal=_machine_principal(scopes=["agentflow:admin"]),
-        )
+def _internal_client(principal: AuthenticatedPrincipal):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
-    assert exc.value.status_code == 403
-    assert exc.value.detail == "Machine token is missing required scope: agentflow:tenants:provision"
+    from app.api_errors import ApiError, api_error_handler
+    from app.middleware.auth0_middleware import get_current_principal
+
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(tenant_provisioning_endpoint.internal_router)
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    return TestClient(app)
+
+
+def test_provision_tenant_rejects_unscoped_machine_principal(monkeypatch):
+    provisioner = AsyncMock()
+    monkeypatch.setattr(tenant_provisioning_endpoint, "TenantProvisioner", provisioner)
+    response = _internal_client(_machine_principal(scopes=["agentflow:admin"])).post(
+        "/internal/tenants/tenant-a/provision", json={}
+    )
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "Machine token is missing required scope: agentflow:tenants:provision"
+    provisioner.assert_not_called()
 
 
 async def test_provision_tenant_rejects_cross_tenant_target():
@@ -326,17 +341,16 @@ async def test_deprovision_tenant_returns_existing_not_found_contract_when_nothi
 
 
 @pytest.mark.parametrize("kind", ["human", "service"])
-async def test_tenant_admin_cannot_deprovision_tenant(monkeypatch, kind):
+def test_tenant_admin_cannot_deprovision_tenant(monkeypatch, kind):
     deprovision = AsyncMock()
     monkeypatch.setattr(
         tenant_provisioning_endpoint, "TenantProvisioner", lambda: SimpleNamespace(deprovision_tenant=deprovision)
     )
-    principal = _machine_principal(kind=kind)
-    with pytest.raises(HTTPException) as error:
-        await deprovision_tenant(
-            "tenant-a", TenantDeprovisionRequest(confirm_tenant="tenant-a"), current_principal=principal
-        )
-    assert error.value.status_code == 403
+    response = _internal_client(_machine_principal(kind=kind)).request(
+        "DELETE", "/internal/tenants/tenant-a", json={"confirm_tenant": "tenant-a"}
+    )
+    assert response.status_code == 403
+    assert response.json()["code"] == "permission_denied"
     deprovision.assert_not_awaited()
 
 

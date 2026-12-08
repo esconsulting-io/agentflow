@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -332,7 +333,12 @@ def _records_to_csv(results: list[dict[str, object]]) -> str:
     return buffer.getvalue()
 
 
-@router.post("", response_model=OperationJobResponse, openapi_extra={"x-agentflow-heavy-route": True})
+@router.post(
+    "",
+    response_model=OperationJobResponse,
+    openapi_extra={"x-agentflow-heavy-route": True},
+    dependencies=[authorize(CALLER_OWNED)],
+)
 async def create_batch(
     request: CompletionRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -347,6 +353,7 @@ async def create_batch(
     response_model=OperationJobResponse,
     description=UPLOAD_FORMATS_DESCRIPTION,
     openapi_extra={"x-agentflow-heavy-route": True},
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def upload_batch_file(
     file: UploadFile = File(...),
@@ -634,7 +641,7 @@ class BatchCancellationResponse(BaseModel):
     message: str
 
 
-@router.post("/{batch_id}/cancel", response_model=BatchCancellationResponse)
+@router.post("/{batch_id}/cancel", response_model=BatchCancellationResponse, dependencies=[authorize(CALLER_OWNED)])
 async def cancel_batch(
     batch_id: str,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -725,7 +732,10 @@ async def cancel_batch(
 
 
 @router.post(
-    "/{batch_id}/retry-failed", response_model=OperationJobResponse, openapi_extra={"x-agentflow-heavy-route": True}
+    "/{batch_id}/retry-failed",
+    response_model=OperationJobResponse,
+    openapi_extra={"x-agentflow-heavy-route": True},
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def retry_failed_batch_items(
     batch_id: str,
@@ -768,7 +778,7 @@ async def retry_failed_batch_items(
     )
 
 
-@router.delete("/{batch_id}", status_code=204)
+@router.delete("/{batch_id}", status_code=204, dependencies=[authorize(CALLER_OWNED)])
 async def delete_batch(
     batch_id: str,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),

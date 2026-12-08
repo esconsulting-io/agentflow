@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import authorize
 from app.endpoints import artifact_types as types
 from framework.artifacts.history import ARTIFACT_DEFINITION_FIELDS, artifact_definition_document
 from framework.database.connection import get_database
@@ -164,6 +165,7 @@ async def compare_artifact_version(
     "/{artifact_type_id}/versions/{revision}/restore",
     response_model=types.ArtifactTypeDetail,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(types._ARTIFACT_TYPE_WRITER, detail=types._ARTIFACT_TYPE_ADMIN_MESSAGE)],
 )
 async def restore_artifact_version(
     artifact_type_id: types.ArtifactTypeIdPath,
@@ -171,7 +173,6 @@ async def restore_artifact_version(
     request: RestoreArtifactVersionRequest,
     current_user: types.CurrentUser,
 ) -> types.ArtifactTypeDetail:
-    await types._require_artifact_type_write(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})

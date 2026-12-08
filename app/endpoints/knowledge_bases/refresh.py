@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import Depends, Request, status
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
@@ -242,6 +243,7 @@ async def _submitted_job_response(
     summary="Queue a durable knowledge-base refresh",
     responses=api_error_responses(400, 403, 404, 409, 500, 503),
     openapi_extra={"x-agentflow-heavy-route": True},
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def refresh_knowledge_base(
     request: Request,
@@ -282,6 +284,7 @@ async def refresh_knowledge_base(
     summary="Queue a durable knowledge-base reindex from stored source files",
     responses=api_error_responses(400, 403, 404, 409, 500, 503),
     openapi_extra={"x-agentflow-heavy-route": True},
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def reindex_knowledge_base(
     request: Request,

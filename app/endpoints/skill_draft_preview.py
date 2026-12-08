@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
 from app.endpoints import evals, skills
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
@@ -68,6 +69,14 @@ async def get_skill_preview(
     response_model=SkillPreviewState,
     status_code=202,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[
+        authorize(
+            HUMAN_USER,
+            detail="Skill previews require an explicit user action.",
+            principal=Depends(get_current_principal),
+        ),
+        authorize(AGENT_RESOURCE_ADMIN, detail=skills._SKILL_ADMIN_MESSAGE, principal=Depends(get_current_principal)),
+    ],
 )
 async def start_skill_preview(
     draft_id: str,
@@ -75,8 +84,6 @@ async def start_skill_preview(
     http_request: Request,
     current_user: CurrentUser,
 ) -> SkillPreviewState:
-    require_user_principal(current_user, detail="Skill previews require an explicit user action.")
-    await skills._require_skill_write(current_user)
     try:
         draft = await require_catalog_draft(draft_id, "skill", current_user.user_id)
         definition = SkillDraftContent.model_validate(draft.content)

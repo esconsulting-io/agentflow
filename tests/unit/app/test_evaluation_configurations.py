@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evaluation_configurations as direct
 from app.middleware.auth0_middleware import get_current_principal
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -71,6 +72,7 @@ def comparison(monkeypatch):
     )
     monkeypatch.setattr(direct.lab, "_create_improved_agent", create_agent)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(direct.router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = lambda: principal
     return SimpleNamespace(
@@ -133,7 +135,9 @@ def test_direct_adoption_uses_canonical_admin_permission(comparison):
     comparison.client.app.dependency_overrides[get_current_principal] = lambda: non_admin
     response = comparison.client.post("/api/v1/evals/runs/source-run/configurations/1/adopt", json={"name": "Improved"})
     assert response.status_code == 403
-    assert response.json() == {"detail": "Tenant admin permission required to create an agent."}
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "Tenant admin permission required to create an agent."
+    assert "detail" not in response.json()
     comparison.create_agent.assert_not_awaited()
 
 

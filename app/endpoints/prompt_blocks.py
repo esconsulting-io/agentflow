@@ -29,7 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
-from app.endpoints.principal_guards import is_tenant_admin_principal
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_block_scope_write_errors
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import get_agent_by_id
@@ -493,17 +493,12 @@ async def _bind_preview_agent_context(agent_name: str, db: Any) -> AgentConfig:
     return agent
 
 
-async def _require_prompt_block_admin(
-    current_principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
-) -> AuthenticatedPrincipal:
-    if not await is_tenant_admin_principal(current_principal, detail=_ADMIN_MESSAGE):
-        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _ADMIN_MESSAGE)
-    return current_principal
-
-
 async def _require_scoped_prompt_block_admin(
     request: Request,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_prompt_block_admin)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE, principal=Depends(get_current_principal)),
+    ],
 ) -> AuthenticatedPrincipal:
     return await bind_prompt_block_scope(request, current_user)
 

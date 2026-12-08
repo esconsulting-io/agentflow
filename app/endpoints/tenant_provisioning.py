@@ -14,11 +14,8 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app.endpoints.principal_guards import (
-    require_machine_principal,
-    require_scoped_machine_principal,
-    require_tenant_admin_principal,
-)
+from app.authorization import authorize, machine_only_scope, machine_scope
+from app.endpoints.principal_guards import require_scoped_machine_principal, require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import settings
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -91,15 +88,12 @@ class TenantDeprovisionResponse(BaseModel):
 async def provision_tenant(
     tenant: str,
     request: TenantProvisionRequest = Body(default_factory=TenantProvisionRequest),
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = authorize(
+        machine_scope("agentflow:tenants:provision"), principal=Depends(get_current_principal)
+    ),
     prefer: str | None = Header(default=None),
 ) -> TenantProvisionResponse | JSONResponse:
     """Create, migrate, and bootstrap the authenticated tenant database."""
-    require_scoped_machine_principal(
-        current_principal,
-        required_scope="agentflow:tenants:provision",
-        detail="Tenant provisioning requires an authorized machine principal.",
-    )
 
     if tenant != current_principal.tenant_name:
         raise HTTPException(
@@ -219,15 +213,11 @@ async def get_provisioning_operation(
 async def deprovision_tenant(
     tenant: str,
     request: TenantDeprovisionRequest = Body(...),
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = authorize(
+        machine_only_scope("agentflow:tenants:deprovision"), principal=Depends(get_current_principal)
+    ),
 ) -> TenantDeprovisionResponse:
     """Delete the authenticated tenant bucket and database after an exact confirmation."""
-    require_machine_principal(current_principal, detail="Tenant deprovisioning requires a machine principal.")
-    require_scoped_machine_principal(
-        current_principal,
-        required_scope="agentflow:tenants:deprovision",
-        detail="Tenant deprovisioning requires an authorized machine principal.",
-    )
 
     if tenant != current_principal.tenant_name:
         raise HTTPException(

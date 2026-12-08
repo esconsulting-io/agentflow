@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from app import agent_lab_sessions
 from app.agent_start_service import MANUAL_COMPRESSION_MAX_WAIT_SECONDS, MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.conversation_access import require_conversation_access
 from app.endpoints.conversation_compression_jobs import (
     conversation_compression_result,
@@ -43,6 +44,7 @@ from framework.utils.kwargs_utils import build_call_id
     "/agents/{agent_id}/conversations/{conversation_id}/compress",
     response_class=StreamingResponse,
     responses=SSE_RESPONSE,
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def compress_conversation_history(
     http_request: Request,

@@ -10,6 +10,7 @@ from fastapi import Depends, File, Form, Request, UploadFile, status
 from pydantic import ValidationError
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
@@ -53,6 +54,7 @@ def _unlink_staged_files(file_paths: list[str]) -> None:
     status_code=status.HTTP_202_ACCEPTED,
     response_model=KnowledgeBaseDocumentUploadResponse,
     responses=api_error_responses(400, 403, 404, 409, 422, 503),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def upload_kb_documents(
     request: Request,

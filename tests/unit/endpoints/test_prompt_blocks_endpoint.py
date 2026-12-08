@@ -19,7 +19,6 @@ from app.endpoints.prompt_blocks import (
     PromptBlockPreviewRequest,
     PromptBlockPreviewResponse,
     PromptBlockUpdateRequest,
-    _require_prompt_block_admin,
     create_prompt_block,
     delete_prompt_block,
     get_prompt_block,
@@ -208,11 +207,18 @@ def _user(*, admin: bool = True):
 
 
 async def test_prompt_block_admin_guard_rejects_non_admin_user():
-    with pytest.raises(ApiError) as exc:
-        await _require_prompt_block_admin(_user(admin=False))
+    from app.middleware.auth0_middleware import get_current_principal
 
-    assert exc.value.status_code == 403
-    assert exc.value.body.code == "permission_denied"
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(prompt_blocks_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_principal] = lambda: _user(admin=False)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/prompt-blocks", json={"name": "account_guidance", "body": "x"})
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "Tenant admin permission required."
 
 
 async def test_create_static_prompt_block_uses_body(fake_db):

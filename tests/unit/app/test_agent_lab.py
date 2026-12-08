@@ -2085,42 +2085,34 @@ def test_lab_rejects_invalid_attachment_sets(attachment_ids):
         AgentLabCreateMessageRequest(message="Inspect", attachment_ids=attachment_ids)
 
 
-@pytest.mark.parametrize("action", ["promote", "approve", "add", "replace", "remove", "overrides"])
-async def test_non_admin_editor_cannot_author_lab_agents_or_configurations(monkeypatch, action):
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "promote_agent_lab_response",
+        "approve_agent_lab_recommendation",
+        "add_agent_lab_candidate",
+        "replace_agent_lab_candidate",
+        "remove_agent_lab_candidate",
+        "update_agent_lab_candidate_overrides",
+    ],
+)
+async def test_non_admin_editor_cannot_author_lab_agents_or_configurations(endpoint):
+    """The routes gate on TENANT_ADMIN before the handler (and so before any session read) runs."""
+    from fastapi.routing import APIRoute
+
+    from app.api_errors import ApiError
+    from app.authorization import POLICY_MARKER
     import app.endpoints.agent_lab as lab
 
+    route = next(r for r in lab.router.routes if isinstance(r, APIRoute) and r.endpoint is getattr(lab, endpoint))
+    gates = [d.call for d in route.dependant.dependencies if getattr(d.call, POLICY_MARKER, None) is not None]
+    assert [getattr(gate, POLICY_MARKER).id for gate in gates] == ["tenant_admin"]
     principal = authenticated_principal_fixture(user_id="editor", tenant_name="tenant-a")
-    monkeypatch.setattr(lab, "get_execution_principal", AsyncMock(return_value=principal))
-    monkeypatch.setattr(lab, "bind_knowledge_base_scope_authority", AsyncMock())
-    read_session = AsyncMock(side_effect=AssertionError("Denied authors must not read or mutate session state"))
-    monkeypatch.setattr(lab, "_require_agent_lab_session", read_session)
-    monkeypatch.setattr(lab, "_require_configurable_agent_lab_session", read_session)
-    request = _http_request()
-    operation = {
-        "promote": lambda: lab.promote_agent_lab_response(
-            lab.AgentLabPromotionRequest(name="Promoted"), request, "session", "message", "candidate", principal
-        ),
-        "approve": lambda: lab.approve_agent_lab_recommendation(request, "session", "proposal", principal),
-        "add": lambda: lab.add_agent_lab_candidate(
-            lab.AgentLabCandidateMutationRequest(candidate_id="agent"), "session", principal
-        ),
-        "replace": lambda: lab.replace_agent_lab_candidate(
-            lab.AgentLabCandidateMutationRequest(candidate_id="agent"), "session", "candidate", principal
-        ),
-        "remove": lambda: lab.remove_agent_lab_candidate("session", "candidate", principal),
-        "overrides": lambda: lab.update_agent_lab_candidate_overrides(
-            lab.AgentLabUpdateCandidateOverridesRequest(runtime_overrides=None),
-            request,
-            "session",
-            "candidate",
-            principal,
-        ),
-    }[action]
-    with pytest.raises(HTTPException) as error:
-        await operation()
+    with pytest.raises(ApiError) as error:
+        await gates[0](principal)
     assert error.value.status_code == 403
-    assert error.value.detail.startswith("Tenant admin permission required")
-    read_session.assert_not_awaited()
+    assert error.value.body.code == "permission_denied"
+    assert error.value.body.message.startswith("Tenant admin permission required")
 
 
 async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatch):

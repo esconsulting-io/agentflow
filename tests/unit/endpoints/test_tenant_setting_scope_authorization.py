@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints import brand_profile, tenant_settings
 from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from framework.database.connection import get_current_tenant, tenant_context
@@ -28,6 +29,19 @@ def _principal(
     )
 
 
+async def _apply_route_policies(endpoint, principal) -> None:
+    """Run the registry policy gates FastAPI runs before ``endpoint`` (direct calls skip route dependencies)."""
+    from fastapi.routing import APIRoute
+
+    from app.authorization import POLICY_MARKER
+
+    route = next(r for r in brand_profile.router.routes if isinstance(r, APIRoute) and r.endpoint is endpoint)
+    gates = [d.call for d in route.dependant.dependencies if getattr(d.call, POLICY_MARKER, None) is not None]
+    assert gates, f"{endpoint.__name__} declares no registry policy"
+    for gate in gates:
+        await gate(principal)
+
+
 async def _invoke_branding_mutation(
     case: str,
     *,
@@ -37,15 +51,18 @@ async def _invoke_branding_mutation(
 ):
     if case == "profile-update":
         monkeypatch.setattr(brand_profile, "update_brand_profile", mutation)
+        await _apply_route_policies(brand_profile.put_brand_profile_endpoint, principal)
         return await brand_profile.put_brand_profile_endpoint(
             brand_profile.BrandProfileBase(company_name="Acme"),
             current_user=principal,
         )
     if case == "profile-regenerate":
         monkeypatch.setattr(brand_profile, "regenerate_brand_profile_from_website", mutation)
+        await _apply_route_policies(brand_profile.regenerate_brand_profile_endpoint, principal)
         return await brand_profile.regenerate_brand_profile_endpoint(current_user=principal)
     if case == "profile-reset":
         monkeypatch.setattr(brand_profile, "reset_brand_profile", mutation)
+        await _apply_route_policies(brand_profile.reset_brand_profile_endpoint, principal)
         return await brand_profile.reset_brand_profile_endpoint(current_user=principal)
     if case == "brand-assets":
         monkeypatch.setattr(tenant_settings, "update_brand_assets", mutation)
@@ -96,7 +113,7 @@ async def test_branding_mutations_reject_ordinary_non_admin_before_mutation(
     monkeypatch: pytest.MonkeyPatch,
 ):
     mutation = AsyncMock()
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises((HTTPException, ApiError)) as exc_info:
         await _invoke_branding_mutation(
             case,
             principal=_principal(scopes=("agentflow:conversations",)),

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import authorize, resource_writer
 from app.endpoints import tools
 from framework.database.connection import get_database
 from framework.database.migration_models import ToolDefinitionVersion
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 
 router = APIRouter(prefix="/tools", tags=["Tools"])
 ToolVersionPath = Annotated[int, Path(ge=1, le=MAX_TOOL_DEFINITION_REVISION)]
+_TOOL_WRITER = resource_writer("tools:write", "tools:admin", "tools:*")
 
 
 class ToolVersionSummary(BaseModel):
@@ -143,6 +145,7 @@ async def compare_tool_version(
     "/{tool_id}/versions/{revision}/restore",
     response_model=tools.ToolDetail,
     responses=api_error_responses(403, 404, 409, 422, 503),
+    dependencies=[authorize(_TOOL_WRITER, detail=tools._TOOL_ADMIN_MESSAGE)],
 )
 async def restore_tool_version(
     tool_id: tools.ToolIdPath,

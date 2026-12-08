@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
+from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CRAWL_DELAY_SECONDS,
@@ -138,7 +139,7 @@ def _base_preview_suggestions(
     return suggestions
 
 
-@router.post("/preview", response_model=KnowledgeBasePreviewResponse)
+@router.post("/preview", response_model=KnowledgeBasePreviewResponse, dependencies=[authorize(CALLER_OWNED)])
 async def preview_knowledge_base(
     files: list[UploadFile] = File(...),
     # ``chunk_size`` omitted/null = auto: each file's per-document-type YAML
@@ -381,7 +382,9 @@ async def preview_knowledge_base(
             _cleanup_preview_materialized(temp_files, temp_dirs)
 
 
-@router.post("/website-preview", response_model=KnowledgeBaseWebsitePreviewResponse)
+@router.post(
+    "/website-preview", response_model=KnowledgeBaseWebsitePreviewResponse, dependencies=[authorize(CALLER_OWNED)]
+)
 async def preview_website_knowledge_base(
     website_url: str = Form(...),
     # ``chunk_size`` omitted/null = auto: the website document type's YAML

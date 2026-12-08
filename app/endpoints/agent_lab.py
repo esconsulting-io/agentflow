@@ -29,6 +29,7 @@ from app.agent_lab_lane_runtime import request_lane_publication, request_owned_l
 from app.agent_lab_response_writes import write_response
 from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import CALLER_OWNED, RESOURCE_ACCESS, TENANT_ADMIN, authorize
 from app.conversation_access import require_conversation_access
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
@@ -191,6 +192,13 @@ from framework.tools.catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
+
+_CANDIDATES_DETAIL = "Tenant admin permission required to configure Lab candidates."
+_CREATE_AGENTS_DETAIL = "Tenant admin permission required to create agents."
+_CANDIDATE_ADMIN = authorize(TENANT_ADMIN, detail=_CANDIDATES_DETAIL, principal=Depends(get_current_principal))
+_AGENT_CREATOR = authorize(TENANT_ADMIN, detail=_CREATE_AGENTS_DETAIL, principal=Depends(get_current_principal))
+_BY_RESOURCE = [authorize(RESOURCE_ACCESS)]
+_BY_CALLER = [authorize(CALLER_OWNED)]
 
 router = APIRouter(prefix="/agent-lab", tags=["Agent Lab"])
 logger = get_logger()
@@ -2025,6 +2033,7 @@ def _recommendation_in_progress_error(attempt_id: str) -> ApiError:
     response_model=AgentLabSession,
     status_code=status.HTTP_202_ACCEPTED,
     responses=api_error_responses(409),
+    dependencies=_BY_RESOURCE,
 )
 async def generate_agent_lab_recommendations(
     request: AgentLabRecommendationRequest,
@@ -2184,6 +2193,7 @@ async def _update_agent_lab_auto(
 @router.patch(
     "/sessions/{session_id}/recommendations/proposals/{proposal_id}",
     response_model=AgentLabSession,
+    dependencies=_BY_RESOURCE,
 )
 async def update_agent_lab_recommendation(
     request: AgentLabProposalUpdateRequest,
@@ -2224,6 +2234,7 @@ async def update_agent_lab_recommendation(
 @router.post(
     "/sessions/{session_id}/recommendations/proposals/{proposal_id}/reject",
     response_model=AgentLabSession,
+    dependencies=_BY_RESOURCE,
 )
 async def reject_agent_lab_recommendation(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
@@ -2259,13 +2270,12 @@ async def approve_agent_lab_recommendation(
     http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     proposal_id: str = Path(..., description="Agent Lab proposal ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _AGENT_CREATOR,
     background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> AgentLabSession | JSONResponse:
     current_user = await get_execution_principal(http_request, current_user)
     with request_lane_publication(background_tasks, current_user, credentials) as request_claims:
-        await require_tenant_admin_principal(current_user, detail="Tenant admin permission required to create agents.")
         conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         payload = agent_lab_sessions.agent_lab_payload(conversation)
@@ -2430,11 +2440,10 @@ async def promote_agent_lab_response(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     message_id: str = Path(..., description="Agent Lab message ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _AGENT_CREATOR,
 ) -> AgentLabPromotedAgent:
     await bind_knowledge_base_scope_authority(http_request, current_user)
     current_user = await get_execution_principal(http_request, current_user)
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required to create agents.")
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     if request.destination == "fork":
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
@@ -3017,7 +3026,7 @@ async def page_agent_lab_sessions(
     )
 
 
-@router.post("/sessions", response_model=AgentLabSession, status_code=status.HTTP_201_CREATED)
+@router.post("/sessions", response_model=AgentLabSession, status_code=status.HTTP_201_CREATED, dependencies=_BY_CALLER)
 async def create_agent_lab_session(
     request: AgentLabCreateSessionRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
@@ -3169,11 +3178,8 @@ async def _create_agent_lab_session(
 async def add_agent_lab_candidate(
     request: AgentLabCandidateMutationRequest,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
 ) -> AgentLabSession:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to configure Lab candidates."
-    )
     conversation, payload, message_parts = await _require_configurable_agent_lab_session(
         session_id,
         current_user.user_id,
@@ -3218,11 +3224,8 @@ async def replace_agent_lab_candidate(
     request: AgentLabCandidateMutationRequest,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate slot ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
 ) -> AgentLabSession:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to configure Lab candidates."
-    )
     conversation, payload, message_parts = await _require_configurable_agent_lab_session(
         session_id,
         current_user.user_id,
@@ -3293,11 +3296,8 @@ async def replace_agent_lab_candidate(
 async def remove_agent_lab_candidate(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate slot ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
 ) -> AgentLabSession:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to configure Lab candidates."
-    )
     conversation, payload, message_parts = await _require_configurable_agent_lab_session(
         session_id,
         current_user.user_id,
@@ -3346,7 +3346,7 @@ async def remove_agent_lab_candidate(
     return await _agent_lab_session_response(updated)
 
 
-@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_BY_RESOURCE)
 async def delete_agent_lab_session(
     session_id: Annotated[str, Path(description="Agent Lab session conversation ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
@@ -3375,11 +3375,8 @@ async def update_agent_lab_candidate_overrides(
     http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
 ) -> AgentLabSession:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to configure Lab candidates."
-    )
     current_user = await get_execution_principal(http_request, current_user)
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
@@ -3437,7 +3434,7 @@ async def list_agent_lab_messages(
     return AgentLabMessagePage(messages=messages, next_before_seq=cursor)
 
 
-@router.post("/sessions/{session_id}/messages", response_model=AgentLabCreateMessageResponse)
+@router.post("/sessions/{session_id}/messages", response_model=AgentLabCreateMessageResponse, dependencies=_BY_RESOURCE)
 async def create_agent_lab_message(
     request: AgentLabCreateMessageRequest,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
@@ -3528,6 +3525,7 @@ async def create_agent_lab_message(
 @router.patch(
     "/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}",
     response_model=AgentLabUpdateMessageResponse,
+    dependencies=_BY_RESOURCE,
 )
 async def update_agent_lab_message_response(
     request: AgentLabUpdateMessageResponseRequest,
@@ -3561,6 +3559,7 @@ async def update_agent_lab_message_response(
         404: {"description": "Response not found"},
         409: {"description": "Response changed, read-only, or still running"},
     },
+    dependencies=_BY_RESOURCE,
 )
 async def start_agent_lab_message_response(
     request: AgentLabRetryMessageResponseRequest,
@@ -3605,6 +3604,7 @@ async def start_agent_lab_message_response(
         404: {"description": "Response not found"},
         409: {"description": "Response changed, read-only, or still running"},
     },
+    dependencies=_BY_RESOURCE,
 )
 async def retry_agent_lab_message_response(
     request: AgentLabRetryMessageResponseRequest,

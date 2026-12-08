@@ -9,6 +9,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictStr, field_validator
 
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -41,15 +42,23 @@ from framework.slack.workspace_access import SlackWorkspaceAccessService
 
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
 
+_SLACK_ADMIN_DETAIL = "Tenant admin permission required for Slack integration settings."
+
 
 async def _require_slack_admin(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AuthenticatedPrincipal:
     await require_tenant_admin_principal(
         current_user,
-        detail="Tenant admin permission required for Slack integration settings.",
+        detail=_SLACK_ADMIN_DETAIL,
     )
     return current_user
+
+
+_SlackAdmin = Annotated[
+    AuthenticatedPrincipal,
+    authorize(TENANT_ADMIN, detail=_SLACK_ADMIN_DETAIL, principal=Depends(get_current_principal)),
+]
 
 
 def _current_slack_user_principal_id(principal: AuthenticatedPrincipal) -> str:
@@ -132,7 +141,7 @@ async def list_slack_bots(
 @router.post("/bots", response_model=SlackBotResponse, status_code=201)
 async def create_slack_bot(
     body: SlackBotRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
 ) -> SlackBotResponse:
     return await _save_bot(uuid.uuid4(), body, current_user)
 
@@ -141,7 +150,7 @@ async def create_slack_bot(
 async def update_slack_bot(
     bot_id: uuid.UUID,
     body: SlackBotUpdateRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
 ) -> SlackBotResponse:
     return await _save_bot(bot_id, body, current_user)
 
@@ -380,7 +389,7 @@ async def get_slack_settings(
 async def save_slack_settings(
     request_body: SlackAppSettingsRequest,
     request: Request,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackSettingsResponse:
     updates: dict[str, str | None] = {}
@@ -514,7 +523,7 @@ async def get_slack_oauth_install_url(
 @router.post("/oauth/exchange", response_model=SlackInstallationResponse)
 async def exchange_slack_oauth_code(
     request: SlackOAuthExchangeRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
     service = get_slack_integration_service(bot_id)
@@ -560,7 +569,7 @@ async def list_slack_installations(
 async def save_slack_installation(
     slack_team_id: str,
     request: SaveSlackInstallationRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
     try:
@@ -591,7 +600,7 @@ async def save_slack_installation(
 async def set_slack_installation_status(
     slack_team_id: str,
     request: SlackInstallationStatusRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
     try:
@@ -609,7 +618,7 @@ async def set_slack_installation_status(
 @router.delete("/installations/{slack_team_id}", status_code=204)
 async def revoke_slack_installation(
     slack_team_id: str,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> None:
     try:
@@ -644,7 +653,7 @@ async def get_slack_installation(
 @router.post("/installations/{slack_team_id}/test", response_model=SlackInstallationTestResponse)
 async def test_slack_installation(
     slack_team_id: str,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationTestResponse:
     try:
@@ -686,7 +695,7 @@ async def list_slack_user_links(
 @router.post("/user-links", response_model=SlackUserLinkResponse)
 async def upsert_slack_user_link(
     request: SlackUserLinkRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackUserLinkResponse:
     service = get_slack_integration_service(bot_id)
@@ -711,7 +720,7 @@ async def upsert_slack_user_link(
 @router.post("/user-links/me", response_model=SlackUserLinkResponse)
 async def link_current_slack_user(
     request: SlackCurrentUserLinkRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    current_user: _SlackAdmin,
 ) -> SlackUserLinkResponse:
     """Link the caller in a workspace through the bot installed there; user links are workspace-scoped."""
     principal_id = _current_slack_user_principal_id(current_user)
@@ -739,7 +748,7 @@ async def link_current_slack_user(
 @router.delete("/user-links/{link_id}", status_code=204, response_class=Response)
 async def unlink_slack_user(
     link_id: uuid.UUID,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> Response:
     changed = await get_slack_integration_service(bot_id).deactivate_user_link(
@@ -803,7 +812,7 @@ async def get_slack_bot_appearance(
 async def set_slack_bot_appearance(
     bot_id: uuid.UUID,
     request: SlackBotAppearanceRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    current_user: _SlackAdmin,
 ) -> SlackBotAppearance:
     try:
         return await SlackAppProvisioningService().set_bot_display_name(
@@ -819,7 +828,7 @@ async def set_slack_bot_appearance(
 @router.put("/bots/{bot_id}/icon", response_model=SlackBotAppearance)
 async def set_slack_bot_icon(
     bot_id: uuid.UUID,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    current_user: _SlackAdmin,
     image: Annotated[UploadFile, File()],
 ) -> SlackBotAppearance:
     content = await image.read(MAX_SLACK_ICON_BYTES + 1)
@@ -849,7 +858,7 @@ async def get_slack_provisioner(
 @router.put("/provisioning", response_model=SlackProvisionerResponse)
 async def configure_slack_provisioner(
     body: SlackProvisionerRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    current_user: _SlackAdmin,
 ) -> SlackProvisionerResponse:
     try:
         result = await SlackAppProvisioningService().configure_authorization(
@@ -869,7 +878,7 @@ async def provision_slack_bot(
     bot_id: uuid.UUID,
     body: SlackBotProvisionRequest,
     request: Request,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    current_user: _SlackAdmin,
 ) -> SlackBotProvisionResponse:
     try:
         result = await SlackAppProvisioningService().provision_bot(
@@ -933,7 +942,7 @@ async def get_workspace_access(
 async def set_workspace_access(
     slack_team_id: Annotated[str, Path(pattern=r"^T[A-Z0-9]{1,63}$")],
     body: SlackWorkspaceAccessRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackWorkspaceAccessResponse:
     access = await get_workspace_access(slack_team_id, current_user, bot_id)
