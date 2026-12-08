@@ -1,4 +1,0 @@
-# Allowlisted unconditional @pytest.mark.skip decorators.
-# Format: <relative_path>:<normalized_skip_marker>
-# Keep duplicate lines when the same skip marker appears multiple times.
-# Policy: new entries require explicit acknowledgement in code review.

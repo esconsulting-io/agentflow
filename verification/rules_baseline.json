@@ -614,6 +614,10 @@
       "framework/wiki/wiki_service.py": 1,
       "framework/workers/scheduled_job_worker.py": 1
     },
+    "LAYER-1/bundled-content": {
+      "framework.first_party.brand.website -> tools.research.search_web": 1,
+      "framework.first_party.model_council.tool -> tools.internal._model_panel_artifacts": 1
+    },
     "NEUT-1/customer-names": {
       ".github/workflows/auto-promote.yml": 5,
       ".github/workflows/release-cut.yml": 17,

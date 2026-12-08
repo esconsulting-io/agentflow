@@ -131,7 +131,7 @@ test-ci-local: ## Run the same CI test command locally (requires local services)
 	@echo -e "$(BLUE)Running CI tests locally...$(NC)"
 	@./scripts/run_ci_tests.sh
 
-test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
+test-skip-policy: ## Reject unconditional pytest skips (rule TEST-2/unconditional-skip)
 	@echo -e "$(BLUE)Checking skip policy...$(NC)"
 	@$(PYTHON_BIN) scripts/check_unconditional_test_skips.py
 

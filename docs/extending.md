@@ -1488,10 +1488,10 @@ Extension callbacks may register agents directly without adding a package to thi
 reuse the completed composition. Bundled `agents.register_agent_implementations()` remains a direct content
 entrypoint using the same generic discovery.
 
-The import-layer gate rejects reusable framework imports of bundled content. Its exact edge baseline
-lives in `verification/import_layering_baseline.json`: each exception is one `source -> target` edge with a reason
-(two first-party composition adapters today), never a whole-module exemption. This ratchet does not claim that every
-framework package is cycle-free. `scripts/check_import_contracts.py` adds the other layer contracts (config is a
+Rule `LAYER-1/bundled-content` rejects reusable framework imports of bundled content. Its remaining exceptions
+are counted in `verification/rules_baseline.json`, each one `source -> target` edge with its reason in
+`rules/layer_1_import_layering.py` (two first-party composition adapters today), never a whole-module exemption.
+This ratchet does not claim that every framework package is cycle-free. `scripts/check_import_contracts.py` adds the other layer contracts (config is a
 leaf, foundation packages never reach the database, endpoints never import SQLAlchemy, only
 `framework.observability` imports the Datadog SDKs), each with its own shrink-only edge baseline.
 

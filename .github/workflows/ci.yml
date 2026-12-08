@@ -110,8 +110,6 @@ jobs:
       - name: Sync project environment
         run: uv sync --locked
 
-      - name: Check first-party import layering
-        run: python scripts/check_import_layering.py
       - name: No new import cycles (LAYER-2; the cold-imports job imports every module)
         run: uv run python scripts/check_cold_imports.py --static-only
       - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
@@ -512,8 +510,6 @@ jobs:
           # gates this same flag — see app/endpoints/principal_guards.py.
           DEV_AUTH_BYPASS: "true"
           CI_TEST_SHARD: serial
-          # The unit shards run the tree-wide skip-policy check.
-          CI_CHECK_TEST_SKIPS: "0"
           CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
           CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}

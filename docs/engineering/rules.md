@@ -34,7 +34,11 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | ratchet | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
+| [LAYER-1/cold-imports](#layer_1_cold_imports) | module fails to import cold, or joins an import cycle | external | external |
+| [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
+| [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | ratchet | script |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
+| [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | ratchet | visitor |
@@ -60,10 +64,12 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | ratchet | visitor |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
 | [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
+| [TEST-2/unconditional-skip](#test_2_unconditional_skip) | unconditional pytest skip | block | visitor |
 | [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside framework.llm.litellm_service | ratchet | visitor |
 | [TEST-3/private-patch](#test_3_private_patch) | test patches a leading-underscore production member | ratchet | visitor |
 | [TEST-3/shared-fixture](#test_3_shared_fixture) | fixture name defined in 3+ test modules | ratchet | script |
 | [TEST-3/slow-sleep](#test_3_slow_sleep) | unit/component test sleeps over 50 ms or asserts on elapsed time | ratchet | visitor |
+| [TYPE-1/pyright-baseline](#type_1_pyright_baseline) | pyright error, new pyright warning, or a broken type contract | external | external |
 
 <a id="af_2_runtime_ddl"></a>
 
@@ -1284,6 +1290,42 @@ def emit(metric) -> None:
         logger.warning("metric failed", event="metrics.emit.failed", exc_info=True)
 ```
 
+<a id="layer_1_cold_imports"></a>
+
+## LAYER-1/cold-imports: module fails to import cold, or joins an import cycle
+
+- Mode: external
+- Detector: CI job `cold imports 1/4..4/4`: `uv run python scripts/check_cold_imports.py` (state: `verification/import_cycles.json`)
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: Two PRs can each pass CI and break main together by closing an import cycle: `from a import name` fails when `a` is only partly initialised, depending on which module of the cycle is imported first.
+- Fix: Break the cycle: move the shared name to a leaf module, or import the module rather than the name. For a broken layer contract, import the content lazily where it is used or register it through an extension. `python scripts/check_cold_imports.py --update` drops modules that left a cycle.
+- Good example in the tree: `framework/agents/identity.py`
+
+<a id="layer_1_app_dependency"></a>
+
+## LAYER-1/app-dependency: framework/ or tools/ depends on app/
+
+- Mode: block
+- Detector: script in `rules/layer_1_import_layering.py`
+- Scope: */**; excluding tests/**, **/__pycache__/**
+- Waiver: none
+- Why: Dependencies point down. app/ is the composition root; a lower layer that reaches it, even through a function-level import, drags the HTTP layer into workers, tools and extensions and closes cycles.
+- Fix: Move the shared logic below app/ (framework/ or a leaf module), and register app-owned worker entry points in app/job_runtimes.py instead of importing them from below.
+- Good example in the tree: `app/job_runtimes.py`
+
+<a id="layer_1_bundled_content"></a>
+
+## LAYER-1/bundled-content: reusable framework code imports bundled content
+
+- Mode: ratchet
+- Detector: script in `rules/layer_1_import_layering.py`
+- Scope: */**; excluding tests/**, **/__pycache__/**
+- Waiver: none
+- Why: framework/ is the reusable engine; bundled content is one deployment's choice. An engine that imports content by name cannot run without it, and an extension cannot replace it.
+- Fix: Compose content through the declared registries and package sources (decorators, content roots, extensions) so framework/ never imports agents/, tools/, artifacts/, prompts/ or migrations/ by name.
+- Good example in the tree: `framework/tools/registry.py`
+
 <a id="layer_1_plc0415"></a>
 
 ## LAYER-1/PLC0415: import inside a function
@@ -1330,6 +1372,18 @@ if TYPE_CHECKING:
 def render(rows: list["Event"]) -> str:
     return json.dumps(rows)
 ```
+
+<a id="mig_1_schema_drift"></a>
+
+## MIG-1/schema-drift: migrated schema differs from the model metadata
+
+- Mode: external
+- Detector: CI job `schema drift`: `uv run python scripts/check_alembic_autogenerate.py` (state: `migrations/schema_contract.py`)
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: The model metadata is the schema people read and the tests build. If it drifts from the migrations, production runs a schema nobody reviewed.
+- Fix: Add the missing revision with `make db-new-migration` (or change the model to match the migrations), so autogenerate against a database migrated to head reports nothing.
+- Good example in the tree: `migrations/schema_contract.py`
 
 <a id="neut_1_customer_names"></a>
 
@@ -2624,6 +2678,57 @@ def test_selected_explicitly():
     pass
 ```
 
+<a id="test_2_unconditional_skip"></a>
+
+## TEST-2/unconditional-skip: unconditional pytest skip
+
+- Mode: block
+- Detector: visitor in `rules/test_2_unconditional_skip.py`
+- Scope: tests/**; excluding **/__pycache__/**
+- Waiver: none
+- Why: An unconditional skip is a test that never runs but still reads as coverage. It hides regressions and rots silently, because nothing reports when the reason for it is gone.
+- Fix: Delete the test, fix it, or mark a known failure `@pytest.mark.xfail(reason=..., strict=True)` so it reports when it starts passing. A missing prerequisite fails rather than skips (TEST-2); a genuinely optional one is a `skipif` with a real condition.
+- Good example in the tree: `tests/unit/endpoints/test_tool_draft_validation.py:39`
+
+Violation (`tests/unit/test_example.py`):
+
+```python
+import pytest
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.skip(reason="flaky")]
+
+
+@pytest.mark.skip(reason="broken since the refactor")
+def test_refund() -> None:
+    assert True
+
+
+@pytest.mark.skip
+class TestLedger:
+    def test_balance(self) -> None:
+        assert True
+```
+
+Compliant (`tests/unit/test_example.py`):
+
+```python
+import sys
+
+import pytest
+
+pytestmark = [pytest.mark.asyncio]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
+def test_sigterm_drains() -> None:
+    assert True
+
+
+@pytest.mark.xfail(reason="upstream bug, reports when fixed", strict=True)
+def test_known_failure() -> None:
+    assert False
+```
+
 <a id="test_3_litellm_internals"></a>
 
 ## TEST-3/litellm-internals: test patch target inside framework.llm.litellm_service
@@ -2776,3 +2881,15 @@ import asyncio
 async def test_out_of_scope():
     await asyncio.sleep(1)
 ```
+
+<a id="type_1_pyright_baseline"></a>
+
+## TYPE-1/pyright-baseline: pyright error, new pyright warning, or a broken type contract
+
+- Mode: external
+- Detector: CI job `typecheck`: `bash -c 'uv run pyright --outputjson > "${TMPDIR:-/tmp}/agentflow-pyright.json"; uv run python scripts/check_pyright_baseline.py "${TMPDIR:-/tmp}/agentflow-pyright.json" && uv run pyright --project pyright-contracts.json'` (state: `verification/pyright_warning_baseline.json`)
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: Types are the cheapest contract the code has. New warnings in old files and errors anywhere are how None-handling and shape bugs reach production.
+- Fix: Fix the diagnostic: annotate, narrow or cast at the boundary. A `type: ignore` names its rule (`# pyright: ignore[reportX]`). The warning baseline only shrinks; never add to it by hand.
+- Good example in the tree: `framework/services/sql_validator_base.py`

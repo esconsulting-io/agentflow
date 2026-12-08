@@ -39,7 +39,7 @@ uv run pytest tests/integration tests/security -m "not real_api and not live" --
 # System gate: live server or external providers; run against an ephemeral env.
 uv run pytest tests/e2e tests/api -m "e2e or live or real_api" --no-cov
 
-# CI gate: skip-policy check plus the repository CI pytest expression.
+# CI gate: the repository CI pytest expression.
 uv run bash scripts/run_ci_tests.sh
 ```
 
@@ -244,7 +244,7 @@ make test                 # Core tests
 make test-quick           # Quick feedback
 make test-ci              # CI-safe tests
 make test-ci-local        # CI test command without uv --locked wrapper
-make test-skip-policy     # Check unconditional pytest skip allowlist
+make test-skip-policy     # No unconditional pytest skips (rule TEST-2/unconditional-skip)
 make test-verbose         # Verbose output
 
 # Code Quality
@@ -406,7 +406,7 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 - **validate-migration-syntax** — py_compile on migration files
 
 ## CI Test Selection Guard
-`scripts/run_ci_tests.sh` runs `scripts/check_unconditional_test_skips.py` before pytest so new unconditional skip markers must be allowlisted in `scripts/unconditional_skip_allowlist.txt`.
+Rule `TEST-2/unconditional-skip` (`make rules`, CI lint job) rejects every unconditional `pytest.mark.skip`, as a decorator or in `pytestmark`. Fix the test, delete it, or use `xfail(strict=True)`; a genuinely optional prerequisite is a `skipif` with a real condition.
 
 ## Debugging
 ```python

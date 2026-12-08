@@ -63,13 +63,6 @@ repos:
 
   - repo: local
     hooks:
-      - id: check-import-layering
-        name: Keep framework and tools below the app layer
-        entry: python scripts/check_import_layering.py
-        language: python
-        pass_filenames: false
-        types: [python]
-
       - id: check-import-cycles
         name: No new import cycles (LAYER-2, static only; CI also cold-imports)
         entry: python scripts/check_cold_imports.py --static-only
