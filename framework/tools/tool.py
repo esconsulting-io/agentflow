@@ -61,6 +61,7 @@ from framework.models.executable import (
     ensure_owned_seq_capacity,
     progress_delta_event,
 )
+from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import tool_call_metrics_scope
 from framework.security.redaction import redact_text, redact_value
 from framework.services.artifact_service import ArtifactService
@@ -903,7 +904,8 @@ class Tool(Executable):
         try:
             return validate_parameters_clean(args=args, param_model=self.args_schema, tool_name=self.name)
         except ToolValidationError as validation_error:
-            logger.error(
+            safe_increment("tool.parameter_validation_failed", tags=[f"tool:{self.name}"])
+            logger.warning(
                 f"Parameter validation failed for tool '{self.name}'",
                 event="tool.parameter_validation_failed",
                 data={
@@ -1509,8 +1511,6 @@ class Tool(Executable):
             event="custom_tool.execution",
             data=data,
         )
-
-        from framework.observability.metrics import safe_histogram, safe_increment
 
         tags = [
             f"source:{self.source}",

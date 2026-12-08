@@ -523,7 +523,7 @@
       "framework/tools/result_summarizers.py": 2,
       "framework/tools/sandbox/credential_policy.py": 3,
       "framework/tools/sandbox/host_bridge.py": 5,
-      "framework/tools/tool.py": 30,
+      "framework/tools/tool.py": 29,
       "framework/tools/tool_manager.py": 1,
       "framework/tools/tool_pool.py": 1,
       "tools/attachments/save_as_file.py": 1,
@@ -648,8 +648,7 @@
       "framework/services/question_answer_follow_up.py": 1,
       "framework/streaming/artifact_middleware.py": 1,
       "framework/streaming/event_collection.py": 1,
-      "framework/tools/registry.py": 1,
-      "framework/tools/tool.py": 1
+      "framework/tools/registry.py": 1
     },
     "OBS-1/log-and-reraise-waived": {},
     "OBS-2/stdlib-logger": {
@@ -721,7 +720,7 @@
       "framework/knowledge/query_media.py": 1,
       "framework/knowledge/search_config.py": 1,
       "framework/knowledge/sources/file.py": 3,
-      "framework/knowledge/sources/website.py": 6,
+      "framework/knowledge/sources/website.py": 5,
       "framework/knowledge/system_kbs.py": 8,
       "framework/llm/batch_service.py": 2,
       "framework/llm/http_client.py": 2,

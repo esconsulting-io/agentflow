@@ -3269,7 +3269,7 @@ class PostgreSQLDatabase(
             async with self.async_session_factory() as session:
                 db_attachment = await session.get(Attachment, attachment_id)
                 if not db_attachment:
-                    logger.error(
+                    logger.warning(
                         "update_attachment_metadata: row not found",
                         event="attachment.update_metadata.not_found",
                         data={"attachment_id": attachment_id},
@@ -3530,7 +3530,7 @@ class PostgreSQLDatabase(
             async with self.async_session_factory() as session:
                 db_attachment = await session.get(Attachment, attachment_id)
                 if not db_attachment:
-                    logger.error(
+                    logger.warning(
                         "update_attachment_part: row not found",
                         event="attachment.update_part.not_found",
                         data={"attachment_id": attachment_id, "part_id": part_id, "conversation_id": conversation_id},

@@ -744,6 +744,26 @@ class TestGlobalToolRegistry:
         assert "Optional parameters" in message
         assert exc_info.value.details["valid_fields"] == ["query", "limit"]
 
+    def test_argument_validation_failure_is_a_warning_and_a_metric(self, monkeypatch):
+        """CQ-119: the model retries bad arguments, so they are counted and logged at WARNING, never ERROR."""
+        import framework.tools.tool as tool_module
+
+        def schema_tool(query: str) -> str:
+            return query
+
+        instance = Tool(name="counted_validation_tool", description="schema", func=schema_tool)
+        increments: list[tuple[str, list[str] | None]] = []
+        levels: list[str] = []
+        monkeypatch.setattr(tool_module, "safe_increment", lambda metric, tags=None: increments.append((metric, tags)))
+        monkeypatch.setattr(tool_module.logger, "warning", lambda *_args, **_kwargs: levels.append("warning"))
+        monkeypatch.setattr(tool_module.logger, "error", lambda *_args, **_kwargs: levels.append("error"))
+
+        with pytest.raises(ToolValidationError):
+            instance.validate_parameters({"querry": "status"})
+
+        assert increments == [("tool.parameter_validation_failed", ["tool:counted_validation_tool"])]
+        assert levels == ["warning"]
+
     def test_openai_schema_tool_rejects_unknown_argument_name(self):
         def schema_tool(query: str, limit: int = 10):
             return {"query": query, "limit": limit}

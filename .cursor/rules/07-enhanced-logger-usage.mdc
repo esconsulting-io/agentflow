@@ -29,3 +29,12 @@ logger.info(f"Connected to {provider} (status={status})")
 # CORRECT — structured fields an operator may filter on
 logger.info(f"Connected to {provider}", event="provider_connect", data={"status": status})
 ```
+
+## Levels
+
+- **ERROR / CRITICAL**: a request failed because of us, or an operator must act.
+- **WARNING**: degraded or handled. This includes bad model or client input (the model retries invalid tool
+  arguments), a row that is already gone when the method tolerates it, and one crawled URL failing.
+- Count recurring expected conditions with a metric (`safe_increment("tool.parameter_validation_failed")`) instead
+  of logging each one at ERROR. `OBS-1/expected-error-level` blocks `error()`/`critical()`/`exception()` whose
+  `event=` ends in `not_found` or `validation_failed`.

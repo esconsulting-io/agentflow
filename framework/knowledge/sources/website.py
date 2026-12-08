@@ -296,7 +296,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 "success": False,
             }
         except Exception as e:  # noqa: BLE001 — HTTP fetch; various network errors
-            logger.error(f"Error fetching {url}: {e}")
+            logger.warning(f"Error fetching {url}: {e}", event="knowledge.website.fetch_failed", data={"url": url})
             return "", {
                 "url": url,
                 "status_code": 0,

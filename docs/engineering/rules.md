@@ -33,6 +33,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
+| [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | ratchet | visitor |
 | [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside framework/logging | ratchet | visitor |
 | [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | ratchet | visitor |
@@ -1082,6 +1083,53 @@ def render(rows: list["Event"]) -> str:
 - Why: Core is open source and serves every deployment; a customer's name in it leaks who the customers are and couples Core to one deployment.
 - Fix: Move customer-specific code, defaults and fixtures into that customer's AgentFlowExtension and use a neutral name here (see examples/hello_extension).
 - Good example in the tree: `examples/hello_extension`
+
+<a id="obs_1_expected_error_level"></a>
+
+## OBS-1/expected-error-level: expected condition (not_found / validation_failed) logged at ERROR
+
+- Mode: block
+- Detector: visitor in `rules/obs_1_expected_error_level.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[OBS-1/expected-error-level:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Model retries and tolerated missing rows at ERROR dilute error-rate alerting, so real outages hide.
+- Fix: ERROR means a request failed because of us or an operator must act. Log tolerated missing rows and bad model or client input at WARNING, and count recurring ones: `safe_increment("tool.parameter_validation_failed")`.
+- Good example in the tree: `framework/tools/tool.py (validate_parameters)`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+
+def update() -> bool:
+    logger.error("row not found", event="attachment.update_part.not_found")
+    return False
+
+
+def validate() -> None:
+    logger.critical("bad args", event="tool.parameter_validation_failed")
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+
+def update() -> bool:
+    logger.warning("row not found", event="attachment.update_part.not_found")
+    return False
+
+
+def invalidate() -> None:
+    # "invalidation_failed" is a real failure, not a validation failure.
+    logger.error("cache invalidation failed", event="integration.cache_invalidation_failed")
+```
 
 <a id="obs_1_log_and_reraise"></a>
 
