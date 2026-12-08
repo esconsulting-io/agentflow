@@ -55,9 +55,8 @@ def manifest_schema(tag: str) -> int:
     return 1 if match is not None and match["kind"] == "a" else 2
 
 
-# Stage 1 names, kept for callers and tests.
+# Stage 1 name, kept for scripts/eval/adopted_baseline.py.
 alpha_version = release_version
-alpha_base = release_base
 
 
 def verify_shared_head(source_sha: str, source_ref: str = "refs/heads/main") -> None:

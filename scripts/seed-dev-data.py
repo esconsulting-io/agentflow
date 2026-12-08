@@ -20,15 +20,9 @@ import os
 from uuid import uuid4
 
 from agents import register_agent_implementations
-from framework.agents.agent_factory import AgentFactory
 from framework.database.base import AGENT_TEXT_PART_TYPE
 
 register_agent_implementations()
-DEFAULT_AGENT_IDS = {
-    name: cls._agent_config.id
-    for name, cls in AgentFactory.list_implementations().items()
-    if getattr(cls, "_agent_config", None) and cls._agent_config.id
-}
 
 
 async def seed_database():

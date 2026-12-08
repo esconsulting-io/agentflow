@@ -362,11 +362,6 @@ def _redact_trace(trace: dict, *, max_string: int = sys.maxsize) -> dict:
     return redacted
 
 
-def _redact_full_trace(trace: dict) -> dict:
-    """Redact a trace without applying the diagnostic helper's truncation bounds."""
-    return _redact_trace(trace)
-
-
 def _maybe_gzip_trace_body(body: bytes, *, max_bytes: int) -> tuple[bytes, dict[str, str]]:
     if len(body) <= max_bytes:
         return body, {}

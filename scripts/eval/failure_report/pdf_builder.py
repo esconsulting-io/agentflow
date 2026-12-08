@@ -27,7 +27,6 @@ from scripts.eval.failure_report.models import ExecutiveSummary, ScenarioReport
 BLACK = colors.black
 DARK = colors.HexColor("#222222")
 MID = colors.HexColor("#555555")
-LIGHT = colors.HexColor("#888888")
 BORDER = colors.HexColor("#bbbbbb")
 PANEL = colors.HexColor("#f4f4f4")
 

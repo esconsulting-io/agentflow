@@ -108,11 +108,6 @@ def next_tag(channel: str, base: str, known: list[Release]) -> str:
     return f"v{base}.dev{_next_number(base, '.dev', known)}"
 
 
-def next_alpha_tag(base: str, tags: list[str]) -> str:
-    """Kept for callers of the stage 1 API: the next on-demand tag for `base`."""
-    return next_tag("alpha", base, releases(tags))
-
-
 def refuse_released_commit(commit: str, tags_at_commit: list[str], channel: str = "alpha") -> None:
     """One commit ships at most once per channel; an rc may reuse an alpha's commit, a stable reuses its rc's."""
     at_commit = [r for tag in tags_at_commit if (r := parse_release(tag)) is not None]

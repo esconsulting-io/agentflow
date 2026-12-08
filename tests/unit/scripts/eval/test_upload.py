@@ -432,7 +432,7 @@ def test_upload_run_rejects_response_without_confirmed_run_id(
 def test_full_trace_redaction_does_not_silently_truncate_oversize_strings() -> None:
     prompt = "p" * (upload_module.MAX_TRACE_BODY_BYTES + 1)
 
-    redacted = upload_module._redact_full_trace({"events": [{"content": {"prompt": prompt, "api_key": "secret"}}]})
+    redacted = upload_module._redact_trace({"events": [{"content": {"prompt": prompt, "api_key": "secret"}}]})
 
     assert redacted["events"][0]["content"]["prompt"] == prompt
     assert redacted["events"][0]["content"]["api_key"] == "[REDACTED]"

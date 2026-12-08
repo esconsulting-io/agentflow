@@ -5,12 +5,11 @@ import subprocess
 import tempfile
 import unittest
 
-from scripts.build_alpha import alpha_base
+from scripts.build_alpha import release_base
 from scripts.release.next_version import (
     ReleaseRefused,
     base_version,
     check_source_ref,
-    next_alpha_tag,
     next_tag,
     plan,
     previous_release,
@@ -23,7 +22,7 @@ from scripts.release.next_version import (
 class NextVersionTest(unittest.TestCase):
     def test_next_alpha_is_one_more_than_the_highest_on_the_same_base(self):
         tags = ["v0.3.0a9", "v0.3.0a197", "v0.3.0a12", "v0.2.0a400", "archive/main-2026-11", "v0.3.0a01"]
-        self.assertEqual(next_alpha_tag("0.3.0", tags), "v0.3.0a198")
+        self.assertEqual(next_tag("alpha", "0.3.0", releases(tags)), "v0.3.0a198")
 
     def test_a_base_without_an_alpha_stream_gets_dev_builds(self):
         known = releases(["v0.3.0a216", "v0.3.0rc1", "v0.3.0", "v0.4.0.dev1", "v0.4.0.dev7"])
@@ -103,10 +102,10 @@ class NextVersionTest(unittest.TestCase):
         )
 
     def test_build_compares_the_tag_base_with_pyproject(self):
-        self.assertEqual(alpha_base("v0.3.0a12"), "0.3.0")
-        self.assertEqual(alpha_base("v10.20.30rc1"), "10.20.30")
-        self.assertEqual(alpha_base("v0.4.0.dev3"), "0.4.0")
-        self.assertEqual(alpha_base("v0.3.0"), "0.3.0")
+        self.assertEqual(release_base("v0.3.0a12"), "0.3.0")
+        self.assertEqual(release_base("v10.20.30rc1"), "10.20.30")
+        self.assertEqual(release_base("v0.4.0.dev3"), "0.4.0")
+        self.assertEqual(release_base("v0.3.0"), "0.3.0")
 
 
 class PlanTest(unittest.TestCase):
