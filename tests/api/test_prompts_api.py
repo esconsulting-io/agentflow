@@ -316,7 +316,7 @@ class InMemoryPromptConfigService:
 
 
 @pytest.fixture
-def prompt_api_harness(monkeypatch):
+def prompt_api_harness(app_dependency_overrides, monkeypatch):
     from framework.services import knowledge_base_scope_service
 
     monkeypatch.setattr(
@@ -364,7 +364,6 @@ def prompt_api_harness(monkeypatch):
         "context_calls": [],
     }
 
-    previous_user_override = app.dependency_overrides.get(get_current_user)
     recall_archival_mock = AsyncMock(return_value=AutoRecallOutcome(()))
 
     async def _current_user() -> AuthenticatedPrincipal:
@@ -742,28 +741,22 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(Agent, "bind_runtime_artifact_types", FakeAgent.bind_runtime_artifact_types)
     monkeypatch.setattr(prompts_endpoints, "resolve_tenant_model", resolved_preview_model)
     monkeypatch.setattr(prompts_endpoints, "count_local_tokens", lambda **_kwargs: 321)
-    app.dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_user] = _current_user
 
-    try:
-        yield {
-            "agent_id": PRIMARY_AGENT_ID,
-            "subagent_id": PRIMARY_SUBAGENT_ID,
-            "missing_agent_id": MISSING_AGENT_ID,
-            "missing_block_id": MISSING_BLOCK_ID,
-            "missing_subagent_id": MISSING_SUBAGENT_ID,
-            "primary_agent": primary_agent,
-            "sub_agent": sub_agent,
-            "settings_service": settings_service,
-            "prompt_config_service": prompt_config_service,
-            "captures": captures,
-            "recall_archival": recall_archival_mock,
-            "recall_conversations": recall_conversations_mock,
-        }
-    finally:
-        if previous_user_override is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous_user_override
+    yield {
+        "agent_id": PRIMARY_AGENT_ID,
+        "subagent_id": PRIMARY_SUBAGENT_ID,
+        "missing_agent_id": MISSING_AGENT_ID,
+        "missing_block_id": MISSING_BLOCK_ID,
+        "missing_subagent_id": MISSING_SUBAGENT_ID,
+        "primary_agent": primary_agent,
+        "sub_agent": sub_agent,
+        "settings_service": settings_service,
+        "prompt_config_service": prompt_config_service,
+        "captures": captures,
+        "recall_archival": recall_archival_mock,
+        "recall_conversations": recall_conversations_mock,
+    }
 
 
 async def _request(method: str, path: str, **kwargs):
@@ -971,7 +964,9 @@ async def test_parentless_agent_full_preview_uses_its_saved_prompt(parentless_pr
         ("POST", "/prompt-blocks/preview"),
     ],
 )
-async def test_parentless_prompt_routes_require_tenant_admin(parentless_prompt_agent, method, path):
+async def test_parentless_prompt_routes_require_tenant_admin(
+    app_dependency_overrides, parentless_prompt_agent, method, path
+):
     harness, _ = parentless_prompt_agent
 
     async def ordinary_user():
@@ -983,7 +978,7 @@ async def test_parentless_prompt_routes_require_tenant_admin(parentless_prompt_a
             token_scopes=(),
         )
 
-    app.dependency_overrides[get_current_user] = ordinary_user
+    app_dependency_overrides[get_current_user] = ordinary_user
     response = await _request(
         method,
         f"/api/v1/agents/{harness['subagent_id']}{path}",
@@ -1605,7 +1600,7 @@ async def test_prospective_full_preview_rejects_invalid_contract(prompt_api_harn
     assert response.status_code == expected_status
 
 
-async def test_prospective_full_preview_requires_prompt_admin(prompt_api_harness):
+async def test_prospective_full_preview_requires_prompt_admin(app_dependency_overrides, prompt_api_harness):
     async def _ordinary_user() -> AuthenticatedPrincipal:
         return authenticated_principal_fixture(
             user_id=canonical_test_user_id("auth0|ordinary-user"),
@@ -1615,7 +1610,7 @@ async def test_prospective_full_preview_requires_prompt_admin(prompt_api_harness
             token_scopes=(),
         )
 
-    app.dependency_overrides[get_current_user] = _ordinary_user
+    app_dependency_overrides[get_current_user] = _ordinary_user
     response = await _request(
         "POST",
         "/api/v1/agents/preview",

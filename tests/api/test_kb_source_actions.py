@@ -6,13 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.asgi import app
 from app.endpoints import scope_selection
 from app.endpoints.knowledge_bases import authorization, documents, refresh as refresh_endpoints, source_actions
-from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
+from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.batch.job_store import BatchJobAlreadyExists
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.knowledge.refresh import RefreshJobSubmission
@@ -22,10 +20,10 @@ from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
 from tests.api.test_kb_asgi_endpoints import (
-    _set_dependency_override,
     auth_user as auth_user,
     kb_catalog as kb_catalog,
 )
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
@@ -51,15 +49,11 @@ async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects
     message = "Source upload job identity is already in use"
     submit = AsyncMock(side_effect=BatchJobAlreadyExists(message))
     monkeypatch.setattr(documents, "submit_uploaded_source_job", submit)
-    _set_dependency_override(get_current_user, owner)
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post(
-                f"/api/v1/knowledge-bases/{kb.id}/documents",
-                files=[("files", ("source.txt", b"New upload", "text/plain"))],
-            )
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(owner, bind_tenant=True) as client:
+        response = await client.post(
+            f"/api/v1/knowledge-bases/{kb.id}/documents",
+            files=[("files", ("source.txt", b"New upload", "text/plain"))],
+        )
 
     assert response.status_code == 409, response.text
     assert response.json() == {
@@ -86,12 +80,8 @@ def owner(kb_catalog, auth_user):
 
 
 async def _post_retry(kb, principal, payload, *, headers=None):
-    _set_dependency_override(get_current_user, principal)
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.post(f"/api/v1/knowledge-bases/{kb.id}/sources/retry", json=payload, headers=headers)
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(principal, bind_tenant=True) as client:
+        return await client.post(f"/api/v1/knowledge-bases/{kb.id}/sources/retry", json=payload, headers=headers)
 
 
 def _target():
@@ -227,19 +217,15 @@ async def test_index_jobs_resolve_selected_funding_before_queueing(
             }
         ),
     )
-    _set_dependency_override(get_current_user, admin)
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post(
-                f"/api/v1/knowledge-bases/{kb.id}/{operation}",
-                headers={
-                    "x-agentflow-scope-provider": "fake",
-                    "x-agentflow-scope-type": "account",
-                    "x-agentflow-scope-id": "athens",
-                },
-            )
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    async with authenticated_client(admin, bind_tenant=True) as client:
+        response = await client.post(
+            f"/api/v1/knowledge-bases/{kb.id}/{operation}",
+            headers={
+                "x-agentflow-scope-provider": "fake",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "athens",
+            },
+        )
     if funding_available:
         assert response.status_code == 202, response.text
         assert response.json()["job_id"] == job_id

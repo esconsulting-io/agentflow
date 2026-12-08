@@ -15,7 +15,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 
 @pytest.fixture
-def client() -> TestClient:
+def client(app_dependency_overrides) -> TestClient:
     async def _current_user() -> AuthenticatedPrincipal:
         set_current_tenant("test")
         return authenticated_principal_fixture(
@@ -25,15 +25,10 @@ def client() -> TestClient:
             token_scopes=("agentflow:admin",),
         )
 
-    previous = app.dependency_overrides.get(get_current_user)
-    app.dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_user] = _current_user
     try:
         yield TestClient(app)
     finally:
-        if previous is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous
         set_current_tenant(None)
 
 

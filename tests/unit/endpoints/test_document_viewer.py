@@ -365,7 +365,9 @@ async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(mo
     assert payload.content == "attachment text"
 
 
-async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(monkeypatch: pytest.MonkeyPatch):
+async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(
+    app_dependency_overrides, monkeypatch: pytest.MonkeyPatch
+):
     from app.asgi import app
 
     async def _current_user() -> AuthenticatedPrincipal:
@@ -385,22 +387,15 @@ async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(m
             "content": {"text": "attachment text", "summary": "attachment summary"},
         }
 
-    previous_user_override = app.dependency_overrides.get(get_current_user)
-    app.dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_user] = _current_user
     _patch_attachment_metadata(monkeypatch, metadata)
     monkeypatch.setattr(document_viewer, "get_attachment_content", _get_attachment_content)
 
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.get(
-                "/api/v1/documents/viewer",
-                params={"source": "attachment", "file_id": "file-1"},
-            )
-    finally:
-        if previous_user_override is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous_user_override
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/api/v1/documents/viewer",
+            params={"source": "attachment", "file_id": "file-1"},
+        )
 
     assert response.status_code == 200
     assert response.json() == {

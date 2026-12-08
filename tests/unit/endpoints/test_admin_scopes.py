@@ -481,16 +481,6 @@ def _admin_user() -> AuthenticatedPrincipal:
     )
 
 
-def _restore_override(key: object, previous: object) -> None:
-    if previous is _MISSING:
-        app.dependency_overrides.pop(key, None)
-    else:
-        app.dependency_overrides[key] = previous
-
-
-_MISSING = object()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "method,route,service,operation,fields",
@@ -544,7 +534,7 @@ async def test_scope_write_guard_unavailability_is_a_safe_503(
 
 
 @pytest.fixture
-async def scope_api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]:
+async def scope_api_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]:
     monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant_a")
     registry_snapshot = plugin_registry.snapshot()
     directory_provider = _FakeScopeDirectoryProvider()
@@ -560,25 +550,10 @@ async def scope_api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sim
     _replace_provider("scope_resolver", "teams", _FakeScopeResolver())
     _replace_provider("tenant_mapping", "teams", _FakeTenantMappingProvider())
 
-    overrides = {
-        get_current_principal: app.dependency_overrides.get(get_current_principal, _MISSING),
-        admin_scopes.get_scoped_config_override_service: app.dependency_overrides.get(
-            admin_scopes.get_scoped_config_override_service,
-            _MISSING,
-        ),
-        admin_scopes.get_scoped_resource_binding_service: app.dependency_overrides.get(
-            admin_scopes.get_scoped_resource_binding_service,
-            _MISSING,
-        ),
-        admin_scopes.get_tenant_mapping_service: app.dependency_overrides.get(
-            admin_scopes.get_tenant_mapping_service,
-            _MISSING,
-        ),
-    }
-    app.dependency_overrides[get_current_principal] = _admin_user
-    app.dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: override_service
-    app.dependency_overrides[admin_scopes.get_scoped_resource_binding_service] = lambda: binding_service
-    app.dependency_overrides[admin_scopes.get_tenant_mapping_service] = lambda: tenant_mapping_service
+    app_dependency_overrides[get_current_principal] = _admin_user
+    app_dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: override_service
+    app_dependency_overrides[admin_scopes.get_scoped_resource_binding_service] = lambda: binding_service
+    app_dependency_overrides[admin_scopes.get_tenant_mapping_service] = lambda: tenant_mapping_service
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield SimpleNamespace(
@@ -589,8 +564,6 @@ async def scope_api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sim
             tenant_mapping_service=tenant_mapping_service,
         )
 
-    for key, previous in overrides.items():
-        _restore_override(key, previous)
     plugin_registry.restore(registry_snapshot)
 
 

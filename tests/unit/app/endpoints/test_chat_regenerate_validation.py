@@ -152,7 +152,7 @@ class _StubAgent(SimpleNamespace):
 
 
 @pytest.fixture
-def regenerate_client(monkeypatch: pytest.MonkeyPatch):
+def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch):
     """TestClient with the chat pipeline mocked up to the validator block."""
 
     captured: dict[str, Any] = {
@@ -382,10 +382,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_stub_rebuild_history))
 
-    previous_principal = app.dependency_overrides.get(get_current_principal)
-    previous_user = app.dependency_overrides.get(get_current_user)
-    app.dependency_overrides[get_current_principal] = _override_principal
-    app.dependency_overrides[get_current_user] = _override_principal
+    app_dependency_overrides[get_current_principal] = _override_principal
+    app_dependency_overrides[get_current_user] = _override_principal
     from framework.database.connection import get_current_tenant, set_current_tenant
 
     previous_tenant = get_current_tenant()
@@ -394,14 +392,6 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         yield TestClient(app), captured
     finally:
         set_current_tenant(previous_tenant)
-        if previous_principal is None:
-            app.dependency_overrides.pop(get_current_principal, None)
-        else:
-            app.dependency_overrides[get_current_principal] = previous_principal
-        if previous_user is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous_user
 
 
 def _chat_payload(**overrides: Any) -> dict[str, Any]:

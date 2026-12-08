@@ -144,7 +144,7 @@ def _runtime_denial(resource_type: str, resource_id: str) -> dict[str, object]:
 
 
 @pytest.fixture
-def test_registry(monkeypatch):
+def test_registry(app_dependency_overrides, monkeypatch):
     registry = InMemoryAgentRegistry()
 
     async def _mock_user():
@@ -155,8 +155,8 @@ def test_registry(monkeypatch):
         )
 
     set_agent_registry(registry)
-    app.dependency_overrides[get_current_user] = _mock_user
-    app.dependency_overrides[get_current_principal] = _mock_user
+    app_dependency_overrides[get_current_user] = _mock_user
+    app_dependency_overrides[get_current_principal] = _mock_user
 
     class _MockSettingsService:
         async def get_settings(self, user_id: str):  # noqa: ARG002
@@ -303,8 +303,6 @@ def test_registry(monkeypatch):
         with nonpersistent_agent_admission():
             yield registry
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
-        app.dependency_overrides.pop(get_current_principal, None)
         set_agent_registry(None)
 
 
@@ -2013,7 +2011,7 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
 @pytest.mark.parametrize("denied_resource", ["tool", "integration"])
 @pytest.mark.parametrize("runtime_visibility", ["always", "direct_only"])
 async def test_tool_run_direct_rejects_runtime_scope_denial(
-    test_registry, monkeypatch, principal_source, denied_resource, runtime_visibility
+    app_dependency_overrides, test_registry, monkeypatch, principal_source, denied_resource, runtime_visibility
 ):
     from framework.tools.tool import Tool
 
@@ -2048,7 +2046,7 @@ async def test_tool_run_direct_rejects_runtime_scope_denial(
         async def _scoped_user():
             return principal
 
-        app.dependency_overrides[get_current_principal] = _scoped_user
+        app_dependency_overrides[get_current_principal] = _scoped_user
     else:
         headers.update(
             {
@@ -2078,7 +2076,9 @@ async def test_tool_run_direct_rejects_runtime_scope_denial(
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_execution(test_registry, monkeypatch):
+async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_execution(
+    app_dependency_overrides, test_registry, monkeypatch
+):
     from framework.tools.tool import Tool
 
     ran = False
@@ -2099,7 +2099,7 @@ async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_executi
     async def _scoped_user():
         return principal
 
-    app.dependency_overrides[get_current_principal] = _scoped_user
+    app_dependency_overrides[get_current_principal] = _scoped_user
     resolve_conversation = AsyncMock()
     monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     transport = ASGITransport(app=app)
@@ -2117,7 +2117,9 @@ async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_executi
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_execution(test_registry):
+async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_execution(
+    app_dependency_overrides, test_registry
+):
     from framework.tools.tool import Tool
 
     ran = False
@@ -2147,7 +2149,7 @@ async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_exec
     async def _scoped_user():
         return principal
 
-    app.dependency_overrides[get_current_principal] = _scoped_user
+    app_dependency_overrides[get_current_principal] = _scoped_user
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
@@ -2163,7 +2165,9 @@ async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_exec
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("principal_source", ["signed_runtime", "selected_admin"])
-async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, monkeypatch, principal_source):
+async def test_subagent_run_direct_rejects_runtime_scope_denial(
+    app_dependency_overrides, test_registry, monkeypatch, principal_source
+):
     master = Agent(name="MainAgent", description="scoped direct sub-agent")
     sub_agent = MinimalSubAgent()
     master.register_sub_agent(sub_agent)
@@ -2177,7 +2181,7 @@ async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, m
         async def _scoped_user():
             return principal
 
-        app.dependency_overrides[get_current_principal] = _scoped_user
+        app_dependency_overrides[get_current_principal] = _scoped_user
     else:
         headers.update(
             {
@@ -2209,13 +2213,15 @@ async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, m
 @pytest.mark.parametrize(
     "route", ["agents/selected-agent/tools/scoped_tool/run", "agents/selected-agent/sub-agents/scoped_subagent/run"]
 )
-async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_registry, monkeypatch, route):
+async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(
+    app_dependency_overrides, test_registry, monkeypatch, route
+):
     principal = _runtime_scoped_principal().model_copy(update={"token_use": RUNTIME_SESSION_TOKEN_USE})
 
     async def signed_user():
         return principal
 
-    app.dependency_overrides[get_current_principal] = signed_user
+    app_dependency_overrides[get_current_principal] = signed_user
     lookup = AsyncMock(side_effect=AssertionError("Denied selection must not load an agent"))
     monkeypatch.setattr(direct_run_endpoints, "get_agent_by_id", lookup)
     monkeypatch.setattr(sub_agent_start_service, "require_sub_agent", lookup)
@@ -2248,7 +2254,7 @@ async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_
 @pytest.mark.parametrize("configured_skills", [None, ["skill-scoped"]])
 @pytest.mark.parametrize("configured_artifacts", [None, [], ["artifact-scoped"]])
 async def test_subagent_run_direct_applies_signed_settings_and_effective_resource_maximum(
-    test_registry, monkeypatch, configured_skills, configured_artifacts
+    app_dependency_overrides, test_registry, monkeypatch, configured_skills, configured_artifacts
 ):
     master = Agent(name="MainAgent", description="scoped direct sub-agent context")
     sub_agent = MinimalSubAgent()
@@ -2295,7 +2301,7 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
             origin_type=kwargs.get("origin_type"),
         )
 
-    app.dependency_overrides[get_current_principal] = _scoped_user
+    app_dependency_overrides[get_current_principal] = _scoped_user
     monkeypatch.setattr(sub_agent_start_service, "_apply_agent_defaults", _capture_agent_defaults)
     monkeypatch.setattr(
         sub_agent_start_service,
@@ -2353,6 +2359,7 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
     ],
 )
 async def test_subagent_run_direct_rejects_resource_requests_that_broaden_signed_maximum(
+    app_dependency_overrides,
     test_registry,
     monkeypatch,
     request_field,
@@ -2373,7 +2380,7 @@ async def test_subagent_run_direct_rejects_resource_requests_that_broaden_signed
     async def _scoped_user():
         return principal
 
-    app.dependency_overrides[get_current_principal] = _scoped_user
+    app_dependency_overrides[get_current_principal] = _scoped_user
     monkeypatch.setattr(sub_agent_start_service, "_resolve_or_create_conversation", resolve_conversation)
     payload = {
         "message": "run",

@@ -9,18 +9,17 @@ from typing import Any
 from unittest.mock import AsyncMock
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from mcp_types import Implementation, ListToolsResult, ServerCapabilities, Tool as SdkTool
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.asgi import app
 from app.endpoints import (
     mcp_server_oauth as mcp_oauth_module,
     mcp_server_provisioning as mcp_provisioning_module,
     mcp_servers as mcp_endpoint_module,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import tenant_context
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
@@ -31,6 +30,7 @@ from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryR
 from framework.mcp.models import McpServerRecord, McpServerSummaryRecord
 from framework.mcp.service import McpService, McpServiceError, McpToolAlreadyImportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -108,20 +108,11 @@ async def _client(
     *,
     raise_app_exceptions: bool = True,
 ) -> AsyncIterator[AsyncClient]:
-    previous = app.dependency_overrides.get(get_current_user)
-    app.dependency_overrides[get_current_user] = lambda: current_user
-    try:
-        transport = ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
-        async with (
-            tenant_context(current_user.tenant_name),
-            AsyncClient(transport=transport, base_url="http://test") as client,
-        ):
-            yield client
-    finally:
-        if previous is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous
+    async with (
+        tenant_context(current_user.tenant_name),
+        authenticated_client(current_user, raise_app_exceptions=raise_app_exceptions) as client,
+    ):
+        yield client
 
 
 def _server(**overrides: Any) -> McpServerRecord:

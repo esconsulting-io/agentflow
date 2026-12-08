@@ -97,7 +97,7 @@ class _StubTenantLLMService:
 
 
 @pytest.fixture
-def client_with_stub_registry(monkeypatch):
+def client_with_stub_registry(app_dependency_overrides, monkeypatch):
     # Surgical teardown: pop only the override we installed so we don't
     # clobber module/session-scoped overrides from sibling tests, and
     # reset the tenant registry to None (tests/api/ has no autouse
@@ -112,7 +112,7 @@ def client_with_stub_registry(monkeypatch):
 
     monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", allow_provider_access)
     monkeypatch.setattr("app.endpoints.agents.list_agent_catalog", AsyncMock(return_value=[]))
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
         tenant_name="contoso",
@@ -120,7 +120,6 @@ def client_with_stub_registry(monkeypatch):
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     finally:
-        app.dependency_overrides.pop(get_current_user, None)
         set_current_tenant(None)
         set_agent_registry(None)
 
@@ -519,13 +518,15 @@ async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
     assert [item["id"] for item in enabled_response.json()] == [model_id]
 
 
-async def test_models_applies_runtime_scoped_availability(client_with_stub_registry, monkeypatch):
+async def test_models_applies_runtime_scoped_availability(
+    app_dependency_overrides, client_with_stub_registry, monkeypatch
+):
     monkeypatch.setattr(
         _StubTenantLLMService,
         "policy",
         TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
     )
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("runtime|scoped-user"),
         email="scoped-user@example.com",
         tenant_name="contoso",

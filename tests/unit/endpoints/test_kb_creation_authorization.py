@@ -1,13 +1,12 @@
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
-from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.asgi import app
 from app.endpoints.knowledge_bases import create_from_files, create_from_url
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import set_current_tenant
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -28,21 +27,10 @@ def _principal(*, is_admin: bool) -> AuthenticatedPrincipal:
 
 
 async def _post_as(principal: AuthenticatedPrincipal, path: str, **request_kwargs: object):
-    async def _current_user() -> AuthenticatedPrincipal:
-        set_current_tenant(principal.tenant_name)
-        return principal
-
-    previous = app.dependency_overrides.get(get_current_user)
-    app.dependency_overrides[get_current_user] = _current_user
     try:
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
+        async with authenticated_client(principal, bind_tenant=True) as client:
             return await client.post(path, **request_kwargs)
     finally:
-        if previous is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous
         set_current_tenant(None)
 
 

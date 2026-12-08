@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 
 @pytest.fixture
-def _auth_override():
+def _auth_override(app_dependency_overrides):
     async def _mock_user():
         return authenticated_principal_fixture(
             user_id=canonical_test_user_id("auth0|test-user"),
@@ -23,13 +23,9 @@ def _auth_override():
             token_scopes=["agentflow:conversations:debug"],
         )
 
-    app.dependency_overrides[get_current_user] = _mock_user
-    app.dependency_overrides[get_current_principal] = _mock_user
-    try:
-        yield
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-        app.dependency_overrides.pop(get_current_principal, None)
+    app_dependency_overrides[get_current_user] = _mock_user
+    app_dependency_overrides[get_current_principal] = _mock_user
+    yield
 
 
 async def _unexpected_async_call(*_args, **_kwargs):
