@@ -17,6 +17,8 @@ Hit = tuple[int, str]
 
 # Calls that open (and own) a fresh session.
 _OPENERS = frozenset({"async_session_factory", "get_async_session"})
+# Helpers that join the caller's session or open one; using any of them marks a module as converted.
+_SCOPE_HELPERS = frozenset({"session_scope", "write_scope", "tenant_session_scope", "tenant_write_scope"})
 
 _TIMEOUT_SETTING = re.compile(r"\b(statement_timeout|lock_timeout|idle_in_transaction_session_timeout)\b")
 _HNSW_SET = re.compile(r"SET\s+LOCAL\s+hnsw\.", re.IGNORECASE)
@@ -108,12 +110,18 @@ def session_open(file: SourceFile) -> Iterator[Hit]:
 
 
 def mixed_session_styles(file: SourceFile) -> Iterator[Hit]:
-    """QRY-1: a module that uses ``session_scope`` and still opens raw sessions elsewhere."""
-    if not any(_call_name(call.func) == "session_scope" for call in file.of(ast.Call)):
+    """QRY-1: a module that uses a scope helper and still opens raw sessions elsewhere.
+
+    Calling any of ``session_scope``, ``write_scope``, ``tenant_session_scope`` or ``tenant_write_scope`` marks the
+    module as converted; after that it must not call ``async_session_factory()`` or ``get_async_session()``. A module
+    with raw opens and no helper is not converted yet; ``QRY-1/session-open`` covers it.
+    """
+    helpers = sorted({name for call in file.of(ast.Call) if (name := _call_name(call.func)) in _SCOPE_HELPERS})
+    if not helpers:
         return
     raw_opens = sum(opens for _node, opens in _session_opens(file.tree))
     if raw_opens:
-        yield 1, f"module mixes session_scope with {raw_opens} raw session open(s)"
+        yield 1, f"module mixes {'/'.join(helpers)} with {raw_opens} raw session open(s)"
 
 
 # ------------------------------------------------------------------------------------------------- QRY-4

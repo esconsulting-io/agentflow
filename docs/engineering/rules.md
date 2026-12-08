@@ -3278,7 +3278,7 @@ def by_keyword(response) -> float | None:
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
 - Waiver: `# allow[QRY-1/mixed-session-styles:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: A half-converted module reads as converted while some of its functions still take their own checkout.
-- Fix: Finish the module: every data-access function takes `session` and opens through `session_scope`; raw opens stay only in boundary functions.
+- Fix: Finish the module: once it calls any of `session_scope`, `write_scope`, `tenant_session_scope` or `tenant_write_scope`, every data-access function takes `session` and opens through those helpers (reads through `session_scope`, writes through `write_scope`); raw opens stay only in boundary functions.
 - Good example in the tree: `framework/utils/db_session.py:1`
 
 Violation (`framework/rules_fixture.py`):
@@ -3295,6 +3295,38 @@ async def scoped(db, session=None):
 async def raw(db, session_id):
     async with db.async_session_factory() as s:
         return s, session_id
+```
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+"""Writes through tenant_write_scope, still opens a raw session."""
+
+
+async def save(row, *, session=None):
+    async with tenant_write_scope(session) as s:
+        s.add(row)
+
+
+async def load(row_id):
+    async for s in get_async_session():
+        return await s.get(row_id)
+```
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+"""A module that converted only its writes, through write_scope."""
+
+
+async def save(db, row, *, session=None):
+    async with write_scope(db, session) as s:
+        s.add(row)
+
+
+async def load(db, row_id):
+    async with db.async_session_factory() as s:
+        return await s.get(row_id)
 ```
 
 Compliant (`framework/rules_fixture.py`):
@@ -3316,6 +3348,45 @@ async def scoped(db, session=None):
 async def also_scoped(db, agent_id, *, session=None):
     async with session_scope(db, session) as s:
         return await s.get(agent_id)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+async def load(db, row_id, *, session=None):
+    async with session_scope(db, session) as s:
+        return await s.get(row_id)
+
+
+async def save(db, row, *, session=None):
+    async with write_scope(db, session) as s:
+        s.add(row)
+
+
+async def load_tenant(row_id, *, session=None):
+    async with tenant_session_scope(session) as s:
+        return await s.get(row_id)
+
+
+async def save_tenant(row, *, session=None):
+    async with tenant_write_scope(session) as s:
+        s.add(row)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+"""Not converted yet: raw opens and no scope helper. QRY-1/session-open covers this, not mixed-session-styles."""
+
+
+async def load(db, row_id):
+    async with db.async_session_factory() as s:
+        return await s.get(row_id)
+
+
+async def load_tenant(row_id):
+    async for s in get_async_session():
+        return await s.get(row_id)
 ```
 
 <a id="qry_1_session_open"></a>
