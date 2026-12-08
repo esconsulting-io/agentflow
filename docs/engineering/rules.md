@@ -39,6 +39,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
 | [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
+| [ORG-2/services-files](#org_2_services_files) | new module under framework/services | ratchet | script |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | ratchet | visitor |
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | ratchet | visitor |
@@ -50,6 +51,11 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | ratchet | ruff |
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside the frame channel | block | visitor |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
+| [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
+| [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside framework.llm.litellm_service | ratchet | visitor |
+| [TEST-3/private-patch](#test_3_private_patch) | test patches a leading-underscore production member | ratchet | visitor |
+| [TEST-3/shared-fixture](#test_3_shared_fixture) | fixture name defined in 3+ test modules | ratchet | script |
+| [TEST-3/slow-sleep](#test_3_slow_sleep) | unit/component test sleeps over 50 ms or asserts on elapsed time | ratchet | visitor |
 
 <a id="af_2_runtime_ddl"></a>
 
@@ -1632,6 +1638,17 @@ def by_keyword(response) -> float | None:
     return parse_retry_after(value=response.headers.get("Retry-After"))
 ```
 
+<a id="org_2_services_files"></a>
+
+## ORG-2/services-files: new module under framework/services
+
+- Mode: ratchet
+- Detector: script in `rules/org_2_services_files.py`
+- Scope: framework/services/**; excluding **/__pycache__/**
+- Waiver: none
+- Fix: Put new code in the domain package it belongs to (framework/execution, framework/evals, ...) rather than framework/services; moving a module out lowers the count.
+- Good example in the tree: `framework/batch/job_metadata.py:1`
+
 <a id="qry_1_mixed_session_styles"></a>
 
 ## QRY-1/mixed-session-styles: module mixes session styles
@@ -2075,4 +2092,206 @@ from framework.streaming.response import create_sse_response
 
 def stream(request, events):
     return create_sse_response(request, events)
+```
+
+<a id="test_2_env_skipif"></a>
+
+## TEST-2/env-skipif: skipif conditioned on the environment or settings
+
+- Mode: block
+- Detector: visitor in `rules/test_2_env_skipif.py`
+- Scope: tests/**; excluding **/__pycache__/**
+- Waiver: `# allow[TEST-2/env-skipif:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Fix: Make the test hermetic (fake the service, set the setting in a fixture), or mark it with a registered marker that CI selects explicitly, so a missing variable cannot silently skip it.
+- Good example in the tree: `.agents/skills/agentflow-test-charter/SKILL.md:1`
+
+Violation (`tests/integration/test_example.py`):
+
+```python
+import os
+
+import pytest
+
+from config import settings
+
+
+@pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="needs a key")
+def test_needs_a_key():
+    pass
+
+
+@pytest.mark.skipif(settings.settings.DISABLE_X, reason="off")
+def test_needs_a_setting():
+    pass
+```
+
+Compliant (`tests/integration/test_example.py`):
+
+```python
+import sys
+
+import pytest
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+def test_posix_only():
+    pass
+
+
+@pytest.mark.real_api
+def test_selected_explicitly():
+    pass
+```
+
+<a id="test_3_litellm_internals"></a>
+
+## TEST-3/litellm-internals: test patch target inside framework.llm.litellm_service
+
+- Mode: ratchet
+- Detector: visitor in `rules/test_3_litellm_internals.py`
+- Scope: tests/**; excluding **/__pycache__/**
+- Waiver: `# allow[TEST-3/litellm-internals:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Fix: Fake the provider at the transport seam (the LLM test double or an httpx mock transport) instead of patching litellm_service internals.
+- Good example in the tree: `tests/TESTING_GUIDELINES.md:11`
+
+Violation (`tests/unit/framework/llm/test_example.py`):
+
+```python
+from unittest.mock import patch
+
+from framework.llm import litellm_service
+
+
+def test_reaches_into_litellm_service(monkeypatch):
+    with patch("framework.llm.litellm_service.acompletion"):
+        pass
+    monkeypatch.setattr(litellm_service, "acompletion", None)
+```
+
+Compliant (`tests/unit/framework/llm/test_example.py`):
+
+```python
+from unittest.mock import patch
+
+
+def test_fakes_the_transport():
+    with patch("framework.llm.http_client.build_client"):
+        pass
+```
+
+<a id="test_3_private_patch"></a>
+
+## TEST-3/private-patch: test patches a leading-underscore production member
+
+- Mode: ratchet
+- Detector: visitor in `rules/test_3_private_patch.py`
+- Scope: tests/**; excluding **/__pycache__/**
+- Waiver: `# allow[TEST-3/private-patch:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: A private-name patch breaks on every internal refactor and passes while the public contract breaks.
+- Fix: Fake at the seam: patch the public function, inject a fake through the constructor or a fixture, or drive the behaviour through the public API. Counts `patch("pkg.mod._name")`, `monkeypatch.setattr("pkg.mod._name", ...)` and `patch.object(obj, "_name")` / `monkeypatch.setattr(obj, "_name", ...)` where `obj` was imported from production code.
+- Good example in the tree: `tests/TESTING_GUIDELINES.md:21`
+
+Violation (`tests/unit/framework/test_example.py`):
+
+```python
+from unittest.mock import patch
+
+from framework.agents import executable
+
+
+def test_private_string_target(monkeypatch):
+    with patch("framework.agents.executable._persist"):
+        pass
+    monkeypatch.setattr("framework.agents.executable._persist", None)
+
+
+def test_private_object_target(monkeypatch):
+    with patch.object(executable, "_persist"):
+        pass
+    monkeypatch.setattr(executable, "_persist", None)
+```
+
+Compliant (`tests/unit/framework/test_example.py`):
+
+```python
+from unittest.mock import patch
+
+from framework.agents import executable
+
+
+class _LocalFake:
+    _state = 0
+
+
+def test_public_and_non_production_targets(monkeypatch):
+    with patch("framework.agents.executable.persist"):
+        pass
+    with patch("tests.helpers._fake_clock"):
+        pass
+    monkeypatch.setattr(executable, "__doc__", "")
+    monkeypatch.setattr(_LocalFake, "_state", 1)
+```
+
+<a id="test_3_shared_fixture"></a>
+
+## TEST-3/shared-fixture: fixture name defined in 3+ test modules
+
+- Mode: ratchet
+- Detector: script in `rules/test_3_shared_fixture.py`
+- Scope: tests/**; excluding **/__pycache__/**
+- Waiver: none
+- Fix: Define the fixture once in the nearest shared conftest.py (or a tests/fixtures module) and delete the copies; give genuinely different fixtures different names.
+- Good example in the tree: `tests/conftest.py:1`
+
+<a id="test_3_slow_sleep"></a>
+
+## TEST-3/slow-sleep: unit/component test sleeps over 50 ms or asserts on elapsed time
+
+- Mode: ratchet
+- Detector: visitor in `rules/test_3_slow_sleep.py`
+- Scope: tests/unit/**, tests/component/**; excluding **/__pycache__/**
+- Waiver: `# allow[TEST-3/slow-sleep:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Fix: Wait on the event itself (an asyncio.Event, the awaited task, a polled condition with a deadline) and drive time with a fake clock instead of sleeping or asserting on wall-clock durations.
+- Good example in the tree: `tests/conftest.py:1`
+
+Violation (`tests/unit/framework/test_example.py`):
+
+```python
+import asyncio
+import time
+
+
+async def test_sleeps():
+    await asyncio.sleep(0.5)
+    time.sleep(1)
+
+
+def test_wall_clock():
+    start = time.perf_counter()
+    elapsed = time.perf_counter() - start
+    assert elapsed < 1.0
+```
+
+Compliant (`tests/unit/framework/test_example.py`):
+
+```python
+import asyncio
+
+
+async def test_waits_for_the_event():
+    done = asyncio.Event()
+    asyncio.get_running_loop().call_soon(done.set)
+    await asyncio.wait_for(done.wait(), timeout=1)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0.01)
+```
+
+Compliant (`tests/integration/test_example.py`):
+
+```python
+import asyncio
+
+
+async def test_out_of_scope():
+    await asyncio.sleep(1)
 ```
