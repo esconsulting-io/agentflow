@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile
@@ -385,6 +385,15 @@ async def get_slack_settings(
     return await _settings_response(request, current_user.tenant_name, app_settings, bot_id)
 
 
+class _SlackAppSettingsUpdates(TypedDict, total=False):
+    """The Slack app settings fields a request sent; unsent fields keep their stored value."""
+
+    client_id: str | None
+    client_secret: str | None
+    signing_secret: str | None
+    app_token: str | None
+
+
 @router.put("/settings", response_model=SlackSettingsResponse)
 async def save_slack_settings(
     request_body: SlackAppSettingsRequest,
@@ -392,10 +401,16 @@ async def save_slack_settings(
     current_user: _SlackAdmin,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackSettingsResponse:
-    updates: dict[str, str | None] = {}
-    for field_name in ("client_id", "client_secret", "signing_secret", "app_token"):
-        if field_name in request_body.model_fields_set:
-            updates[field_name] = getattr(request_body, field_name)
+    sent = request_body.model_fields_set
+    updates: _SlackAppSettingsUpdates = {}
+    if "client_id" in sent:
+        updates["client_id"] = request_body.client_id
+    if "client_secret" in sent:
+        updates["client_secret"] = request_body.client_secret
+    if "signing_secret" in sent:
+        updates["signing_secret"] = request_body.signing_secret
+    if "app_token" in sent:
+        updates["app_token"] = request_body.app_token
     try:
         app_settings = await get_slack_integration_service(bot_id).save_app_settings(
             tenant_id=current_user.tenant_name,

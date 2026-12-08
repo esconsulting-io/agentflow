@@ -27,6 +27,7 @@ from framework.tools.jsdoc_tool_parser import (
 )
 from framework.tools.sandbox.module_source import load_module_source
 from framework.tools.tool import reject_reserved_tool_parameters
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -93,6 +94,7 @@ async def import_customer_toolkit(
     source: str,
     module_name: str,
     filename: str = "module.ts",
+    session: AsyncSession | None = None,
 ) -> CustomerToolkitImportResult:
     """Validate, archive, and import a tenant JavaScript toolkit module."""
     _require_toolkit_tenant(principal)
@@ -110,7 +112,7 @@ async def import_customer_toolkit(
 
     imported: list[ImportedToolkitTool] = []
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as session:
         await acquire_locks(session, [f"toolkit:{module_name}"])
         await _lock_tool_names_for_import(session, [tool.name for tool in discovered])
         existing_by_name = await _load_existing_module_tools(session, module_name)
@@ -216,11 +218,11 @@ async def import_customer_toolkit(
     return CustomerToolkitImportResult(module_name=module_name, sha256=digest, s3_key=s3_key, tools=imported)
 
 
-async def list_customer_toolkits() -> list[dict[str, Any]]:
+async def list_customer_toolkits(*, session: AsyncSession | None = None) -> list[dict[str, Any]]:
     """List active customer toolkit modules inferred from tool metadata."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa.text(
                 "SELECT id::text AS id, name, extra_metadata AS metadata, "
                 "configuration->>'export_name' AS export_name FROM tools "
@@ -281,13 +283,13 @@ async def export_customer_toolkit(module_name: str) -> dict[str, Any]:
 
 
 async def uninstall_customer_toolkit(
-    module_name: str, *, principal: AuthenticatedPrincipal
+    module_name: str, *, principal: AuthenticatedPrincipal, session: AsyncSession | None = None
 ) -> CustomerToolkitUninstallResult:
     """Archive all tools imported from one module."""
     _require_toolkit_tenant(principal)
     validate_module_name(module_name)
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as session:
         await acquire_locks(session, [f"toolkit:{module_name}"])
         tools = await _load_module_tools(module_name, session=session)
         if not tools:
@@ -502,11 +504,8 @@ async def _load_module_tools(module_name: str, *, session: AsyncSession | None =
         "source": TOOLKIT_TOOL_SOURCE,
         "module_name": module_name,
     }
-    if session is not None:
-        result = await session.execute(query, params)
-        return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
-    async with (await get_database()).async_session_factory() as raw_session:
-        result = await raw_session.execute(query, params)
+    async with session_scope(await get_database(), session) as read_session:
+        result = await read_session.execute(query, params)
         return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
 

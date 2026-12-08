@@ -309,6 +309,14 @@ class _SaveSession(_LookupSession):
     async def commit(self):
         return None
 
+    async def flush(self):
+        return None
+
+    @contextlib.asynccontextmanager
+    async def begin(self):
+        yield self
+        await self.commit()
+
 
 class _MetadataUpdateSession(_SaveSession):
     def __init__(self, row):

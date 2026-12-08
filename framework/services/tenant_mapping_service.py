@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -19,6 +20,10 @@ from framework.services._scoped_storage_common import (
     validate_required_string,
 )
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +65,7 @@ class TenantMappingService:
         external_scope_id: str,
         agentflow_tenant: str,
         display_name: str | None = None,
+        session: AsyncSession | None = None,
     ) -> TenantMapping:
         provider = validate_key(provider, "provider")
         external_scope_type = validate_key(external_scope_type, "external_scope_type")
@@ -84,7 +90,7 @@ class TenantMappingService:
         ).returning(TenantMappingModel)
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as session:
             await validate_scope_writes_in_session(
                 session,
                 (
@@ -95,7 +101,6 @@ class TenantMappingService:
             )
             result = await session.execute(stmt)
             row = result.scalar_one()
-            await session.commit()
             return _mapping_from_model(row)
 
     async def list_mappings(
@@ -104,6 +109,7 @@ class TenantMappingService:
         provider: str | None = None,
         external_scope_type: str | None = None,
         agentflow_tenant: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[TenantMapping]:
         conditions = []
         if provider is not None:
@@ -128,8 +134,8 @@ class TenantMappingService:
         )
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(stmt)
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(stmt)
             return [_mapping_from_model(row) for row in result.scalars().all()]
 
     async def delete_mapping(
@@ -138,6 +144,7 @@ class TenantMappingService:
         provider: str,
         external_scope_type: str,
         external_scope_id: str,
+        session: AsyncSession | None = None,
     ) -> bool:
         provider = validate_key(provider, "provider")
         external_scope_type = validate_key(external_scope_type, "external_scope_type")
@@ -154,8 +161,7 @@ class TenantMappingService:
         )
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as session:
             result = await session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
-            await session.commit()
             return deleted_id is not None

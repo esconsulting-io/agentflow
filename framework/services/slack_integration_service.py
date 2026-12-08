@@ -14,7 +14,7 @@ import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlsplit
 import uuid
 
@@ -56,7 +56,11 @@ from framework.slack.provisioning_models import PROVISIONING_KEY, SlackProvision
 from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -391,14 +395,14 @@ class SlackIntegrationService:
         self.bot_id = bot_id
         self._encryption = None
 
-    async def list_bots(self, *, tenant_id: str) -> list[SlackBot]:
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            rows = await session.execute(sa.select(SlackBot).order_by(SlackBot.name, SlackBot.id))
+    async def list_bots(self, *, tenant_id: str, session: AsyncSession | None = None) -> list[SlackBot]:
+        async with self._database_for_tenant(tenant_id) as db, session_scope(db, session) as read_session:
+            rows = await read_session.execute(sa.select(SlackBot).order_by(SlackBot.name, SlackBot.id))
             return list(rows.scalars())
 
-    async def require_bot(self, *, tenant_id: str) -> SlackBot:
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            bot = await session.get(SlackBot, self.bot_id)
+    async def require_bot(self, *, tenant_id: str, session: AsyncSession | None = None) -> SlackBot:
+        async with self._database_for_tenant(tenant_id) as db, session_scope(db, session) as read_session:
+            bot = await read_session.get(SlackBot, self.bot_id)
             if bot is None:
                 raise SlackAppNotConfiguredError("Slack bot not found.")
             return bot
@@ -413,8 +417,9 @@ class SlackIntegrationService:
         bot_scopes: list[str],
         is_active: bool,
         updated_by_user_id: str,
+        session: AsyncSession | None = None,
     ) -> SlackBot:
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             agent = await session.get(Agent, agent_id)
             if agent is None or not bool(agent.is_active):
                 raise ValueError("Select an active agent in this tenant.")
@@ -440,7 +445,7 @@ class SlackIntegrationService:
             bot.bot_scopes = required_scopes
             bot.is_active = is_active
             bot.updated_by_user_id = updated_by_user_id
-            await session.commit()
+            await session.flush()
             await session.refresh(bot)
             return bot
 
@@ -478,8 +483,8 @@ class SlackIntegrationService:
             raise RuntimeError(f"Slack {field_name} decrypted to an empty value.")
         return token
 
-    async def get_app_settings(self, *, tenant_id: str) -> SlackAppSettings:
-        row = await self._get_slack_app_row(tenant_id)
+    async def get_app_settings(self, *, tenant_id: str, session: AsyncSession | None = None) -> SlackAppSettings:
+        row = await self._get_slack_app_row(tenant_id, session=session)
         if row is None:
             return SlackAppSettings(
                 client_id=None,
@@ -530,6 +535,7 @@ class SlackIntegrationService:
         client_secret: str | None | object = _UNSET,
         signing_secret: str | None | object = _UNSET,
         app_token: str | None | object = _UNSET,
+        session: AsyncSession | None = None,
     ) -> SlackAppSettings:
         tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
         updated_by = _normalize_non_empty(updated_by_user_id, field_name="updated_by_user_id", max_length=255)
@@ -540,8 +546,8 @@ class SlackIntegrationService:
             SLACK_APP_TOKEN_FIELD: app_token,
         }
 
-        async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
-            result = await session.execute(
+        async with self._database_for_tenant(tenant) as db, write_scope(db, session) as write_session:
+            result = await write_session.execute(
                 sa.select(SlackBot)
                 .where(
                     sa.and_(
@@ -582,7 +588,7 @@ class SlackIntegrationService:
                 row = SlackBot(
                     id=self.bot_id,
                     agent_id=(
-                        await session.execute(sa.select(Agent.id).where(Agent.name == MAIN_AGENT_NAME))
+                        await write_session.execute(sa.select(Agent.id).where(Agent.name == MAIN_AGENT_NAME))
                     ).scalar_one(),
                     name="Default Slack bot",
                     bot_scopes=_normalize_scopes(settings.SLACK_BOT_SCOPES),
@@ -592,20 +598,19 @@ class SlackIntegrationService:
                     created_by_user_id=updated_by,
                     updated_by_user_id=updated_by,
                 )
-                session.add(row)
+                write_session.add(row)
             else:
                 row.encrypted_credentials = encrypted_credentials
                 row.credentials_metadata = metadata
                 row.updated_by_user_id = updated_by
             try:
-                await session.commit()
+                await write_session.flush()
             except IntegrityError as exc:
-                await session.rollback()
                 if constraint_name(exc) != "uq_slack_bots_client":
                     raise
                 raise ValueError("This Slack application already belongs to another bot binding.") from exc
 
-        return await self.get_app_settings(tenant_id=tenant)
+        return await self.get_app_settings(tenant_id=tenant, session=session)
 
     async def get_app_credentials(self, *, tenant_id: str) -> SlackAppCredentials:
         row = await self._get_slack_app_row(tenant_id)
@@ -672,38 +677,43 @@ class SlackIntegrationService:
         tenant_id: str,
         admin_user_id: str,
         redirect_uri: str | None = None,
+        session: AsyncSession | None = None,
     ) -> str:
         tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
         admin = _normalize_non_empty(admin_user_id, field_name="admin_user_id", max_length=255)
         now = utc_now_aware()
         expires_at = now + timedelta(seconds=SLACK_OAUTH_STATE_TTL_SECONDS)
 
-        async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
-            if await session.get(SlackBot, self.bot_id) is None:
-                raise SlackAppNotConfiguredError("Slack bot not found.")
-            await session.execute(
-                sa.delete(SlackOAuthState)
-                .where(SlackOAuthState.bot_id == self.bot_id)
-                .where(SlackOAuthState.expires_at < now)
-            )
-            for _attempt in range(3):
+        async with self._database_for_tenant(tenant) as db:
+            # Each attempt is its own transaction: a state collision rolls back the expired-state cleanup with it.
+            for attempt in range(3):
                 state = new_slack_oauth_state()
-                session.add(
-                    SlackOAuthState(
-                        bot_id=self.bot_id,
-                        state=state,
-                        tenant_id=tenant,
-                        admin_user_id=admin,
-                        redirect_uri=_resolve_oauth_redirect_uri(redirect_uri),
-                        expires_at=expires_at,
-                        created_at=now,
-                    )
-                )
                 try:
-                    await session.commit()
+                    async with write_scope(db, session) as write_session:
+                        if attempt == 0:
+                            if await write_session.get(SlackBot, self.bot_id) is None:
+                                raise SlackAppNotConfiguredError("Slack bot not found.")
+                            await write_session.execute(
+                                sa.delete(SlackOAuthState)
+                                .where(SlackOAuthState.bot_id == self.bot_id)
+                                .where(SlackOAuthState.expires_at < now)
+                            )
+                        write_session.add(
+                            SlackOAuthState(
+                                bot_id=self.bot_id,
+                                state=state,
+                                tenant_id=tenant,
+                                admin_user_id=admin,
+                                redirect_uri=_resolve_oauth_redirect_uri(redirect_uri),
+                                expires_at=expires_at,
+                                created_at=now,
+                            )
+                        )
+                        await write_session.flush()
                     return state
                 except IntegrityError:
-                    await session.rollback()
+                    if session is not None:  # The caller's transaction is aborted; it cannot retry here.
+                        raise
             raise RuntimeError("Could not create a unique Slack OAuth state.")
 
     async def consume_oauth_state(
@@ -713,6 +723,7 @@ class SlackIntegrationService:
         admin_user_id: str,
         state: str,
         redirect_uri: str | None = None,
+        session: AsyncSession | None = None,
     ) -> None:
         tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
         admin = _normalize_non_empty(admin_user_id, field_name="admin_user_id", max_length=255)
@@ -720,7 +731,7 @@ class SlackIntegrationService:
         expected_redirect_uri = _resolve_oauth_redirect_uri(redirect_uri)
         now = utc_now_aware()
 
-        async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant) as db, write_scope(db, session) as session:
             result = await session.execute(self._valid_oauth_state_query(normalized_state).with_for_update())
             oauth_state = result.scalar_one_or_none()
             if self._oauth_state_is_invalid(
@@ -732,7 +743,6 @@ class SlackIntegrationService:
             ):
                 raise ValueError("Invalid or expired Slack OAuth state.")
             oauth_state.consumed_at = now
-            await session.commit()
 
     def _valid_oauth_state_query(self, state: str):
         return (
@@ -848,6 +858,7 @@ class SlackIntegrationService:
         installed_by_slack_user_id: str | None = None,
         incoming_webhook: dict[str, Any] | None = None,
         response_metadata: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> SlackInstallation:
         team_id = _normalize_non_empty(slack_team_id or "", field_name="slack_team_id", max_length=64)
         encrypted_bot_token = self._encrypt_token(bot_token)
@@ -855,7 +866,7 @@ class SlackIntegrationService:
             raise ValueError("bot_token is required")
         encrypted_user_token = self._encrypt_token(user_token)
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             result = await session.execute(
                 sa.select(SlackInstallation)
                 .where(SlackInstallation.bot_id == self.bot_id)
@@ -900,16 +911,16 @@ class SlackIntegrationService:
             installation.disabled_at = None
             installation.updated_at = utc_now_aware()
 
-            await session.commit()
+            await session.flush()
             await session.refresh(installation)
             return installation
 
-    async def _get_slack_app_row(self, tenant_id: str) -> SlackBot | None:
+    async def _get_slack_app_row(self, tenant_id: str, *, session: AsyncSession | None = None) -> SlackBot | None:
         tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
         async with self._database_for_tenant(tenant) as db:
             try:
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
+                async with session_scope(db, session) as read_session:
+                    result = await read_session.execute(
                         sa.select(SlackBot).where(
                             sa.and_(
                                 SlackBot.id == self.bot_id,
@@ -918,7 +929,7 @@ class SlackIntegrationService:
                     )
                     return result.scalar_one_or_none()
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     logger.debug(f"slack_bots table not found. No Slack app settings for {tenant}.")
                     return None
                 raise
@@ -942,10 +953,12 @@ class SlackIntegrationService:
             raise RuntimeError(f"Slack app credential {field_name} decrypted to an empty value.")
         return value
 
-    async def list_installations(self, *, tenant_id: str, include_disabled: bool = False) -> list[SlackInstallation]:
+    async def list_installations(
+        self, *, tenant_id: str, include_disabled: bool = False, session: AsyncSession | None = None
+    ) -> list[SlackInstallation]:
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
+                async with session_scope(db, session) as read_session:
                     query = (
                         sa.select(SlackInstallation)
                         .where(SlackInstallation.bot_id == self.bot_id)
@@ -953,10 +966,10 @@ class SlackIntegrationService:
                     )
                     if not include_disabled:
                         query = query.where(SlackInstallation.is_enabled)
-                    result = await session.execute(query)
+                    result = await read_session.execute(query)
                     return list(result.scalars().all())
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return []
                 raise
 
@@ -966,11 +979,12 @@ class SlackIntegrationService:
         tenant_id: str,
         slack_team_id: str,
         include_disabled: bool = False,
+        session: AsyncSession | None = None,
     ) -> SlackInstallation | None:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
+                async with session_scope(db, session) as read_session:
                     query = (
                         sa.select(SlackInstallation)
                         .where(SlackInstallation.bot_id == self.bot_id)
@@ -978,10 +992,10 @@ class SlackIntegrationService:
                     )
                     if not include_disabled:
                         query = query.where(SlackInstallation.is_enabled)
-                    result = await session.execute(query)
+                    result = await read_session.execute(query)
                     return result.scalar_one_or_none()
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return None
                 raise
 
@@ -1028,6 +1042,7 @@ class SlackIntegrationService:
         *,
         tenant_id: str,
         slack_team_ids: Iterable[str],
+        session: AsyncSession | None = None,
     ) -> dict[str, SlackInstallationTokens]:
         team_ids = sorted(
             {_normalize_non_empty(team_id, field_name="slack_team_id", max_length=64) for team_id in slack_team_ids}
@@ -1037,8 +1052,8 @@ class SlackIntegrationService:
 
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
+                async with session_scope(db, session) as read_session:
+                    result = await read_session.execute(
                         sa.select(
                             SlackInstallation.slack_team_id,
                             SlackInstallation.is_enabled,
@@ -1054,7 +1069,7 @@ class SlackIntegrationService:
                     )
                     installations_by_team = {row.slack_team_id: row for row in result.all()}
             except ProgrammingError as exc:
-                if sqlstate(exc) != PG_UNDEFINED_TABLE:
+                if session is not None or sqlstate(exc) != PG_UNDEFINED_TABLE:
                     raise
                 installations_by_team = {}
 
@@ -1080,9 +1095,10 @@ class SlackIntegrationService:
         tenant_id: str,
         slack_team_id: str,
         is_enabled: bool,
+        session: AsyncSession | None = None,
     ) -> SlackInstallation:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             result = await session.execute(
                 sa.select(SlackInstallation)
                 .where(SlackInstallation.bot_id == self.bot_id)
@@ -1094,14 +1110,16 @@ class SlackIntegrationService:
             installation.is_enabled = bool(is_enabled)
             installation.disabled_at = None if is_enabled else utc_now_aware()
             installation.updated_at = utc_now_aware()
-            await session.commit()
+            await session.flush()
             await session.refresh(installation)
             return installation
 
-    async def revoke_installation(self, *, tenant_id: str, slack_team_id: str) -> None:
+    async def revoke_installation(
+        self, *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+    ) -> None:
         """Remove a Slack workspace installation and its encrypted tokens."""
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             result = await session.execute(
                 sa.select(SlackInstallation)
                 .where(SlackInstallation.bot_id == self.bot_id)
@@ -1111,7 +1129,6 @@ class SlackIntegrationService:
             if installation is None:
                 raise SlackInstallationNotFoundError(f"Slack workspace {team_id!r} is not installed.")
             await session.delete(installation)
-            await session.commit()
 
     async def upsert_user_link(
         self,
@@ -1123,6 +1140,7 @@ class SlackIntegrationService:
         email: str | None,
         display_name: str | None = None,
         linked_by_user_id: str | None = None,
+        session: AsyncSession | None = None,
     ) -> SlackUserLink:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         user_id = _normalize_non_empty(slack_user_id, field_name="slack_user_id", max_length=64)
@@ -1135,7 +1153,7 @@ class SlackIntegrationService:
             raise ValueError("principal_id must identify a human principal")
         normalized_email = _normalize_email(email)
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             try:
                 link = await bind_workspace_identity(
                     session,
@@ -1151,7 +1169,6 @@ class SlackIntegrationService:
                 raise SlackUserLinkAssignmentConflictError(
                     "The Slack user or principal is already linked to another identity in this workspace."
                 ) from exc
-            await session.commit()
             return link
 
     async def deactivate_user_link(
@@ -1160,10 +1177,11 @@ class SlackIntegrationService:
         tenant_id: str,
         link_id: uuid.UUID,
         updated_by_user_id: str,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Deactivate a workspace link accessible through this bot's installations."""
         actor = _normalize_non_empty(updated_by_user_id, field_name="updated_by_user_id", max_length=255)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             result = await session.execute(
                 sa.update(SlackUserLink)
                 .where(
@@ -1176,7 +1194,6 @@ class SlackIntegrationService:
                 .returning(SlackUserLink.id)
             )
             matched = result.scalar_one_or_none() is not None
-            await session.commit()
             return matched
 
     async def find_user_link_by_slack_user(
@@ -1185,13 +1202,14 @@ class SlackIntegrationService:
         tenant_id: str,
         slack_team_id: str,
         slack_user_id: str,
+        session: AsyncSession | None = None,
     ) -> SlackUserLink | None:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         user_id = _normalize_non_empty(slack_user_id, field_name="slack_user_id", max_length=64)
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
+                async with session_scope(db, session) as read_session:
+                    result = await read_session.execute(
                         sa.select(SlackUserLink).where(
                             SlackUserLink.slack_team_id == team_id,
                             SlackUserLink.slack_user_id == user_id,
@@ -1200,26 +1218,28 @@ class SlackIntegrationService:
                     )
                     return result.scalar_one_or_none()
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return None
                 raise
 
-    async def list_user_links(self, *, tenant_id: str, slack_team_id: str | None = None) -> list[SlackUserLink]:
+    async def list_user_links(
+        self, *, tenant_id: str, slack_team_id: str | None = None, session: AsyncSession | None = None
+    ) -> list[SlackUserLink]:
         team_id = None
         if slack_team_id is not None:
             team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
 
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
+                async with session_scope(db, session) as read_session:
                     query = sa.select(SlackUserLink).where(SlackUserLink.is_active)
                     if team_id is not None:
                         query = query.where(SlackUserLink.slack_team_id == team_id)
                     query = query.order_by(SlackUserLink.updated_at.desc())
-                    result = await session.execute(query)
+                    result = await read_session.execute(query)
                     return list(result.scalars().all())
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return []
                 raise
 
@@ -1231,12 +1251,13 @@ class SlackIntegrationService:
         slack_event_id: str,
         slack_event_type: str | None = None,
         payload: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> tuple[SlackEventReceipt, bool]:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         event_id = _normalize_non_empty(slack_event_id, field_name="slack_event_id", max_length=255)
         event_type = _normalize_optional(slack_event_type, max_length=128)
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             result = await event_receipts.claim_receipt(
                 session,
                 bot_id=self.bot_id,
@@ -1245,7 +1266,6 @@ class SlackIntegrationService:
                 event_type=event_type,
                 payload=payload if payload is not None else {},
             )
-            await session.commit()
             return result
 
     async def mark_event_receipt(
@@ -1256,11 +1276,12 @@ class SlackIntegrationService:
         slack_event_id: str,
         processing_status: str,
         error_info: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> SlackEventReceipt | None:
         event_receipts.validate_processing_status(processing_status)
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         event_id = _normalize_non_empty(slack_event_id, field_name="slack_event_id", max_length=255)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             receipt = await event_receipts.mark_receipt(
                 session,
                 bot_id=self.bot_id,
@@ -1269,7 +1290,6 @@ class SlackIntegrationService:
                 status=processing_status,
                 error_info=error_info,
             )
-            await session.commit()
             return receipt
 
     async def get_latest_event_receipt(
@@ -1278,6 +1298,7 @@ class SlackIntegrationService:
         tenant_id: str,
         slack_team_id: str | None = None,
         processing_status: str | None = None,
+        session: AsyncSession | None = None,
     ) -> SlackEventReceipt | None:
         if processing_status is not None:
             event_receipts.validate_processing_status(processing_status)
@@ -1287,12 +1308,12 @@ class SlackIntegrationService:
 
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
+                async with session_scope(db, session) as read_session:
                     return await event_receipts.latest_receipt(
-                        session, bot_id=self.bot_id, team_id=team_id, status=processing_status
+                        read_session, bot_id=self.bot_id, team_id=team_id, status=processing_status
                     )
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return None
                 raise
 
@@ -1302,9 +1323,10 @@ class SlackIntegrationService:
         tenant_id: str,
         tested_at: datetime,
         error: str | None,
+        session: AsyncSession | None = None,
     ) -> None:
         tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
-        async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant) as db, write_scope(db, session) as session:
             result = await session.execute(
                 sa.select(SlackBot).where(
                     sa.and_(
@@ -1317,7 +1339,6 @@ class SlackIntegrationService:
                 return
             row.last_tested_at = tested_at
             row.last_test_error = str(redact_value(error)) if error else None
-            await session.commit()
 
     async def test_installation_connection(
         self,
@@ -1383,13 +1404,14 @@ class SlackIntegrationService:
         slack_channel_id: str,
         slack_thread_ts: str,
         include_archived: bool = False,
+        session: AsyncSession | None = None,
     ) -> SlackThreadBinding | None:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         channel_id = _normalize_non_empty(slack_channel_id, field_name="slack_channel_id", max_length=64)
         thread_ts = _normalize_non_empty(slack_thread_ts, field_name="slack_thread_ts", max_length=64)
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
+                async with session_scope(db, session) as read_session:
                     query = (
                         sa.select(SlackThreadBinding)
                         .where(SlackThreadBinding.bot_id == self.bot_id)
@@ -1401,10 +1423,10 @@ class SlackIntegrationService:
                     )
                     if not include_archived:
                         query = query.where(SlackThreadBinding.archived_at.is_(None))
-                    result = await session.execute(query)
+                    result = await read_session.execute(query)
                     return result.scalar_one_or_none()
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return None
                 raise
 
@@ -1419,13 +1441,14 @@ class SlackIntegrationService:
         created_by_slack_user_id: str | None = None,
         created_by_user_id: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
     ) -> SlackThreadBinding:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         channel_id = _normalize_non_empty(slack_channel_id, field_name="slack_channel_id", max_length=64)
         thread_ts = _normalize_non_empty(slack_thread_ts, field_name="slack_thread_ts", max_length=64)
         normalized_conversation_id = _normalize_non_empty(conversation_id, field_name="conversation_id", max_length=255)
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             binding = SlackThreadBinding(
                 bot_id=self.bot_id,
                 slack_team_id=team_id,
@@ -1437,7 +1460,7 @@ class SlackIntegrationService:
                 extra_metadata=extra_metadata or {},
             )
             session.add(binding)
-            await session.commit()
+            await session.flush()
             await session.refresh(binding)
             return binding
 
@@ -1495,6 +1518,7 @@ class SlackIntegrationService:
         slack_thread_ts: str,
         extra_metadata: dict[str, Any],
         last_slack_message_ts: str | None = None,
+        session: AsyncSession | None = None,
     ) -> SlackThreadBinding | None:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         channel_id = _normalize_non_empty(slack_channel_id, field_name="slack_channel_id", max_length=64)
@@ -1504,8 +1528,8 @@ class SlackIntegrationService:
 
         async with self._database_for_tenant(tenant_id) as db:
             try:
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
+                async with write_scope(db, session) as write_session:
+                    result = await write_session.execute(
                         sa.select(SlackThreadBinding)
                         .where(SlackThreadBinding.bot_id == self.bot_id)
                         .where(
@@ -1523,11 +1547,11 @@ class SlackIntegrationService:
                     binding.extra_metadata = {**existing_metadata, **metadata_patch}
                     if normalized_last_message_ts is not None:
                         binding.last_slack_message_ts = normalized_last_message_ts
-                    await session.commit()
-                    await session.refresh(binding)
+                    await write_session.flush()
+                    await write_session.refresh(binding)
                     return binding
             except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
                     return None
                 raise
 
@@ -1537,7 +1561,9 @@ def get_slack_integration_service(bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID) -> S
     return SlackIntegrationService(bot_id=bot_id)
 
 
-async def resolve_workspace_slack_bot_id(*, tenant_id: str, slack_team_id: str) -> uuid.UUID:
+async def resolve_workspace_slack_bot_id(
+    *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+) -> uuid.UUID:
     """The active bot whose enabled installation serves a workspace for human self-linking.
 
     User links are keyed by workspace, not bot, so every app installed in the
@@ -1548,9 +1574,9 @@ async def resolve_workspace_slack_bot_id(*, tenant_id: str, slack_team_id: str) 
     team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
     async with tenant_context(tenant):
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as read_session:
             bot_id = (
-                await session.execute(
+                await read_session.execute(
                     sa.select(SlackInstallation.bot_id)
                     .join(SlackBot, SlackBot.id == SlackInstallation.bot_id)
                     .where(

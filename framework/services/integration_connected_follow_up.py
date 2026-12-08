@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
@@ -27,6 +27,10 @@ from framework.services.agent_chat_runtime import conversation_run_freshness, se
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 _running_stops: dict[tuple[str | None, str], set[asyncio.Event]] = {}
 
@@ -36,10 +40,12 @@ def stop_local_integration_follow_up(request_id: str) -> None:
         token.set()
 
 
-async def _completion_prompt(*, conversation_id: str, request_id: str) -> str | None:
-    async with (await get_database()).async_session_factory() as session:
+async def _completion_prompt(
+    *, conversation_id: str, request_id: str, session: AsyncSession | None = None
+) -> str | None:
+    async with session_scope(await get_database(), session) as read_session:
         record = (
-            await session.execute(
+            await read_session.execute(
                 sa.text(f"""
             SELECT action.dismissed_at, action.resolved_at, connected.content, EXISTS (
                 SELECT 1 FROM conversation_parts newer

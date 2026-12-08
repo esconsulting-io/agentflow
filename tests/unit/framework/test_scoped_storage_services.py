@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -63,6 +65,12 @@ class _RecordingSession:
 
     async def commit(self) -> None:
         self.commits += 1
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[_RecordingSession]:
+        """Mirror ``AsyncSession.begin()``: commit when the block exits cleanly."""
+        yield self
+        await self.commit()
 
 
 class _RecordingDatabase:
