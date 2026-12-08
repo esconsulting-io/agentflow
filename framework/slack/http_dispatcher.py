@@ -20,6 +20,7 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
 )
 from framework.slack import jobs
+from framework.slack.actions import SlackMessageAction, normalize_registered_action
 from framework.slack.commands import SlackCommand
 from framework.slack.events import SlackTurn, normalize_slack_event
 from framework.slack.http_events import (
@@ -110,7 +111,12 @@ class SlackHttpDispatcher:
             return
         action, resolved_tenant_id = validated
 
-        await self.dispatch_regenerate_action(tenant_id=resolved_tenant_id, action=action)
+        if isinstance(action, SlackMessageAction):
+            async with tenant_context(resolved_tenant_id):
+                handler = _build_turn_handler(resolved_tenant_id, self._integration_service)
+                await handler.handle_action(action)
+        else:
+            await self.dispatch_regenerate_action(tenant_id=resolved_tenant_id, action=action)
 
     async def _validated_event_callback(
         self,
@@ -176,7 +182,7 @@ class SlackHttpDispatcher:
         payload: dict[str, Any],
         *,
         tenant_id: str | None,
-    ) -> tuple[SlackRegenerateAction, str] | None:
+    ) -> tuple[SlackRegenerateAction | SlackMessageAction, str] | None:
         slack_team_id = interactivity_team_id(payload)
         if slack_team_id is None:
             logger.warning(
@@ -185,14 +191,15 @@ class SlackHttpDispatcher:
             )
             return
 
-        action = normalize_regenerate_action(payload)
+        action = normalize_regenerate_action(payload) or normalize_registered_action(payload)
         if action is None:
             return
-        if action.target.team_id != slack_team_id:
+        action_team = action.team_id if isinstance(action, SlackMessageAction) else action.target.team_id
+        if action_team != slack_team_id:
             logger.warning(
                 "Ignoring Slack interactivity payload with mismatched team identity",
                 event="slack_http_action_team_mismatch",
-                data={"payload_team_id": slack_team_id, "target_team_id": action.target.team_id},
+                data={"payload_team_id": slack_team_id, "target_team_id": action_team},
             )
             return
 
@@ -430,7 +437,9 @@ async def _handle_slack_interactivity_outbox(payload: dict[str, Any]) -> None:
     tenant_id = _outbox_tenant_id(payload.get("tenant_id"))
     interactivity_payload = _outbox_payload(payload.get("payload"))
     async with tenant_context(tenant_id):
-        action = normalize_regenerate_action(interactivity_payload)
+        action = normalize_regenerate_action(interactivity_payload) or normalize_registered_action(
+            interactivity_payload
+        )
         if action is None:
             return
         await jobs.queue_slack_turn(
@@ -438,7 +447,11 @@ async def _handle_slack_interactivity_outbox(payload: dict[str, Any]) -> None:
             request=SlackTurnJob(
                 bot_id=uuid.UUID(payload["bot_id"]), kind="interactivity", payload=interactivity_payload
             ),
-            delivery_id=f"{action.target.user_part_id}:{action.notice_message_ts}:{action.clicked_by_user_id}",
+            delivery_id=(
+                action.delivery_id
+                if isinstance(action, SlackMessageAction)
+                else f"{action.target.user_part_id}:{action.notice_message_ts}:{action.clicked_by_user_id}"
+            ),
         )
 
 

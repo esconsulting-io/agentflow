@@ -35,6 +35,7 @@ Use `framework.extensions` for installation descriptors and registrations. The a
 | `framework.extensions.api.mentions` | Mention definitions, search and hydration providers, and entity resolvers |
 | `framework.extensions.api.prompts` | Prompt block builders, context and cache behavior |
 | `framework.extensions.api.artifacts` | Current-tenant artifact catalog reads, declaration, actions and progress phrases |
+| `framework.extensions.api.slack` | Code-owned message button handlers on the signed Slack transport |
 | `framework.extensions.api.diagnostics` | Enhanced logger, redaction, read-only execution correlation, safe metrics and spans |
 | `app.extension_artifacts` | Artifact HTTP responses, reviewed action execution, claim release and outcome handling |
 | `app.extension_api` | FastAPI principal dependencies, machine-scope checks, signed request context, authorized attachment reads and root agent lookup |
@@ -53,6 +54,25 @@ Version 1 includes the current `register_*` names and the capability modules abo
 
 The [v1 candidate API notes](extension-api-v1.md) record additive authoring exports, package adoption requirements,
 and the distinction between curated authoring contracts and explicitly qualified advanced host-service imports.
+
+### Slack message buttons
+
+Register an async handler with `register_slack_action(action_id, handler)` from
+`framework.extensions.api.slack` in the extension's `register()` callback. The exact
+ID must be a lowercase name of at most 255 characters; `slack_regenerate` is reserved.
+Use a namespace such as `example.choose` in the Slack button's `action_id`.
+
+The handler receives a `SlackActionContext` after the host verifies the installation,
+requesting user's access, existing bot-owned thread and message author. Its `action`
+retains the original click timestamp and opaque button value. The extension must
+validate the value against its persisted record before applying domain changes.
+HTTP callbacks and Socket Mode use the existing durable Slack job path.
+The Socket Mode entrypoint loads configured extensions before opening listeners.
+
+Return `None` after handling the action, or return a prompt to continue the bound
+agent conversation. Retries use the same runtime message identity. Handlers must
+make their own state changes idempotent and preserve original click ordering;
+remote Slack delivery is not an exactly-once transaction with domain storage.
 
 ### An explicit base prompt for one invocation
 

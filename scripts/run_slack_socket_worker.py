@@ -18,6 +18,7 @@ import uuid
 
 from config.settings import settings
 from framework.database.connection import tenant_context
+from framework.extensions.loader import load_configured_extensions
 from framework.logging.enhanced_logger import get_logger
 from framework.services.slack_integration_service import (
     SlackAppNotConfiguredError,
@@ -271,6 +272,7 @@ async def _supervise_socket_workers() -> None:
 
 
 async def _main() -> int:
+    load_configured_extensions()
     await _supervise_socket_workers()
     return 0
 

@@ -2083,6 +2083,38 @@
     "value:positional_or_keyword"
    ]
   },
+  "framework.extensions.api.slack.SlackActionContext": {
+   "kind": "class",
+   "params": [
+    "tenant_id:positional_or_keyword",
+    "bot_id:positional_or_keyword",
+    "principal_id:positional_or_keyword",
+    "conversation_id:positional_or_keyword",
+    "action:positional_or_keyword",
+    "slack_client:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.api.slack.SlackMessageAction": {
+   "kind": "class",
+   "params": [
+    "action_id:keyword_only",
+    "team_id:keyword_only",
+    "channel_id:keyword_only",
+    "thread_ts:keyword_only",
+    "message_ts:keyword_only",
+    "action_ts:keyword_only",
+    "user_id:keyword_only",
+    "message_author_id:keyword_only",
+    "value:keyword_only"
+   ]
+  },
+  "framework.extensions.api.slack.register_slack_action": {
+   "kind": "callable",
+   "params": [
+    "action_id:positional_or_keyword",
+    "handler:positional_or_keyword"
+   ]
+  },
   "framework.extensions.api.tools.AppliesWhen": {
    "kind": "class",
    "params": [

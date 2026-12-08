@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable, Mapping
 import inspect
 from typing import Any, Protocol, cast
 
+from framework.slack.actions import normalize_registered_action, registered_slack_action_ids
 from framework.slack.events import SlackTurn, normalize_slack_event
 from framework.slack.interactive import REGENERATE_ACTION_ID, normalize_regenerate_action
 
@@ -47,7 +48,7 @@ class SlackSocketWorker:
         if self._regenerate_handler is None:
             await acknowledge_socket_mode_envelope(ack)
             return
-        action = normalize_regenerate_action(payload)
+        action = normalize_regenerate_action(payload) or normalize_registered_action(payload)
         if action is None:
             await acknowledge_socket_mode_envelope(ack)
             return
@@ -140,7 +141,8 @@ async def run_bolt_socket_mode_worker(
         async def _handle_regenerate(body: Mapping[str, Any], ack: AckCallable) -> None:
             await worker.handle_regenerate_action(body, ack)
 
-        app.action(REGENERATE_ACTION_ID)(_handle_regenerate)
+        for action_id in (REGENERATE_ACTION_ID, *registered_slack_action_ids()):
+            app.action(action_id)(_handle_regenerate)
 
     if command_handler is not None:
 

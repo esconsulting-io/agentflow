@@ -18,6 +18,7 @@ from framework.database.connection import tenant_context
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
+from framework.slack.actions import SlackMessageAction, normalize_registered_action
 from framework.slack.commands import SlackCommand
 from framework.slack.events import normalize_slack_event
 from framework.slack.interactive import normalize_regenerate_action
@@ -91,10 +92,13 @@ async def _linked_principal_id(tenant_id: str, request: SlackTurnJob) -> str | N
             raise ValueError("Slack job does not contain a supported event.")
         team_id, user_id = turn.team_id, turn.user_id
     else:
-        action = normalize_regenerate_action(request.payload)
+        action = normalize_regenerate_action(request.payload) or normalize_registered_action(request.payload)
         if action is None:
             raise ValueError("Slack job does not contain a supported action.")
-        team_id, user_id = action.target.team_id, action.clicked_by_user_id
+        if isinstance(action, SlackMessageAction):
+            team_id, user_id = action.team_id, action.user_id
+        else:
+            team_id, user_id = action.target.team_id, action.clicked_by_user_id
     if user_id is None:
         return None
     link = await get_slack_integration_service(request.bot_id).find_user_link_by_slack_user(

@@ -27,6 +27,7 @@ from framework.services.slack_integration_service import (
     SlackUserLinkAssignmentConflictError,
     get_slack_integration_service,
 )
+from framework.slack.actions import SlackActionContext, SlackMessageAction, get_slack_action_handler
 from framework.slack.agent_bridge import (
     SLACK_CONVERSATION_ORIGIN_TYPE,
     SlackAgentBridge,
@@ -516,6 +517,45 @@ class SlackAgentTurnHandler:
             origin_metadata={**turn.origin_metadata, "thread_ts": thread_ts},
         )
         await self._handle_thread_turn(threaded_turn, context, binding=None)
+
+    async def handle_action(self, action: SlackMessageAction) -> None:
+        """Invoke registered buttons only for an authorized user in this bot's existing thread."""
+        context = await self._resolve_turn_context(slack_team_id=action.team_id, slack_user_id=action.user_id)
+        if not context.is_mapped:
+            await context.slack_client.chat_postEphemeral(
+                channel=action.channel_id,
+                user=action.user_id,
+                text=context.access_error or UNMAPPED_SLACK_USER_MESSAGE,
+            )
+            return
+        binding = await self._integration_service.get_thread_binding(
+            tenant_id=self._tenant_id,
+            slack_team_id=action.team_id,
+            slack_channel_id=action.channel_id,
+            slack_thread_ts=action.thread_ts,
+        )
+        if binding is None:
+            raise ValueError("Slack button requires an existing bot-owned thread.")
+        installation = await self._integration_service.get_installation(
+            tenant_id=self._tenant_id, slack_team_id=action.team_id
+        )
+        if installation is None or action.message_author_id != installation.bot_user_id:
+            raise ValueError("Slack button message was not posted by this bot.")
+        principal_id = _require_mapped(context.principal_user_id)
+        conversation_id = str(binding.conversation_id)
+        await self._grant_thread_editor(conversation_id=conversation_id, principal_id=principal_id)
+        follow_up = await get_slack_action_handler(action.action_id)(
+            SlackActionContext(
+                tenant_id=self._tenant_id,
+                bot_id=self._integration_service.bot_id,
+                principal_id=principal_id,
+                conversation_id=conversation_id,
+                action=action,
+                slack_client=context.slack_client,
+            )
+        )
+        if follow_up is not None:
+            await self._handle_thread_turn(action.to_turn(follow_up), context, binding=binding)
 
     async def handle_regenerate(self, action: SlackRegenerateAction) -> None:
         """Re-run a thread's failed turn when a participant clicks the Regenerate button.

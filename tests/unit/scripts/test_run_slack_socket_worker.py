@@ -9,7 +9,25 @@ from psycopg.errors import InvalidPassword
 import pytest
 
 from framework.services.slack_integration_service import SlackAppNotConfiguredError
+from framework.slack import actions
 from scripts import run_slack_socket_worker
+
+
+async def test_cold_start_has_extension_actions_available_to_socket_workers(monkeypatch):
+    monkeypatch.setattr(actions, "_handlers", {})
+
+    async def choose(_context):
+        return None
+
+    def load_extensions():
+        actions.register_slack_action("example.choose", choose)
+
+    async def supervise():
+        assert actions.get_slack_action_handler("example.choose") is choose
+
+    monkeypatch.setattr(run_slack_socket_worker, "load_configured_extensions", load_extensions)
+    monkeypatch.setattr(run_slack_socket_worker, "_supervise_socket_workers", supervise)
+    assert await run_slack_socket_worker._main() == 0
 
 
 def test_resolve_app_token_prefers_tenant_app_token(monkeypatch):

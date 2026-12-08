@@ -7,6 +7,7 @@ from typing import Any, Literal
 import uuid
 
 SlackRoute = Literal[
+    "block_action",
     "slash_command",
     "message.im",
     "message.thread",

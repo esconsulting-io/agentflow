@@ -6,6 +6,7 @@ from types import ModuleType
 
 import pytest
 
+from framework.slack import actions
 from framework.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
 from framework.slack.socket_worker import SlackSocketWorker, run_bolt_socket_mode_worker
 
@@ -40,6 +41,7 @@ async def test_bolt_socket_mode_worker_requires_bot_token() -> None:
 
 async def test_bolt_socket_mode_worker_passes_normalized_tokens_to_bolt(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
+    monkeypatch.setattr(actions, "_handlers", {})
 
     class FakeAsyncApp:
         def __init__(self, *, token: str, process_before_response: bool) -> None:
@@ -93,6 +95,7 @@ async def test_bolt_socket_mode_worker_passes_normalized_tokens_to_bolt(monkeypa
     async def handle_turn(_turn) -> None:
         return None
 
+    actions.register_slack_action("example.choose", handle_turn)
     await run_bolt_socket_mode_worker(
         app_token="  xapp-token  ",
         bot_token="  xoxb-token  ",
@@ -106,7 +109,7 @@ async def test_bolt_socket_mode_worker_passes_normalized_tokens_to_bolt(monkeypa
     app = captured["app"]
     assert isinstance(app, FakeAsyncApp)
     assert app.events == ["message", "app_mention", "assistant_thread_started", "assistant_thread_context_changed"]
-    assert app.actions == ["slack_regenerate"]
+    assert app.actions == ["slack_regenerate", "example.choose"]
 
 
 async def test_socket_worker_acks_only_after_acceptance() -> None:
