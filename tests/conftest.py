@@ -9,6 +9,7 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import functools
 import gc
+import importlib.util
 import logging
 import os
 from pathlib import Path
@@ -46,6 +47,14 @@ os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 
 # LiteLLM fetches its model cost map from GitHub at import unless told to use the bundled copy.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+# tiktoken downloads BPE files from openaipublic on a cold cache, which the hermetic tiers block. Point it at the
+# encodings litellm ships in its wheel (pinned by uv.lock; tiktoken verifies each file's sha256 on read). Both
+# variables are set so importing litellm later does not redirect the cache. Located without importing litellm.
+_LITELLM_ROOT = Path(importlib.util.find_spec("litellm").submodule_search_locations[0])
+_TIKTOKEN_CACHE = str(_LITELLM_ROOT / "litellm_core_utils" / "tokenizers")
+os.environ["TIKTOKEN_CACHE_DIR"] = _TIKTOKEN_CACHE
+os.environ["CUSTOM_TIKTOKEN_CACHE_DIR"] = _TIKTOKEN_CACHE
 
 # Pristine snapshot of the code-owned artifact defaults, captured in
 # ``pytest_configure`` and restored after every test by the autouse
