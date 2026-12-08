@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.authorization import CALLER_OWNED, RESOURCE_ACCESS, authorize
 from app.conversation_access import require_conversation_access
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -15,7 +16,7 @@ from framework.services.artifact_view_service import acknowledge_view, refresh_v
 router = APIRouter(prefix="/artifact-views", tags=["artifacts"], dependencies=[Depends(bind_selected_scope_partition)])
 
 
-@router.post("", response_model=ViewCredential)
+@router.post("", response_model=ViewCredential, dependencies=[authorize(RESOURCE_ACCESS)])
 async def register_artifact_viewer(
     body: ViewRegistration,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
@@ -28,7 +29,7 @@ async def register_artifact_viewer(
     return await register_viewer(current_user.tenant_name, current_user.user_id, body)
 
 
-@router.post("/{command_id}/respond", response_model=dict[str, bool])
+@router.post("/{command_id}/respond", response_model=dict[str, bool], dependencies=[authorize(CALLER_OWNED)])
 async def respond_to_view_command(
     command_id: UUID,
     body: ViewReceipt,
@@ -47,7 +48,7 @@ class ViewRefresh(ViewCredential):
     registration: ViewRegistration
 
 
-@router.patch("", response_model=dict[str, bool])
+@router.patch("", response_model=dict[str, bool], dependencies=[authorize(RESOURCE_ACCESS)])
 async def refresh_artifact_viewer(
     body: ViewRefresh,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],

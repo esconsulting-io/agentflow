@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi.routing import APIRoute
 import pytest
 
+from app.authorization import declared_policies
 from app.endpoints import direct_runs as direct_run_mod, internal_evals as _internal_evals
 from app.endpoints.agents import router as agents_router
 from app.endpoints.conversations import router as conversations_router
@@ -22,11 +23,24 @@ def _get_route(router, path: str, method: str | None = None) -> APIRoute:
     raise AssertionError(f"Route not found: {path}")
 
 
-def test_chat_route_uses_current_principal_dependency() -> None:
-    route = _get_route(execution_router, "/agents/{agent_id}/chat")
-    dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+def _nested_dependencies(dependant):
+    for dependency in dependant.dependencies:
+        yield dependency
+        yield from _nested_dependencies(dependency)
 
-    assert get_current_principal in dependency_calls
+
+def test_chat_route_uses_current_principal_dependency() -> None:
+    # The principal is resolved inside the route's authorize() policy dependency (SEC-2), one level down.
+    route = _get_route(execution_router, "/agents/{agent_id}/chat")
+    principal_dependencies = [
+        dependency for dependency in _nested_dependencies(route.dependant) if dependency.call is get_current_principal
+    ]
+
+    assert [policy.id for policy in declared_policies(route.dependant)] == [
+        f"user_or_machine_scope:{MACHINE_AGENT_CHAT_SCOPE}"
+    ]
+    assert len(principal_dependencies) == 1
+    assert principal_dependencies[0].oauth_scopes == [MACHINE_AGENT_CHAT_SCOPE]
 
 
 def test_llm_chat_route_uses_current_principal_dependency() -> None:

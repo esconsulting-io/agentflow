@@ -15,7 +15,10 @@ from uuid import UUID
 from fastapi import APIRouter, Path, Query, Response, status
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize, resource_writer
 from app.endpoints.mcp_server_contracts import (
+    _MCP_ADMIN_MACHINE_SCOPES,
+    _MCP_ADMIN_MESSAGE,
     CatalogIdPath,
     CurrentUser,
     McpCatalogEntry,
@@ -82,6 +85,12 @@ from framework.services.execution_locks import acquire_locks
 
 router = APIRouter(tags=["mcp-servers"])
 logger = get_logger()
+
+# MCP server definition writes: agent-resource admin; machine tokens also need tools:write or an admin scope (SEC-2).
+McpAdmin = Annotated[
+    AuthenticatedPrincipal,
+    authorize(resource_writer("tools:write", *_MCP_ADMIN_MACHINE_SCOPES), detail=_MCP_ADMIN_MESSAGE),
+]
 
 
 # OAuth credentials are created only by the OAuth connection flow.
@@ -281,9 +290,8 @@ async def list_mcp_catalog(current_user: CurrentUser) -> list[McpCatalogEntry]:
     summary="Install a catalog entry as an MCP server",
     responses=api_error_responses(403, 404, 409, 422),
 )
-async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: CurrentUser) -> McpServer:
+async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: McpAdmin) -> McpServer:
     """Install defaults; reinstall refreshes presentation and fills unset OAuth defaults."""
-    await _require_mcp_admin(current_user)
     manifest = _visible_catalog_manifest(catalog_id)
     if manifest.endpoint_url is None or manifest.server_name is None or manifest.auth_type is None:
         raise ValueError(f"Installable MCP catalog entry '{catalog_id}' is missing install metadata")
@@ -369,8 +377,7 @@ async def list_mcp_servers(
     summary="Create an MCP server",
     responses=api_error_responses(403, 409, 422, 503),
 )
-async def create_mcp_server(request: McpServerCreateRequest, current_user: CurrentUser) -> McpServer:
-    await _require_mcp_admin(current_user)
+async def create_mcp_server(request: McpServerCreateRequest, current_user: McpAdmin) -> McpServer:
     if request.auth_type == "oauth":
         _require_mcp_oauth_configuration(current_user.tenant_name)
     try:
@@ -417,9 +424,8 @@ async def get_mcp_server(mcp_server_id: McpServerIdPath, current_user: CurrentUs
     responses=api_error_responses(403, 404, 422, 503),
 )
 async def update_mcp_server(
-    mcp_server_id: McpServerIdPath, request: McpServerUpdateRequest, current_user: CurrentUser
+    mcp_server_id: McpServerIdPath, request: McpServerUpdateRequest, current_user: McpAdmin
 ) -> McpServer:
-    await _require_mcp_admin(current_user)
     if request.auth_type == "oauth":
         _require_mcp_oauth_configuration(current_user.tenant_name)
     await _load_server(mcp_server_id)
@@ -446,8 +452,7 @@ async def update_mcp_server(
     summary="Delete an MCP server and its imported tools",
     responses=api_error_responses(403, 404, 422),
 )
-async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: CurrentUser) -> Response:
-    await _require_mcp_admin(current_user)
+async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: McpAdmin) -> Response:
     server = await _load_server(mcp_server_id)
     try:
         async with (await get_database()).async_session_factory() as raw_session:
@@ -480,6 +485,7 @@ async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: Curren
     response_model=McpCredential,
     summary="Create or replace a credential for the server",
     responses=api_error_responses(403, 404, 422),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def upsert_mcp_credential(
     mcp_server_id: McpServerIdPath, request: McpCredentialUpsertRequest, current_user: CurrentUser
@@ -553,6 +559,7 @@ async def list_self_mcp_credentials(mcp_server_id: McpServerIdPath, current_user
     response_class=Response,
     summary="Delete a credential",
     responses=api_error_responses(403, 404),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def delete_mcp_credential(
     mcp_server_id: McpServerIdPath,
@@ -611,9 +618,8 @@ async def delete_mcp_credential(
     responses=api_error_responses(403, 404, 409, 422),
     openapi_extra={"x-agentflow-heavy-route": True},
 )
-async def test_mcp_server(mcp_server_id: McpServerIdPath, current_user: CurrentUser) -> McpDiscovery:
+async def test_mcp_server(mcp_server_id: McpServerIdPath, current_user: McpAdmin) -> McpDiscovery:
     """Discover the server's tools with its default credential, importing catalog tools that are new."""
-    await _require_mcp_admin(current_user)
     server = await _load_server(mcp_server_id)
     credential_scope = credential_scope_for_auth_type(server.auth_type)
     if credential_scope == "user":
@@ -639,9 +645,8 @@ async def test_mcp_server(mcp_server_id: McpServerIdPath, current_user: CurrentU
     responses=api_error_responses(403, 404, 409, 422),
 )
 async def import_mcp_tool(
-    mcp_server_id: McpServerIdPath, request: McpToolImportRequest, current_user: CurrentUser
+    mcp_server_id: McpServerIdPath, request: McpToolImportRequest, current_user: McpAdmin
 ) -> McpImportedTool:
-    await _require_mcp_admin(current_user)
     await _load_server(mcp_server_id)
     try:
         tool_data = await McpService.import_tool(

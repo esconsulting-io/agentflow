@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
@@ -409,6 +410,10 @@ async def _require_scope_admin(
 ) -> AuthenticatedPrincipal:
     await require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
     return current_principal
+
+
+# Mutating scope-administration routes (SEC-2).
+ScopeAdmin = authorize(TENANT_ADMIN, detail=_ADMIN_DETAIL, principal=Depends(get_current_principal))
 
 
 async def _require_scope_directory_reader(
@@ -1153,7 +1158,7 @@ async def get_scope_path(
 @router.post("/effective-config", response_model=EffectiveConfigResponse)
 async def post_effective_config(
     request: EffectiveConfigRequest,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     effective_service: ScopedConfigEffectiveService = Depends(get_scoped_config_effective_service),
 ) -> EffectiveConfigResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
@@ -1231,7 +1236,7 @@ async def get_scoped_config_override(
 async def put_scoped_config_override(
     request: ScopedConfigOverrideRequest,
     http_request: Request,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> ScopedConfigOverrideResponse:
     audit = budget_mutation_metadata(current_principal, http_request, reason=request.reason)
@@ -1269,7 +1274,7 @@ async def put_scoped_config_override(
 async def patch_scoped_budget_override(
     request: ScopedBudgetPatchRequest,
     http_request: Request,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> ScopedConfigOverrideResponse:
     """CAS-patch only the budget section, retaining tools and unrelated settings."""
@@ -1316,7 +1321,7 @@ async def delete_scoped_config_override(
     reason: str = Query(
         default="Administrative scoped configuration removal", min_length=1, max_length=1000, pattern=r"\S"
     ),
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> DeleteResponse:
     audit = budget_mutation_metadata(current_principal, http_request, reason=reason)
@@ -1426,7 +1431,7 @@ async def list_scoped_resource_bindings(
 @router.put("/resource-bindings", response_model=ScopedResourceBindingResponse)
 async def put_scoped_resource_binding(
     request: ScopedResourceBindingRequest,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
@@ -1473,7 +1478,7 @@ async def delete_scoped_resource_binding(
     resource_type: str = Query(..., min_length=1),
     resource_id: str = Query(..., min_length=1),
     path: list[str] = Query(default_factory=list),
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> DeleteResponse:
     provider_id = _ensure_known_scope_provider(provider_id)
@@ -1531,7 +1536,7 @@ async def list_tenant_mappings(
 @router.put("/tenant-mappings", response_model=TenantMappingResponse)
 async def put_tenant_mapping(
     request: TenantMappingRequest,
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = ScopeAdmin,
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> TenantMappingResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
@@ -1553,7 +1558,7 @@ async def put_tenant_mapping(
 @router.post("/tenant-mappings/provision", response_model=TenantMappingResponse)
 async def provision_tenant_mapping(
     request: TenantMappingRequest,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> TenantMappingResponse:
     return await put_tenant_mapping(
@@ -1566,7 +1571,7 @@ async def provision_tenant_mapping(
 @router.post("/tenant-mappings/resolve", response_model=TenantMappingResponse)
 async def resolve_tenant_mapping(
     request: TenantMappingResolveRequest,
-    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = ScopeAdmin,
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> TenantMappingResponse:
     provider = _get_tenant_mapping_provider(request.provider_id)
@@ -1603,7 +1608,7 @@ async def delete_tenant_mapping(
     provider_id: str = Query(..., min_length=1),
     external_scope_type: str = Query(..., min_length=1),
     external_scope_id: str = Query(..., min_length=1),
-    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = ScopeAdmin,
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> DeleteResponse:
     provider_id = _ensure_known_scope_provider(provider_id)

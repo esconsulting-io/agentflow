@@ -457,7 +457,12 @@ async def test_approval_administration_rejects_non_admin_before_accessing_tenant
     monkeypatch.setattr(approval_endpoints, "get_approval_manager", lambda: manager)
     response = await api_client.request(method, path, json=body)
     assert response.status_code == 403
-    assert response.json()["detail"] == "Tenant admin permission required for approval administration."
+    message = "Tenant admin permission required for approval administration."
+    if method == "POST":
+        # The mutating route refuses through its TENANT_ADMIN registry policy: a coded ApiError (SEC-2, ERR-1).
+        assert (response.json()["code"], response.json()["message"]) == ("permission_denied", message)
+    else:
+        assert response.json()["detail"] == message
     manager.get_approval_statistics.assert_not_awaited()
     manager.get_all_statistics.assert_not_awaited()
     manager.get_dashboard_statistics.assert_not_awaited()

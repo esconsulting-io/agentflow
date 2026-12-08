@@ -264,6 +264,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     app.dependency_overrides[execution.get_current_principal] = lambda: principal
     app.dependency_overrides[approval.get_current_user] = lambda: principal
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
+    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://chain.test") as client:
             response = await client.post(

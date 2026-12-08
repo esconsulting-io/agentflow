@@ -9,7 +9,8 @@ import jwt
 from microsoft_teams.api import MessageActivity
 from pydantic import ValidationError
 
-from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
+from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.teams_operations import current_user_email, enroll_current_user, get_bot, list_bots, save_bot
 from framework.database.connection import tenant_context, validate_tenant_name
@@ -50,7 +51,14 @@ async def get_bots(
 async def put_bot(
     request: Request,
     payload: TeamsBotSettings,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(teams_admin)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            TENANT_ADMIN,
+            detail="Tenant admin permission is required to configure Teams bots.",
+            principal=Depends(get_current_principal),
+        ),
+    ],
 ) -> TeamsBotView:
     try:
         bot_id = await save_bot(payload)
@@ -68,9 +76,15 @@ async def connect_account(
     bot_id: UUID,
     payload: TeamsAccountConnection,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            HUMAN_USER,
+            detail="Connecting Teams requires a human account.",
+            principal=Depends(get_current_principal),
+        ),
+    ],
 ) -> Response:
-    require_user_principal(current_user, detail="Connecting Teams requires a human account.")
     if payload.teams_email is not None:
         await require_tenant_admin_principal(
             current_user,

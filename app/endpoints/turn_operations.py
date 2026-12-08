@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal, Self
 
-from fastapi import Depends, HTTPException, Path, Security
+from fastapi import Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 from starlette.requests import Request
@@ -12,17 +12,16 @@ from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from app.endpoints.chat_preparation import validate_regenerate_target
 from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.execution import router
+from app.endpoints.execution import AgentChatPrincipal, router
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.failed_turn_retry import restore_accepted_chat_input
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal_any
 from app.endpoints.shared import (
     AgentRuntimeOverrides,
     BaseAgentRequest,
     ClientSessionContext,
     ClientTimezone,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.auth0_middleware import security
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.services.conversation_service import ConversationService
@@ -117,14 +116,6 @@ class RegenerateTurnRequest(BaseModel):
         return self
 
 
-def _require_turn_actor(principal: AuthenticatedPrincipal) -> None:
-    require_user_or_scoped_machine_principal_any(
-        principal,
-        required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
-        detail="Machine token is missing required scope for agent chat execution.",
-    )
-
-
 @router.post(
     "/conversations/{conversation_id}/turns",
     responses=_TURN_RESPONSES,
@@ -134,11 +125,10 @@ async def start_conversation_turn(
     conversation_id: Annotated[str, Path(min_length=1, max_length=255)],
     request: ConversationTurnRequest,
     http_request: Request,
-    current_user: Annotated[AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])],
+    current_user: AgentChatPrincipal,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> Any:
     """Start a new turn in an existing conversation under current admission policy."""
-    _require_turn_actor(current_user)
     await require_conversation_access(conversation_id, current_user.user_id, required_access_level="editor")
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
@@ -166,11 +156,10 @@ async def regenerate_conversation_turn(
     message_id: Annotated[str, Path(min_length=1, max_length=255)],
     request: RegenerateTurnRequest,
     http_request: Request,
-    current_user: Annotated[AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])],
+    current_user: AgentChatPrincipal,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> Any:
     """Answer accepted input afresh; current authority and tail-settlement rules still apply."""
-    _require_turn_actor(current_user)
     await require_conversation_access(conversation_id, current_user.user_id, required_access_level="editor")
     if request.message_id == message_id:
         raise HTTPException(422, "Regeneration requires a fresh message_id")

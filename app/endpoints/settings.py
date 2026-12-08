@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
 
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.extensions.registry import extension_registry
@@ -91,7 +92,7 @@ async def get_settings(
     )
 
 
-@router.patch("", response_model=SettingsResponse)
+@router.patch("", response_model=SettingsResponse, dependencies=[authorize(RESOURCE_ACCESS)])
 async def update_settings(
     request: SettingsUpdateRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -125,7 +126,7 @@ async def update_settings(
     )
 
 
-@router.post("/reset", response_model=SettingsResponse)
+@router.post("/reset", response_model=SettingsResponse, dependencies=[authorize(RESOURCE_ACCESS)])
 async def reset_settings(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SettingsResponse:

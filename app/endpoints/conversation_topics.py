@@ -3,23 +3,21 @@
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.authorization import TENANT_ADMIN, authorize
 from framework.conversation_topics import store
 from framework.conversation_topics.analytics import TopicAnalytics, analytics
 from framework.conversation_topics.models import Topic, TopicOverview, TopicSettings, TopicWrite
 from framework.database.connection import get_current_tenant
 from framework.database.errors import ConstraintViolation
 
-
-async def require_admin(user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)]) -> None:
-    await require_tenant_admin_principal(user, detail="Tenant admin permission required for conversation topics.")
-
-
-router = APIRouter(prefix="/conversation-topics", tags=["conversation-topics"], dependencies=[Depends(require_admin)])
+router = APIRouter(
+    prefix="/conversation-topics",
+    tags=["conversation-topics"],
+    dependencies=[authorize(TENANT_ADMIN, detail="Tenant admin permission required for conversation topics.")],
+)
 
 
 @router.get("", response_model=TopicOverview)

@@ -108,6 +108,7 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
     app = FastAPI()
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
+    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         timelines = [
             (await client.get(f"/api/v1/conversations/{conversation_id}/timeline")).json()

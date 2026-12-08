@@ -7,6 +7,7 @@ from fastapi import Depends, Path, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
@@ -61,6 +62,7 @@ class SourceRetryResponse(BaseModel):
     status_code=status.HTTP_202_ACCEPTED,
     response_model=SourceRetryResponse,
     responses=api_error_responses(403, 404, 409, 503),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def retry_failed_sources(
     request: Request,
@@ -108,6 +110,7 @@ async def retry_failed_sources(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def remove_retained_source(
     request: Request,

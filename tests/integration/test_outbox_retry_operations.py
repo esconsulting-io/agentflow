@@ -7,6 +7,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import outbox_operations as api
 from app.middleware.auth0_middleware import get_current_principal
 from framework.database.connection import get_async_session
@@ -125,6 +126,8 @@ async def test_operator_rejects_humans_missing_scope_invalid_body_and_permanent_
     machine = operator(processing_tenant)
     set_full_context_fixture(None, processing_tenant, machine.user_id, auth_principal=machine)
     app = FastAPI()
+    # The retry route refuses through its machine_only_scope policy, a coded ApiError (SEC-2).
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(api.router)
     payload = {"callback_secret": "retained-legacy-credential"}
     entry_id = await outbox.enqueue_outbox("deliver_run_callback", payload, apply_inline=False)

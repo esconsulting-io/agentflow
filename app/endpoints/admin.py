@@ -8,6 +8,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictStr
 
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.conversations import ConversationRunListResponse, conversation_run_to_response
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -180,12 +181,10 @@ async def list_admin_provider_batch_recoveries(
 async def attach_admin_provider_batch_recovery(
     job_id: str,
     request: AttachProviderBatchRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = authorize(
+        TENANT_ADMIN, detail="Tenant admin permission required for provider-batch recovery."
+    ),
 ) -> AttachProviderBatchResponse:
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required for provider-batch recovery.",
-    )
     try:
         result = await attach_provider_batch_submission(
             tenant_id=current_user.tenant_name,

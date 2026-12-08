@@ -12,6 +12,7 @@ import pytest
 from app import agent_start_service as execution
 from app.endpoints import execution as execution_routes, internal_evals
 from app.endpoints.principal_guards import (
+    MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_CONVERSATIONS_SCOPE,
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
@@ -146,7 +147,13 @@ def test_internal_eval_chat_rejects_unknown_environment_header(monkeypatch):
     chat_mock.assert_not_awaited()
 
 
-@pytest.mark.parametrize("principal_factory", [_user_principal, _machine_principal])
+async def _agent_chat_machine_principal() -> AuthenticatedPrincipal:
+    # The native chat route admits machine tokens only with the agent-chat scope (its route policy).
+    principal = await _machine_principal()
+    return principal.model_copy(update={"token_scopes": (*principal.token_scopes, MACHINE_AGENT_CHAT_SCOPE)})
+
+
+@pytest.mark.parametrize("principal_factory", [_user_principal, _agent_chat_machine_principal])
 def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch, principal_factory):
     app = FastAPI()
     app.include_router(execution_routes.router)

@@ -6,9 +6,9 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
+from app.authorization import authorize, machine_scope
 from app.endpoints.principal_guards import (
     MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE,
-    require_scoped_machine_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
@@ -33,19 +33,15 @@ logger = get_logger()
 async def request_goal_continuation(
     request: GoalContinuationCallbackRequest,
     continuation_id: str = Path(..., min_length=1, max_length=255),
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = authorize(
+        machine_scope(MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE), principal=Depends(get_current_principal)
+    ),
 ) -> GoalOverviewResponse:
     """Record a workflow callback and enqueue durable goal follow-up.
 
     The response acknowledges the queued continuation. Follow-up work runs in the batch worker and updates the goal
     snapshot after resume completes.
     """
-    require_scoped_machine_principal(
-        current_principal,
-        required_scope=MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE,
-        detail="Goal continuation request endpoint requires a machine principal.",
-    )
-
     try:
         continuation = await GoalService.get_continuation(continuation_id)
         wake = await wake_goal(

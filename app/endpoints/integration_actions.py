@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
 from app.api_errors import ApiError
-from app.endpoints.mcp_server_contracts import _is_mcp_admin
+from app.authorization import HUMAN_MEMBER, authorize, resource_writer
+from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.integrations.action_requests import dismiss_integration_action
@@ -86,11 +87,13 @@ class McpDirectorySettings(BaseModel):
     topic: str = Field(pattern=r"^[a-z]+( [a-z]+)?$", max_length=24)
 
 
+_MEMBER_DETAIL = "Integration actions require a signed-in member."
+SignedInMember = Annotated[AuthenticatedPrincipal, authorize(HUMAN_MEMBER, detail=_MEMBER_DETAIL)]
+
+
 def require_member(principal: AuthenticatedPrincipal) -> None:
     if principal.principal_kind != "human" or principal.token_use == "runtime_session":
-        raise ApiError(
-            status.HTTP_403_FORBIDDEN, "permission_denied", "Integration actions require a signed-in member."
-        )
+        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _MEMBER_DETAIL)
 
 
 @router.get("/agents/{agent_id}/integrations/states", response_model=IntegrationStatesResponse)
@@ -120,9 +123,8 @@ async def integration_states(
 async def integration_action_states(
     agent_id: Annotated[str, Path(min_length=1, max_length=255)],
     body: IntegrationActionStatesRequest,
-    current_user: CurrentUser,
+    current_user: SignedInMember,
 ) -> IntegrationActionStatesResponse:
-    require_member(current_user)
     try:
         async with (await get_database()).async_session_factory() as session:
             snapshots = await load_integration_request_snapshots(
@@ -165,11 +167,10 @@ async def integration_action_states(
 @router.post("/integration-actions/{request_id}/dismiss", response_model=IntegrationActionDismissed)
 async def dismiss_action(
     request_id: Annotated[str, Path(pattern=r"^ia_[0-9a-f-]{36}$")],
-    current_user: CurrentUser,
+    current_user: SignedInMember,
     body: Annotated[EmptyBody, Body()] = EmptyBody(),
 ) -> IntegrationActionDismissed:
     del body
-    require_member(current_user)
     try:
         async with (await get_database()).async_session_factory() as session:
             found = await dismiss_integration_action(session, request_id=request_id, principal=current_user)
@@ -185,12 +186,14 @@ async def dismiss_action(
 async def update_mcp_directory_settings(
     server_id: UUID,
     body: McpDirectorySettings,
-    current_user: CurrentUser,
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            resource_writer("tools:write", *_MCP_ADMIN_MACHINE_SCOPES),
+            detail="Only tenant admins can edit MCP directory metadata.",
+        ),
+    ],
 ) -> McpDirectorySettings:
-    if not await _is_mcp_admin(current_user):
-        raise ApiError(
-            status.HTTP_403_FORBIDDEN, "permission_denied", "Only tenant admins can edit MCP directory metadata."
-        )
     async with (await get_database()).async_session_factory() as session:
         updated = (
             (

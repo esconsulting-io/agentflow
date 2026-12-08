@@ -7,6 +7,7 @@ from pydantic import BaseModel
 import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.principal_guards import is_tenant_admin_principal
@@ -24,6 +25,7 @@ from framework.services.agent_tool_requirements import RequiredToolError
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def delete_knowledge_base(
     request: Request,

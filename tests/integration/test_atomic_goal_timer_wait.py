@@ -385,7 +385,11 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
     from framework.database.connection import require_resolved_tenant_name
 
     principal = authenticated_principal_fixture(
-        user_id=owner, principal_type="machine", tenant_name=require_resolved_tenant_name()
+        user_id=owner,
+        principal_type="machine",
+        tenant_name=require_resolved_tenant_name(),
+        # Conversation writes admit a machine principal only with the conversations scope (route policy).
+        token_scopes=["agentflow:conversations"],
     )
     from framework.services.conversation_service import ConversationService
 
@@ -406,6 +410,7 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
     app.include_router(conversations.router)
     app.dependency_overrides[conversations.get_current_principal] = lambda: principal
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
+    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
     created_conversations = []
     try:
         for days in (-1, 1):

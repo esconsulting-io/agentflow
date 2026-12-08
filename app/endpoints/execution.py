@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
 from app import agent_start_service
+from app.authorization import authorize, user_or_machine_scope
 from app.conversation_access import require_conversation_access
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.execution_principal import bind_selected_scope_partition
@@ -15,7 +16,7 @@ from app.endpoints.failed_turn_retry import (
     failed_turn_retry_http_error,
     restore_failed_turn_request,
 )
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal_any
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, load_failed_turn_retry_target
@@ -25,6 +26,15 @@ router = APIRouter(
     prefix="",
     tags=["agent-execution"],
 )
+
+# Agent chat execution: a user, or a machine token with agentflow:agent:chat (SEC-2). The start service keeps its
+# own check for callers that do not come through these routes.
+_AGENT_CHAT_ACTOR = authorize(
+    user_or_machine_scope(MACHINE_AGENT_CHAT_SCOPE),
+    detail="Machine token is missing required scope for agent chat execution.",
+    principal=Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]),
+)
+AgentChatPrincipal = Annotated[AuthenticatedPrincipal, _AGENT_CHAT_ACTOR]
 
 internal_router = APIRouter(
     prefix="/internal/evals",
@@ -42,15 +52,10 @@ async def retry_failed_conversation_turn(
     message_id: Annotated[str, Path(min_length=1, max_length=255)],
     request: FailedTurnRetryRequest,
     http_request: StarletteRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])],
+    current_user: AgentChatPrincipal,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> Any:
     """Retry the owned failed turn's accepted input, changing only delivery options."""
-    require_user_or_scoped_machine_principal_any(
-        current_user,
-        required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
-        detail="Machine token is missing required scope for agent chat execution.",
-    )
     await require_conversation_access(conversation_id, current_user.user_id, required_access_level="editor")
     try:
         target = await load_failed_turn_retry_target(
@@ -79,10 +84,7 @@ async def chat_with_agent(
     request: BaseAgentRequest,
     http_request: StarletteRequest,
     id: str = Path(..., alias="agent_id", description="The agent id"),
-    current_user: AuthenticatedPrincipal = Security(
-        get_current_principal,
-        scopes=[MACHINE_AGENT_CHAT_SCOPE],
-    ),
+    current_user: AuthenticatedPrincipal = _AGENT_CHAT_ACTOR,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
@@ -100,10 +102,7 @@ async def chat_with_agent(
 async def prewarm_agent_cache(
     http_request: StarletteRequest,
     id: str = Path(..., alias="agent_id", description="The agent id"),
-    current_user: AuthenticatedPrincipal = Security(
-        get_current_principal,
-        scopes=[MACHINE_AGENT_CHAT_SCOPE],
-    ),
+    current_user: AuthenticatedPrincipal = _AGENT_CHAT_ACTOR,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> agent_start_service.PrewarmResponse:
     """Pre-warm the provider prompt cache for an agent's stable prefix.

@@ -1,12 +1,19 @@
 """Exact structured output and tenant-admin API boundary contracts."""
 
+from types import SimpleNamespace
+
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
 
 from app.endpoints import conversation_topics as endpoint
+from app.middleware.auth0_middleware import get_current_user
 from framework.conversation_topics.models import Classification, Topic, TopicSettings, classification_format
+
+
+def _tenant_admin():
+    return SimpleNamespace(principal_kind="human", token_scopes=("agentflow:admin",))
 
 
 def catalog():
@@ -66,7 +73,7 @@ async def test_api_rejects_unauthenticated_reads_and_invalid_settings_without_wr
     monkeypatch.setattr(endpoint.store, "save_settings", save)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/conversation-topics")).status_code == 401
-        app.dependency_overrides[endpoint.require_admin] = lambda: None
+        app.dependency_overrides[get_current_user] = _tenant_admin
         response = await client.put("/conversation-topics/settings", json={"enabled": "true", "max_topics": 0})
         assert response.status_code == 422
         save.assert_not_awaited()
@@ -90,7 +97,7 @@ async def test_analytics_rejects_invalid_ranges_before_query(monkeypatch, start,
 
     app = FastAPI()
     app.include_router(endpoint.router)
-    app.dependency_overrides[endpoint.require_admin] = lambda: None
+    app.dependency_overrides[get_current_user] = _tenant_admin
     query = AsyncMock()
     monkeypatch.setattr(endpoint, "analytics", query)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

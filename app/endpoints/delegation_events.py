@@ -5,9 +5,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Security
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from app.endpoints.cancellation import get_cancellation_principal, tenant_admin_cancellation_authority
+from app.authorization import authorize, user_or_machine_scope
+from app.endpoints.cancellation import tenant_admin_cancellation_authority
 from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CANCELLATIONS_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.cancellation import OperationCancelled
 from framework.database.errors import DatabaseError
@@ -33,17 +34,18 @@ router = APIRouter(
 )
 
 
-async def get_event_principal(
-    current_principal: Annotated[
-        AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])
-    ],
-) -> AuthenticatedPrincipal:
-    require_user_or_scoped_machine_principal(
-        current_principal,
-        required_scope=MACHINE_AGENT_CHAT_SCOPE,
-        detail="Machine principals require agentflow:agent:chat for native event delivery.",
-    )
-    return current_principal
+# Native event delivery: a user, or a machine token with agentflow:agent:chat (SEC-2).
+EventPrincipal = authorize(
+    user_or_machine_scope(MACHINE_AGENT_CHAT_SCOPE),
+    detail="Machine principals require agentflow:agent:chat for native event delivery.",
+    principal=Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]),
+)
+# Same authentication and rule as cancellation.get_cancellation_principal, declared as a registry policy.
+CancellationPrincipal = authorize(
+    user_or_machine_scope(MACHINE_CANCELLATIONS_SCOPE),
+    detail="Machine principals require the 'agentflow:cancellations' scope for cancellation APIs.",
+    principal=Security(get_current_principal, scopes=[MACHINE_CANCELLATIONS_SCOPE]),
+)
 
 
 class DelegationEventDeliveryRequest(BaseModel):
@@ -64,7 +66,7 @@ class DelegationEventDeliveryRequest(BaseModel):
 @router.post("/inspect", response_model=DelegationEventState)
 async def inspect_event_binding(
     target: DelegatedExecutionTarget,
-    _principal: Annotated[AuthenticatedPrincipal, Depends(get_event_principal)],
+    _principal: Annotated[AuthenticatedPrincipal, EventPrincipal],
 ) -> DelegationEventState:
     """Check a saved target without arming, waiting, dispatching or resuming."""
     try:
@@ -87,7 +89,7 @@ async def inspect_event_binding(
 @router.post("/deliver", response_model=DelegationEventReceipt)
 async def deliver_event(
     request: DelegationEventDeliveryRequest,
-    _principal: Annotated[AuthenticatedPrincipal, Depends(get_event_principal)],
+    _principal: Annotated[AuthenticatedPrincipal, EventPrincipal],
 ) -> DelegationEventReceipt:
     """Accept one immutable delivery; acceptance does not mean task completion."""
     try:
@@ -114,7 +116,7 @@ async def deliver_event(
 @router.post("/cancel", response_model=DelegationCancellationReceipt)
 async def cancel_event_binding(
     target: DelegatedExecutionTarget,
-    principal: Annotated[AuthenticatedPrincipal, Depends(get_cancellation_principal)],
+    principal: Annotated[AuthenticatedPrincipal, CancellationPrincipal],
 ) -> DelegationCancellationReceipt:
     """Stop the actual owned invocation, including retained completed/failed targets."""
     authority = await tenant_admin_cancellation_authority(principal)

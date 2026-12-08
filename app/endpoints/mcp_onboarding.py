@@ -5,12 +5,13 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, status
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.api_errors import ApiError, api_error_responses
-from app.endpoints.mcp_server_contracts import _require_mcp_admin
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.authorization import authorize, resource_writer
+from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES, _MCP_ADMIN_MESSAGE
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.mcp.client import McpClientError, StreamableHttpMcpClient
 from framework.mcp.models import validate_streamable_http_endpoint
 from framework.security.redaction import redact_text
@@ -38,9 +39,11 @@ class McpProbeResult(BaseModel):
 @router.post("/mcp-servers/probe", response_model=McpProbeResult, responses=api_error_responses(403, 422, 504))
 async def probe_mcp_server(
     body: McpProbeRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(resource_writer("tools:write", *_MCP_ADMIN_MACHINE_SCOPES), detail=_MCP_ADMIN_MESSAGE),
+    ],
 ) -> McpProbeResult:
-    await _require_mcp_admin(current_user)
     host = urlsplit(body.endpoint_url).hostname
     assert host is not None  # URL validation requires an HTTPS public host.
     name = "mcp_" + re.sub(r"[^a-z0-9_]", "_", host.lower())[:59]

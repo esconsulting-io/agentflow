@@ -125,6 +125,8 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
             app.include_router(admin_scopes.router)
             app.include_router(budget.router)
             app.dependency_overrides[admin_scopes._require_scope_admin] = lambda: principal
+            # Scope-override writes authenticate through get_current_principal and the TENANT_ADMIN policy.
+            app.dependency_overrides[admin_scopes.get_current_principal] = lambda: principal
             app.dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: service
             app.dependency_overrides[budget.resolve_scoped_budget_principal] = budget_principal
             shared_context = await context()

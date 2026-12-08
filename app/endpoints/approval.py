@@ -11,6 +11,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, Security
 from pydantic import BaseModel, Field, field_validator
 
+from app.authorization import CALLER_OWNED, READ_ONLY, TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.models.approval_models import (
@@ -228,6 +229,7 @@ async def get_approval_request(
     "/{approval_id}/respond",
     response_model=ApprovalDecisionReceipt,
     responses={202: {"model": ApprovalDecisionReceipt}},
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def respond_to_approval(
     response_data: ApprovalResponseRequest,
@@ -313,6 +315,7 @@ async def respond_to_approval(
     "/{approval_id}",
     response_model=ApprovalCancellationReceipt,
     responses={202: {"model": ApprovalCancellationReceipt}},
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def cancel_approval(
     response: Response,
@@ -441,7 +444,9 @@ async def get_approval_dashboard_summary(current_user: AuthenticatedPrincipal = 
 @router.post("/bulk-respond", response_model=BulkApprovalReceipt, response_model_exclude_unset=True)
 async def bulk_respond_to_approvals(
     bulk_request: BulkApprovalRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = authorize(
+        TENANT_ADMIN, detail="Tenant admin permission required for approval administration."
+    ),
 ):
     """
     Respond to multiple approval requests in bulk.
@@ -453,9 +458,6 @@ async def bulk_respond_to_approvals(
     Returns:
         Bulk response results
     """
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for approval administration."
-    )
     approval_manager = get_approval_manager()
     results = []
 
@@ -519,7 +521,7 @@ class ToolApprovalContract(BaseModel):
     approval_fingerprint: str | None
 
 
-@router.post("/tool-contracts", response_model=list[ToolApprovalContract])
+@router.post("/tool-contracts", response_model=list[ToolApprovalContract], dependencies=[authorize(READ_ONLY)])
 async def get_tool_approval_contracts(
     body: ToolApprovalContractsRequest,
     # The workflow engine asks with the owner's delegated workflow token (agent-chat scope).

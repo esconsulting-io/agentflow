@@ -197,6 +197,7 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
     app.include_router(execution_routes.internal_router)
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = get_principal
+    app.dependency_overrides[conversations.resolve_conversation_principal] = get_principal
     app.dependency_overrides[execution_routes.get_current_principal] = get_principal
     app.include_router(skills_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[skills_endpoint.get_current_user] = get_principal

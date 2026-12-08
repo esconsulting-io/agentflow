@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from starlette.requests import Request
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import admin_scopes, budget
 from app.middleware.auth0_middleware import get_current_principal
 from framework.budget.policy import BudgetPolicyDocument
@@ -51,6 +52,7 @@ async def test_mutations_reject_unauthorized_context_before_persistence(monkeypa
         user_id="admin", tenant_name="tenant-a", token_scopes=["agentflow:admin"] if failure == "foreign_tenant" else []
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(budget.router)
     app.include_router(admin_scopes.router)
     app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
@@ -62,12 +64,14 @@ async def test_mutations_reject_unauthorized_context_before_persistence(monkeypa
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.request(method, "/admin" + path, json=body)
     assert response.status_code == 403
-    assert response.json()["detail"] == (
-        "Budget mutation tenant context does not match the principal."
-        if failure == "foreign_tenant"
-        else "Tenant admin permission required for "
-        + ("scope administration." if path.startswith("/scopes") else "budget settings.")
-    )
+    if failure == "foreign_tenant":
+        assert response.json()["detail"] == "Budget mutation tenant context does not match the principal."
+    else:
+        # The TENANT_ADMIN route policy refuses with a coded ApiError (SEC-2).
+        assert response.json()["code"] == "permission_denied"
+        assert response.json()["message"] == "Tenant admin permission required for " + (
+            "scope administration." if path.startswith("/scopes") else "budget settings."
+        )
     db.assert_not_awaited()
 
 

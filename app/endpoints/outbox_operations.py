@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from app.authorization import authorize, machine_only_scope
 from app.endpoints.principal_guards import require_scoped_machine_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.services.outbox_recovery import (
@@ -70,9 +71,10 @@ async def inspect_parked_outbox(
 async def retry_outbox_entry(
     entry_id: UUID,
     request: RetryOutboxRequest,
-    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    principal: AuthenticatedPrincipal = authorize(
+        machine_only_scope(OUTBOX_OPERATIONS_SCOPE), principal=Depends(get_current_principal)
+    ),
 ) -> RetryOutboxResponse:
-    _require_operator(principal)
     try:
         await retry_parked_outbox(
             entry_id,

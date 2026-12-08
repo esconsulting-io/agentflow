@@ -22,6 +22,7 @@ from typing import Literal, TypedDict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
@@ -65,6 +66,10 @@ from framework.plugins.contracts import (
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
+
+_BUDGET_ADMIN_DETAIL = "Tenant admin permission required for budget settings."
+# Budget mutations: tenant admin, checked on the scope-bound principal (SEC-2).
+BudgetAdmin = authorize(TENANT_ADMIN, detail=_BUDGET_ADMIN_DETAIL, principal=Depends(resolve_scoped_budget_principal))
 
 
 class BudgetMutationMetadata(TypedDict):
@@ -455,7 +460,7 @@ def _user_budget_payload(
 
 @router.post("/prepare", response_model=BudgetResponse)
 async def prepare_budget(
-    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = BudgetAdmin,
 ) -> BudgetResponse:
     """Prepare only the selected funder for ordinary budget management.
 
@@ -467,7 +472,6 @@ async def prepare_budget(
     sending a paid request.
     """
 
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     if get_current_tenant() != current_user.tenant_name:
         raise HTTPException(status_code=403, detail="Budget mutation tenant context does not match the principal.")
     context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
@@ -500,7 +504,7 @@ async def get_budget(
 async def update_budget(
     request: BudgetUpdateRequest,
     http_request: Request,
-    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = BudgetAdmin,
 ) -> BudgetResponse:
     """Upsert the per-tenant budget override.
 
@@ -510,7 +514,6 @@ async def update_budget(
     tenant's LLM traffic, and if an admin really wants that they can
     lower to the smallest sensible positive value instead.
     """
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     audit = budget_mutation_metadata(current_user, http_request, reason=request.reason)
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     enabled_guardrails = _enabled_guardrails(current_user)
@@ -605,9 +608,8 @@ async def put_budget_policy_template(
     policy_id: str,
     request: BudgetPolicyTemplateUpdateRequest,
     http_request: Request,
-    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = BudgetAdmin,
 ) -> BudgetPolicyTemplateResponse:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     audit = budget_mutation_metadata(current_user, http_request, reason=request.reason)
     enabled_guardrails = _enabled_guardrails(current_user)
     if "user" not in enabled_guardrails and request.document.user_budget_enabled:
@@ -791,10 +793,9 @@ async def list_user_budgets(
 @router.post("/users/query", response_model=UserBudgetListResponse)
 async def query_user_budgets(
     request: UserBudgetQueryRequest,
-    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = BudgetAdmin,
 ) -> UserBudgetListResponse:
     """Return per-user budget caps using a JSON body for large tenant user sets."""
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     validated_user_ids = (
         [_validate_user_id_for_request(value) for value in request.user_ids] if request.user_ids is not None else None
     )
@@ -839,10 +840,9 @@ async def _list_user_budgets_payload(
 async def update_user_budget(
     request: UserBudgetUpdateRequest,
     http_request: Request,
-    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
+    current_user: AuthenticatedPrincipal = BudgetAdmin,
 ) -> UserBudgetResponse:
     """Upsert a user's monthly LLM budget override."""
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     audit = budget_mutation_metadata(current_user, http_request, reason=request.reason)
     user_id = _validate_user_id_for_request(request.user_id)
     _require_user_budget_capability(current_user, [user_id])

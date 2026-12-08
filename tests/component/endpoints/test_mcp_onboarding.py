@@ -107,6 +107,10 @@ async def test_probe_detects_auth_through_sdk_and_requires_admin(monkeypatch, au
         )
         assert forbidden.status_code == 403
         assert len(requests) == count
+        # The admin policy runs before body validation, so the invalid-URL check needs an admin caller again.
+        principal = authenticated_principal_fixture(
+            user_id="mcp-probe-admin", tenant_name="test", token_scopes=["agentflow:admin"]
+        )
         invalid = await client.post("/api/v1/mcp-servers/probe", json={"endpoint_url": "http://localhost/mcp"})
         assert invalid.status_code == 422
         assert len(requests) == count

@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, Field
 
+from app.authorization import authorize, machine_scope
 from app.endpoints.principal_guards import (
     MACHINE_SCHEDULED_JOBS_SCOPE,
     require_scoped_machine_principal,
@@ -129,14 +130,11 @@ async def list_scheduled_jobs_internal(
 @router.post("/{job_type}/activate", response_model=ScheduledJobStateResponse)
 async def activate_scheduled_job_internal(
     job_type: str = Path(..., min_length=1, max_length=255),
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = authorize(
+        machine_scope(MACHINE_SCHEDULED_JOBS_SCOPE), principal=Depends(get_current_principal)
+    ),
 ) -> ScheduledJobStateResponse:
     """Upsert a catalog scheduled job to active with the next catalog occurrence."""
-    require_scoped_machine_principal(
-        current_principal,
-        required_scope=MACHINE_SCHEDULED_JOBS_SCOPE,
-        detail="Scheduled jobs endpoint requires a machine principal.",
-    )
 
     try:
         job = await activate_scheduled_job(job_type)

@@ -530,6 +530,9 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             app.dependency_overrides[conversations_endpoint.get_conversation_principal] = lambda: (
                                 selector
                             )
+                            app.dependency_overrides[conversations_endpoint.resolve_conversation_principal] = lambda: (
+                                selector
+                            )
                             with detached_root_turn():
                                 set_auth_principal(selector)
                                 try:

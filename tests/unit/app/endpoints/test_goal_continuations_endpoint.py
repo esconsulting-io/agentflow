@@ -5,8 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
+from fastapi.routing import APIRoute
 import pytest
 
+from app.authorization import declared_policies
 from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -201,19 +203,23 @@ async def test_request_goal_continuation_returns_503_when_follow_up_cannot_be_qu
     )
 
 
-async def test_request_goal_continuation_requires_machine_scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    wake = AsyncMock()
-    monkeypatch.setattr(goal_continuations, "wake_goal", wake)
+def _request_route_policy():
+    route = next(
+        route
+        for route in goal_continuations.router.routes
+        if isinstance(route, APIRoute) and route.path.endswith("/{continuation_id}/request")
+    )
+    (policy,) = declared_policies(route.dependant)
+    return policy
 
-    with pytest.raises(HTTPException) as exc_info:
-        await goal_continuations.request_goal_continuation(
-            GoalContinuationCallbackRequest(idempotency_key="reply_1"),
-            continuation_id="gcont_1",
-            current_principal=_machine([]),
-        )
 
-    assert exc_info.value.status_code == 403
-    wake.assert_not_awaited()
+def test_request_goal_continuation_requires_machine_scope() -> None:
+    # The route's machine_scope policy refuses the caller before the handler runs (SEC-2).
+    policy = _request_route_policy()
+
+    assert policy.id == f"machine_scope:{MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE}"
+    assert not policy.check(_machine([]))
+    assert policy.check(_machine([MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE]))
 
 
 async def test_request_goal_continuation_allows_local_dev_bypass_principal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,6 +243,13 @@ async def test_request_goal_continuation_allows_local_dev_bypass_principal(monke
 
     assert response.goal.id == "goal_1"
     wake.assert_awaited_once()
+    assert _request_route_policy().check(
+        authenticated_principal_fixture(
+            user_id=canonical_test_user_id("dev|local-dev-user"),
+            tenant_name="tenant_a",
+            principal_type="user",
+        )
+    )
 
 
 async def test_request_goal_continuation_returns_404_for_missing_continuation(

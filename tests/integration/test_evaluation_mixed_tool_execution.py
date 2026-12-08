@@ -127,6 +127,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[evals.get_current_principal] = lambda: principal
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
+    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
 
     from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
     from framework.registry import tool_registry

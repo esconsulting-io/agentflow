@@ -169,6 +169,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
     app.dependency_overrides[execution.get_current_principal] = lambda: principal
     app.dependency_overrides[approval.get_current_user] = lambda: principal
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
+    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://approval.test") as client:
         response = await asyncio.wait_for(
             client.post(

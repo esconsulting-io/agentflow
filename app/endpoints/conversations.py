@@ -37,6 +37,12 @@ from app.endpoints.conversation_cursor import (
     decode_conversation_cursor,
     encode_conversation_cursor,
 )
+from app.endpoints.conversation_principal import (
+    ConversationWriter,
+    _require_conversation_api_access,
+    get_conversation_principal,
+    resolve_conversation_principal as resolve_conversation_principal,  # re-exported for dependency overrides
+)
 from app.endpoints.conversation_read_scope import resolve_conversation_read_visibility
 from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.detached_stream import (
@@ -53,7 +59,6 @@ from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
     principal_has_scope,
     require_tenant_admin_principal,
-    require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import (
     CALL_ID_MAX_LENGTH,
@@ -328,25 +333,6 @@ ConversationTitle = Annotated[
     Field(min_length=1, max_length=CONVERSATION_TITLE_MAX_LENGTH),
 ]
 ConversationMarkerId = Annotated[str, Field(min_length=1, max_length=255)]
-
-
-async def get_conversation_principal(
-    current_principal: AuthenticatedPrincipal = Security(
-        get_current_principal,
-        scopes=[MACHINE_CONVERSATIONS_SCOPE],
-    ),
-) -> AuthenticatedPrincipal:
-    """Authenticate user-owned conversation APIs, including scoped M2M delegated-user calls."""
-    _require_conversation_api_access(current_principal)
-    return current_principal
-
-
-def _require_conversation_api_access(current_principal: AuthenticatedPrincipal) -> None:
-    require_user_or_scoped_machine_principal(
-        current_principal,
-        required_scope=MACHINE_CONVERSATIONS_SCOPE,
-        detail="Machine principals require the 'agentflow:conversations' scope for conversation APIs.",
-    )
 
 
 async def _require_tenant_scope_conversation_access(current_user: AuthenticatedPrincipal) -> None:
@@ -2155,7 +2141,7 @@ router = APIRouter(
 @router.post("", response_model=ConversationCreateResponse)
 async def create_conversation(
     payload: ConversationCreateRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationCreateResponse:
     """Create a conversation row explicitly.
 
@@ -2250,7 +2236,7 @@ async def list_conversation_grants(
 async def upsert_conversation_grant(
     payload: ConversationGrantRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationGrantResponse:
     """Create or update a direct user share or tenant-wide read grant."""
     await require_conversation_access(
@@ -2284,7 +2270,7 @@ async def upsert_conversation_grant(
 async def revoke_conversation_grant(
     conversation_id: str = Path(..., description="The conversation ID"),
     grant_id: str = Path(..., description="The grant ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> None:
     """Revoke a direct conversation share."""
     await require_conversation_access(
@@ -2819,7 +2805,7 @@ async def _wait_for_compare_variant_runs_to_stop(root_call_ids: Sequence[str]) -
 async def select_compare_variant(
     payload: CompareVariantSelectRequest = Body(...),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> CompareVariantSelectResponse:
     """Keep one compare variant and supersede the rest.
 
@@ -2895,7 +2881,7 @@ async def start_conversation_goal(
     http_request: Request,
     payload: GoalStartRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
     eval_environment: Annotated[str | None, Header(alias="X-AgentFlow-Eval-Environment")] = None,
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
@@ -3094,7 +3080,7 @@ async def get_conversation_goal_events(
 async def update_conversation_goal(
     payload: GoalUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> GoalOverviewResponse:
     """Update objective, deadline, or operating boundaries for the latest visible goal."""
     _require_goal_feature_tenant(current_user)
@@ -3136,7 +3122,7 @@ async def update_conversation_goal(
 async def pause_conversation_goal(
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> GoalOverviewResponse:
     """Pause the current visible goal so it stops steering future agent turns."""
     return await _run_conversation_goal_action(
@@ -3151,7 +3137,7 @@ async def pause_conversation_goal(
 async def cancel_conversation_goal(
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> GoalOverviewResponse:
     """Cancel the current open goal."""
     overview = await _run_conversation_goal_action(
@@ -3173,7 +3159,7 @@ async def cancel_conversation_goal(
 async def check_conversation_goal_now(
     http_request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> GoalOverviewResponse:
     """Request an immediate reassessment of the current open goal."""
     current_user = await get_execution_principal(http_request, current_user)
@@ -3222,7 +3208,7 @@ async def resume_conversation_goal(
     http_request: Request,
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> GoalOverviewResponse:
     """Resume a paused goal and make it active goal context again."""
     current_user = await get_execution_principal(http_request, current_user)
@@ -3244,7 +3230,7 @@ async def reopen_conversation_goal(
     http_request: Request,
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> GoalOverviewResponse:
     """Reopen the latest terminal goal and make it active goal context again."""
     current_user = await get_execution_principal(http_request, current_user)
@@ -3278,7 +3264,7 @@ async def reopen_conversation_goal(
 async def archive_conversation_goal(
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> GoalOverviewResponse:
     """Archive the latest visible goal and clear active goal mode for the conversation."""
     return await _run_conversation_goal_action(
@@ -3419,7 +3405,7 @@ async def list_conversation_messages(
 async def add_conversation_message(
     payload: ConversationMessageCreateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationMessageResponse:
     """Append a manual user message to a conversation."""
     await _require_conversation_mutation_access(
@@ -3634,7 +3620,7 @@ async def update_conversation_part_feedback(
         "visible",
         description="visible updates conversations the caller can edit; tenant requires admin or tenant-scope access",
     ),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationPartFeedbackResponse:
     """Set or clear thumbs feedback for an assistant message."""
     if scope == "tenant":
@@ -3698,7 +3684,7 @@ async def update_conversation_part_feedback(
 async def delete_conversation_messages_from_part(
     conversation_id: str = Path(..., description="The conversation ID"),
     part_id: str = Path(..., description="The user message part ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> None:
     """Remove a user message and every later message from the active timeline."""
     await _require_conversation_mutation_access(
@@ -3762,7 +3748,7 @@ async def delete_conversation_messages_from_part(
 )
 async def mark_conversation_read(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationMarkReadResponse:
     """Stamp ``last_read_at = now()`` on a conversation owned by the caller.
 
@@ -3977,7 +3963,7 @@ async def list_conversation_markers(
 async def resolve_conversation_marker(
     conversation_id: str = Path(..., description="The conversation ID"),
     marker_id: str = Path(..., description="The marker ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationMarkerResponse:
     """Resolve an action marker owned by or visible to the current user."""
     await require_conversation_access(
@@ -4006,7 +3992,7 @@ async def resolve_conversation_marker(
 async def dismiss_conversation_attention(
     payload: ConversationAttentionDismissRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationAttentionDismissResponse:
     """Dismiss visible conversation attention banners for the current user."""
     await require_conversation_access(
@@ -4383,7 +4369,7 @@ async def get_conversation_context_usage_detail(
 @router.delete("/{conversation_id}", status_code=204)
 async def delete_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> None:
     """Delete a conversation with its messages, tool calls, and attachments.
 
@@ -4404,7 +4390,7 @@ async def delete_conversation(
 async def update_conversation(
     updates: ConversationUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = ConversationWriter,
 ) -> ConversationMetadataResponse:
     """Partially update conversation title, activity, or metadata.
 
