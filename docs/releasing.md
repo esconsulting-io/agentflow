@@ -371,7 +371,7 @@ merges it, which deploys Syncly dev-next.
 
 - **Alpha / dev builds:** on demand through the cut workflow, as often as consumers need (today about 6 a day).
 - **Release candidate:** daily, Monday to Friday at 13:00 UTC, from `main` head (decided 2026-12-04: ship every day).
-- **Stable:** automatic. **Auto promote** (`.github/workflows/auto-promote.yml`, hourly on weekdays while
+- **Stable:** automatic. **Auto promote** (`.github/workflows/auto-promote.yml`, every three hours on weekdays while
   `AUTO_PROMOTE_ENABLED=true`) promotes an rc once it has run for one working day on Syncly dev-next (decided
   2026-12-05). The day counts while dev-next runs the rc **or any later build that contains the rc's commit**
   (consumers keep adopting dev builds between rcs). It starts at the first successful dev-next deploy of such a build;

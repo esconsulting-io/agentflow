@@ -10,8 +10,9 @@ name: Auto promote
 
 on:
   schedule:
-    # Every hour, Monday to Friday (UTC). Promotion waits for working days, so weekends have nothing to do.
-    - cron: '30 * * * 1-5'
+    # Every three hours, Monday to Friday (UTC). Promotion waits for working days, so weekends have nothing to do, and
+    # an rc promoted a few hours later costs nothing while each run spends the repository's shared API budget.
+    - cron: '30 */3 * * 1-5'
   workflow_dispatch:
     inputs:
       dry_run:
