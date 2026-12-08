@@ -1109,6 +1109,29 @@ class TestStreamingArtifacts:
         assert warnings == ["Failed to persist partial draft_plan payload: write cancelled"]
 
     @pytest.mark.asyncio
+    async def test_partial_artifact_write_propagates_cancellation_of_its_task(self, middleware, monkeypatch):
+        started = asyncio.Event()
+
+        async def _block(**_kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(ArtifactService, "update_artifact_content", _block)
+        task = asyncio.create_task(
+            middleware._persist_partial_artifact_update(
+                artifact_id="art_task_cancelled_123",
+                artifact_type="draft_plan",
+                content={"title": "Partial"},
+            )
+        )
+        await started.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+
+    @pytest.mark.asyncio
     async def test_cache_ref_artifact_passthrough_when_expansion_disabled(self, monkeypatch):
         middleware = ArtifactMiddleware(
             conversation_id="conv_test_123",

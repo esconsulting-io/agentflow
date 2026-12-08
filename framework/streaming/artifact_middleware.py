@@ -2113,7 +2113,10 @@ class ArtifactMiddleware:
                 bump_conversation_activity=False,
             )
         except (asyncio.CancelledError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
+            task = asyncio.current_task()
+            if isinstance(e, asyncio.CancelledError) and task is not None and task.cancelling():
+                raise  # this task was cancelled; a CancelledError raised by the write itself is a failed write
+            logger.warning(f"Failed to persist partial {artifact_type} payload: {e}", event="artifact.partial.failed")
 
     def _schedule_partial_artifact_write(
         self,
@@ -2126,11 +2129,7 @@ class ArtifactMiddleware:
             logger.warning(
                 f"Background partial {artifact_type}:{artifact_id} artifact update failed: {type(exc).__name__}: {exc}",
                 event="artifact.partial_update.background_failed",
-                data={
-                    "artifact_id": artifact_id,
-                    "artifact_type": artifact_type,
-                    "error_type": type(exc).__name__,
-                },
+                data={"artifact_id": artifact_id, "artifact_type": artifact_type, "error_type": type(exc).__name__},
             )
 
         return fire_and_forget(
