@@ -41,6 +41,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-1/HTTPException](#err_1_httpexception) | new HTTPException | ratchet | visitor |
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | ratchet | visitor |
 | [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | ratchet | visitor |
+| [ERR-4/exception-text-response](#err_4_exception_text_response) | caught exception text in an error response | ratchet | visitor |
+| [ERR-4/exception-text-log](#err_4_exception_text_log) | caught exception text interpolated into a log message | ratchet | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/cold-imports](#layer_1_cold_imports) | module fails to import cold, or joins an import cycle | external | external |
@@ -1459,6 +1461,353 @@ from framework.error_codes import ErrorCode
 
 def get_thing(thing_id: str) -> None:
     raise ApiError(404, ErrorCode.NOT_FOUND, "missing")
+```
+
+<a id="err_4_exception_text_response"></a>
+
+## ERR-4/exception-text-response: caught exception text in an error response
+
+- Mode: ratchet
+- Detector: visitor in `rules/err_4_exception_text.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[ERR-4/exception-text-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: Exception text (pydantic dumps, provider and driver errors, SQL) leaks internals, row values and secrets to clients, and is not a stable message they can show.
+- Fix: Send an authored message: `ApiError(status, ErrorCode.X, "The upload could not be parsed.")`. Put diagnostic context in details through `redact_text(...)` / `redact_value(...)`, and log the exception server-side.
+- Good example in the tree: `app/endpoints/tools.py:1005`
+
+Violation (`app/endpoints/example.py`):
+
+```python
+from fastapi import HTTPException, status
+from fastapi.responses import JSONResponse
+
+from app.api_errors import ApiError
+from framework.error_codes import ErrorCode
+
+
+async def sandbox(runner):
+    try:
+        return await runner.run()
+    except RuntimeError as exc:
+        raise ApiError(503, ErrorCode.UNAVAILABLE, str(exc)) from exc
+
+
+async def upload(parser, payload):
+    try:
+        return parser.parse(payload)
+    except ValueError as exc:
+        raise ApiError(500, ErrorCode.INTERNAL, message=f"Bad: {exc}") from exc
+
+
+async def redacted_message_is_not_authored(client):
+    try:
+        return await client.fetch()
+    except ConnectionError as exc:
+        raise ApiError(502, ErrorCode.UPSTREAM, redact_text(str(exc))) from exc
+
+
+async def raw_details(client):
+    try:
+        return await client.fetch()
+    except ConnectionError as exc:
+        raise ApiError(502, ErrorCode.UPSTREAM, "No.", {"error": str(exc)})
+
+
+async def http_exception(client):
+    try:
+        return await client.fetch()
+    except OSError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
+
+
+async def unknown_status(client):
+    try:
+        return await client.fetch()
+    except ProviderError as e:
+        raise HTTPException(e.status_code, e.response.text) from e
+
+
+async def through_a_local(client):
+    try:
+        return await client.fetch()
+    except OSError as e:
+        message = "Fetch failed: " + repr(e)
+        raise HTTPException(status_code=500, detail=message) from e
+
+
+async def json_body(validator, body):
+    try:
+        return validator.validate(body)
+    except ValidationError as e:
+        return JSONResponse(status_code=500, content={"errors": e.errors()})
+
+
+def stream_frame(error):
+    try:
+        return error.render()
+    except KeyError as exc:
+        return {"type": "error", "content": {"error_message": f"{exc}"}}
+
+
+async def domain_and_runtime(service):
+    try:
+        return await service.run()
+    except (DomainOperationError, RuntimeError) as exc:
+        raise ApiError(500, ErrorCode.INTERNAL, exc.args[0]) from exc
+
+
+def redact_text(value: str) -> str:
+    return value
+
+
+class ProviderError(Exception):
+    status_code = 502
+
+
+class ValidationError(Exception):
+    def errors(self) -> list[dict]:
+        return []
+
+
+class DomainOperationError(Exception):
+    pass
+```
+
+Compliant (`app/endpoints/example.py`):
+
+```python
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+
+from app.api_errors import ApiError
+from framework.domain_errors import DomainOperationError
+from framework.error_codes import ErrorCode
+from framework.logging import get_logger
+from framework.security.redaction import redact_text, redact_value
+from framework.streaming.event_json import create_error_event
+
+logger = get_logger(__name__)
+
+
+async def authored_message_redacted_details(runner):
+    try:
+        return await runner.run()
+    except RuntimeError as exc:
+        logger.error("Sandbox run failed", event="sandbox.run_failed", exc_info=True)
+        raise ApiError(
+            503,
+            ErrorCode.UNAVAILABLE,
+            "The sandbox is unavailable. Try again shortly.",
+            {"error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=500)},
+        ) from exc
+
+
+async def redacted_value_details(client):
+    try:
+        return await client.fetch()
+    except ConnectionError as exc:
+        raise ApiError(502, ErrorCode.UPSTREAM, "The provider did not answer.", details=redact_value(exc.args)) from exc
+
+
+async def domain_error_message_is_authored(service):
+    try:
+        return await service.run()
+    except DomainOperationError as exc:
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+
+
+async def domain_subclass_in_this_file(service):
+    try:
+        return await service.run()
+    except QuotaReached as exc:
+        raise ApiError(503, ErrorCode.UNAVAILABLE, str(exc)) from exc
+
+
+async def client_errors_are_out_of_scope(parser, payload):
+    try:
+        return parser.parse(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def http_exception_passed_on(handler):
+    try:
+        return await handler()
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+async def structured_fields_are_not_text(client):
+    try:
+        return await client.fetch()
+    except ProviderError as exc:
+        raise HTTPException(exc.response.status_code, f"Provider failed ({type(exc).__name__}).") from exc
+
+
+def sanctioned_frame_builder(error):
+    try:
+        return error.render()
+    except KeyError as exc:
+        return create_error_event(exc)
+
+
+class QuotaReached(DomainOperationError):
+    pass
+
+
+class ProviderError(Exception):
+    response = None
+```
+
+<a id="err_4_exception_text_log"></a>
+
+## ERR-4/exception-text-log: caught exception text interpolated into a log message
+
+- Mode: ratchet
+- Detector: visitor in `rules/err_4_exception_text.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[ERR-4/exception-text-log:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: Raw exception text can carry row values, prompts and tokens into log storage, and a message that varies per failure cannot be grouped or alerted on.
+- Fix: Log an authored message with `event=` and put the exception in `data=`: `data={"error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=500)}`, or pass `exc_info=True`. Or wrap the interpolation in `redact_text(...)`.
+- Good example in the tree: `framework/streaming/response.py:304`
+
+Violation (`framework/workers/example.py`):
+
+```python
+from framework.logging import get_logger
+
+logger = get_logger(__name__)
+
+
+async def f_string(cache, key):
+    try:
+        return await cache.get(key)
+    except ConnectionError as e:
+        logger.warning(f"Cache read failed for {key}: {e}")
+
+
+async def concatenated(client):
+    try:
+        return await client.send()
+    except OSError as exc:
+        logger.error("Send failed: " + str(exc), exc_info=True)
+
+
+async def text_attribute(client):
+    try:
+        return await client.send()
+    except ProviderError as exc:
+        self_logger = logger
+        self_logger.info(f"Provider said {exc.response.text}")
+
+
+async def bare_name(job):
+    try:
+        await job.run()
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(exc)
+
+
+async def through_a_local(job):
+    try:
+        await job.run()
+    except RuntimeError as exc:
+        reason = f"{type(exc).__name__}: {exc!r}"
+        logger.debug(f"Job failed ({reason})")
+
+
+async def pydantic_errors(model, payload):
+    try:
+        return model.model_validate(payload)
+    except ValidationError as exc:
+        logger.warning(f"Invalid payload: {exc.errors()}", event="payload.invalid")
+
+
+class ProviderError(Exception):
+    response = None
+
+
+class ValidationError(Exception):
+    def errors(self) -> list[dict]:
+        return []
+```
+
+Compliant (`framework/workers/example.py`):
+
+```python
+from framework.domain_errors import DomainOperationError
+from framework.logging import get_logger
+from framework.security.redaction import redact_text
+
+logger = get_logger(__name__)
+
+
+async def authored_message_with_data(cache, key):
+    try:
+        return await cache.get(key)
+    except ConnectionError as exc:
+        logger.warning(
+            "Cache read failed",
+            event="cache.read_failed",
+            data={"key": key, "error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=500)},
+        )
+
+
+async def fixed_message_with_exc_info(client):
+    try:
+        return await client.send()
+    except OSError:
+        logger.error("Send failed", event="client.send_failed", exc_info=True)
+
+
+async def redacted_interpolation(client):
+    try:
+        return await client.send()
+    except OSError as exc:
+        logger.warning(f"Send failed: {redact_text(str(exc))}", event="client.send_failed")
+
+
+async def local_redactor_wrapper(client):
+    try:
+        return await client.send()
+    except OSError as exc:
+        logger.warning(f"Send failed: {_redact_provider_diagnostic(exc)}", event="client.send_failed")
+
+
+async def structured_fields_only(client):
+    try:
+        return await client.send()
+    except ProviderError as exc:
+        status = sqlstate(exc)
+        logger.warning(
+            f"Provider failed with {exc.status_code} ({type(exc).__name__}, {status})", event="client.provider_failed"
+        )
+
+
+async def domain_error_message_is_authored(service):
+    try:
+        return await service.run()
+    except DomainOperationError as exc:
+        logger.info(f"Operation refused: {exc}", event="service.refused")
+
+
+async def exception_text_outside_the_message(job):
+    try:
+        await job.run()
+    except RuntimeError as exc:
+        logger.error("Job failed", event="job.failed", data={"error": redact_text(str(exc))}, exc_info=exc)
+
+
+def _redact_provider_diagnostic(error: BaseException) -> str:
+    return redact_text(str(error))
+
+
+def sqlstate(error: BaseException) -> str:
+    return getattr(error, "sqlstate", "")
+
+
+class ProviderError(Exception):
+    status_code = 502
 ```
 
 <a id="err_5_broad_catch_4xx"></a>
