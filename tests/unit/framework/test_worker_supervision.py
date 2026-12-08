@@ -26,7 +26,7 @@ async def _stop_after_passes(monkeypatch, passes: int) -> list[float]:
     return sleeps
 
 
-async def test_supervise_restarts_a_crashed_loop_until_cancelled(monkeypatch):
+async def test_supervise_restarts_a_crashed_loop_until_cancelled():
     runs = 0
     third_run = asyncio.Event()
 
@@ -38,8 +38,7 @@ async def test_supervise_restarts_a_crashed_loop_until_cancelled(monkeypatch):
             await asyncio.Future()
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(supervision, "_backoff", lambda *_args, **_kwargs: 0)
-    task = supervise("test.flaky", flaky)
+    task = supervise("test.flaky", flaky, restart_base_seconds=0, restart_max_seconds=0)
     await asyncio.wait_for(third_run.wait(), timeout=2)
     record = next(loop for loop in supervision.supervised_tasks() if loop.name == "test.flaky")
     assert (record.restarts, record.last_error_type) == (2, "RuntimeError")
