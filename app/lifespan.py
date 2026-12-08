@@ -428,7 +428,7 @@ async def _close_shared_http_client() -> None:
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared LiteLLM HTTP client: {e}")
     try:
-        if search_web_module := sys.modules.get("tools.research.search_web"):
+        if search_web_module := sys.modules.get("framework.integrations.web_search_client"):
             await search_web_module.close_web_search_http_clients()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared web search HTTP client: {e}")

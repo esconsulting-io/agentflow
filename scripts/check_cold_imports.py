@@ -262,10 +262,6 @@ LAYER_CONTRACTS = (
                 "Alembic's env script for the bundled migration history; runs only under alembic, never in the app "
                 "(rule LAYER-1/bundled-content baselines no edge for it)"
             ),
-            "framework.first_party.model_council.tool": (
-                "first-party content adapter (edge baselined for rule LAYER-1/bundled-content); imported only when "
-                "AGENTFLOW_FIRST_PARTY_MODULES names framework.first_party.model_council"
-            ),
         },
     ),
 )

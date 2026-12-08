@@ -8,14 +8,14 @@ pytestmark = [pytest.mark.asyncio]
 
 
 async def test_search_web_closes_pooled_web_search_clients() -> None:
-    search_web_module = importlib.import_module("tools.research.search_web")
-    search_web_module._http_clients_by_loop.clear()
+    web_search_client = importlib.import_module("framework.integrations.web_search_client")
+    web_search_client._http_clients_by_loop.clear()
 
-    client = search_web_module._get_http_client()
+    client = web_search_client._get_http_client()
     assert not client.is_closed
-    assert search_web_module._http_clients_by_loop
+    assert web_search_client._http_clients_by_loop
 
-    await search_web_module.close_web_search_http_clients()
+    await web_search_client.close_web_search_http_clients()
 
     assert client.is_closed
-    assert not search_web_module._http_clients_by_loop
+    assert not web_search_client._http_clients_by_loop

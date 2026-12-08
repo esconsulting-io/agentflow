@@ -8,11 +8,11 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME
 from framework.artifacts.progress import ArtifactProgress, artifact_result_delta_payload
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.first_party.model_council.agent import MODEL_COUNCIL_AGENT_NAME
 from framework.llm.council_models import (
     COUNCIL_SIZE_MAX,
     COUNCIL_SIZE_MIN,

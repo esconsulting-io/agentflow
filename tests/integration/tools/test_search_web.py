@@ -37,7 +37,8 @@ from framework.context.tool_context import clear_context, current_request_cache
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.migration_models import ConversationCitationHandle
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.integrations import web_search as web_search_selection
+from framework.integrations import web_search as web_search_selection, web_search_client
+from framework.integrations.web_search_client import search_web_text
 from framework.integrations.web_search_providers.contract import EXCERPT_TARGET_CHARS
 from framework.integrations.web_search_providers.exa import EXA_SEARCH_ENDPOINT
 from framework.integrations.web_search_providers.parallel import PARALLEL_SEARCH_ENDPOINT
@@ -56,8 +57,7 @@ from tests.fixtures.workspace_keys import (
     store_workspace_key,
 )
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.research import search_web as search_web_module
-from tools.research.search_web import search_web, search_web_text
+from tools.research.search_web import search_web
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
@@ -186,17 +186,17 @@ async def tenant_keys(tenants: tuple[str, str], configure_web_search: ConfigureW
 async def provider_http() -> AsyncIterator[RecordedProvider]:
     recorded = RecordedProvider()
     loop = asyncio.get_running_loop()
-    previous = search_web_module._http_clients_by_loop.get(loop)
+    previous = web_search_client._http_clients_by_loop.get(loop)
     client = httpx.AsyncClient(transport=httpx.MockTransport(recorded.handle))
-    search_web_module._http_clients_by_loop[loop] = client
+    web_search_client._http_clients_by_loop[loop] = client
     try:
         yield recorded
     finally:
         await client.aclose()
         if previous is None:
-            search_web_module._http_clients_by_loop.pop(loop, None)
+            web_search_client._http_clients_by_loop.pop(loop, None)
         else:
-            search_web_module._http_clients_by_loop[loop] = previous
+            web_search_client._http_clients_by_loop[loop] = previous
 
 
 async def _run_search_web(tenant: str, arguments: dict[str, Any]) -> list[Event]:

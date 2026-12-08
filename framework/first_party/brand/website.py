@@ -1612,14 +1612,14 @@ def _default_favicon_url(base_url: str) -> str:
 
 
 async def _fetch_brand_search_context(*, company_information: CompanyInformation) -> str | None:
-    """Use search_web as optional identity context."""
+    """Use a web search as optional identity context."""
     query = _build_brand_search_query(company_information)
 
     try:
-        from tools.research.search_web import search_web_text  # noqa: PLC0415  # LAYER-1: bundled tools content
+        from framework.integrations import web_search_client  # noqa: PLC0415  # LAYER-1: tenant_config_service cycle
 
         result = await asyncio.wait_for(
-            search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP),
+            web_search_client.search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP),
             timeout=_SEARCH_CONTEXT_TIMEOUT_SECONDS,
         )
         context = _format_search_context(result)

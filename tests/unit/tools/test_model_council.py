@@ -54,7 +54,7 @@ _MODERATOR = "anthropic/claude-sonnet-4-5-20250929"
 
 @pytest.fixture(autouse=True)
 def _seated_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tools.internal._model_panel_artifacts import PanelModelSeating
+    from framework.first_party.model_council.panel_artifacts import PanelModelSeating
 
     async def seat(models, council_size, *, tool_name, panel_label):  # noqa: ARG001
         workspace_default = _SEATS[:3]
@@ -378,7 +378,7 @@ async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_swit
 
 async def test_model_council_llm_calls_use_long_tool_request_timeout():
     from framework.first_party.model_council import tool as council_module
-    from tools.internal._model_panel_artifacts import PanelModelSeating
+    from framework.first_party.model_council.panel_artifacts import PanelModelSeating
 
     captured_calls: list[dict[str, Any]] = []
     casting = {

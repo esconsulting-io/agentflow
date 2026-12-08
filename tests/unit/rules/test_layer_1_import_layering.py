@@ -1,10 +1,7 @@
-import json
 from pathlib import Path
 
 from rules import layer_1_import_layering as rule
 from rules.engine.repo import Repo
-
-ROOT = Path(__file__).resolve().parents[3]
 
 
 def _tree(root: Path, files: dict[str, str]) -> Repo:
@@ -63,10 +60,3 @@ def test_framework_imports_of_content_are_keyed_by_the_most_specific_edge(tmp_pa
         ("framework.adapter -> tools.research.search", "framework/adapter.py", 1),
         ("framework.lazy -> agents.main", "framework/lazy.py", 2),
     ]
-
-
-def test_every_baselined_content_edge_has_a_reviewed_reason_and_no_reason_is_stale() -> None:
-    baseline = json.loads((ROOT / "verification/rules_baseline.json").read_text(encoding="utf-8"))["rules"]
-
-    assert set(baseline.get(rule.CONTENT_ID, {})) == set(rule.REASONS)
-    assert all(reason.strip() for reason in rule.REASONS.values())

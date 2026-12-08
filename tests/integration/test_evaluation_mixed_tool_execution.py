@@ -27,13 +27,13 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.integrations import web_search_client
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
-from tools.research import search_web as search_web_module
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -111,7 +111,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         return httpx.Response(503, json={"error": "unreachable test endpoint"})
 
     monkeypatch.setattr(
-        search_web_module,
+        web_search_client,
         "_get_http_client",
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(record_web_search_request)),
     )

@@ -9,8 +9,7 @@ reaches ``a.b`` and ``a``, the packages Python initialises on the way.
   directly or transitively. One finding per ``app`` module reached, with the shortest chain.
 - ``LAYER-1/bundled-content`` (was AF006/AF007): a ``framework.*`` module imports no bundled content (``agents``,
   ``tools``, ``artifacts``, ``prompts``, ``migrations``) directly. One finding per ``source -> target`` edge, keyed on
-  the edge; the remaining legacy edges are counted in ``verification/rules_baseline.json`` with their reviewed reason
-  in ``REASONS`` below. A resolved edge leaves the baseline through ``make rules-update``.
+  the edge.
 
 ``scripts/check_cold_imports.py`` (rule ``LAYER-1/cold-imports``) checks the transitive, import-time form of the same
 content contract.
@@ -31,16 +30,6 @@ CONTENT_ID = "LAYER-1/bundled-content"
 LOWER_LAYERS = ("framework", "tools")
 APP_LAYER = "app"
 CONTENT_LAYERS = frozenset({"agents", "tools", "artifacts", "prompts", "migrations"})
-
-# Why each baselined content edge still exists. Reviewed by a Core owner; an edge leaves when it is resolved.
-REASONS: dict[str, str] = {
-    "framework.first_party.brand.website -> tools.research.search_web": (
-        "first-party module loaded only when AGENTFLOW_FIRST_PARTY_MODULES names it; reuses the bundled web-search tool"
-    ),
-    "framework.first_party.model_council.tool -> tools.internal._model_panel_artifacts": (
-        "first-party module loaded only when AGENTFLOW_FIRST_PARTY_MODULES names framework.first_party.model_council"
-    ),
-}
 
 
 def first_party_modules(root: Path) -> dict[str, str]:
@@ -171,7 +160,7 @@ RULES = [
         id=CONTENT_ID,
         title="reusable framework code imports bundled content",
         detector=Script(_bundled_content),
-        mode="ratchet",
+        mode="block",
         waivers="none",
         scope=_SCOPE,
         fix=(

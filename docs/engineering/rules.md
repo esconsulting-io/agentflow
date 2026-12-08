@@ -49,7 +49,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/cold-imports](#layer_1_cold_imports) | module fails to import cold, or joins an import cycle | external | external |
 | [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
-| [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | ratchet | script |
+| [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | block | script |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
 | [LAYER-2/postgresql-database-methods](#layer_2_postgresql_database_methods) | public methods on PostgreSQLDatabase | ratchet | script |
 | [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
@@ -2158,7 +2158,7 @@ def emit(metric) -> None:
 
 ## LAYER-1/bundled-content: reusable framework code imports bundled content
 
-- Mode: ratchet
+- Mode: block
 - Detector: script in `rules/layer_1_import_layering.py`
 - Scope: */**; excluding tests/**, **/__pycache__/**
 - Waiver: none

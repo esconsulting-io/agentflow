@@ -3,14 +3,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.exceptions import ToolError
-from framework.first_party.model_council.tool import model_council
-from framework.services.artifact_service import ArtifactService
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.internal._model_panel_artifacts import (
+from framework.first_party.model_council.panel_artifacts import (
     complete_model_panel_artifact,
     mark_model_panel_state,
     update_model_panel_artifact,
 )
+from framework.first_party.model_council.tool import model_council
+from framework.services.artifact_service import ArtifactService
+from framework.tools.runtime_context import build_tool_runtime_context
 
 
 async def test_update_model_panel_artifact_requires_persisted_content() -> None:

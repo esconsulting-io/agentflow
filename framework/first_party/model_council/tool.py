@@ -54,6 +54,21 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.first_party.model_council.agent import ModelCouncilAgent
 from framework.first_party.model_council.ballots import cast_vote, format_vote_answer, tally_votes
+from framework.first_party.model_council.panel_artifacts import (
+    PanelModels,
+    PanelModelSeating,
+    PanelQuestion,
+    PanelSize,
+    _require_panel_deliberation_style,
+    _require_panel_int_bound,
+    _require_panel_question,
+    complete_model_panel_artifact,
+    mark_model_panel_state,
+    model_panel_progress,
+    model_panel_result_delta,
+    resolve_panel_models,
+    update_model_panel_artifact,
+)
 from framework.first_party.model_council.personas import (
     CAST_ASSEMBLED_TEMPLATE,
     CASTING_STATUS,
@@ -100,21 +115,6 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.streaming.event_collection import get_end_event_result, visible_text_delta
 from framework.tools.runtime_context import ToolRuntimeContext
-from tools.internal._model_panel_artifacts import (
-    PanelModels,
-    PanelModelSeating,
-    PanelQuestion,
-    PanelSize,
-    _require_panel_deliberation_style,
-    _require_panel_int_bound,
-    _require_panel_question,
-    complete_model_panel_artifact,
-    mark_model_panel_state,
-    model_panel_progress,
-    model_panel_result_delta,
-    resolve_panel_models,
-    update_model_panel_artifact,
-)
 
 logger = get_logger()
 

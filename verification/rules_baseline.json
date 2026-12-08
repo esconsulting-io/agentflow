@@ -62,6 +62,7 @@
       "framework/execution/tool_concurrency.py": 1,
       "framework/extensions/budget_context.py": 1,
       "framework/first_party/brand/rendering.py": 1,
+      "framework/integrations/web_search_client.py": 2,
       "framework/knowledge/chunking.py": 2,
       "framework/knowledge/kb_document_reader.py": 1,
       "framework/knowledge/kb_lookup.py": 1,
@@ -110,7 +111,6 @@
       "framework/utils/prompt_read_budget.py": 1,
       "framework/utils/redis_pool.py": 3,
       "framework/workers/supervision.py": 1,
-      "tools/research/search_web.py": 2,
       "tools/research/url_context.py": 1,
       "tools/workflows/events.py": 2
     },
@@ -199,6 +199,7 @@
       "framework/integrations/custom_api_connection.py": 1,
       "framework/integrations/custom_api_runtime.py": 1,
       "framework/integrations/probes.py": 1,
+      "framework/integrations/web_search_client.py": 1,
       "framework/knowledge/sources/website.py": 1,
       "framework/llm/provider_metadata_http.py": 1,
       "framework/llm/providers/anthropic.py": 1,
@@ -219,7 +220,6 @@
       "framework/teams/identity.py": 1,
       "framework/tools/sandbox/http_requests.py": 1,
       "framework/workers/provider_cost_reconciliation.py": 1,
-      "tools/research/search_web.py": 1,
       "tools/research/url_context.py": 1,
       "tools/youtube/client_singleton.py": 1
     },
@@ -1060,10 +1060,6 @@
       "framework/vision/message_formatter.py": 2,
       "framework/wiki/wiki_service.py": 1,
       "framework/workers/scheduled_job_worker.py": 1
-    },
-    "LAYER-1/bundled-content": {
-      "framework.first_party.brand.website -> tools.research.search_web": 1,
-      "framework.first_party.model_council.tool -> tools.internal._model_panel_artifacts": 1
     },
     "LAYER-2/postgresql-database-methods": {
       "framework/database/postgresql.py::PostgreSQLDatabase": 257
