@@ -609,6 +609,9 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
 # ROUTES
 # =============================================================================
 
+# Agents are a tenant configuration catalog; the cap bounds the response, not today's catalogs.
+AGENT_LIST_LIMIT = 200
+
 
 @router.get(
     "/agents",
@@ -622,10 +625,17 @@ async def list_agents(
         bool, Query(description="Include unavailable agents and agents the caller's runtime scope disables")
     ] = False,
     name: Annotated[str | None, Query(description="Only the agent with this exact name")] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=AGENT_LIST_LIMIT, description="Most agents to return, most recently updated first")
+    ] = AGENT_LIST_LIMIT,
 ) -> list[AgentSummary]:
     await _require_reader(current_user, include_unavailable)
     catalog, parents = await _catalog(current_user, include_unavailable=include_unavailable)
-    agent_ids = [agent_id for agent_id, (entry, _payload) in catalog.items() if name is None or entry.name == name]
+    # The cap applies after the per-caller access filter (a SQL LIMIT would return fewer visible agents), and the
+    # full catalog still resolves every listed agent's parent names.
+    agent_ids = [agent_id for agent_id, (entry, _payload) in catalog.items() if name is None or entry.name == name][
+        :limit
+    ]
     return _summaries(
         catalog,
         parents,

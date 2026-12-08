@@ -909,3 +909,22 @@ async def test_prompt_targets_accept_tenant_created_agent_and_reject_unknown(fak
             current_user=_user(),
         )
     assert "invalid_target" not in fake_db.rows
+
+
+async def test_list_prompt_blocks_returns_at_most_limit_in_prompt_order_and_rejects_limit_over_the_cap(fake_db):
+    for order, name in enumerate(("qa_first", "qa_second", "qa_third"), start=1):
+        fake_db.rows[name] = _make_prompt_block(name=name, order=order)
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(prompt_blocks_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[prompt_blocks_endpoint._require_scoped_prompt_block_admin] = _user
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        everything = await client.get("/api/v1/prompt-blocks")
+        page = await client.get("/api/v1/prompt-blocks?limit=2")
+        over_cap = await client.get(f"/api/v1/prompt-blocks?limit={prompt_blocks_endpoint.PROMPT_BLOCK_LIST_LIMIT + 1}")
+
+    assert everything.status_code == 200, everything.text
+    assert len(everything.json()) >= 3
+    assert page.status_code == 200, page.text
+    assert [block["name"] for block in page.json()] == [block["name"] for block in everything.json()[:2]]
+    assert over_cap.status_code == 422

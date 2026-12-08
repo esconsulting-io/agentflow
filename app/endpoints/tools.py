@@ -734,15 +734,22 @@ async def _can_edit_custom_tools(current_user: AuthenticatedPrincipal, rows: Seq
     )
 
 
+# Tools are a tenant configuration catalog (system, custom, toolkit and MCP tools); the cap bounds the response.
+TOOL_LIST_LIMIT = 500
+# The code-defined system values a tool argument can bind to.
+SYSTEM_VALUE_LIST_LIMIT = 100
+
+
 async def _load_summaries(
     current_user: AuthenticatedPrincipal,
     *,
     include_unavailable: bool,
     name: str | None = None,
     tool_ids: list[str] | None = None,
+    limit: int | None = None,
     session: AsyncSession | None = None,
 ) -> list[ToolSummary]:
-    """Catalog summaries with their visible agents, in one read."""
+    """Catalog summaries with their visible agents, in one read; at most ``limit`` tools."""
     db = await get_database()
     async with session_scope(db, session) as scoped:
         rows = [
@@ -751,7 +758,7 @@ async def _load_summaries(
                 include_unavailable=include_unavailable, session=scoped, tool_ids=tool_ids, name=name
             )
             if is_tool_exposed_in_catalog(row.name) and not _is_unlisted_row(row)
-        ]
+        ][:limit]
         agents_by_tool = visible_agent_associations(
             await db.get_agent_refs_by_tool([row.id for row in rows], session=scoped), principal=current_user
         )
@@ -1078,11 +1085,16 @@ class ToolSystemValue(BaseModel):
     response_model=list[ToolSystemValue],
     responses=api_error_responses(403),
 )
-async def list_tool_system_values(current_user: CurrentUser) -> list[ToolSystemValue]:
+async def list_tool_system_values(
+    current_user: CurrentUser,
+    limit: Annotated[
+        int, Query(ge=1, le=SYSTEM_VALUE_LIST_LIMIT, description="Most system values to return")
+    ] = SYSTEM_VALUE_LIST_LIMIT,
+) -> list[ToolSystemValue]:
     await _require_tool_admin(current_user)
     return [
         ToolSystemValue(name=value.name, label=value.label, description=value.description, json_type=value.json_type)
-        for value in SYSTEM_VALUES
+        for value in SYSTEM_VALUES[:limit]
     ]
 
 
@@ -1096,10 +1108,11 @@ async def list_catalog_tools(
     current_user: CurrentUser,
     include_unavailable: Annotated[bool, Query(description="Include tools unavailable in this workspace")] = False,
     name: Annotated[str | None, Query(min_length=1, max_length=128, description="Only the tool with this name")] = None,
+    limit: Annotated[int, Query(ge=1, le=TOOL_LIST_LIMIT, description="Most tools to return")] = TOOL_LIST_LIMIT,
 ) -> list[ToolSummary]:
     await _require_tool_admin(current_user)
     await _sync_system_tools()
-    return await _load_summaries(current_user, include_unavailable=include_unavailable, name=name)
+    return await _load_summaries(current_user, include_unavailable=include_unavailable, name=name, limit=limit)
 
 
 @router.post(

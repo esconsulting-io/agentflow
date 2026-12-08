@@ -1068,24 +1068,14 @@
     },
     "QRY-3/hnsw-without-timeout-waived": {},
     "QRY-4/list-route-limit": {
-      "app/endpoints/agent_assignment_routes.py": 1,
-      "app/endpoints/agents.py": 1,
-      "app/endpoints/artifact_types.py": 1,
       "app/endpoints/connections.py": 1,
       "app/endpoints/conversations.py": 1,
-      "app/endpoints/guardrails.py": 2,
       "app/endpoints/knowledge_bases/templates.py": 1,
       "app/endpoints/mcp_catalog_review.py": 1,
       "app/endpoints/mcp_connections.py": 1,
       "app/endpoints/mcp_servers.py": 4,
-      "app/endpoints/mention_types.py": 3,
-      "app/endpoints/meta.py": 1,
-      "app/endpoints/prompt_blocks.py": 1,
-      "app/endpoints/skills.py": 1,
       "app/endpoints/slack_admin.py": 1,
-      "app/endpoints/teams.py": 1,
-      "app/endpoints/toolkits.py": 1,
-      "app/endpoints/tools.py": 2
+      "app/endpoints/teams.py": 1
     },
     "QRY-4/list-route-limit-waived": {},
     "QRY-4/offset": {

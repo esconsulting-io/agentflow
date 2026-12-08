@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -165,11 +165,21 @@ async def import_toolkit(
     return asdict(result)
 
 
+# Imported toolkit modules are a tenant configuration catalog; the cap bounds the response.
+TOOLKIT_LIST_LIMIT = 100
+
+
 @router.get("", response_model=list[ListedToolkitResponse])
-async def list_toolkits(current_user: AuthenticatedPrincipal = Depends(get_current_user)):
+async def list_toolkits(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    limit: Annotated[
+        int, Query(ge=1, le=TOOLKIT_LIST_LIMIT, description="Most toolkit modules to return, by module name")
+    ] = TOOLKIT_LIST_LIMIT,
+):
     """List customer toolkit modules imported into the current tenant."""
     await _require_toolkit_admin(current_user)
-    return await list_customer_toolkits()
+    # Modules are grouped from their tool rows, so the cap applies to the grouped modules.
+    return (await list_customer_toolkits())[:limit]
 
 
 @router.get("/{module_name}/export", response_model=ToolkitExportResponse)

@@ -54,6 +54,11 @@ def validate_unique_agent_ids(agent_ids: list[str]) -> list[str]:
 
 AgentIds = Annotated[list[AgentId], AfterValidator(validate_unique_agent_ids)]
 IncludeUnavailable = Annotated[bool, Query(description="Include assigned resources that are unavailable")]
+# An agent's assignments are bounded by the tenant's catalog of that type; the cap bounds the response.
+ASSIGNMENT_LIST_LIMIT = 200
+AssignmentLimit = Annotated[
+    int, Query(ge=1, le=ASSIGNMENT_LIST_LIMIT, description="Most assigned resources to return, in listing order")
+]
 
 
 async def allow_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
@@ -137,13 +142,16 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
         agent_id: AgentIdPath,
         current_user: CurrentUser,
         include_unavailable: IncludeUnavailable = False,
+        limit: AssignmentLimit = ASSIGNMENT_LIST_LIMIT,
     ) -> Any:
         await spec.authorize_read(current_user, include_unavailable)
         async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
             agent = await load_assignment_agent(agent_id, current_user, session=session)
-            return await spec.list_assigned(
+            assigned = await spec.list_assigned(
                 agent, current_user, include_unavailable, session, **request_kwargs(request)
             )
+        # Each type filters its assignments by the caller's visibility first, so the cap applies to that result.
+        return assigned[:limit]
 
     put_route = router.put(
         item_path,

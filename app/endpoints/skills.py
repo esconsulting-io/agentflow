@@ -329,6 +329,10 @@ def _file_entry_responses(entries: list[SkillFileEntry]) -> list[SkillFileEntryR
     return [SkillFileEntryResponse(path=entry.path, size=entry.size) for entry in entries]
 
 
+# Skills are a tenant configuration catalog; the cap bounds the response, not today's catalogs.
+SKILL_LIST_LIMIT = 200
+
+
 async def _load_summaries(
     db: PostgreSQLDatabase,
     *,
@@ -337,9 +341,10 @@ async def _load_summaries(
     agent_id: str | None = None,
     include_unavailable: bool,
     name: str | None = None,
+    limit: int | None = None,
     session: DbSession | None = None,
 ) -> list[SkillSummary]:
-    """Catalog or agent-assigned summaries with their agents (and support files), in one session."""
+    """Catalog or agent-assigned summaries with their agents (and support files), in one session; at most ``limit``."""
     async with session_scope(db, session) as session:
         skills = await list_skills(
             db=db,
@@ -348,6 +353,9 @@ async def _load_summaries(
             names=None if name is None else [name],
             session=session,
         )
+        if limit is not None:
+            # Capped after the owner-scope read filter, before the per-skill agent and file reads.
+            skills = skills[:limit]
         skill_ids = [skill.id for skill in skills]
         agents_by_skill = visible_agent_associations(
             await db.get_agent_refs_by_skill(skill_ids, session=session), principal=current_user
@@ -427,6 +435,9 @@ async def list_catalog_skills(
     include_files: Annotated[bool, Query(description="Include support-file metadata for each skill")] = False,
     include_unavailable: Annotated[bool, Query(description="Include unavailable skills")] = False,
     name: Annotated[SkillName | None, Query(description="Only the skill with this exact name")] = None,
+    limit: Annotated[int, Query(ge=1, le=SKILL_LIST_LIMIT, description="Most skills to return, by name")] = (
+        SKILL_LIST_LIMIT
+    ),
 ) -> list[SkillSummary]:
     if include_unavailable:
         await _require_skill_admin(current_user)
@@ -436,6 +447,7 @@ async def list_catalog_skills(
         include_files=include_files,
         include_unavailable=include_unavailable,
         name=name,
+        limit=limit,
     )
 
 

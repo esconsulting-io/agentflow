@@ -648,13 +648,22 @@ class PromptBlockCacheInvalidationResponse(BaseModel):
     evicted: int = Field(description="Cached entries removed.")
 
 
+# Prompt blocks are code-registered plus tenant-created blocks; the cap bounds the response, not today's catalogs.
+PROMPT_BLOCK_LIST_LIMIT = 200
+
+
 @router.get(
     "/prompt-blocks",
     summary="List prompt blocks",
     response_model=list[PromptBlockSummary],
     responses=api_error_responses(403),
 )
-async def list_prompt_blocks(current_user: PromptBlockAdmin) -> list[PromptBlockSummary]:
+async def list_prompt_blocks(
+    current_user: PromptBlockAdmin,
+    limit: Annotated[
+        int, Query(ge=1, le=PROMPT_BLOCK_LIST_LIMIT, description="Most prompt blocks to return, in prompt order")
+    ] = PROMPT_BLOCK_LIST_LIMIT,
+) -> list[PromptBlockSummary]:
     """Code-registered blocks (with any tenant override merged in) and tenant-created blocks the caller can read."""
     db = await get_database()
     db_rows = await db.list_prompt_blocks(include_body=False)
@@ -674,7 +683,8 @@ async def list_prompt_blocks(current_user: PromptBlockAdmin) -> list[PromptBlock
             block["name"],
         )
     )
-    return [PromptBlockSummary(**block) for block in blocks]
+    # Registered blocks merge with readable tenant rows and sort by prompt order, so the cap applies to the result.
+    return [PromptBlockSummary(**block) for block in blocks[:limit]]
 
 
 @router.post(

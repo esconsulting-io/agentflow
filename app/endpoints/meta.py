@@ -9,7 +9,7 @@ follow the versioning scheme.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -240,6 +240,10 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
     return available_models
 
 
+# The chat model catalog (code-defined); the cap bounds the response, not today's catalog.
+MODEL_LIST_LIMIT = 500
+
+
 @router.get(
     "/models",
     summary="List Available Models",
@@ -255,6 +259,7 @@ async def list_available_models(
         ),
     ),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    limit: Annotated[int, Query(ge=1, le=MODEL_LIST_LIMIT, description="Most models to return")] = MODEL_LIST_LIMIT,
 ) -> list[dict]:
     # Provider access is probed once inside ``tenant_model_payloads`` (bounded
     # deadline, folded into the dispatch-availability verdict) and every payload
@@ -264,5 +269,7 @@ async def list_available_models(
     else:
         available_models = await tenant_model_payloads(current_user)
 
+    # Models come from the code catalog and the tenant's provider policy, so the cap applies to the built list.
+    available_models = available_models[:limit]
     logger.info(f"Returning {len(available_models)} available models (scope={scope})")
     return available_models

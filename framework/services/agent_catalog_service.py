@@ -224,7 +224,7 @@ _AGENT_CATALOG_SQL = """
                     JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
                     WHERE rel.is_active = true GROUP BY rel.child_id
                 ) p ON p.child_id = a.id
-                WHERE a.is_active = true ORDER BY a.updated_at DESC
+                WHERE a.is_active = true ORDER BY a.updated_at DESC, a.id DESC
             """
 
 

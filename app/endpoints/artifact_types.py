@@ -479,6 +479,10 @@ def _one_definition_per_name(specs: list[Artifact]) -> list[Artifact]:
     return sorted(chosen.values(), key=lambda spec: spec.name)
 
 
+# Artifact types are a tenant configuration catalog; the cap bounds the response, not today's catalogs.
+ARTIFACT_TYPE_LIST_LIMIT = 200
+
+
 async def _load_summaries(
     db: PostgreSQLDatabase,
     *,
@@ -487,9 +491,10 @@ async def _load_summaries(
     include_unavailable: bool,
     include_archived: bool = False,
     name: str | None = None,
+    limit: int | None = None,
     session: AsyncSession | None = None,
 ) -> list[ArtifactTypeSummary]:
-    """Catalog or agent-assigned summaries with their visible agents, in one session."""
+    """Catalog or agent-assigned summaries with their visible agents, in one session; at most ``limit`` types."""
     async with session_scope(db, session) as scoped:
         specs = await list_artifacts(
             db=db,
@@ -503,6 +508,9 @@ async def _load_summaries(
         specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
         if include_archived:
             specs = _one_definition_per_name(specs)
+        if limit is not None:
+            # Capped after the catalog-exposure and one-per-name filters, before the per-type agent reads.
+            specs = specs[:limit]
         agents_by_type = visible_agent_associations(
             await db.get_agent_refs_by_artifact([spec.id for spec in specs], session=scoped), principal=current_user
         )
@@ -570,6 +578,9 @@ async def list_artifact_types(
         str | None,
         Query(description="Only the artifact type with this exact name", max_length=64, pattern=_ARTIFACT_NAME_PATTERN),
     ] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=ARTIFACT_TYPE_LIST_LIMIT, description="Most artifact types to return")
+    ] = ARTIFACT_TYPE_LIST_LIMIT,
 ) -> list[ArtifactTypeSummary]:
     # Unavailable and archived types stay readable to every caller: they gate new use, not rendering saved artifacts.
     return await _load_summaries(
@@ -578,6 +589,7 @@ async def list_artifact_types(
         include_unavailable=include_unavailable,
         include_archived=include_archived,
         name=name,
+        limit=limit,
     )
 
 

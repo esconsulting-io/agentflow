@@ -279,6 +279,12 @@ async def _guardrail_detail(guardrail_id: str, current_user: AuthenticatedPrinci
     return _detail(setting, agents=agents, caller=caller)
 
 
+# Guardrails are built-ins plus workspace guardrails; the cap bounds the response, not today's catalogs.
+GUARDRAIL_LIST_LIMIT = 200
+# Models the tenant may choose for an LLM guardrail (a model catalog).
+GUARDRAIL_MODEL_LIST_LIMIT = 500
+
+
 @router.get(
     "/guardrails",
     summary="List guardrails",
@@ -288,15 +294,19 @@ async def _guardrail_detail(guardrail_id: str, current_user: AuthenticatedPrinci
 async def list_guardrails(
     current_user: CurrentUser,
     include_unavailable: Annotated[bool, Query(description="Include unavailable guardrails")] = False,
+    limit: Annotated[
+        int, Query(ge=1, le=GUARDRAIL_LIST_LIMIT, description="Most guardrails to return, built-ins first")
+    ] = GUARDRAIL_LIST_LIMIT,
 ) -> list[GuardrailSummary]:
     db = await get_database()
     caller = await _caller(current_user)
     async with db.async_session_factory() as session:
+        # Built-ins merge with workspace rows in code order, so the cap applies to the merged catalog.
         settings = [
             setting
             for setting in await get_guardrail_settings(session=session)
             if include_unavailable or setting["available"]
-        ]
+        ][:limit]
         agents = await _visible_agents([str(setting["id"]) for setting in settings], current_user, session=session)
     return [
         GuardrailSummary(**_summary_values(setting, agents=agents[str(setting["id"])], caller=caller))
@@ -312,9 +322,14 @@ async def list_guardrails(
     response_model=list[str],
     responses=api_error_responses(403),
 )
-async def get_guardrail_models(current_user: CurrentUser) -> list[str]:
+async def get_guardrail_models(
+    current_user: CurrentUser,
+    limit: Annotated[
+        int, Query(ge=1, le=GUARDRAIL_MODEL_LIST_LIMIT, description="Most model ids to return")
+    ] = GUARDRAIL_MODEL_LIST_LIMIT,
+) -> list[str]:
     await _require_guardrail_admin(current_user)
-    return list(await list_guardrail_models())
+    return list(await list_guardrail_models())[:limit]
 
 
 @router.post(

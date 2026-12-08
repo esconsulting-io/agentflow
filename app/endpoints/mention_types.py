@@ -427,6 +427,12 @@ def _name_taken(name: str) -> ApiError:
     )
 
 
+# Mention types are built-in plus custom definitions; providers and data objects are code/integration catalogs.
+MENTION_TYPE_LIST_LIMIT = 200
+MENTION_PROVIDER_LIST_LIMIT = 100
+MENTION_DATA_OBJECT_LIST_LIMIT = 1000
+
+
 @router.get(
     "/mention-types",
     summary="List mention types",
@@ -439,6 +445,9 @@ async def list_mention_type_catalog(
         str | None,
         Query(description="Only the mention type with this exact name", max_length=64, pattern=MENTION_KEY_PATTERN),
     ] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=MENTION_TYPE_LIST_LIMIT, description="Most mention types to return")
+    ] = MENTION_TYPE_LIST_LIMIT,
 ) -> list[MentionTypeSummary]:
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -447,7 +456,8 @@ async def list_mention_type_catalog(
     definitions = mention_types_from_rows(rows, availability, include_unavailable=include_unavailable)
     if name is not None:
         definitions = [definition for definition in definitions if definition.key == name]
-    return await _summaries(definitions, selections, current_user=current_user)
+    # Built-in and custom definitions merge with availability in code, so the cap applies to the merged catalog.
+    return await _summaries(definitions[:limit], selections, current_user=current_user)
 
 
 @router.get(
@@ -456,9 +466,13 @@ async def list_mention_type_catalog(
     response_model=list[MentionTypeProvider],
     dependencies=[Depends(get_current_user)],
 )
-async def list_mention_type_providers() -> list[MentionTypeProvider]:
+async def list_mention_type_providers(
+    limit: Annotated[
+        int, Query(ge=1, le=MENTION_PROVIDER_LIST_LIMIT, description="Most providers to return")
+    ] = MENTION_PROVIDER_LIST_LIMIT,
+) -> list[MentionTypeProvider]:
     get_builtin_mention_definitions()
-    return [MentionTypeProvider(**provider) for provider in list_provider_metadata()]
+    return [MentionTypeProvider(**provider) for provider in list_provider_metadata()[:limit]]
 
 
 @router.get(
@@ -505,8 +519,14 @@ def _data_object_catalog_diagnostic(*, code: str, reason: str) -> MentionDataObj
     response_model=list[MentionDataObject],
     responses=api_error_responses(403),
 )
-async def list_mention_data_objects(current_user: CurrentUser, credentials: Credentials) -> list[MentionDataObject]:
-    """Every data object with its mention support; an unreachable catalog is one diagnostic entry."""
+async def list_mention_data_objects(
+    current_user: CurrentUser,
+    credentials: Credentials,
+    limit: Annotated[
+        int, Query(ge=1, le=MENTION_DATA_OBJECT_LIST_LIMIT, description="Most data objects to return")
+    ] = MENTION_DATA_OBJECT_LIST_LIMIT,
+) -> list[MentionDataObject]:
+    """Data objects with their mention support; an unreachable catalog is one diagnostic entry."""
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     try:
@@ -514,7 +534,8 @@ async def list_mention_data_objects(current_user: CurrentUser, credentials: Cred
     except MentionProviderError as exc:
         return [_data_object_catalog_diagnostic(code="provider_not_available", reason=str(exc))]
     try:
-        return await provider.list_data_objects()
+        # The provider's catalog is an external API with no paging contract, so the cap applies to its answer.
+        return (await provider.list_data_objects())[:limit]
     except MentionProviderError as exc:
         return [
             _data_object_catalog_diagnostic(
