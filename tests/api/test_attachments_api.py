@@ -28,14 +28,14 @@ AGENT_ID = "agent-1"
 
 
 @pytest.fixture
-async def api_client() -> AsyncIterator[AsyncClient]:
+async def asgi_client() -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
 
 
 @pytest.fixture
-def attachments_harness(monkeypatch):
+def attachments_harness(app_dependency_overrides, monkeypatch):
     state: dict[str, Any] = {
         "known_agents": {AGENT_ID},
         "agent_db_ids": {},
@@ -73,8 +73,6 @@ def attachments_harness(monkeypatch):
         "get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=session_scope)),
     )
-
-    previous_user_override = app.dependency_overrides.get(get_current_user)
 
     async def _current_user() -> AuthenticatedPrincipal:
         return authenticated_principal_fixture(
@@ -214,7 +212,7 @@ def attachments_harness(monkeypatch):
         state["s3_service_tenants"].append(tenant_name)
         return _FakeS3Service()
 
-    app.dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_user] = _current_user
     monkeypatch.setattr(attachments_endpoints, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(attachments_endpoints, "get_active_agent_catalog_entry", _get_agent_by_id)
     monkeypatch.setattr(attachments_endpoints.ConversationService, "get_conversation", _get_conversation)
@@ -240,17 +238,11 @@ def attachments_harness(monkeypatch):
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
     monkeypatch.setattr("app.endpoints.attachments.get_s3_service", _get_s3_service)
 
-    try:
-        yield state
-    finally:
-        if previous_user_override is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous_user_override
+    yield state
 
 
-async def test_upload_attachment_success(api_client: AsyncClient, attachments_harness):
-    response = await api_client.post(
+async def test_upload_attachment_success(asgi_client: AsyncClient, attachments_harness):
+    response = await asgi_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         files={"file": ("notes.txt", b"hello world", "text/plain")},
         data={"conversation_id": "convo-1"},
@@ -270,7 +262,7 @@ async def test_upload_attachment_success(api_client: AsyncClient, attachments_ha
     assert call["uploaded_by_user_id"] == canonical_test_user_id("auth0|attachments-test-user")
 
 
-async def test_upload_attachment_accepts_xls(api_client: AsyncClient, attachments_harness):
+async def test_upload_attachment_accepts_xls(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["ingest_result"]["metadata"].update(
         {
             "original_name": "legacy.xls",
@@ -278,7 +270,7 @@ async def test_upload_attachment_accepts_xls(api_client: AsyncClient, attachment
         }
     )
 
-    response = await api_client.post(
+    response = await asgi_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         files={"file": ("legacy.xls", b"legacy workbook", "application/vnd.ms-excel")},
         data={"conversation_id": "convo-1"},
@@ -289,8 +281,8 @@ async def test_upload_attachment_accepts_xls(api_client: AsyncClient, attachment
     assert attachments_harness["ingest_calls"][0]["original_filename"] == "legacy.xls"
 
 
-async def test_upload_attachment_rejects_padded_conversation_id(api_client: AsyncClient, attachments_harness):
-    response = await api_client.post(
+async def test_upload_attachment_rejects_padded_conversation_id(asgi_client: AsyncClient, attachments_harness):
+    response = await asgi_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         files={"file": ("notes.txt", b"hello world", "text/plain")},
         data={"conversation_id": "  convo-1  "},
@@ -301,11 +293,11 @@ async def test_upload_attachment_rejects_padded_conversation_id(api_client: Asyn
     assert attachments_harness["ingest_calls"] == []
 
 
-async def test_upload_attachment_stores_resolved_agent_id(api_client: AsyncClient, attachments_harness):
+async def test_upload_attachment_stores_resolved_agent_id(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["known_agents"].add("MainAgent")
     attachments_harness["agent_db_ids"]["MainAgent"] = "agent-db-id"
 
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/agents/MainAgent/attachments",
         files={"file": ("notes.txt", b"hello world", "text/plain")},
         data={"conversation_id": "convo-1"},
@@ -315,8 +307,8 @@ async def test_upload_attachment_stores_resolved_agent_id(api_client: AsyncClien
     assert attachments_harness["ingest_calls"][0]["agent_id"] == "agent-db-id"
 
 
-async def test_upload_attachment_rejects_unsupported_extensions(api_client: AsyncClient, attachments_harness):
-    response = await api_client.post(
+async def test_upload_attachment_rejects_unsupported_extensions(asgi_client: AsyncClient, attachments_harness):
+    response = await asgi_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
         data={"conversation_id": "convo-1"},
@@ -326,8 +318,8 @@ async def test_upload_attachment_rejects_unsupported_extensions(api_client: Asyn
     assert "Unsupported file type" in response.json()["detail"]
 
 
-async def test_upload_attachment_rejects_path_like_filename(api_client: AsyncClient, attachments_harness):
-    response = await api_client.post(
+async def test_upload_attachment_rejects_path_like_filename(asgi_client: AsyncClient, attachments_harness):
+    response = await asgi_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         files={"file": ("../notes.txt", b"hello", "text/plain")},
         data={"conversation_id": "convo-1"},
@@ -337,8 +329,8 @@ async def test_upload_attachment_rejects_path_like_filename(api_client: AsyncCli
     assert response.json()["detail"] == "Filename contains invalid characters"
 
 
-async def test_upload_attachment_requires_non_empty_conversation_id(api_client: AsyncClient, attachments_harness):
-    response = await api_client.post(
+async def test_upload_attachment_requires_non_empty_conversation_id(asgi_client: AsyncClient, attachments_harness):
+    response = await asgi_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         files={"file": ("notes.txt", b"hello", "text/plain")},
         data={"conversation_id": "   "},
@@ -348,8 +340,8 @@ async def test_upload_attachment_requires_non_empty_conversation_id(api_client: 
     assert response.json()["detail"] == "conversation_id cannot be empty"
 
 
-async def test_upload_attachment_returns_404_for_missing_agent(api_client: AsyncClient, attachments_harness):
-    response = await api_client.post(
+async def test_upload_attachment_returns_404_for_missing_agent(asgi_client: AsyncClient, attachments_harness):
+    response = await asgi_client.post(
         "/api/v1/agents/missing-agent/attachments",
         files={"file": ("notes.txt", b"hello", "text/plain")},
         data={"conversation_id": "convo-1"},
@@ -359,7 +351,7 @@ async def test_upload_attachment_returns_404_for_missing_agent(api_client: Async
     assert response.json()["detail"] == "Agent with ID 'missing-agent' not found"
 
 
-async def test_list_attachments_returns_query_context(api_client: AsyncClient, attachments_harness):
+async def test_list_attachments_returns_query_context(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["search_results"] = [
         {
             "file_id": "file-list-1",
@@ -372,7 +364,7 @@ async def test_list_attachments_returns_query_context(api_client: AsyncClient, a
         }
     ]
 
-    response = await api_client.get(
+    response = await asgi_client.get(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         params={
             "conversation_id": "conv-a",
@@ -407,8 +399,8 @@ async def test_list_attachments_returns_query_context(api_client: AsyncClient, a
     ]
 
 
-async def test_list_attachments_rejects_unknown_size_category(api_client: AsyncClient, attachments_harness):
-    response = await api_client.get(
+async def test_list_attachments_rejects_unknown_size_category(asgi_client: AsyncClient, attachments_harness):
+    response = await asgi_client.get(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         params={"size_category": "huge"},
     )
@@ -423,25 +415,25 @@ async def test_list_attachments_rejects_unknown_size_category(api_client: AsyncC
     ids=["size-category", "padded-conversation-id"],
 )
 async def test_list_attachments_reports_unknown_agent_before_invalid_query(
-    api_client: AsyncClient, attachments_harness, params
+    asgi_client: AsyncClient, attachments_harness, params
 ):
-    response = await api_client.get("/api/v1/agents/missing-agent/attachments", params=params)
+    response = await asgi_client.get("/api/v1/agents/missing-agent/attachments", params=params)
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Agent with ID 'missing-agent' not found"
     assert attachments_harness["search_calls"] == []
 
 
-async def test_list_attachments_returns_500_for_invalid_metadata(api_client: AsyncClient, attachments_harness):
+async def test_list_attachments_returns_500_for_invalid_metadata(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["search_results"] = [{"file_id": "missing-fields"}]
 
-    response = await api_client.get(f"/api/v1/agents/{AGENT_ID}/attachments")
+    response = await asgi_client.get(f"/api/v1/agents/{AGENT_ID}/attachments")
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Invalid attachment metadata in storage"
 
 
-async def test_get_attachment_details_truncates_preview(api_client: AsyncClient, attachments_harness):
+async def test_get_attachment_details_truncates_preview(asgi_client: AsyncClient, attachments_harness):
     long_text = "x" * 600
     attachments_harness["attachment_contents"]["file-details"] = {
         "metadata": {
@@ -468,7 +460,7 @@ async def test_get_attachment_details_truncates_preview(api_client: AsyncClient,
         "content_preview_truncated": False,
     }
 
-    response = await api_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-details")
+    response = await asgi_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-details")
 
     assert response.status_code == 200
     payload = response.json()
@@ -480,7 +472,7 @@ async def test_get_attachment_details_truncates_preview(api_client: AsyncClient,
     assert payload["metadata"]["content_preview_truncated"] is True
 
 
-async def test_get_attachment_details_blocks_cross_agent_access(api_client: AsyncClient, attachments_harness):
+async def test_get_attachment_details_blocks_cross_agent_access(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["attachment_contents"]["file-foreign"] = {
         "metadata": {
             "file_id": "file-foreign",
@@ -495,13 +487,13 @@ async def test_get_attachment_details_blocks_cross_agent_access(api_client: Asyn
         "content": {"summary": "s", "text": "foreign", "structured": None},
     }
 
-    response = await api_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-foreign")
+    response = await asgi_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-foreign")
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Attachment belongs to different agent"
 
 
-async def test_delete_attachment_success(api_client: AsyncClient, attachments_harness):
+async def test_delete_attachment_success(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["attachment_metadata"]["file-delete"] = {
         "file_id": "file-delete",
         "agent_id": AGENT_ID,
@@ -513,14 +505,14 @@ async def test_delete_attachment_success(api_client: AsyncClient, attachments_ha
         "estimated_tokens": 1,
     }
 
-    response = await api_client.delete(f"/api/v1/agents/{AGENT_ID}/attachments/file-delete")
+    response = await asgi_client.delete(f"/api/v1/agents/{AGENT_ID}/attachments/file-delete")
 
     assert response.status_code == 200
     assert response.json()["message"] == "Attachment file-delete deleted successfully"
     assert attachments_harness["delete_calls"] == [{"file_id": "file-delete", "tenant": "test-tenant"}]
 
 
-async def test_get_attachment_content_formats_file_type(api_client: AsyncClient, attachments_harness):
+async def test_get_attachment_content_formats_file_type(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["attachment_contents"]["file-content"] = {
         "metadata": {
             "file_id": "file-content",
@@ -535,7 +527,7 @@ async def test_get_attachment_content_formats_file_type(api_client: AsyncClient,
         "content": {"summary": "pdf-summary", "text": "full text"},
     }
 
-    response = await api_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-content/content")
+    response = await asgi_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-content/content")
 
     assert response.status_code == 200
     payload = response.json()
@@ -544,7 +536,7 @@ async def test_get_attachment_content_formats_file_type(api_client: AsyncClient,
     assert payload["content"] == "full text"
 
 
-async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, attachments_harness):
+async def test_download_attachment_streams_s3_bytes(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["attachment_metadata"]["file-download"] = {
         "file_id": "file-download",
         "agent_id": AGENT_ID,
@@ -556,7 +548,7 @@ async def test_download_attachment_streams_s3_bytes(api_client: AsyncClient, att
     }
     attachments_harness["download_map"]["attachments/download.txt"] = b"payload"
 
-    response = await api_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-download/download")
+    response = await asgi_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-download/download")
 
     assert response.status_code == 200
     assert response.content == b"payload"
@@ -578,7 +570,7 @@ async def test_inline_content_disposition_sanitizes_uploaded_filename():
     assert header.startswith("inline;")
 
 
-async def test_download_attachment_uses_resolved_agent_id(api_client: AsyncClient, attachments_harness):
+async def test_download_attachment_uses_resolved_agent_id(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["known_agents"].add("MainAgent")
     attachments_harness["agent_db_ids"]["MainAgent"] = "agent-db-id"
     attachments_harness["attachment_metadata"]["file-download"] = {
@@ -592,13 +584,13 @@ async def test_download_attachment_uses_resolved_agent_id(api_client: AsyncClien
     }
     attachments_harness["download_map"]["attachments/download.txt"] = b"payload"
 
-    response = await api_client.get("/api/v1/agents/MainAgent/attachments/file-download/download")
+    response = await asgi_client.get("/api/v1/agents/MainAgent/attachments/file-download/download")
 
     assert response.status_code == 200
     assert response.content == b"payload"
 
 
-async def test_download_attachment_requires_s3_key(api_client: AsyncClient, attachments_harness):
+async def test_download_attachment_requires_s3_key(asgi_client: AsyncClient, attachments_harness):
     attachments_harness["attachment_metadata"]["file-no-key"] = {
         "file_id": "file-no-key",
         "agent_id": AGENT_ID,
@@ -609,7 +601,7 @@ async def test_download_attachment_requires_s3_key(api_client: AsyncClient, atta
         "s3_key": "",
     }
 
-    response = await api_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-no-key/download")
+    response = await asgi_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-no-key/download")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment file-no-key has no S3 key"

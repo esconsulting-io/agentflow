@@ -26,14 +26,14 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 
 @pytest.fixture
-async def api_client() -> AsyncIterator[AsyncClient]:
+async def asgi_client() -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
 
 
 @pytest.fixture
-def cancellation_harness(monkeypatch):
+def cancellation_harness(app_dependency_overrides, monkeypatch):
     state: dict[str, Any] = {
         "cancel_all_calls_return": [],
         "active_calls": [],
@@ -66,9 +66,6 @@ def cancellation_harness(monkeypatch):
         "run_by_root_lookup_error": None,
         "system_event_calls": [],
     }
-
-    previous_user_override = app.dependency_overrides.get(get_current_user)
-    previous_principal_override = app.dependency_overrides.get(get_current_principal)
 
     async def _current_user() -> AuthenticatedPrincipal:
         return authenticated_principal_fixture(
@@ -238,8 +235,8 @@ def cancellation_harness(monkeypatch):
         )
         return SimpleNamespace(id=part_id)
 
-    app.dependency_overrides[get_current_user] = _current_user
-    app.dependency_overrides[get_current_principal] = _current_user
+    app_dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_principal] = _current_user
     monkeypatch.setattr(cancellation_endpoints, "cancel_all_calls", _cancel_all_calls)
     monkeypatch.setattr(cancellation_endpoints, "get_active_calls", _get_active_calls)
     monkeypatch.setattr(cancellation_endpoints, "cancel_call", _cancel_call)
@@ -269,23 +266,13 @@ def cancellation_harness(monkeypatch):
     )
     monkeypatch.setattr(cancellation_endpoints.asyncio, "sleep", _fast_sleep)
 
-    try:
-        yield state
-    finally:
-        if previous_user_override is None:
-            app.dependency_overrides.pop(get_current_user, None)
-        else:
-            app.dependency_overrides[get_current_user] = previous_user_override
-        if previous_principal_override is None:
-            app.dependency_overrides.pop(get_current_principal, None)
-        else:
-            app.dependency_overrides[get_current_principal] = previous_principal_override
+    yield state
 
 
-async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellation_harness):
+async def test_get_active_calls_returns_count(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["active_calls"] = ["call-1", "call-2"]
 
-    response = await api_client.get("/api/v1/cancel/active-calls")
+    response = await asgi_client.get("/api/v1/cancel/active-calls")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -480,10 +467,10 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
     }
 
 
-async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_all_requests_every_call(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["cancel_all_calls_return"] = ["call-a", "call-b"]
     cancellation_harness["parts_by_call_id"].update({"call-a": "conv-a", "call-b": "conv-b"})
-    response = await api_client.post("/api/v1/cancel/all")
+    response = await asgi_client.post("/api/v1/cancel/all")
 
     assert response.status_code == 200
     payload = response.json()
@@ -501,13 +488,13 @@ async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellat
     ]
 
 
-async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_execution_sets_fully_cancelled_true(asgi_client: AsyncClient, cancellation_harness):
     call_id = "call-fully-cancelled"
     cancellation_harness["cancel_call_map"][call_id] = True
     cancellation_harness["parts_by_call_id"][call_id] = "conv-fully-cancelled"
     cancellation_harness["is_call_active_map"][call_id] = [False]
 
-    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+    response = await asgi_client.post(f"/api/v1/cancel/{call_id}")
 
     assert response.status_code == 200
     payload = response.json()
@@ -524,12 +511,12 @@ async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClien
     ]
 
 
-async def test_cancel_execution_can_return_not_fully_cancelled(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_execution_can_return_not_fully_cancelled(asgi_client: AsyncClient, cancellation_harness):
     call_id = "call-still-active"
     cancellation_harness["cancel_call_map"][call_id] = True
     cancellation_harness["is_call_active_map"][call_id] = [True, True, True, True]
 
-    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+    response = await asgi_client.post(f"/api/v1/cancel/{call_id}")
 
     assert response.status_code == 200
     payload = response.json()
@@ -537,17 +524,17 @@ async def test_cancel_execution_can_return_not_fully_cancelled(api_client: Async
     assert payload["fully_cancelled"] is False
 
 
-async def test_cancel_execution_returns_not_found_when_call_missing(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_execution_returns_not_found_when_call_missing(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["cancel_call_default"] = False
 
-    response = await api_client.post("/api/v1/cancel/call-missing")
+    response = await asgi_client.post("/api/v1/cancel/call-missing")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Active call with ID 'call-missing' not found"
 
 
 @pytest.mark.parametrize("path", ["/api/v1/cancel/run/run-other-user", "/api/v1/runs/run-other-user/cancel"])
-async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncClient, cancellation_harness, path):
+async def test_cancel_conversation_run_rejects_different_user(asgi_client: AsyncClient, cancellation_harness, path):
     cancellation_harness["runs"]["run-other-user"] = SimpleNamespace(
         id="run-other-user",
         conversation_id="conv-3",
@@ -557,35 +544,35 @@ async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncC
         status="running",
     )
 
-    response = await api_client.post(path)
+    response = await asgi_client.post(path)
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Not authorized to cancel this conversation run"
 
 
-async def test_cancel_background_task_returns_404_when_unknown(api_client: AsyncClient, cancellation_harness):
-    response = await api_client.post("/api/v1/cancel/background-task/job-missing")
+async def test_cancel_background_task_returns_404_when_unknown(asgi_client: AsyncClient, cancellation_harness):
+    response = await asgi_client.post("/api/v1/cancel/background-task/job-missing")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Background task 'job-missing' not found"
 
 
-async def test_cancel_background_task_surfaces_access_errors(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_background_task_surfaces_access_errors(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["job_responses"]["job-1"] = {"status": "queued", "metadata": {"config": {}}}
 
     cancellation_harness["validate_error"] = PermissionError("not your job")
-    forbidden = await api_client.post("/api/v1/cancel/background-task/job-1")
+    forbidden = await asgi_client.post("/api/v1/cancel/background-task/job-1")
     assert forbidden.status_code == 403
     assert forbidden.json()["detail"] == "not your job"
 
     cancellation_harness["validate_error"] = ValueError("already finalized")
-    conflict = await api_client.post("/api/v1/cancel/background-task/job-1")
+    conflict = await asgi_client.post("/api/v1/cancel/background-task/job-1")
     assert conflict.status_code == 409
     assert conflict.json()["detail"] == "already finalized"
 
 
 async def test_cancel_background_task_queued_conflict_includes_fresh_status(
-    api_client: AsyncClient, cancellation_harness
+    asgi_client: AsyncClient, cancellation_harness
 ):
     cancellation_harness["job_responses"]["job-racing"] = [
         {"status": "queued", "metadata": {"config": {"tool_call_id": "tool-call-2"}}},
@@ -593,20 +580,20 @@ async def test_cancel_background_task_queued_conflict_includes_fresh_status(
     ]
     cancellation_harness["mark_cancelled_map"]["job-racing"] = False
 
-    response = await api_client.post("/api/v1/cancel/background-task/job-racing")
+    response = await asgi_client.post("/api/v1/cancel/background-task/job-racing")
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Background task 'job-racing' could not be cancelled from state 'running'"
 
 
-async def test_cancel_background_task_running_requests_cancellation(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_background_task_running_requests_cancellation(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["job_responses"]["job-running"] = {
         "status": "running",
         "metadata": {"config": {"tool_call_id": "tool-call-running"}},
     }
     cancellation_harness["cancel_call_map"]["job-running"] = True
 
-    response = await api_client.post("/api/v1/cancel/background-task/job-running")
+    response = await asgi_client.post("/api/v1/cancel/background-task/job-running")
 
     assert response.status_code == 200
     payload = response.json()
@@ -615,14 +602,14 @@ async def test_cancel_background_task_running_requests_cancellation(api_client: 
     assert cancellation_harness["cancel_call_calls"] == ["job-running"]
 
 
-async def test_cancel_background_task_running_handles_already_cancelled(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_background_task_running_handles_already_cancelled(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["job_responses"]["job-already-cancelled"] = [
         {"status": "running", "metadata": {"config": {"tool_call_id": "tool-call-3"}}},
         {"status": "cancelled"},
     ]
     cancellation_harness["cancel_call_map"]["job-already-cancelled"] = False
 
-    response = await api_client.post("/api/v1/cancel/background-task/job-already-cancelled")
+    response = await asgi_client.post("/api/v1/cancel/background-task/job-already-cancelled")
 
     assert response.status_code == 200
     payload = response.json()
@@ -630,28 +617,28 @@ async def test_cancel_background_task_running_handles_already_cancelled(api_clie
     assert payload["status"] == "cancelled"
 
 
-async def test_cancel_background_task_running_conflicts_when_completed(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_background_task_running_conflicts_when_completed(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["job_responses"]["job-completed"] = [
         {"status": "running", "metadata": {"config": {"tool_call_id": "tool-call-4"}}},
         {"status": "completed"},
     ]
     cancellation_harness["cancel_call_map"]["job-completed"] = False
 
-    response = await api_client.post("/api/v1/cancel/background-task/job-completed")
+    response = await asgi_client.post("/api/v1/cancel/background-task/job-completed")
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Background task 'job-completed' is already completed and cannot be cancelled"
 
 
-async def test_cancel_background_task_terminal_and_cancelled_states(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_background_task_terminal_and_cancelled_states(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["job_responses"]["job-cancelled"] = {"status": "cancelled", "metadata": {"config": {}}}
     cancellation_harness["job_responses"]["job-failed"] = {"status": "failed", "metadata": {"config": {}}}
 
-    cancelled_response = await api_client.post("/api/v1/cancel/background-task/job-cancelled")
+    cancelled_response = await asgi_client.post("/api/v1/cancel/background-task/job-cancelled")
     assert cancelled_response.status_code == 200
     assert cancelled_response.json()["status"] == "cancelled"
 
-    failed_response = await api_client.post("/api/v1/cancel/background-task/job-failed")
+    failed_response = await asgi_client.post("/api/v1/cancel/background-task/job-failed")
     assert failed_response.status_code == 409
     assert failed_response.json()["detail"] == "Background task 'job-failed' is already failed and cannot be cancelled"
 
@@ -663,13 +650,13 @@ async def test_cancel_background_task_terminal_and_cancelled_states(api_client: 
 # proof that the user cancelled an in-flight execution.
 
 
-async def test_cancel_execution_writes_user_cancellation_system_event(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_execution_writes_user_cancellation_system_event(asgi_client: AsyncClient, cancellation_harness):
     call_id = "call-fully-cancelled"
     cancellation_harness["cancel_call_map"][call_id] = True
     cancellation_harness["is_call_active_map"][call_id] = [False]
     cancellation_harness["parts_by_call_id"][call_id] = "conv-cancel-1"
 
-    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+    response = await asgi_client.post(f"/api/v1/cancel/{call_id}")
 
     assert response.status_code == 200
     # The cancel response surfaces whether the durable event was written so
@@ -704,14 +691,14 @@ async def test_cancel_execution_writes_user_cancellation_system_event(api_client
 
 
 async def test_cancel_execution_skips_event_when_conversation_unresolvable(
-    api_client: AsyncClient, cancellation_harness
+    asgi_client: AsyncClient, cancellation_harness
 ):
     """Non-chat execution can stop without a conversation to hold its notice."""
     call_id = "call-orphan"
     cancellation_harness["cancel_call_map"][call_id] = True
     cancellation_harness["is_call_active_map"][call_id] = [False]
 
-    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+    response = await asgi_client.post(f"/api/v1/cancel/{call_id}")
 
     assert response.status_code == 200
     # No conversation to write to → no event → SPA must keep its synthesized pill.
@@ -720,7 +707,7 @@ async def test_cancel_execution_skips_event_when_conversation_unresolvable(
 
 
 async def test_cancel_execution_swallows_system_event_timeouts(
-    api_client: AsyncClient, cancellation_harness, monkeypatch
+    asgi_client: AsyncClient, cancellation_harness, monkeypatch
 ):
     """A slow database write must not block the cancel response — the helper
     wraps the durable write in ``asyncio.wait_for`` and logs a warning on
@@ -773,7 +760,7 @@ async def test_cancel_execution_swallows_system_event_timeouts(
     target_logger.addHandler(handler)
     target_logger.setLevel(logging.WARNING)
     try:
-        response = await api_client.post(f"/api/v1/cancel/{call_id}")
+        response = await asgi_client.post(f"/api/v1/cancel/{call_id}")
     finally:
         target_logger.removeHandler(handler)
         target_logger.setLevel(prior_level)
@@ -801,7 +788,7 @@ async def test_cancel_execution_swallows_system_event_timeouts(
 
 
 async def test_cancel_execution_swallows_system_event_failures(
-    api_client: AsyncClient, cancellation_harness, monkeypatch
+    asgi_client: AsyncClient, cancellation_harness, monkeypatch
 ):
     call_id = "call-helper-explodes"
     cancellation_harness["cancel_call_map"][call_id] = True
@@ -817,7 +804,7 @@ async def test_cancel_execution_swallows_system_event_failures(
         staticmethod(_boom),
     )
 
-    response = await api_client.post(f"/api/v1/cancel/{call_id}")
+    response = await asgi_client.post(f"/api/v1/cancel/{call_id}")
 
     # Cancel response stays successful even when the durable event write blows up.
     assert response.status_code == 200
@@ -828,7 +815,7 @@ async def test_cancel_execution_swallows_system_event_failures(
     assert payload["system_event_written"] is False
 
 
-async def test_cancel_all_emits_one_event_per_affected_conversation(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_all_emits_one_event_per_affected_conversation(asgi_client: AsyncClient, cancellation_harness):
     cancellation_harness["cancel_all_calls_return"] = ["call-x1", "call-x2", "call-y1"]
     cancellation_harness["parts_by_call_id"] = {
         "call-x1": "conv-x",
@@ -836,7 +823,7 @@ async def test_cancel_all_emits_one_event_per_affected_conversation(api_client: 
         "call-y1": "conv-y",
     }
 
-    response = await api_client.post("/api/v1/cancel/all")
+    response = await asgi_client.post("/api/v1/cancel/all")
 
     assert response.status_code == 200
     # Both per-conversation events succeeded → the aggregate flag is true.
@@ -852,7 +839,7 @@ async def test_cancel_all_emits_one_event_per_affected_conversation(api_client: 
     assert by_conv["conv-y"]["extra_metadata"]["scope"] == "all"
 
 
-async def test_cancel_all_collapses_child_call_ids_under_their_root(api_client: AsyncClient, cancellation_harness):
+async def test_cancel_all_collapses_child_call_ids_under_their_root(asgi_client: AsyncClient, cancellation_harness):
     """``cancel_all_calls`` returns every registered call_id — including child
     tool/sub-agent calls that ``register_call`` themselves alongside the root
     MainAgent call. The event's ``cancelled_call_ids`` must list only the
@@ -871,7 +858,7 @@ async def test_cancel_all_collapses_child_call_ids_under_their_root(api_client: 
         "call-root-b": ("conv-multi", "call-root-b"),
     }
 
-    response = await api_client.post("/api/v1/cancel/all")
+    response = await asgi_client.post("/api/v1/cancel/all")
 
     assert response.status_code == 200
     events = cancellation_harness["system_event_calls"]
@@ -886,7 +873,7 @@ async def test_cancel_all_collapses_child_call_ids_under_their_root(api_client: 
 
 
 async def test_cancel_execution_event_part_id_is_deterministic_within_millisecond(
-    api_client: AsyncClient, cancellation_harness, monkeypatch
+    asgi_client: AsyncClient, cancellation_harness, monkeypatch
 ):
     """Two cancels of the same root within the same epoch millisecond produce
     the same part_id, so ``add_system_event_part``'s UPSERT path collapses them
@@ -901,8 +888,8 @@ async def test_cancel_execution_event_part_id_is_deterministic_within_millisecon
     fixed_now = datetime(2026, 5, 14, 12, 34, 56, 789000)
     monkeypatch.setattr(cancellation_endpoints, "utc_now_naive", lambda: fixed_now)
 
-    first = await api_client.post(f"/api/v1/cancel/{call_id}")
-    second = await api_client.post(f"/api/v1/cancel/{call_id}")
+    first = await asgi_client.post(f"/api/v1/cancel/{call_id}")
+    second = await asgi_client.post(f"/api/v1/cancel/{call_id}")
 
     assert first.status_code == 200
     assert second.status_code == 200
@@ -913,7 +900,7 @@ async def test_cancel_execution_event_part_id_is_deterministic_within_millisecon
 
 
 async def test_cancel_execution_event_part_id_distinguishes_across_milliseconds(
-    api_client: AsyncClient, cancellation_harness, monkeypatch
+    asgi_client: AsyncClient, cancellation_harness, monkeypatch
 ):
     """Two cancels of the same root one millisecond apart get distinct part_ids,
     so the second event is a new row rather than overwriting the first via UPSERT.
@@ -932,8 +919,8 @@ async def test_cancel_execution_event_part_id_distinguishes_across_milliseconds(
 
     monkeypatch.setattr(cancellation_endpoints, "utc_now_naive", lambda: next(fixed_times))
 
-    first = await api_client.post(f"/api/v1/cancel/{call_id}")
-    second = await api_client.post(f"/api/v1/cancel/{call_id}")
+    first = await asgi_client.post(f"/api/v1/cancel/{call_id}")
+    second = await asgi_client.post(f"/api/v1/cancel/{call_id}")
 
     assert first.status_code == 200
     assert second.status_code == 200
@@ -943,7 +930,7 @@ async def test_cancel_execution_event_part_id_distinguishes_across_milliseconds(
 
 
 async def test_cancel_all_system_event_written_false_when_any_write_fails(
-    api_client: AsyncClient, cancellation_harness, monkeypatch
+    asgi_client: AsyncClient, cancellation_harness, monkeypatch
 ):
     """``cancel_all`` writes one event per affected conversation. If ANY of
     those writes fails (or times out), the aggregate ``system_event_written``
@@ -969,7 +956,7 @@ async def test_cancel_all_system_event_written_false_when_any_write_fails(
         staticmethod(_add_with_partial_failure),
     )
 
-    response = await api_client.post("/api/v1/cancel/all")
+    response = await asgi_client.post("/api/v1/cancel/all")
 
     assert response.status_code == 200
     # One conversation succeeded, one failed → aggregate flag is ``False``.
@@ -980,7 +967,7 @@ async def test_cancel_all_system_event_written_false_when_any_write_fails(
 
 @pytest.mark.parametrize("route", ["run", "call"])
 async def test_chat_stop_retry_stays_pending_after_registry_deregistration(
-    api_client: AsyncClient, cancellation_harness, route
+    asgi_client: AsyncClient, cancellation_harness, route
 ):
     run = SimpleNamespace(
         id="run-deregistered",
@@ -995,7 +982,7 @@ async def test_chat_stop_retry_stays_pending_after_registry_deregistration(
     cancellation_harness["cancel_call_map"][run.root_call_id] = False
     path = f"/api/v1/runs/{run.id}/cancel" if route == "run" else f"/api/v1/cancel/{run.root_call_id}"
 
-    response = await api_client.post(path)
+    response = await asgi_client.post(path)
 
     assert response.status_code == 200
     assert response.json()["status"] == "cancellation_requested"
@@ -1009,12 +996,12 @@ async def test_chat_stop_retry_stays_pending_after_registry_deregistration(
 
 
 async def test_root_call_cancel_still_signals_registry_when_run_lookup_fails(
-    api_client: AsyncClient, cancellation_harness
+    asgi_client: AsyncClient, cancellation_harness
 ):
     cancellation_harness["run_by_root_lookup_error"] = RuntimeError("database unavailable")
     cancellation_harness["cancel_call_map"]["call-db-outage"] = True
 
-    response = await api_client.post("/api/v1/cancel/call-db-outage")
+    response = await asgi_client.post("/api/v1/cancel/call-db-outage")
 
     assert response.status_code == 200
     assert response.json()["status"] == "cancellation_requested"
@@ -1024,11 +1011,11 @@ async def test_root_call_cancel_still_signals_registry_when_run_lookup_fails(
 
 
 async def test_root_call_cancel_returns_unavailable_when_no_delivery_can_be_confirmed(
-    api_client: AsyncClient, cancellation_harness, monkeypatch: pytest.MonkeyPatch
+    asgi_client: AsyncClient, cancellation_harness, monkeypatch: pytest.MonkeyPatch
 ):
     cancellation_harness["run_by_root_lookup_error"] = RuntimeError("database unavailable")
 
-    response = await api_client.post("/api/v1/cancel/call-db-and-registry-outage")
+    response = await asgi_client.post("/api/v1/cancel/call-db-and-registry-outage")
 
     assert response.status_code == 503
     assert response.json()["code"] == "service_unavailable"

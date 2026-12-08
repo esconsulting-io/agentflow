@@ -2,12 +2,11 @@ import asyncio
 from unittest.mock import AsyncMock
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 import pytest
 
-from app.asgi import app
 from app.endpoints import approval as approval_endpoints
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import tenant_context
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
@@ -73,30 +72,25 @@ def approval_manager() -> ApprovalManager:
 
 
 @pytest.fixture
-async def api_client(
-    monkeypatch, auth_user: AuthenticatedPrincipal, approval_manager: ApprovalManager, approval_artifact_store, request
+async def approvals_client(
+    api_client,
+    monkeypatch,
+    auth_user: AuthenticatedPrincipal,
+    approval_manager: ApprovalManager,
+    approval_artifact_store,
+    request,
 ):
-    async def _mock_user():
-        return request.getfixturevalue("approval_admin") if "approval_admin" in request.fixturenames else auth_user
-
-    app.dependency_overrides[get_current_user] = _mock_user
+    principal = request.getfixturevalue("approval_admin") if "approval_admin" in request.fixturenames else auth_user
     monkeypatch.setattr(approval_endpoints, "get_approval_manager", lambda: approval_manager)
 
-    transport = ASGITransport(app=app)
-    try:
-        # Bind the principal's tenant, as the real auth dependency does for the request and the tool
-        # runtime does where it registers approvals; the tests open approvals directly on the manager.
-        async with (
-            tenant_context(auth_user.tenant_name),
-            AsyncClient(transport=transport, base_url="http://test") as client,
-        ):
-            yield client
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    # Bind the principal's tenant, as the real auth dependency does for the request and the tool
+    # runtime does where it registers approvals; the tests open approvals directly on the manager.
+    async with tenant_context(auth_user.tenant_name):
+        yield api_client(principal=principal)
 
 
 async def test_get_pending_approvals_returns_paginated_current_user_requests(
-    api_client: AsyncClient,
+    approvals_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
     own_request = await _build_request(tool_name="delete_file", user_id=canonical_test_user_id("auth0|test-user"))
@@ -106,7 +100,7 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
     other_task = await _open_pending_request(approval_manager, other_request)
 
     try:
-        response = await api_client.get("/api/v1/approvals/pending")
+        response = await approvals_client.get("/api/v1/approvals/pending")
         assert response.status_code == 200
 
         data = response.json()
@@ -132,38 +126,38 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
         await other_task
 
 
-async def test_get_approval_request_returns_404_for_missing_request(api_client: AsyncClient):
-    response = await api_client.get(f"/api/v1/approvals/{uuid.uuid4()}")
+async def test_get_approval_request_returns_404_for_missing_request(approvals_client: AsyncClient):
+    response = await approvals_client.get(f"/api/v1/approvals/{uuid.uuid4()}")
     assert response.status_code == 404
     assert response.json()["detail"] == "Approval request not found"
 
 
-async def test_get_approval_request_forbidden_for_non_owner(api_client: AsyncClient):
+async def test_get_approval_request_forbidden_for_non_owner(approvals_client: AsyncClient):
     request = await _build_request(user_id=canonical_test_user_id("auth0|other-user"))
     await ArtifactService.create_approval_artifact(request)
 
-    response = await api_client.get(f"/api/v1/approvals/{request.id}")
+    response = await approvals_client.get(f"/api/v1/approvals/{request.id}")
     assert response.status_code == 403
     assert response.json()["detail"] == "Not authorized to view this approval"
 
 
-async def test_ownerless_approval_cannot_be_persisted(api_client: AsyncClient):
+async def test_ownerless_approval_cannot_be_persisted(approvals_client: AsyncClient):
     request = await _build_request(user_id=None)
     with pytest.raises(ValueError, match="content.user_id"):
         await ArtifactService.create_approval_artifact(request)
 
-    response = await api_client.get(f"/api/v1/approvals/{request.id}")
+    response = await approvals_client.get(f"/api/v1/approvals/{request.id}")
     assert response.status_code == 404
 
 
 async def test_respond_to_approval_approves_request(
-    api_client: AsyncClient,
+    approvals_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
     request = await _build_request(tool_name="delete_file")
     task = await _open_pending_request(approval_manager, request)
 
-    response = await api_client.post(
+    response = await approvals_client.post(
         f"/api/v1/approvals/{request.id}/respond",
         json={"status": "approved", "reason": "Approved for testing"},
     )
@@ -194,7 +188,7 @@ async def test_respond_to_approval_approves_request(
         ApprovalStatus.ORPHANED,
     ],
 )
-async def test_conflicting_decision_returns_the_durable_approval_outcome(api_client, auth_user, status):
+async def test_conflicting_decision_returns_the_durable_approval_outcome(approvals_client, auth_user, status):
     request = ApprovalRequest(
         id=str(uuid.uuid4()),
         tool_id="search",
@@ -217,7 +211,7 @@ async def test_conflicting_decision_returns_the_durable_approval_outcome(api_cli
             "escalated": False,
         },
     )
-    response = await api_client.post(f"/api/v1/approvals/{request.id}/respond", json={"status": "approved"})
+    response = await approvals_client.post(f"/api/v1/approvals/{request.id}/respond", json={"status": "approved"})
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "approval_resolved"
     assert response.json()["detail"]["approval_status"] == status.value
@@ -226,7 +220,7 @@ async def test_conflicting_decision_returns_the_durable_approval_outcome(api_cli
 
 
 async def test_pending_coordination_failure_is_retryable_not_a_terminal_approval(
-    api_client, approval_manager, auth_user, monkeypatch
+    approvals_client, approval_manager, auth_user, monkeypatch
 ):
     request = ApprovalRequest(
         id=str(uuid.uuid4()),
@@ -240,21 +234,21 @@ async def test_pending_coordination_failure_is_retryable_not_a_terminal_approval
     monkeypatch.setattr(
         approval_manager, "respond_to_approval", AsyncMock(return_value=ApprovalDecisionOutcome.REJECTED)
     )
-    response = await api_client.post(f"/api/v1/approvals/{request.id}/respond", json={"status": "approved"})
+    response = await approvals_client.post(f"/api/v1/approvals/{request.id}/respond", json={"status": "approved"})
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "approval_resolution_pending"
     assert (await ArtifactService.get_approval_request(request.id)).status == ApprovalStatus.PENDING
 
 
 async def test_respond_to_approval_reports_remote_delivery_as_accepted(
-    api_client: AsyncClient,
+    approvals_client: AsyncClient,
     approval_manager: ApprovalManager,
     monkeypatch: pytest.MonkeyPatch,
 ):
     respond = AsyncMock(return_value=ApprovalDecisionOutcome.ACCEPTED)
     monkeypatch.setattr(approval_manager, "respond_to_approval", respond)
 
-    response = await api_client.post(
+    response = await approvals_client.post(
         "/api/v1/approvals/approval-remote/respond",
         json={"status": "approved", "reason": "Approved for testing"},
     )
@@ -270,27 +264,29 @@ async def test_respond_to_approval_reports_remote_delivery_as_accepted(
     }
 
 
-async def test_preflight_argument_edit_returns_422_without_consuming_the_approval(api_client, approval_manager):
+async def test_preflight_argument_edit_returns_422_without_consuming_the_approval(approvals_client, approval_manager):
     request = await _build_request(tool_name="previewed-action")
     request.arguments_editable = False
     task = await _open_pending_request(approval_manager, request)
     route = f"/api/v1/approvals/{request.id}/respond"
-    rejected = await api_client.post(route, json={"status": "approved", "modified_arguments": {"path": "changed"}})
+    rejected = await approvals_client.post(
+        route, json={"status": "approved", "modified_arguments": {"path": "changed"}}
+    )
     assert rejected.status_code == 422
     assert not task.done()
-    accepted = await api_client.post(route, json={"status": "approved"})
+    accepted = await approvals_client.post(route, json={"status": "approved"})
     assert accepted.status_code == 200
     assert (await task).status == ApprovalStatus.APPROVED
 
 
 async def test_respond_to_approval_accepts_modified_arguments(
-    api_client: AsyncClient,
+    approvals_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
     request = await _build_request(tool_name="delete_file")
     task = await _open_pending_request(approval_manager, request)
 
-    response = await api_client.post(
+    response = await approvals_client.post(
         f"/api/v1/approvals/{request.id}/respond",
         json={
             "status": "approved",
@@ -307,7 +303,7 @@ async def test_respond_to_approval_accepts_modified_arguments(
 
 async def test_bulk_respond_to_approvals_approves_multiple_requests(
     approval_admin,
-    api_client: AsyncClient,
+    approvals_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
     first_request = await _build_request(tool_name="delete_file")
@@ -316,13 +312,13 @@ async def test_bulk_respond_to_approvals_approves_multiple_requests(
     second_task = await _open_pending_request(approval_manager, second_request)
 
     for invalid in ([first_request.id, first_request.id], [first_request.id, *(str(i) for i in range(100))]):
-        rejected = await api_client.post(
+        rejected = await approvals_client.post(
             "/api/v1/approvals/bulk-respond", json={"approval_ids": invalid, "status": "approved"}
         )
         assert rejected.status_code == 422
         assert not first_task.done() and not second_task.done()
 
-    response = await api_client.post(
+    response = await approvals_client.post(
         "/api/v1/approvals/bulk-respond",
         json={
             "approval_ids": [first_request.id, second_request.id],
@@ -346,7 +342,7 @@ async def test_bulk_respond_to_approvals_approves_multiple_requests(
 
 async def test_bulk_respond_to_approvals_reports_already_processed_request(
     approval_admin,
-    api_client: AsyncClient,
+    approvals_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
     request = await _build_request(tool_name="delete_file")
@@ -357,7 +353,7 @@ async def test_bulk_respond_to_approvals_reports_already_processed_request(
     result = await task
     assert result.status == ApprovalStatus.CANCELLED
 
-    response = await api_client.post(
+    response = await approvals_client.post(
         "/api/v1/approvals/bulk-respond",
         json={
             "approval_ids": [request.id],
@@ -382,9 +378,9 @@ async def test_bulk_respond_to_approvals_reports_already_processed_request(
 
 
 async def test_bulk_respond_to_approvals_does_not_expose_domain_exception_details(
-    api_client: AsyncClient, approval_admin
+    approvals_client: AsyncClient, approval_admin
 ):
-    response = await api_client.post(
+    response = await approvals_client.post(
         "/api/v1/approvals/bulk-respond",
         json={
             "approval_ids": ["password=caller-controlled-diagnostic"],
@@ -397,13 +393,13 @@ async def test_bulk_respond_to_approvals_does_not_expose_domain_exception_detail
 
 
 async def test_cancel_approval_cancels_pending_request(
-    api_client: AsyncClient,
+    approvals_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
     request = await _build_request(tool_name="delete_file")
     task = await _open_pending_request(approval_manager, request)
 
-    response = await api_client.delete(f"/api/v1/approvals/{request.id}?reason=Cancelled%20for%20testing")
+    response = await approvals_client.delete(f"/api/v1/approvals/{request.id}?reason=Cancelled%20for%20testing")
     assert response.status_code == 200
     assert response.json() == {
         "success": True,
@@ -419,23 +415,23 @@ async def test_cancel_approval_cancels_pending_request(
     assert result.reason == "Cancelled for testing"
 
 
-async def test_cancel_approval_returns_404_for_missing_request(api_client: AsyncClient):
-    response = await api_client.delete(f"/api/v1/approvals/{uuid.uuid4()}")
+async def test_cancel_approval_returns_404_for_missing_request(approvals_client: AsyncClient):
+    response = await approvals_client.delete(f"/api/v1/approvals/{uuid.uuid4()}")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Approval request not found"
 
 
-async def test_invalid_status_payload_returns_422(api_client: AsyncClient):
-    response = await api_client.post(
+async def test_invalid_status_payload_returns_422(approvals_client: AsyncClient):
+    response = await approvals_client.post(
         f"/api/v1/approvals/{uuid.uuid4()}/respond",
         json={"status": "invalid_action", "reason": "Bad status"},
     )
     assert response.status_code == 422
 
 
-async def test_backend_owned_status_payload_returns_422(api_client: AsyncClient):
-    response = await api_client.post(
+async def test_backend_owned_status_payload_returns_422(approvals_client: AsyncClient):
+    response = await approvals_client.post(
         f"/api/v1/approvals/{uuid.uuid4()}/respond",
         json={"status": "timeout", "reason": "Client cannot declare timeout"},
     )
@@ -451,11 +447,11 @@ async def test_backend_owned_status_payload_returns_422(api_client: AsyncClient)
     ],
 )
 async def test_approval_administration_rejects_non_admin_before_accessing_tenant_state(
-    api_client, monkeypatch, method, path, body
+    approvals_client, monkeypatch, method, path, body
 ):
     manager = AsyncMock()
     monkeypatch.setattr(approval_endpoints, "get_approval_manager", lambda: manager)
-    response = await api_client.request(method, path, json=body)
+    response = await approvals_client.request(method, path, json=body)
     assert response.status_code == 403
     message = "Tenant admin permission required for approval administration."
     if method == "POST":
@@ -471,7 +467,7 @@ async def test_approval_administration_rejects_non_admin_before_accessing_tenant
 
 @pytest.mark.parametrize("path", ["/api/v1/approvals/dashboard/summary", "/api/v1/approvals/tools/tool-test/stats"])
 async def test_approval_statistics_failure_is_retryable_and_never_a_zero_summary(
-    api_client, approval_admin, approval_manager, monkeypatch, path
+    approvals_client, approval_admin, approval_manager, monkeypatch, path
 ):
     from framework.services.approval_statistics import ApprovalStatisticsUnavailable
 
@@ -481,7 +477,7 @@ async def test_approval_statistics_failure_is_retryable_and_never_a_zero_summary
             method,
             AsyncMock(side_effect=ApprovalStatisticsUnavailable("Approval statistics are temporarily unavailable")),
         )
-    response = await api_client.get(path)
+    response = await approvals_client.get(path)
     assert response.status_code == 503
     assert response.headers["retry-after"] == "30"
     assert response.json()["detail"] == "Approval statistics are temporarily unavailable"

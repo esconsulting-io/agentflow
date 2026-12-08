@@ -20,6 +20,9 @@ import uuid
 import pytest
 import pytest_asyncio
 
+# ``api_client``, ``act_as``, ``app_dependency_overrides``, ``admin_principal`` and ``member_principal``.
+pytest_plugins = ["tests.fixtures.api_client"]
+
 
 @pytest.fixture
 def caplog(caplog):
@@ -293,6 +296,23 @@ def register_model_specs():
 
     yield register
     extension_contribution_registry.restore(snapshot)
+
+
+@pytest.fixture(autouse=True)
+def _restore_app_dependency_overrides():
+    """Put the global app's ``dependency_overrides`` back after every test.
+
+    Tests override the app's dependencies through ``api_client`` / ``act_as`` / ``app_dependency_overrides``,
+    which restore on their own; this backstop stops an override a test forgot from authenticating every later
+    test in the worker. An app first imported during the test starts from no overrides.
+    """
+    asgi = sys.modules.get("app.asgi")
+    snapshot = dict(asgi.app.dependency_overrides) if asgi is not None else {}
+    yield
+    asgi = sys.modules.get("app.asgi")
+    if asgi is not None and asgi.app.dependency_overrides != snapshot:
+        asgi.app.dependency_overrides.clear()
+        asgi.app.dependency_overrides.update(snapshot)
 
 
 @pytest.fixture(scope="function", autouse=True)

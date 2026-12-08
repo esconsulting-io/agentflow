@@ -28,14 +28,14 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 
 @pytest.fixture
-async def api_client() -> AsyncIterator[AsyncClient]:
+async def asgi_client() -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
 
 
 @pytest.fixture
-def universal_attachments_harness(monkeypatch):
+def universal_attachments_harness(app_dependency_overrides, monkeypatch):
     state: dict[str, Any] = {
         "valid_conversations": {"conv-1"},
         "verify_calls": [],
@@ -212,8 +212,8 @@ def universal_attachments_harness(monkeypatch):
         state["s3_service_tenants"].append(tenant_name)
         return _FakeS3Service()
 
-    monkeypatch.setitem(app.dependency_overrides, get_current_user, _current_user)
-    monkeypatch.setitem(app.dependency_overrides, get_current_principal, _current_user)
+    app_dependency_overrides[get_current_user] = _current_user
+    app_dependency_overrides[get_current_principal] = _current_user
     monkeypatch.setattr(attachments_endpoints, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(attachments_endpoints, "require_attachment_upload_access", _require_attachment_upload_access)
     monkeypatch.setattr(attachments_endpoints, "ingest_file", _ingest_file)
@@ -242,9 +242,9 @@ def universal_attachments_harness(monkeypatch):
     ("filename", "mime"), [("universal.txt", "text/plain"), ("review.mp4", "video/mp4"), ("captions.vtt", "text/vtt")]
 )
 async def test_upload_universal_attachment_without_conversation_id(
-    api_client: AsyncClient, universal_attachments_harness, filename, mime
+    asgi_client: AsyncClient, universal_attachments_harness, filename, mime
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": (filename, b"hello universal", mime)},
     )
@@ -263,8 +263,8 @@ async def test_upload_universal_attachment_without_conversation_id(
     assert universal_attachments_harness["upload_access_calls"] == []
 
 
-async def test_attachment_policy_publishes_the_shared_limits(api_client: AsyncClient, universal_attachments_harness):
-    response = await api_client.get("/api/v1/attachments/policy")
+async def test_attachment_policy_publishes_the_shared_limits(asgi_client: AsyncClient, universal_attachments_harness):
+    response = await asgi_client.get("/api/v1/attachments/policy")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -276,15 +276,15 @@ async def test_attachment_policy_publishes_the_shared_limits(api_client: AsyncCl
 
 @pytest.mark.parametrize("extra_byte", [0, 1])
 async def test_upload_enforces_advertised_limit_through_multipart_middleware(
-    api_client: AsyncClient, universal_attachments_harness, tmp_path, extra_byte: int
+    asgi_client: AsyncClient, universal_attachments_harness, tmp_path, extra_byte: int
 ):
-    policy = (await api_client.get("/api/v1/attachments/policy")).json()
+    policy = (await asgi_client.get("/api/v1/attachments/policy")).json()
     file_size = policy["max_file_size_bytes"] + extra_byte
     source = tmp_path / "boundary.txt"
     with source.open("wb") as handle:
         handle.truncate(file_size)
     with source.open("rb") as handle:
-        response = await api_client.post("/api/v1/attachments", files={"file": (source.name, handle, "text/plain")})
+        response = await asgi_client.post("/api/v1/attachments", files={"file": (source.name, handle, "text/plain")})
 
     if extra_byte:
         assert response.status_code == 400
@@ -300,7 +300,7 @@ async def test_upload_enforces_advertised_limit_through_multipart_middleware(
 
 
 async def test_upload_universal_attachment_returns_processing_state(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
     universal_attachments_harness["ingest_result"]["metadata"].update(
         {
@@ -310,7 +310,7 @@ async def test_upload_universal_attachment_returns_processing_state(
         }
     )
 
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("large.txt", b"large original", "text/plain")},
     )
@@ -321,7 +321,7 @@ async def test_upload_universal_attachment_returns_processing_state(
 
 
 async def test_get_universal_attachment_content_returns_processing_state(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
     file_id = "unavailable-content"
     universal_attachments_harness["attachment_metadata"][file_id] = {
@@ -339,7 +339,7 @@ async def test_get_universal_attachment_content_returns_processing_state(
         "content": {"text": "", "summary": "Text extraction failed"},
     }
 
-    response = await api_client.get(f"/api/v1/attachments/{file_id}/content")
+    response = await asgi_client.get(f"/api/v1/attachments/{file_id}/content")
 
     assert response.status_code == 200
     assert response.json()["content"] == ""
@@ -348,7 +348,7 @@ async def test_get_universal_attachment_content_returns_processing_state(
     assert response.json()["processing_error"] == "Text extraction failed"
 
 
-async def test_upload_universal_attachment_accepts_xls(api_client: AsyncClient, universal_attachments_harness):
+async def test_upload_universal_attachment_accepts_xls(asgi_client: AsyncClient, universal_attachments_harness):
     universal_attachments_harness["ingest_result"]["metadata"].update(
         {
             "original_name": "legacy.xls",
@@ -356,7 +356,7 @@ async def test_upload_universal_attachment_accepts_xls(api_client: AsyncClient, 
         }
     )
 
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("legacy.xls", b"legacy workbook", "application/vnd.ms-excel")},
     )
@@ -367,9 +367,9 @@ async def test_upload_universal_attachment_accepts_xls(api_client: AsyncClient, 
 
 
 async def test_upload_universal_attachment_validates_known_conversation(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("universal.txt", b"hello universal", "text/plain")},
         data={"conversation_id": "conv-1"},
@@ -380,9 +380,9 @@ async def test_upload_universal_attachment_validates_known_conversation(
 
 
 async def test_upload_universal_attachment_rejects_unknown_conversation(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("universal.txt", b"hello universal", "text/plain")},
         data={"conversation_id": "missing-conversation"},
@@ -393,9 +393,9 @@ async def test_upload_universal_attachment_rejects_unknown_conversation(
 
 
 async def test_upload_universal_attachment_rejects_unsupported_file_type(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("payload.exe", b"MZ", "application/octet-stream")},
     )
@@ -415,9 +415,9 @@ async def test_upload_universal_attachment_rejects_unsupported_file_type(
     ],
 )
 async def test_browser_image_upload_preserves_provenance(
-    api_client: AsyncClient, universal_attachments_harness, source, filename, media_type
+    asgi_client: AsyncClient, universal_attachments_harness, source, filename, media_type
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": (filename, b"\x89PNG\r\n\x1a\n", media_type)},
         data={"source": source, "conversation_id": "conv-1"},
@@ -431,9 +431,9 @@ async def test_browser_image_upload_preserves_provenance(
 
 
 async def test_upload_universal_attachment_accepts_registered_artifact_export_source(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("query.csv", b"id,name\n1,Acme\n", "text/csv")},
         data={"source": "warehouse_query_result_csv"},
@@ -444,9 +444,9 @@ async def test_upload_universal_attachment_accepts_registered_artifact_export_so
 
 
 async def test_upload_universal_attachment_rejects_padded_registered_artifact_source(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("query.csv", b"id,name\n1,Acme\n", "text/csv")},
         data={"source": " warehouse_query_result_csv"},
@@ -459,9 +459,9 @@ async def test_upload_universal_attachment_rejects_padded_registered_artifact_so
 
 @pytest.mark.parametrize("source", ["chart_png", "artifact_image"])
 async def test_browser_image_upload_rejects_nonimage_before_ingestion(
-    api_client: AsyncClient, universal_attachments_harness, source
+    asgi_client: AsyncClient, universal_attachments_harness, source
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("chart.txt", b"not a png", "text/plain")},
         data={"source": source},
@@ -473,9 +473,9 @@ async def test_browser_image_upload_rejects_nonimage_before_ingestion(
 
 
 async def test_upload_universal_attachment_rejects_unknown_source(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("doc.txt", b"hi", "text/plain")},
         data={"source": "made_up"},
@@ -486,7 +486,7 @@ async def test_upload_universal_attachment_rejects_unknown_source(
 
 
 async def test_list_universal_attachments_returns_search_results(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
     universal_attachments_harness["search_results"] = [
         {
@@ -500,7 +500,7 @@ async def test_list_universal_attachments_returns_search_results(
         }
     ]
 
-    response = await api_client.get(
+    response = await asgi_client.get(
         "/api/v1/attachments",
         params={
             "conversation_id": "conv-1",
@@ -535,15 +535,17 @@ async def test_list_universal_attachments_returns_search_results(
 
 
 async def test_list_universal_attachments_rejects_unknown_size_category(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.get("/api/v1/attachments", params={"size_category": "huge"})
+    response = await asgi_client.get("/api/v1/attachments", params={"size_category": "huge"})
 
     assert response.status_code == 400
     assert response.json()["detail"] == "size_category must be one of: small, medium, large"
 
 
-async def test_get_universal_attachment_details_returns_preview(api_client: AsyncClient, universal_attachments_harness):
+async def test_get_universal_attachment_details_returns_preview(
+    asgi_client: AsyncClient, universal_attachments_harness
+):
     universal_attachments_harness["attachment_contents"]["universal-file-details"] = {
         "metadata": {
             "file_id": "universal-file-details",
@@ -568,7 +570,7 @@ async def test_get_universal_attachment_details_returns_preview(api_client: Asyn
         "content_preview_truncated": False,
     }
 
-    response = await api_client.get("/api/v1/attachments/universal-file-details")
+    response = await asgi_client.get("/api/v1/attachments/universal-file-details")
 
     assert response.status_code == 200
     payload = response.json()
@@ -580,7 +582,7 @@ async def test_get_universal_attachment_details_returns_preview(api_client: Asyn
 
 
 async def test_get_universal_attachment_content_formats_file_type(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
     universal_attachments_harness["attachment_contents"]["universal-file-content"] = {
         "metadata": {
@@ -595,7 +597,7 @@ async def test_get_universal_attachment_content_formats_file_type(
         "content": {"summary": "pdf summary", "text": "pdf body"},
     }
 
-    response = await api_client.get("/api/v1/attachments/universal-file-content/content")
+    response = await asgi_client.get("/api/v1/attachments/universal-file-content/content")
 
     assert response.status_code == 200
     payload = response.json()
@@ -605,7 +607,7 @@ async def test_get_universal_attachment_content_formats_file_type(
 
 
 async def test_get_universal_attachment_excerpt_uses_persisted_bounded_metadata_without_s3(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
     universal_attachments_harness["attachment_metadata"]["universal-file-excerpt"] = {
         "file_id": "universal-file-excerpt",
@@ -616,7 +618,7 @@ async def test_get_universal_attachment_excerpt_uses_persisted_bounded_metadata_
         "text_excerpt_truncated": True,
     }
 
-    response = await api_client.get("/api/v1/attachments/universal-file-excerpt/excerpt")
+    response = await asgi_client.get("/api/v1/attachments/universal-file-excerpt/excerpt")
 
     assert response.status_code == 200
     payload = response.json()
@@ -631,7 +633,7 @@ async def test_get_universal_attachment_excerpt_uses_persisted_bounded_metadata_
 
 
 async def test_get_universal_attachment_excerpt_does_not_parse_legacy_content_on_read(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
     file_id = "legacy-file-excerpt"
     metadata = {
@@ -646,7 +648,7 @@ async def test_get_universal_attachment_excerpt_does_not_parse_legacy_content_on
         "content": {"summary": "legacy", "text": "word " * 100},
     }
 
-    response = await api_client.get(f"/api/v1/attachments/{file_id}/excerpt")
+    response = await asgi_client.get(f"/api/v1/attachments/{file_id}/excerpt")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -660,16 +662,16 @@ async def test_get_universal_attachment_excerpt_does_not_parse_legacy_content_on
 
 
 async def test_get_universal_attachment_excerpt_rejects_missing_attachment_before_content_read(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.get("/api/v1/attachments/missing-file/excerpt")
+    response = await asgi_client.get("/api/v1/attachments/missing-file/excerpt")
 
     assert response.status_code == 404
     assert universal_attachments_harness["content_calls"] == []
 
 
 async def test_get_universal_attachment_excerpt_crosses_real_conversation_authorization(
-    api_client: AsyncClient, universal_attachments_harness, monkeypatch
+    asgi_client: AsyncClient, universal_attachments_harness, monkeypatch
 ):
     file_id = "11111111-1111-4111-8111-111111111111"
     metadata = {
@@ -706,9 +708,9 @@ async def test_get_universal_attachment_excerpt_crosses_real_conversation_author
     monkeypatch.setattr(attachment_access_endpoints, "is_tenant_admin_principal", _is_tenant_admin)
     monkeypatch.setattr(attachment_access_endpoints, "require_conversation_access", _require_conversation_access)
 
-    allowed_response = await api_client.get(f"/api/v1/attachments/{file_id}/excerpt")
+    allowed_response = await asgi_client.get(f"/api/v1/attachments/{file_id}/excerpt")
     allow_conversation = False
-    denied_response = await api_client.get(f"/api/v1/attachments/{file_id}/excerpt")
+    denied_response = await asgi_client.get(f"/api/v1/attachments/{file_id}/excerpt")
 
     assert allowed_response.status_code == 200
     assert allowed_response.json()["excerpt"] == "The review found no critical issues."
@@ -717,7 +719,7 @@ async def test_get_universal_attachment_excerpt_crosses_real_conversation_author
     assert universal_attachments_harness["content_calls"] == []
 
 
-async def test_universal_attachment_delete_success(api_client: AsyncClient, universal_attachments_harness):
+async def test_universal_attachment_delete_success(asgi_client: AsyncClient, universal_attachments_harness):
     universal_attachments_harness["attachment_contents"]["universal-file-delete"] = {
         "metadata": {
             "file_id": "universal-file-delete",
@@ -731,7 +733,7 @@ async def test_universal_attachment_delete_success(api_client: AsyncClient, univ
         "content": {"summary": "s", "text": "delete"},
     }
 
-    response = await api_client.delete("/api/v1/attachments/universal-file-delete")
+    response = await asgi_client.delete("/api/v1/attachments/universal-file-delete")
 
     assert response.status_code == 200
     assert response.json()["message"] == "Attachment universal-file-delete deleted successfully"
@@ -741,15 +743,15 @@ async def test_universal_attachment_delete_success(api_client: AsyncClient, univ
 
 
 async def test_universal_attachment_delete_returns_404_for_missing_file(
-    api_client: AsyncClient, universal_attachments_harness
+    asgi_client: AsyncClient, universal_attachments_harness
 ):
-    response = await api_client.delete("/api/v1/attachments/universal-file-missing")
+    response = await asgi_client.delete("/api/v1/attachments/universal-file-missing")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment not found: universal-file-missing"
 
 
-async def test_download_universal_attachment_streams_bytes(api_client: AsyncClient, universal_attachments_harness):
+async def test_download_universal_attachment_streams_bytes(asgi_client: AsyncClient, universal_attachments_harness):
     universal_attachments_harness["attachment_metadata"]["universal-file-download"] = {
         "file_id": "universal-file-download",
         "original_name": "download.txt",
@@ -760,7 +762,7 @@ async def test_download_universal_attachment_streams_bytes(api_client: AsyncClie
     }
     universal_attachments_harness["download_map"]["attachments/universal/download.txt"] = b"universal-bytes"
 
-    response = await api_client.get("/api/v1/attachments/universal-file-download/download")
+    response = await asgi_client.get("/api/v1/attachments/universal-file-download/download")
 
     assert response.status_code == 200
     assert response.content == b"universal-bytes"
@@ -769,7 +771,7 @@ async def test_download_universal_attachment_streams_bytes(api_client: AsyncClie
     assert universal_attachments_harness["s3_service_tenants"] == ["test-tenant"]
 
 
-async def test_download_universal_attachment_requires_s3_key(api_client: AsyncClient, universal_attachments_harness):
+async def test_download_universal_attachment_requires_s3_key(asgi_client: AsyncClient, universal_attachments_harness):
     universal_attachments_harness["attachment_metadata"]["universal-no-key"] = {
         "file_id": "universal-no-key",
         "original_name": "missing.txt",
@@ -779,7 +781,7 @@ async def test_download_universal_attachment_requires_s3_key(api_client: AsyncCl
         "s3_key": "",
     }
 
-    response = await api_client.get("/api/v1/attachments/universal-no-key/download")
+    response = await asgi_client.get("/api/v1/attachments/universal-no-key/download")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment universal-no-key has no S3 key"
@@ -787,7 +789,7 @@ async def test_download_universal_attachment_requires_s3_key(api_client: AsyncCl
 
 @pytest.mark.parametrize("route", ["metadata", "content", "viewer"])
 async def test_artifact_document_reads_authorize_before_loading_content(
-    api_client: AsyncClient, universal_attachments_harness, monkeypatch, route: str
+    asgi_client: AsyncClient, universal_attachments_harness, monkeypatch, route: str
 ):
     """Allow replayed artifact files, rejecting forged references before reading content."""
     file_id = "11111111-1111-4111-8111-111111111111"
@@ -835,7 +837,7 @@ async def test_artifact_document_reads_authorize_before_loading_content(
         if route == "viewer"
         else f"/api/v1/attachments/{file_id}/{route}?artifact_id=art_document"
     )
-    response = await api_client.get(url)
+    response = await asgi_client.get(url)
     assert response.status_code == 200
     if route == "metadata":
         assert response.json() == {
@@ -852,14 +854,14 @@ async def test_artifact_document_reads_authorize_before_loading_content(
     assert universal_attachments_harness["verify_calls"] == ["conv-1"]
     universal_attachments_harness["content_calls"].clear()
     artifact.content = {"file": {"file_id": "22222222-2222-4222-8222-222222222222"}}
-    denied = await api_client.get(url)
+    denied = await asgi_client.get(url)
     assert denied.status_code == 403
     assert denied.json()["detail"] == "Access denied"
     assert universal_attachments_harness["content_calls"] == []
 
 
 async def test_inspection_upload_rejects_oversize_and_cleans_temporary_file(
-    api_client: AsyncClient, universal_attachments_harness, monkeypatch, tmp_path
+    asgi_client: AsyncClient, universal_attachments_harness, monkeypatch, tmp_path
 ):
     temporary = tmp_path / "inspection-upload"
     temporary.mkdir()
@@ -870,7 +872,7 @@ async def test_inspection_upload_rejects_oversize_and_cleans_temporary_file(
         return str(temporary), str(image)
 
     monkeypatch.setattr(attachments_endpoints, "_write_upload_to_temp", write_upload)
-    response = await api_client.post(
+    response = await asgi_client.post(
         "/api/v1/attachments",
         files={"file": ("large.png", b"pixels", "image/png")},
         data={"source": "artifact_image", "conversation_id": "conv-1"},

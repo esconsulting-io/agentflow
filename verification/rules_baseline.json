@@ -1624,7 +1624,6 @@
     },
     "TEST-3/private-patch-waived": {},
     "TEST-3/shared-fixture": {
-      "tests/api/test_approvals_api.py": 1,
       "tests/api/test_attachments_api.py": 1,
       "tests/api/test_cancellation_api.py": 1,
       "tests/api/test_kb_source_actions.py": 1,
