@@ -42,7 +42,7 @@ The engine loads every `rules/*.py` whose name does not start with `_`; `rules/_
 | `AstGrep({...}, message=...)` | structural patterns: a call shape, an argument, a construct inside another | in-process via `ast-grep-py`, per file |
 | `Visitor(check)` | logic a pattern cannot express (counts, owners, cross-node facts in one file) | per file; `check(file)` yields `(line, message)` |
 | `Script(run)` | whole-repo facts: import graphs, ORM metadata, migrations, registries | once per run; findings may key on non-files (`table.column`, a module) |
-| `External(job, command)` | dynamic checks that need their own CI job (cold imports, load budgets, the context leg) | not in `make rules`; `--rule ID` runs `command`; `--explain` documents it |
+| `External(job, command)` | dynamic checks that need their own CI job (cold imports, load budgets) | not in `make rules`; `--rule ID` runs `command`; `--explain` documents it |
 
 The engine parses each file once and shares the tree (`file.of(ast.Call)` indexes nodes by type); large runs fork
 across CPUs. The whole tree takes a few seconds.
@@ -139,7 +139,7 @@ GitHub Actions each new violation is also an annotation on the diff. Pre-commit 
 
 - CI job `rules` runs every rule except `external` ones. It is the single check to make required on `main`.
 - `external` rules keep their own jobs because they import or execute the application: `cold-imports` (4 shards),
-  `checkout-budget` (load profile), the tenant-routing context leg, and `typecheck` (pyright). They are listed as
-  rules so `--explain` and the catalog cover them.
+  `checkout-budget` (load profile), and `typecheck` (pyright). They are listed as rules so `--explain` and the
+  catalog cover them.
 - Old entry points (`scripts/check_ratchet.py` and the other `scripts/check_*.py` gates) stay as thin wrappers until
   nothing calls them.

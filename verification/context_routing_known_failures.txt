@@ -1,4 +1,0 @@
-# Tests that fail under AGENTFLOW_TENANT_ROUTING_MODE=context (SEC-3), from tenant-routing run 47773111030.
-# Only the context-routing leg (.github/workflows/tenant-routing.yml) reads this list; it marks these tests
-# non-strict xfail and blocks on every other failure. The list only shrinks: CI rejects added entries, and warns
-# when a listed test passes so its line is removed. Keep entries sorted; one pytest node ID per line.

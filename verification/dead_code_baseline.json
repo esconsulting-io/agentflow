@@ -86,7 +86,6 @@
   "framework/workers/funder_recovery_worker.py": 1,
   "framework/workers/supervision.py": 1,
   "scripts/build_alpha.py": 1,
-  "scripts/ci_known_failures.py": 5,
   "scripts/ci_test_sharding.py": 4,
   "scripts/eval/failure_report/dashboard.py": 1,
   "scripts/eval/failure_report/pdf_builder.py": 2,
