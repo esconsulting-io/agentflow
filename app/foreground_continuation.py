@@ -5,10 +5,9 @@ from contextlib import asynccontextmanager
 from dataclasses import fields
 from typing import Any, cast
 
-from pydantic import TypeAdapter
 import sqlalchemy as sa
 
-from framework.agents._models import LLMCallOverrides
+from framework.agents._models import LLM_CALL_OVERRIDES_ADAPTER
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.message_seq import SEQ_KEY
@@ -155,7 +154,7 @@ async def _resume_accepted_agent_frame(
     request_context = RuntimeContext.from_payload(cursor.request_context)
     request_context.budget_context = budget
     request_context.recovered_user_message_seq = frame.input_seq
-    params = TypeAdapter(LLMCallOverrides).validate_python(cursor.parameters)
+    params = LLM_CALL_OVERRIDES_ADAPTER.validate_python(cursor.parameters)
     seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
     events = cast(
         AsyncGenerator[Event, None],

@@ -148,10 +148,13 @@ class DecisionResponse(DecisionModel):
     error: str | None = None
 
 
+_DICT_STR_DECISION_ANSWER_ADAPTER = TypeAdapter(dict[str, DecisionAnswer])
+
+
 def validate_answers(payload: object, questions: dict[str, DecisionQuestion]) -> dict[str, DecisionAnswer]:
     """Refuse absent questions, invalid options and broken distributions without repairing them."""
 
-    answers = TypeAdapter(dict[str, DecisionAnswer]).validate_python(payload)
+    answers = _DICT_STR_DECISION_ANSWER_ADAPTER.validate_python(payload)
     if set(answers) != set(questions):
         raise ValueError("Decision response must answer exactly the submitted questions")
     for name, answer in answers.items():

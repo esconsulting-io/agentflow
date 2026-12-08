@@ -161,8 +161,11 @@ def _render_region_on_page(page: pdfium.PdfPage, bbox: Box) -> bytes | None:
     return pdf_pages.render_png(page, scale, clip=clip)
 
 
+_IMAGE_TEXT_CONFIG_ADAPTER = TypeAdapter(ImageTextConfig)
+
+
 def preflight_pdf_images(file_path: str, *, image_text: dict, image_output_path: str) -> dict:
-    policy = TypeAdapter(ImageTextConfig).validate_python(image_text)
+    policy = _IMAGE_TEXT_CONFIG_ADAPTER.validate_python(image_text)
     with open(image_output_path, "w+b") as image_buffer:
         page_texts = []
         image_pages = []

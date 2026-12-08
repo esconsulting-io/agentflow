@@ -232,6 +232,9 @@ def _callback_manifest(
     return final_manifest
 
 
+_SLACK_BOT_USERNAME_ADAPTER = TypeAdapter(SlackBotUsername)
+
+
 class SlackAppProvisioningService:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport = transport
@@ -586,7 +589,7 @@ class SlackAppProvisioningService:
         event_request_url: str,
         interactivity_request_url: str,
     ) -> SlackConfiguredApp:
-        bot_username = TypeAdapter(SlackBotUsername).validate_python(bot_username, strict=True)
+        bot_username = _SLACK_BOT_USERNAME_ADAPTER.validate_python(bot_username, strict=True)
         redirect = _resolve_oauth_redirect_uri(redirect_uri)
         if redirect is None:
             raise ValueError("Slack OAuth redirect URI is required.")

@@ -22,6 +22,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | ratchet | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
+| [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | ratchet | visitor |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
@@ -664,6 +665,81 @@ from framework.llm.http_client import get_async_http_client
 async def fetch(url: str, client: httpx.AsyncClient | None = None) -> bytes:
     client = client or get_async_http_client()
     return (await client.get(url)).content
+```
+
+<a id="conn_3_per_call_validator"></a>
+
+## CONN-3/per-call-validator: validator or TypeAdapter built on every call
+
+- Mode: block
+- Detector: visitor in `rules/conn_3_per_call_validator.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: TypeAdapter construction builds a pydantic-core schema, and mcp_schema_validator re-runs the JSON-Schema metaschema check: both cost far more than the validation itself and repeated on every request or tool call.
+- Fix: Build a TypeAdapter over a static type once at module level (`_X_ADAPTER = TypeAdapter(X)`), or behind @functools.cache when the type must be imported lazily. Compile an MCP tool's JSON-Schema validators once where the tool is loaded (McpTool.__init__), not per call.
+- Good example in the tree: `framework/mcp/runtime_tool.py:507`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from pydantic import TypeAdapter
+
+from framework.mcp.models import mcp_schema_validator
+
+
+class Answer:
+    pass
+
+
+def parse(payload: object) -> dict[str, Answer]:
+    return TypeAdapter(dict[str, Answer]).validate_python(payload)
+
+
+class Tool:
+    def __init__(self, schema: dict) -> None:
+        self.schema = schema
+
+    def validate(self, args: dict) -> None:
+        mcp_schema_validator(self.schema).validate(args)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import functools
+from typing import Any
+
+from pydantic import TypeAdapter
+
+from framework.mcp.models import mcp_schema_validator
+
+
+class Answer:
+    pass
+
+
+_ANSWERS_ADAPTER = TypeAdapter(dict[str, Answer])
+
+
+def parse(payload: object) -> dict[str, Answer]:
+    return _ANSWERS_ADAPTER.validate_python(payload)
+
+
+@functools.cache
+def adapter_for(kind: type[Any]) -> TypeAdapter[Any]:
+    return TypeAdapter(kind)
+
+
+def field_adapter(annotation: type[Any]) -> TypeAdapter[Any]:
+    return TypeAdapter(annotation)
+
+
+class Tool:
+    def __init__(self, schema: dict) -> None:
+        self._validator = mcp_schema_validator(schema)
+
+    def validate(self, args: dict) -> None:
+        self._validator.validate(args)
 ```
 
 <a id="data_6_table"></a>

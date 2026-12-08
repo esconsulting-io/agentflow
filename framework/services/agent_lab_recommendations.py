@@ -550,6 +550,9 @@ def _analyst_effective_config(value: Any) -> AgentLabEffectiveConfig:
     return config.model_copy(update={"runtime_overrides": {**config.runtime_overrides, "reasoning": reasoning}})
 
 
+_LIST_AGENT_LAB_CHANGE_EXPLANATION_ADAPTER = TypeAdapter(list[AgentLabChangeExplanation])
+
+
 def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
     """Display changes from their one executable value; the analyst supplies explanations only."""
     payload = json.loads(content)
@@ -560,7 +563,7 @@ def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
         if not isinstance(proposal, dict):
             raise ValueError("Each recommendation must be an object")
         config = _analyst_effective_config(proposal.get("effective_config"))
-        explanations = TypeAdapter(list[AgentLabChangeExplanation]).validate_python(proposal.get("changes"))
+        explanations = _LIST_AGENT_LAB_CHANGE_EXPLANATION_ADAPTER.validate_python(proposal.get("changes"))
         changes = []
         for explanation in explanations:
             path = explanation.path.value

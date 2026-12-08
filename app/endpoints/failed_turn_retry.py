@@ -98,6 +98,10 @@ def accepted_chat_request(request: BaseAgentRequest) -> dict[str, Any]:
     return request.model_dump(mode="json", exclude=set(FAILED_TURN_RETRY_TRANSPORT_FIELDS))
 
 
+_DICT_STR_ANY_ADAPTER = TypeAdapter(dict[str, Any])
+_LIST_DICT_STR_ANY_ADAPTER = TypeAdapter(list[dict[str, Any]])
+
+
 def accepted_execution_request(
     inputs: dict[str, Any],
     agent: Any,
@@ -132,11 +136,11 @@ def accepted_execution_request(
             }
         )
         pending.extend(manager.iter_sub_agents())
-    configurations = TypeAdapter(list[dict[str, Any]]).dump_python(configurations, mode="json")
+    configurations = _LIST_DICT_STR_ANY_ADAPTER.dump_python(configurations, mode="json")
     configurations.sort(key=lambda item: json.dumps(item, sort_keys=True))
     configuration = {
         "agents": configurations,
-        "settings": TypeAdapter(dict[str, Any]).dump_python(
+        "settings": _DICT_STR_ANY_ADAPTER.dump_python(
             {key: settings[key] for key in ("personalization", "capabilities")}, mode="json"
         ),
         "principal_id": user_id,

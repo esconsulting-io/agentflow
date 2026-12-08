@@ -502,6 +502,12 @@ class McpTool(Tool):
         # that declares one cannot receive its own argument and is refused.
         reject_reserved_tool_parameters(name, self.mcp_config.input_schema)
         self._mcp_input_schema = self.mcp_config.input_schema
+        # Compile the remote schemas once, here at load where the configuration already passed check_schema: the
+        # metaschema check and validator construction must not repeat on every call (CONN-3/per-call-validator).
+        self._input_validator = mcp_schema_validator(self._mcp_input_schema)
+        self._argument_validator = mcp_schema_validator({**self._mcp_input_schema, "required": []})
+        output_schema = self.mcp_config.output_schema
+        self._output_validator = mcp_schema_validator(output_schema) if output_schema is not None else None
         super().__init__(
             name=name,
             description=description or "",
@@ -573,7 +579,7 @@ class McpTool(Tool):
         if not isinstance(properties, dict) or name not in properties:
             raise ValueError(f"tool '{self.name}' has no argument '{name}'")
         try:
-            mcp_schema_validator({**self._mcp_input_schema, "required": []}).validate({name: value})
+            self._argument_validator.validate({name: value})
         except (ValidationError, Unresolvable) as exc:
             raise ValueError(
                 exc.message if isinstance(exc, ValidationError) else "schema references must resolve locally"
@@ -583,7 +589,7 @@ class McpTool(Tool):
     def validate_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate remote JSON keys directly, without Python field names or coercion."""
         try:
-            mcp_schema_validator(self._mcp_input_schema).validate(args)
+            self._input_validator.validate(args)
         except (ValidationError, Unresolvable) as exc:
             path = ".".join(str(part) for part in exc.path) if isinstance(exc, ValidationError) else ""
             location = f" at {path}" if path else ""
@@ -642,8 +648,8 @@ class McpTool(Tool):
             raise error from exc
 
     def _validate_output(self, payload: dict[str, Any], context: ExecutionContext) -> None:
-        output_schema = self.mcp_config.output_schema
-        if output_schema is None:
+        validator = self._output_validator
+        if validator is None:
             return
         structured = payload.get("structuredContent")
         if structured is None:
@@ -656,7 +662,7 @@ class McpTool(Tool):
                 error_type="MCP_OUTPUT_SCHEMA_MISSING",
             )
         try:
-            mcp_schema_validator(output_schema).validate(structured)
+            validator.validate(structured)
         except (ValidationError, Unresolvable) as exc:
             reason = exc.message if isinstance(exc, ValidationError) else "schema references must resolve locally"
             raise ToolExecutionError(

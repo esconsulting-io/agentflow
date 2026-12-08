@@ -139,6 +139,9 @@ async def request_durable_goal_wait(
     return GoalWorkflowPrimitiveResult(continuation=continuation, snapshot=mutation.snapshot)
 
 
+_WORKFLOW_EVENT_WAIT_REQUEST_ADAPTER = TypeAdapter(WorkflowEventWaitRequest)
+
+
 async def process_goal_wait_setup_job(
     *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str | None
 ) -> None:
@@ -169,7 +172,7 @@ async def process_goal_wait_setup_job(
                 config = job.job_metadata["config"]
                 if job.created_by_user_id != user_id or job.job_metadata["tenant_id"] != tenant_id:
                     raise PermissionError("Goal setup changed actor or tenant")
-                request = TypeAdapter(WorkflowEventWaitRequest).validate_python(config["request"])
+                request = _WORKFLOW_EVENT_WAIT_REQUEST_ADAPTER.validate_python(config["request"])
                 if request.user_id != user_id or job_id != goal_wait_setup_job_id(request.continuation_id):
                     raise PermissionError("Goal setup lost its exact request identity")
                 continuation, active = await _read_setup_continuation(session, request, config)

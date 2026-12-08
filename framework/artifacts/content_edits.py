@@ -73,10 +73,13 @@ def _json_patch_test_matches(left: JsonValue, right: JsonValue) -> bool:
     return left == right
 
 
+_ARTIFACT_CONTENT_PATCH_ADAPTER = TypeAdapter(ArtifactContentPatch)
+
+
 def apply_artifact_content_patch(content: dict[str, JsonValue], patch: ArtifactContentPatch) -> dict[str, JsonValue]:
     """Stage the entire batch on an isolated content document or reject it unchanged."""
     # Tool execution serializes nested parameter models to their declared JSON shape.
-    patch = TypeAdapter(ArtifactContentPatch).validate_python(patch)
+    patch = _ARTIFACT_CONTENT_PATCH_ADAPTER.validate_python(patch)
     # Repeated copy operations can otherwise amplify a tiny request exponentially before owner validation.
     max_candidate_bytes = max(2_000_000, 2 * len(canonical_json_bytes(content)))
     candidate = deepcopy(content)

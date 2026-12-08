@@ -113,6 +113,10 @@ async def _agent_authoring_reference(session, agent_id: str, principal: Authenti
     return None
 
 
+_AGENT_ID_ADAPTER = TypeAdapter(AgentId)
+_UUID_ADAPTER = TypeAdapter(UUID)
+
+
 @router.get(
     "/{resource_kind}/{resource_id}/origin", response_model=CatalogOrigin, responses=api_error_responses(403, 404, 503)
 )
@@ -136,9 +140,9 @@ async def get_catalog_origin(
         if resource_kind == "prompt_block":
             id = validate_prompt_block_name(resource_id)
         elif resource_kind == "agent":
-            id = TypeAdapter(AgentId).validate_python(resource_id)
+            id = _AGENT_ID_ADAPTER.validate_python(resource_id)
         else:
-            id = str(TypeAdapter(UUID).validate_python(resource_id))
+            id = str(_UUID_ADAPTER.validate_python(resource_id))
     except (ValidationError, ValueError) as exc:
         raise RequestValidationError(
             [{"type": "value_error", "loc": ("path", "resource_id"), "msg": str(exc), "input": resource_id}]

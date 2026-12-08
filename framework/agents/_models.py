@@ -7,6 +7,8 @@ from datetime import datetime
 import enum
 from typing import TYPE_CHECKING, Any, cast
 
+from pydantic import TypeAdapter
+
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.reasoning import ReasoningConfig
 
@@ -272,6 +274,10 @@ class LLMCallOverrides:
     show_reasoning: bool | None = None
     tool_choice: str | dict[str, Any] | None = None
     response_format: dict[str, Any] | None = None
+
+
+# Built once: approval and continuation cursors persist LLMCallOverrides as JSON.
+LLM_CALL_OVERRIDES_ADAPTER = TypeAdapter(LLMCallOverrides)
 
 
 @dataclasses.dataclass(frozen=True)

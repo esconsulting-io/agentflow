@@ -27,6 +27,7 @@ from config.settings import (
 )
 from framework.agent_request_options import validate_selected_tools
 from framework.agents._models import (
+    LLM_CALL_OVERRIDES_ADAPTER,
     ChatTurnPayload,
     ChatTurnResult,
     LLMCallOverrides,
@@ -5783,8 +5784,6 @@ class Agent(PromptMixin, Executable):
                 and context.saved_agent_definition is not None
                 and context.initial_seq is not None
             ):
-                from pydantic import TypeAdapter
-
                 from framework.services.foreground_approvals import (
                     AgentApprovalContinuation,
                     AgentApprovalInvocation,
@@ -5821,7 +5820,7 @@ class Agent(PromptMixin, Executable):
                 ):
                     cursor = AgentApprovalContinuation(
                         request_context=run_state.request_context.to_payload(),
-                        parameters=TypeAdapter(LLMCallOverrides).dump_python(
+                        parameters=LLM_CALL_OVERRIDES_ADAPTER.dump_python(
                             dataclasses.replace(run_state.params, model=context.active_model), mode="json"
                         ),
                         turn_budget=run_state.capture_turn_budget_checkpoint(),

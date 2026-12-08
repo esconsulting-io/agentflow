@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,10 +93,13 @@ class AgentApprovalContinuation(BaseModel):
 
     @model_validator(mode="after")
     def validate_accepted_policy(self):
-        from framework.agents._models import LLMCallOverrides, _RunState  # noqa: PLC0415  # LAYER-1: cycle with _models
+        from framework.agents._models import (  # noqa: PLC0415  # LAYER-1: cycle with _models
+            LLM_CALL_OVERRIDES_ADAPTER,
+            _RunState,
+        )
 
         _RunState.parse_turn_budget_checkpoint(self.turn_budget)
-        parameters = TypeAdapter(LLMCallOverrides).validate_python(self.parameters)
+        parameters = LLM_CALL_OVERRIDES_ADAPTER.validate_python(self.parameters)
         if not isinstance(parameters.model, str) or not parameters.model:
             raise ValueError("An approval continuation requires its accepted effective model")
         context = RuntimeContext.from_payload(self.request_context)
