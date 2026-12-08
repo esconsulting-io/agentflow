@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -1928,8 +1928,8 @@ async def _execute_evaluation_run(
 async def process_evaluation_run_job(
     *,
     job_id: str,
-    request_payload: dict[str, Any],
-    budget_context: dict[str, Any] | None,
+    request_payload: Mapping[str, object],
+    budget_context: Mapping[str, object] | None,
     tenant_id: str,
     user_id: str | None,
 ) -> None:
@@ -2377,7 +2377,7 @@ async def _run_again_configurations(
             linked_candidates.append(source_link.candidate_ids[candidate.source_candidate_position])
     judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=source.id) if source else None
     lineage = None
-    if source_link is not None:
+    if source_link is not None and source is not None:  # a source link only exists for a loaded source
         if request.use_current_question_sets or request.question_set_ids != source.question_set_ids:
             raise HTTPException(422, "Keep the tested question snapshots when comparing Lab models")
         lineage = source_link.model_copy(

@@ -6,7 +6,7 @@ cancels the variants with the turn. Split out of ``app.agent_start_service`` (OR
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 import contextlib
 import copy
 from dataclasses import dataclass, replace
@@ -78,8 +78,8 @@ def _compare_group_id(turn_root_call_id: str) -> str:
 
 
 def _variant_runtime_kwargs(
-    base_kwargs: dict[str, Any], variant: ChatResponseVariant, *, agent_default_model: str | None
-) -> dict[str, Any]:
+    base_kwargs: Mapping[str, object], variant: ChatResponseVariant, *, agent_default_model: str | None
+) -> dict[str, object]:
     """Layer one variant's LLM overrides over the turn's own overrides.
 
     Only fields the variant actually set are applied, so an empty variant runs
@@ -249,7 +249,7 @@ def build_chat_variant_run(
     variant_initial_seq: int,
     variant_seq_block_end: int,
     variant_request_context: RuntimeContext,
-    variant_kwargs: dict[str, Any],
+    variant_kwargs: Mapping[str, object],
     variant_cancellation_token: asyncio.Event | None = None,
 ) -> AsyncIterator[Any]:
     """Start one completion for a turn.
@@ -383,7 +383,7 @@ def compare_variant_guardrail_targets(slots: list[CompareVariantSlot]) -> tuple[
 def _build_compare_variant_streams(
     *,
     slots: list[CompareVariantSlot],
-    base_kwargs: dict[str, Any],
+    base_kwargs: Mapping[str, object],
     agent_default_model: str | None,
     build_run: Callable[..., AsyncIterator[Any]],
 ) -> list[tuple[int, str, AsyncIterator[Any]]]:
@@ -484,7 +484,7 @@ async def _compare_variant_fan_out(
     *,
     slots: list[CompareVariantSlot],
     turn_root_call_id: str,
-    base_kwargs: dict[str, Any],
+    base_kwargs: Mapping[str, object],
     agent_default_model: str | None,
     build_run: Callable[..., AsyncIterator[Any]],
     turn_cancellation_token: asyncio.Event,
@@ -533,7 +533,7 @@ def build_turn_event_generator(
     base_initial_seq: int,
     base_seq_block_end: int,
     base_request_context: RuntimeContext,
-    base_kwargs: dict[str, Any],
+    base_kwargs: Mapping[str, object],
     agent_default_model: str | None,
     build_run: Callable[..., AsyncIterator[Any]],
     turn_cancellation_token: asyncio.Event,

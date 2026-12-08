@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TypedDict
 
 from fastapi.encoders import jsonable_encoder
 
+from framework.json_types import JsonObject
 from framework.plugins.contracts import ScopePath, ScopeRef
 
 
-def scope_ref_payload(ref: ScopeRef) -> dict[str, Any]:
+class ScopeRefPayload(TypedDict):
+    """A verified scope reference as its camelCase wire object."""
+
+    provider: str
+    scopeType: str
+    scopeId: str
+
+
+def scope_ref_payload(ref: ScopeRef) -> ScopeRefPayload:
     return {
         "provider": ref.provider,
         "scopeType": ref.scope_type,
@@ -17,7 +26,7 @@ def scope_ref_payload(ref: ScopeRef) -> dict[str, Any]:
     }
 
 
-def scope_path_payload(path: ScopePath | None) -> list[dict[str, Any]]:
+def scope_path_payload(path: ScopePath | None) -> list[JsonObject]:
     if path is None:
         return []
     return [
@@ -34,4 +43,4 @@ def scope_path_payload(path: ScopePath | None) -> list[dict[str, Any]]:
     ]
 
 
-__all__ = ["scope_path_payload", "scope_ref_payload"]
+__all__ = ["ScopeRefPayload", "scope_path_payload", "scope_ref_payload"]

@@ -16,7 +16,7 @@ import copy
 from dataclasses import dataclass, replace
 import hashlib
 import json
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
@@ -70,6 +70,7 @@ from framework.integrations.availability import (
 from framework.integrations.custom_api_references import CustomApiReferenceError, validate_custom_api_references
 from framework.integrations.custom_api_runtime import CustomApiTool
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
 from framework.models.approval_models import (
@@ -969,6 +970,19 @@ def _integration_dependencies_payload(deps: list[dict[str, Any]] | None) -> list
     return [{"integration_id": entry.integration_id, "mode": entry.mode} for entry in validated]
 
 
+class DenoRuntimeConfiguration(TypedDict):
+    """The Deno runtime fields of a tool's stored configuration, as resolved from its code."""
+
+    sandbox_mode: str
+    export_name: str
+    param_names: list[str]
+    args_schema: JsonObject
+    param_descriptions: dict[str, str]
+    integration_dependencies: list[dict[str, str]]
+    network_allowlist: list[str]
+    supports_async: bool
+
+
 def resolve_deno_runtime(
     *,
     name: str,
@@ -977,13 +991,13 @@ def resolve_deno_runtime(
     sandbox_mode: str,
     export_name: str | None,
     param_names: list[str] | None,
-    args_schema: dict[str, Any] | None,
+    args_schema: JsonObject | None,
     param_descriptions: dict[str, str] | None,
-    integration_dependencies: list[dict[str, Any]] | None,
+    integration_dependencies: list[JsonObject] | None,
     network_allowlist: list[str] | None,
     supports_async: bool,
     single_export: bool = False,
-) -> dict[str, Any]:
+) -> DenoRuntimeConfiguration:
     """Discover and validate a Deno tool's export, schema, and sandbox settings without running it."""
 
     try:
@@ -1164,7 +1178,7 @@ async def validate_tool_draft(draft: dict[str, JsonValue], current_user: Current
     )
 
 
-def _permission_review(request: ToolCreateRequest, resolved: dict[str, Any]) -> ToolPermissionReview:
+def _permission_review(request: ToolCreateRequest, resolved: DenoRuntimeConfiguration) -> ToolPermissionReview:
     definition = request.model_dump(mode="json", exclude={"permission_review_fingerprint", "agent_ids"})
     approval_required = request.approval_required
     if "approval_required" not in request.model_fields_set and resolved["network_allowlist"]:
@@ -1179,7 +1193,7 @@ def _permission_review(request: ToolCreateRequest, resolved: dict[str, Any]) -> 
     return ToolPermissionReview(
         fingerprint=fingerprint,
         network_hosts=resolved["network_allowlist"],
-        integrations=resolved["integration_dependencies"],
+        integrations=[IntegrationDependencyRequest.model_validate(dep) for dep in resolved["integration_dependencies"]],
         parameters=resolved["param_names"],
         execution_timeout=request.execution_timeout if request.execution_timeout is not None else DEFAULT_TOOL_TIMEOUT,
         approval_required=approval_required,

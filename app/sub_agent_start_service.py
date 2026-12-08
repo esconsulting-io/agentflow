@@ -331,6 +331,8 @@ async def start_sub_agent(
 
         _apply_agent_defaults(request, user_settings, sub_agent)
 
+        if request.memory_policy is None:  # the agent defaults just resolved it; set_memory_policy raised the same
+            raise TypeError("memory policy must be a MemoryPolicy")
         set_memory_policy(request.memory_policy, memory_enabled=user_settings["capabilities"]["memoryEnabled"])
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
             agent_db_id=getattr(sub_agent, "_db_agent_id", None),

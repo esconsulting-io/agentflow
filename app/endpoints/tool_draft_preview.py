@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
@@ -33,7 +33,7 @@ class ToolDraftPreviewRequest(BaseModel):
 
     @field_validator("arguments")
     @classmethod
-    def bounded_arguments(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def bounded_arguments(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
         if len(json.dumps(value, allow_nan=False).encode()) > 16_384:
             raise ValueError("Sample arguments exceed 16 KiB")
         return value
@@ -79,7 +79,7 @@ async def preview_tool_draft(
                 name=draft.name,
                 description=draft.description,
                 function_code=draft.function_code,
-                configuration=resolved,
+                configuration=dict(resolved),
             )
         )
         try:

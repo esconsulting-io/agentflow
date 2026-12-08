@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 import json
 from typing import Any
 
@@ -14,7 +14,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.artifacts.context_writer import build_artifact_action_event_payload
+from framework.artifacts.context_writer import ArtifactSystemEventPayload, build_artifact_action_event_payload
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_knowledge_base_scope
@@ -23,6 +23,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
+from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
@@ -52,8 +53,8 @@ def backend_action_event(
     artifact: ArtifactData,
     label: str,
     action_name: str,
-    summary: dict[str, Any],
-) -> dict[str, Any]:
+    summary: Mapping[str, object],
+) -> ArtifactSystemEventPayload:
     return build_artifact_action_event_payload(
         artifact_id=artifact.id,
         artifact_type=artifact.artifact_type,
@@ -67,10 +68,10 @@ def backend_action_event(
 async def apply_artifact_state_delta_if_matches(
     *,
     artifact_id: str,
-    delta: dict[str, Any],
-    expected_state: dict[str, Any],
+    delta: JsonObject,
+    expected_state: JsonObject,
     conflict_detail: str,
-    system_events: tuple[dict[str, Any], ...] = (),
+    system_events: tuple[ArtifactSystemEventPayload, ...] = (),
 ) -> None:
     update_result = await ArtifactService.update_artifact_state_and_record_action_events_if_matches(
         artifact_id,
@@ -122,10 +123,12 @@ async def try_queue_goal_progress_after_artifact_action(
     source: str,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
-    budget_context: BudgetContext,
+    budget_context: BudgetContext | None,
 ) -> None:
     """Keep a committed artifact action successful when its follow-up enqueue fails."""
     try:
+        if budget_context is None:  # logged below like the AttributeError it used to raise
+            raise ValueError("Artifact goal progress requires the caller's trusted budget context")
         queue_kwargs: dict[str, Any] = {}
         if knowledge_base_scope is not None:
             queue_kwargs["knowledge_base_scope"] = knowledge_base_scope
@@ -154,7 +157,7 @@ async def try_queue_goal_progress_after_artifact_action(
 async def queue_goal_progress_for_artifact_state_actions(
     *,
     conversation_id: str,
-    action_events: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    action_events: Sequence[Mapping[str, object]],
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     source: str,

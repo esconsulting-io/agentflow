@@ -867,6 +867,8 @@ async def _bind_principal_with_budget_identity(
     the signed snapshot with its identity already resolved, and re-deriving it
     per request would let a later identity change outrank the sealed one.
     """
+    if principal.runtime_budget_context is None:  # every caller seeds one; attaching to None raised AttributeError
+        raise RuntimeError("An authenticated principal must carry a budget context before its identity binds")
     budget_context = await attach_budget_guardrail_identity(
         principal=to_plugin_auth_principal(principal),
         context=principal.runtime_budget_context,
@@ -1293,7 +1295,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
     try:
         snapshot_id = uuid.UUID(str(claims.get("snapshot_id")))
         session_family = uuid.UUID(str(claims.get("session_family")))
-        generation = int(claims.get("generation"))
+        generation = int(claims.get("generation") or 0)  # an absent generation fails the check below
         context_digest = str(claims.get("context_digest") or "")
         if generation < 1 or len(context_digest) != 64:
             raise ValueError("invalid generation or digest")

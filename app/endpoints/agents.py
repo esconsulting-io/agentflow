@@ -69,6 +69,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.icons.contracts import IconSelection
+from framework.json_types import JsonObject
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import (
     build_llm_config,
@@ -318,7 +319,8 @@ class AgentCreateRequest(_AgentSettings):
     def validate_tool_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
         if value is None:
             return None
-        return validate_resource_uuid_ids(value, info.field_name, max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS)
+        field_name = cast(str, info.field_name)
+        return validate_resource_uuid_ids(value, field_name, max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS)
 
     @field_validator("skill_ids", "artifact_type_ids", "knowledge_base_ids")
     @classmethod
@@ -328,7 +330,8 @@ class AgentCreateRequest(_AgentSettings):
             if info.field_name == "artifact_type_ids"
             else AGENT_REQUEST_ID_LIST_MAX_ITEMS
         )
-        return validate_resource_uuid_ids(value, info.field_name, max_items=maximum) if value is not None else None
+        field_name = cast(str, info.field_name)
+        return validate_resource_uuid_ids(value, field_name, max_items=maximum) if value is not None else None
 
     @field_validator("guardrail_ids", "mention_type_ids", "parent_ids", "sub_agent_ids")
     @classmethod
@@ -342,7 +345,7 @@ class AgentCreateRequest(_AgentSettings):
 
     @field_validator("llm_config")
     @classmethod
-    def build_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def build_llm_config_setting(cls, value: JsonObject | None) -> JsonObject | None:
         return build_llm_config(value) if value is not None else None
 
 
@@ -411,7 +414,7 @@ class AgentUpdateRequest(_AgentSettings):
 
     @field_validator("llm_config")
     @classmethod
-    def validate_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def validate_llm_config_setting(cls, value: JsonObject | None) -> JsonObject | None:
         return validate_llm_config_update(value) if value is not None else None
 
     @field_validator("display_name_override")
@@ -424,8 +427,8 @@ class AgentUpdateRequest(_AgentSettings):
             raise ValueError("display_name_override cannot be blank; send null to clear it")
         return stripped
 
-    def updates(self) -> dict[str, Any]:
-        """The agent fields to write."""
+    def updates(self) -> dict[str, object]:
+        """The agent fields to write, keyed by column; values are this request's validated fields."""
         return self.model_dump(
             include=self.model_fields_set - {"display_name_override", "icon_type", "expected_revision"}
         )
@@ -656,7 +659,9 @@ async def get_new_agent_template(current_user: CurrentUser) -> NewAgentTemplateR
     template = await build_new_agent_template(await get_database())
     return NewAgentTemplateResponse(
         **asdict(template),
-        resolved_llm_config=_resolved_llm_config(await _tenant_model_policy(current_user), {}),
+        resolved_llm_config=ResolvedLLMConfig.model_validate(
+            _resolved_llm_config(await _tenant_model_policy(current_user), {})
+        ),
     )
 
 

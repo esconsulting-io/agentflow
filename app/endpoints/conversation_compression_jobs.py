@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import re
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from fastapi import HTTPException
 
@@ -25,6 +25,7 @@ from framework.batch.job_store import (
     save_results as save_batch_job_results,
 )
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.json_types import JsonObject
 
 MANUAL_COMPRESSION_JOB_OPERATION = "conversation_compression"
 MANUAL_COMPRESSION_JOB_PREFIX = "manual_conversation_compression"
@@ -44,14 +45,32 @@ def _conversation_summary_text_from_message(message: dict[str, Any] | None) -> s
     return content.strip() or None
 
 
+class ConversationCompressionResult(TypedDict):
+    """Outcome of one manual compression, streamed to the caller and saved as the job result."""
+
+    conversation_id: str
+    status: str
+    original_message_count: int
+    compressed_message_count: int | None
+    summary_created: bool
+    summary_text: str | None
+    messages_dropped: int | None
+    checkpoint_persisted: bool
+    checkpoint_covered_until_seq: int | None
+    checkpoint_updated_at: object
+    message: NotRequired[str]
+    background_job_id: NotRequired[str]
+    background_job: NotRequired[dict[str, str]]
+
+
 def conversation_compression_result(
     *,
     conversation_id: str,
     original_message_count: int,
-    pruned: list[dict[str, Any]],
-    checkpoint: dict[str, Any] | None,
+    pruned: list[JsonObject],
+    checkpoint: JsonObject | None,
     prior_covered_until_seq: int | None = None,
-) -> dict[str, Any]:
+) -> ConversationCompressionResult:
     summary_msg = next(
         (m for m in pruned if isinstance(m.get("content"), str) and "<conversation_summary>" in m["content"]),
         None,
@@ -90,7 +109,7 @@ def conversation_compression_result(
     else:
         status = "not_needed"
 
-    result = {
+    result: ConversationCompressionResult = {
         "conversation_id": conversation_id,
         "status": status,
         "original_message_count": original_message_count,
@@ -210,7 +229,7 @@ async def prepare_manual_compression_job(
         raise _manual_compression_running_error(existing_job_id) from exc
 
 
-async def finish_manual_compression_job(ownership: BatchJobOwnership, result: dict[str, Any]) -> None:
+async def finish_manual_compression_job(ownership: BatchJobOwnership, result: ConversationCompressionResult) -> None:
     status = str(result.get("status") or "")
     success = status not in {"failed"}
     await save_batch_job_results(

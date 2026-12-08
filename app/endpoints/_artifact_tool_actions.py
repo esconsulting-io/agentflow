@@ -42,6 +42,7 @@ from framework.artifacts.tool_action_execution import (
 from framework.database.base import ArtifactData
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
@@ -150,7 +151,7 @@ def optional_exact_tool_result_string(value: Any, *, field_name: str) -> str | N
 async def try_release_artifact_tool_action_claim(
     artifact_id: str,
     config: ArtifactToolActionConfig,
-    expected_content: dict[str, Any],
+    expected_content: JsonObject,
 ) -> None:
     try:
         await release_artifact_tool_action_claim(
@@ -169,9 +170,9 @@ async def try_mark_artifact_tool_action_outcome_unknown(
     artifact_id: str,
     config: ArtifactToolActionConfig,
     tool_name: str,
-    expected_content: dict[str, Any],
+    expected_content: JsonObject,
     *,
-    result_state: dict[str, Any] | None = None,
+    result_state: JsonObject | None = None,
 ) -> None:
     try:
         await mark_artifact_tool_action_outcome_unknown(
@@ -193,7 +194,7 @@ async def execute_artifact_tool_mutation(
     artifact: ArtifactData,
     config: ArtifactToolActionConfig,
     tool_name: str,
-    arguments: dict[str, Any],
+    arguments: JsonObject,
     tenant_id: str,
     user_id: str,
     pre_mutation_error_types: frozenset[str] = frozenset(),

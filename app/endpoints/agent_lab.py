@@ -2638,7 +2638,7 @@ async def _create_improved_agent(
     if effective_config is not None and effective_config.selected_tools is not None:
         tool_ids = list(effective_config.selected_tools)
     else:
-        tool_ids = list(assignments.get(source_agent_id).tool_ids) if source_agent_id in assignments else []
+        tool_ids = list(assignments[source_agent_id].tool_ids) if source_agent_id in assignments else []
     effective_runtime = runtime_overrides
     if effective_config is not None:
         effective_runtime = {

@@ -6,12 +6,12 @@ import asyncio
 from collections.abc import AsyncIterator
 import hashlib
 import json
-from typing import Any
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.json_types import JsonObject
 from framework.streaming.conversation_stream_notifications import (
     ConversationStreamWakeCursor,
     capture_conversation_stream_wake_cursor,
@@ -39,7 +39,7 @@ async def conversation_change_events(
     tenant_id: str,
     cursor: ConversationStreamWakeCursor,
     revision: str,
-) -> AsyncIterator[dict[str, Any]]:
+) -> AsyncIterator[JsonObject]:
     """Emit current state on connect and coalesced invalidations thereafter.
 
     Redis is a hint: a scalar durable check every 30 seconds also recovers a

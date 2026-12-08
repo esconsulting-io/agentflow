@@ -126,26 +126,8 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"Awaitable[None]\" cannot be assigned to parameter \"coro\" of type \"_CoroutineLike[_T@create_task]\" in function \"create_task\"\n\u00a0\u00a0Type \"Awaitable[None]\" is not assignable to type \"_CoroutineLike[_T@create_task]\"\n\u00a0\u00a0\u00a0\u00a0\"Awaitable[None]\" is not assignable to \"Coroutine[Any, Any, _T@create_task]\"\n\u00a0\u00a0\u00a0\u00a0\"Awaitable[None]\" is incompatible with protocol \"Generator[Any, None, _T@create_task]\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__next__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"send\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"throw\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"close\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__iter__\" is not present",
-    "path": "app/endpoints/chat_preparation.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"BaseException | StreamIdleTimeout | ResponsesPreOutputEOFError\" cannot be assigned to parameter \"exc\" of type \"Exception\" in function \"sdk_refuses_retry\"\n\u00a0\u00a0Type \"BaseException | StreamIdleTimeout | ResponsesPreOutputEOFError\" is not assignable to type \"Exception\"\n\u00a0\u00a0\u00a0\u00a0\"BaseException\" is not assignable to \"Exception\"",
     "path": "framework/agents/agent.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"BudgetContext | None\" cannot be assigned to parameter \"budget_context\" of type \"BudgetContext\" in function \"try_queue_goal_progress_after_artifact_action\"\n\u00a0\u00a0Type \"BudgetContext | None\" is not assignable to type \"BudgetContext\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"BudgetContext\"",
-    "path": "app/endpoints/artifacts.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"BudgetContext | None\" cannot be assigned to parameter \"context\" of type \"BudgetContext\" in function \"attach_budget_guardrail_identity\"\n\u00a0\u00a0Type \"BudgetContext | None\" is not assignable to type \"BudgetContext\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"BudgetContext\"",
-    "path": "app/middleware/auth0_middleware.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -216,24 +198,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"KnowledgeBaseViewerLocator | None\" cannot be assigned to parameter \"viewer_locator\" of type \"KnowledgeBaseDocumentViewerLocator | None\" in function \"__init__\"\n\u00a0\u00a0Type \"KnowledgeBaseViewerLocator | None\" is not assignable to type \"KnowledgeBaseDocumentViewerLocator | None\"\n\u00a0\u00a0\u00a0\u00a0Type \"KnowledgeBaseViewerLocator\" is not assignable to type \"KnowledgeBaseDocumentViewerLocator | None\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"KnowledgeBaseViewerLocator\" is not assignable to \"KnowledgeBaseDocumentViewerLocator\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"KnowledgeBaseViewerLocator\" is not assignable to \"None\"",
-    "path": "app/endpoints/knowledge_bases/files.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"MemoryPolicy | None\" cannot be assigned to parameter \"policy\" of type \"MemoryPolicy\" in function \"set_memory_policy\"\n\u00a0\u00a0Type \"MemoryPolicy | None\" is not assignable to type \"MemoryPolicy\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"MemoryPolicy\"",
-    "path": "app/sub_agent_start_service.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"RowMapping\" cannot be assigned to parameter \"row\" of type \"Mapping[str, Any]\" in function \"_usage_event_from_row\"\n\u00a0\u00a0\"RowMapping\" is not assignable to \"Mapping[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_KT@Mapping\" is invariant, but \"_KeyType\" is not the same as \"str\"",
-    "path": "app/endpoints/usage.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"RuntimePromptBlockGroups | None\" cannot be assigned to parameter \"groups\" of type \"RuntimePromptBlockGroups\" in function \"add_prompt_block_groups_to_request_context\"\n\u00a0\u00a0Type \"RuntimePromptBlockGroups | None\" is not assignable to type \"RuntimePromptBlockGroups\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"RuntimePromptBlockGroups\"",
     "path": "framework/agents/_prompt_mixin.py",
     "rule": "reportArgumentType",
@@ -278,18 +242,6 @@
   {
     "message": "Argument of type \"Unknown | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"get\"\n\u00a0\u00a0Type \"Unknown | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/evals/dispatcher.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Unknown | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleToInt\" in function \"__new__\"\n\u00a0\u00a0Type \"Unknown | None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"Buffer\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__buffer__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__int__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsIndex\"",
-    "path": "app/middleware/auth0_middleware.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"Unknown | None\" cannot be assigned to parameter \"x\" of type \"ConvertibleToInt\" in function \"__new__\"\n\u00a0\u00a0Type \"Unknown | None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0Type \"None\" is not assignable to type \"ConvertibleToInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"Buffer\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__buffer__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsInt\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__int__\" is not present\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"SupportsIndex\"\n  ...",
-    "path": "app/middleware/auth0_middleware.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -364,18 +316,6 @@
     "path": "app/endpoints/conversation_compression.py",
     "rule": "reportArgumentType",
     "count": 1
-  },
-  {
-    "message": "Argument of type \"dict[str, Any]\" cannot be assigned to parameter \"resolved_llm_config\" of type \"ResolvedLLMConfig\" in function \"__init__\"\n\u00a0\u00a0\"dict[str, Any]\" is not assignable to \"ResolvedLLMConfig\"",
-    "path": "app/endpoints/agents.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"dict[str, Any]\" cannot be assigned to parameter \"settings\" of type \"SettingsDocument\" in function \"__init__\"\n\u00a0\u00a0\"dict[str, Any]\" is not assignable to \"SettingsDocument\"",
-    "path": "app/endpoints/settings.py",
-    "rule": "reportArgumentType",
-    "count": 4
   },
   {
     "message": "Argument of type \"dict[str, PromptBlockDefinition]\" cannot be assigned to parameter \"metadata_overrides\" of type \"dict[str, dict[str, Any]]\" in function \"_build_prompt_blocks_for_request\"\n\u00a0\u00a0\"dict[str, PromptBlockDefinition]\" is not assignable to \"dict[str, dict[str, Any]]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_VT@dict\" is invariant, but \"PromptBlockDefinition\" is not the same as \"dict[str, Any]\"\n\u00a0\u00a0\u00a0\u00a0Consider switching from \"dict\" to \"Mapping\" which is covariant in the value type",
@@ -522,18 +462,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"list[dict[str, str]]\" cannot be assigned to parameter \"assigned_blocks\" of type \"list[AssignedPromptBlock]\" in function \"__init__\"",
-    "path": "app/endpoints/prompts.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"list[dict[str, str]]\" cannot be assigned to parameter \"rendered_blocks\" of type \"list[RenderedPromptBlock]\" in function \"__init__\"\n\u00a0\u00a0\"list[dict[str, str]]\" is not assignable to \"list[RenderedPromptBlock]\"\n\u00a0\u00a0\u00a0\u00a0Type parameter \"_T@list\" is invariant, but \"dict[str, str]\" is not the same as \"RenderedPromptBlock\"\n\u00a0\u00a0\u00a0\u00a0Consider switching from \"list\" to \"Sequence\" which is covariant",
-    "path": "app/endpoints/prompts.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"list[dict[str, tuple[()] | str]]\" cannot be assigned to parameter \"errors\" of type \"list[ErrorDetails]\" in function \"__init__\"\n\u00a0\u00a0\"input\" is required in \"ErrorDetails\"",
     "path": "framework/services/artifact_service.py",
     "rule": "reportArgumentType",
@@ -590,12 +518,6 @@
   {
     "message": "Argument of type \"object | bool\" cannot be assigned to parameter \"available\" of type \"bool\" in function \"update_db_guardrail_settings_in_session\"\n\u00a0\u00a0Type \"object | bool\" is not assignable to type \"bool\"\n\u00a0\u00a0\u00a0\u00a0\"object\" is not assignable to \"bool\"",
     "path": "framework/guardrails/catalog.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"object\" cannot be assigned to parameter \"object\" of type \"dict[str, Any]\" in function \"append\"\n\u00a0\u00a0\"object\" is not assignable to \"dict[str, Any]\"",
-    "path": "app/endpoints/shared.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -666,24 +588,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"field_name\" of type \"str\" in function \"validate_prompt_block_ids\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "app/endpoints/shared.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"field_name\" of type \"str\" in function \"validate_resource_uuid_ids\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "app/endpoints/agents.py",
-    "rule": "reportArgumentType",
-    "count": 2
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"field_name\" of type \"str\" in function \"validate_resource_uuid_ids\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "app/endpoints/shared.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"key\" of type \"str\" in function \"__getitem__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/billing/request_price_ceiling.py",
     "rule": "reportArgumentType",
@@ -698,12 +602,6 @@
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"main_agent_id\" of type \"str\" in function \"_record_tenant_ready\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/bootstrap/startup.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"obj\" of type \"Sized\" in function \"len\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"Sized\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is incompatible with protocol \"Sized\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"__len__\" is not present",
-    "path": "app/endpoints/shared.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -752,12 +650,6 @@
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"runtime_visibility\" of type \"ToolRuntimeVisibility\" in function \"__init__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"ToolRuntimeVisibility\"\n\u00a0\u00a0\u00a0\u00a0Type \"str\" is not assignable to type \"ToolRuntimeVisibility\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['always']\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['goal_mode']\"\n\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['direct_only']\"",
     "path": "framework/mcp/runtime_tool.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"slack_thread_ts\" of type \"str\" in function \"update_thread_binding_metadata\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "app/slack_turn_handler.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -812,12 +704,6 @@
   {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"tool_name\" of type \"str\" in function \"handle_executable_approval_workflow\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "framework/agents/tool_executor.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"__init__\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "app/slack_turn_handler.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -950,12 +836,6 @@
   {
     "message": "Argument of type \"str\" cannot be assigned to parameter \"query\" of type \"Template\" in function \"execute\"\n\u00a0\u00a0\"str\" is not assignable to \"Template\"",
     "path": "framework/tenant_discovery.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
-    "message": "Argument of type \"str\" cannot be assigned to parameter \"retrieval_mode\" of type \"RetrievalMode | None\" in function \"__init__\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"RetrievalMode | None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['automatic']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tool_calls']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['both']\"",
-    "path": "app/endpoints/chat_preparation.py",
     "rule": "reportArgumentType",
     "count": 1
   },
@@ -1206,18 +1086,6 @@
     "count": 2
   },
   {
-    "message": "Cannot assign to attribute \"retrieval_mode\" for class \"BaseAgentRequest\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"RetrievalMode | None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['automatic']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tool_calls']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['both']\"",
-    "path": "app/endpoints/chat_preparation.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
-    "message": "Cannot assign to attribute \"retrieval_mode\" for class \"RuntimeContext\"\n\u00a0\u00a0Type \"str\" is not assignable to type \"RetrievalMode | None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to \"None\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['automatic']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['tool_calls']\"\n\u00a0\u00a0\u00a0\u00a0\"str\" is not assignable to type \"Literal['both']\"",
-    "path": "app/endpoints/chat_preparation.py",
-    "rule": "reportAttributeAccessIssue",
-    "count": 1
-  },
-  {
     "message": "Instance methods should take a \"self\" parameter",
     "path": "framework/services/goal_service.py",
     "rule": "reportSelfClsParameterName",
@@ -1434,12 +1302,6 @@
     "count": 1
   },
   {
-    "message": "\"hostname\" is not a known attribute of \"None\"",
-    "path": "app/mcp_server/oauth/clients.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 2
-  },
-  {
     "message": "\"image_generation\" is not a known attribute of \"None\"",
     "path": "framework/llm/image_generation.py",
     "rule": "reportOptionalMemberAccess",
@@ -1448,12 +1310,6 @@
   {
     "message": "\"initialize\" is not a known attribute of \"None\"",
     "path": "framework/bootstrap/startup.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"isoformat\" is not a known attribute of \"None\"",
-    "path": "app/endpoints/batches.py",
     "rule": "reportOptionalMemberAccess",
     "count": 1
   },
@@ -1482,12 +1338,6 @@
     "count": 1
   },
   {
-    "message": "\"path\" is not a known attribute of \"None\"",
-    "path": "app/mcp_server/oauth/clients.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 2
-  },
-  {
     "message": "\"poll_distributed\" is not a known attribute of \"None\"",
     "path": "framework/cancellation.py",
     "rule": "reportOptionalMemberAccess",
@@ -1504,24 +1354,6 @@
     "path": "framework/llm/image_generation.py",
     "rule": "reportOptionalMemberAccess",
     "count": 1
-  },
-  {
-    "message": "\"query\" is not a known attribute of \"None\"",
-    "path": "app/mcp_server/oauth/clients.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 2
-  },
-  {
-    "message": "\"question_set_ids\" is not a known attribute of \"None\"",
-    "path": "app/endpoints/evals.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"scheme\" is not a known attribute of \"None\"",
-    "path": "app/mcp_server/oauth/clients.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 2
   },
   {
     "message": "\"session\" is not a known attribute of module \"boto3\"",
@@ -1544,12 +1376,6 @@
   {
     "message": "\"terminal_outcome\" is not a known attribute of \"None\"",
     "path": "framework/cancellation.py",
-    "rule": "reportOptionalMemberAccess",
-    "count": 1
-  },
-  {
-    "message": "\"tool_ids\" is not a known attribute of \"None\"",
-    "path": "app/endpoints/agent_lab.py",
     "rule": "reportOptionalMemberAccess",
     "count": 1
   }

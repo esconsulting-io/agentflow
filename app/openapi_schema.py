@@ -1,11 +1,10 @@
 """Precise JSON wire descriptions for generated HTTP consumers."""
 
-from typing import Any
-
 from app.schemas.conversation_stream import ConversationStreamEvent
+from framework.json_types import JsonObject
 
 
-def document_json_values(schema: dict[str, Any]) -> dict[str, Any]:
+def document_json_values(schema: JsonObject) -> JsonObject:
     """Express Pydantic's unconstrained JSON value as an equivalent recursive union.
 
     An empty JSON Schema already admits every JSON value. Enumerating those types
@@ -27,7 +26,7 @@ def document_json_values(schema: dict[str, Any]) -> dict[str, Any]:
     return schema
 
 
-def document_sse_models(schema: dict[str, Any]) -> dict[str, Any]:
+def document_sse_models(schema: JsonObject) -> JsonObject:
     """Register decoded data schemas for SSE-only routes, without a fake JSON response.
 
     The media schema remains a string; x-sse-data-schema describes each decoded

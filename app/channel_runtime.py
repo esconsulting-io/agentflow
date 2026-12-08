@@ -15,11 +15,12 @@ from framework.budget.providers import tenant_budget_context
 from framework.channels.runtime import ChannelRuntimeRequest
 from framework.database.connection import set_current_tenant
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
+from framework.json_types import JsonObject
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.streaming.agent_events import AgentEventStream
 
-AgentChatFunc = Callable[..., Awaitable[dict[str, Any] | AgentEventStream]]
+AgentChatFunc = Callable[..., Awaitable[JsonObject | AgentEventStream]]
 
 
 class AgentFlowChannelRuntimeService:
@@ -61,7 +62,7 @@ class AgentFlowChannelRuntimeService:
         self._budget_source_version = budget_source_version
         self.last_conversation_id: str | None = None
 
-    async def run_turn(self, request: ChannelRuntimeRequest) -> dict[str, Any] | AgentEventStream:
+    async def run_turn(self, request: ChannelRuntimeRequest) -> JsonObject | AgentEventStream:
         """Start the verified channel input with its exact actor and funding context."""
         set_current_tenant(self._principal.tenant_name)
         agent_id = await resolve_agent_db_id_by_name_or_id(request.agent_ref)
@@ -109,7 +110,7 @@ class AgentFlowChannelRuntimeService:
             )
         return response
 
-    async def stream_turn(self, request: ChannelRuntimeRequest) -> AsyncIterator[dict[str, Any]]:
+    async def stream_turn(self, request: ChannelRuntimeRequest) -> AsyncIterator[JsonObject]:
         """Deliver native public events while owning the subscriber's source and capacity."""
         response = await self.run_turn(request)
         if isinstance(response, AgentEventStream):

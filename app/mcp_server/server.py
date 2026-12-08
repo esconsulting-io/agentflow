@@ -29,6 +29,7 @@ from app.mcp_server.context import (
 )
 from app.mcp_server.tools import TOOL_HANDLERS, AgentMcpToolError, tool_definition, visible_tool_names
 from framework.exceptions import ToolError
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -43,8 +44,8 @@ class AgentMcpServer(Server[Any]):
     def create_initialization_options(
         self,
         notification_options: NotificationOptions | None = None,
-        experimental_capabilities: dict[str, dict[str, Any]] | None = None,
-        extensions: dict[str, dict[str, Any]] | None = None,
+        experimental_capabilities: dict[str, JsonObject] | None = None,
+        extensions: dict[str, JsonObject] | None = None,
     ) -> InitializationOptions:
         options = super().create_initialization_options(notification_options, experimental_capabilities, extensions)
         context = current_agent_mcp_context()
@@ -60,7 +61,7 @@ class AgentMcpServer(Server[Any]):
         return info if context is None else info.model_copy(update={"name": context.exposure.server_name})
 
     @property
-    def server_info_stamp(self) -> dict[str, Any]:
+    def server_info_stamp(self) -> JsonObject:
         # The SDK's default caches identity globally; this server serves multiple agents.
         return self.server_info.model_dump(by_alias=True, mode="json", exclude_none=True)
 

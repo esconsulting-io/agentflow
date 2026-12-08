@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from app.api_errors import ApiError
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.error_codes import ErrorCode
+from framework.json_types import JsonObject
 from framework.knowledge.chunking import parse_chunking_strategy
 from framework.knowledge.constants import (
     MAX_CONFIGURABLE_CHUNK_SIZE,
@@ -293,7 +294,7 @@ def parse_json_field(field_value: str | None, field_name: str) -> Any:
         raise HTTPException(status_code=400, detail=f"Invalid JSON in {field_name}: {e.msg}") from e
 
 
-def parse_kb_metadata_field(field_value: str | None) -> dict[str, Any] | None:
+def parse_kb_metadata_field(field_value: str | None) -> JsonObject | None:
     """Parse tenant metadata while reserving ownership receipts for trusted code."""
     parsed = parse_json_field(field_value, "kb_metadata")
     if parsed is None:

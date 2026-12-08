@@ -1,6 +1,6 @@
 from pathlib import Path as PathLibPath
-from typing import Any
 
+from framework.json_types import JsonObject
 from framework.knowledge.document_source import (
     WEB_SOURCE_TYPES,
     resolve_document_source_type,
@@ -30,7 +30,7 @@ _FILE_TYPE_MEDIA_TYPES = {
 
 def derive_document_file_type(
     filename: str,
-    doc: dict[str, Any],
+    doc: JsonObject,
     *,
     default_source_type: str | None = None,
 ) -> str:
@@ -59,7 +59,7 @@ def derive_document_file_type(
 
 def derive_document_media_type(
     filename: str,
-    doc: dict[str, Any],
+    doc: JsonObject,
     *,
     default_source_type: str | None = None,
 ) -> str:
@@ -81,7 +81,7 @@ def derive_document_media_type(
 
 def derive_document_viewer_media_type(
     filename: str,
-    doc: dict[str, Any],
+    doc: JsonObject,
     *,
     default_source_type: str | None = None,
 ) -> str:

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from framework.json_types import JsonObject
 from framework.knowledge.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
@@ -31,7 +32,7 @@ def document_to_chunk(
     kb_id: str | None = None,
     score_kind: str | None = None,
     default_source_type: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """
     Convert a knowledge `Document` (or dict-like) into a UI-friendly "chunk" dict.
 
@@ -161,13 +162,13 @@ def search_documents_payload(
     kb_id: str | None = None,
     score_kind: str | None = None,
     default_source_type: str | None = None,
-) -> list[dict[str, Any]]:
+) -> list[JsonObject]:
     """
     Convert a list of backend `Document` objects (or dict-like) into the API's
     `documents` payload (a flattened list of UI-friendly chunks).
     """
 
-    documents: list[dict[str, Any]] = []
+    documents: list[JsonObject] = []
 
     for doc in docs or []:
         chunk = document_to_chunk(

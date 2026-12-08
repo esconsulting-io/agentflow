@@ -1234,7 +1234,7 @@ def _decode_usage_events_cursor(
     return since.astimezone(timezone.utc), created_at.astimezone(timezone.utc), event_id
 
 
-def _usage_event_from_row(row: Mapping[str, Any]) -> UsageEvent:
+def _usage_event_from_row(row: sa.RowMapping) -> UsageEvent:
     data = dict(row)
     data["id"] = str(data["id"])
     data["created_at"] = _iso_z(data["created_at"]) or ""

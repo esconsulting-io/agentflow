@@ -1,7 +1,7 @@
 """Shared components for agent endpoints."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 import json
 import re
@@ -75,6 +75,7 @@ from framework.database.base import (
 )
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.json_types import JsonObject
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.model_registry import (
     SupportedModelId,
@@ -164,7 +165,7 @@ def conflict_error(
     *,
     error_code: str,
     message: str,
-    extra: dict[str, Any] | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> HTTPException:
     """Build a 409 carrying ``error_code`` in both the header and JSON detail.
 
@@ -606,12 +607,10 @@ def _normalize_request_integration_dependencies(
     for entry in value:
         if isinstance(entry, dict):
             coerced.append(entry)
+        elif callable(model_dump := getattr(entry, "model_dump", None)):
+            coerced.append(cast(dict[str, Any], model_dump()))  # duck-typed Pydantic entry; getattr is untyped
         else:
-            model_dump = getattr(entry, "model_dump", None)
-            if callable(model_dump):
-                coerced.append(model_dump())
-            else:
-                raise ValueError(f"'{field_name}' entries must be objects")
+            raise ValueError(f"'{field_name}' entries must be objects")
     first = coerced[0]
     if "integration_id" in first:
         return [IntegrationDependencyRequest.model_validate(entry).model_dump() for entry in coerced]
@@ -1147,7 +1146,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     @field_validator("origin_metadata")
     @classmethod
-    def validate_origin_metadata(cls, v: dict[str, Any] | None):
+    def validate_origin_metadata(cls, v: JsonObject | None):
         return _validate_origin_metadata(v)
 
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts", "prompt_block_removals")
@@ -1183,7 +1182,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     @field_validator("context_refs")
     @classmethod
-    def validate_context_refs(cls, v: list[dict[str, Any]] | None):
+    def validate_context_refs(cls, v: list[JsonObject] | None):
         """Bound per-turn entity resolution fan-out and prompt-visible field sizes."""
         return _validate_context_refs(v)
 
@@ -1194,7 +1193,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
 
     @field_validator("session_context")
     @classmethod
-    def validate_session_context(cls, v: dict[str, Any] | None):
+    def validate_session_context(cls, v: ClientSessionContext | None):
         """Keep client-provided page/selection context bounded before prompt rendering."""
         return _validate_session_context(v)
 
@@ -1225,8 +1224,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @field_validator("tool_choice")
     @classmethod
     def validate_tool_choice_override(
-        cls, value: Literal["auto", "required"] | dict[str, Any] | None
-    ) -> Literal["auto", "required"] | dict[str, Any] | None:
+        cls, value: Literal["auto", "required"] | JsonObject | None
+    ) -> Literal["auto", "required"] | JsonObject | None:
         if value is None or (isinstance(value, str) and value in {"auto", "required"}):
             return value
         if not isinstance(value, dict):
@@ -1283,7 +1282,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
         """
         if (self.callback_url is None) != (self.callback_secret is None):
             raise ValueError("'callback_url' and 'callback_secret' must be provided together")
-        if self.callback_url is None:
+        if self.callback_url is None or self.callback_secret is None:  # set together, checked above
             return self
         for field_name in ("callback_url", "callback_secret"):
             validate_exact_non_empty_string(getattr(self, field_name), field_name, required=True)
@@ -1327,7 +1326,7 @@ class ToolCallRequest(BaseModel):
 
     @field_validator("arguments")
     @classmethod
-    def validate_arguments(cls, v: dict[str, Any]):
+    def validate_arguments(cls, v: JsonObject):
         normalized = _validate_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES)
         return normalized or {}
 
@@ -1349,7 +1348,7 @@ class ToolCallRequest(BaseModel):
 
     @field_validator("origin_metadata")
     @classmethod
-    def validate_origin_metadata(cls, v: dict[str, Any] | None):
+    def validate_origin_metadata(cls, v: JsonObject | None):
         return _validate_origin_metadata(v)
 
     @field_validator("tool_approval_policies")
@@ -1551,7 +1550,7 @@ class PromptConfigurationDraft(BaseModel):
     @field_validator("prompt_block_ids", mode="before")
     @classmethod
     def validate_prompt_block_id_list(cls, value: Any, info: ValidationInfo) -> list[str]:
-        return validate_prompt_block_ids(value, field_name=info.field_name)
+        return validate_prompt_block_ids(value, field_name=cast(str, info.field_name))
 
     @field_validator("block_mutations")
     @classmethod
@@ -1627,7 +1626,7 @@ class AgentPromptPreviewDefinition(BaseModel):
             if info.field_name == "artifact_type_ids"
             else REQUEST_ID_LIST_MAX_ITEMS
         )
-        return validate_resource_uuid_ids(value, info.field_name, max_items=maximum) or []
+        return validate_resource_uuid_ids(value, cast(str, info.field_name), max_items=maximum) or []
 
 
 class SystemPromptPreviewRequest(BaseModel):
@@ -1661,7 +1660,7 @@ class SystemPromptPreviewRequest(BaseModel):
 
     @field_validator("context_refs")
     @classmethod
-    def validate_context_refs(cls, v: list[dict[str, Any]] | None):
+    def validate_context_refs(cls, v: list[JsonObject] | None):
         return _validate_context_refs(v)
 
     @field_validator("prompt_blocks")
@@ -1671,7 +1670,7 @@ class SystemPromptPreviewRequest(BaseModel):
 
     @field_validator("session_context")
     @classmethod
-    def validate_session_context(cls, v: dict[str, Any] | None):
+    def validate_session_context(cls, v: ClientSessionContext | None):
         return _validate_session_context(v)
 
 

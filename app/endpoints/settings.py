@@ -86,7 +86,7 @@ async def get_settings(
         user_settings=settings,
     )
     return SettingsResponse(
-        settings=settings,
+        settings=SettingsDocument.model_validate(settings),
         user_id=_settings_user_id(current_user),
         tenant_name=current_user.tenant_name,
     )
@@ -120,7 +120,7 @@ async def update_settings(
     )
 
     return SettingsResponse(
-        settings=updated_settings,
+        settings=SettingsDocument.model_validate(updated_settings),
         user_id=_settings_user_id(current_user),
         tenant_name=current_user.tenant_name,
     )
@@ -149,7 +149,9 @@ async def reset_settings(
     )
 
     return SettingsResponse(
-        settings=reset_settings, user_id=_settings_user_id(current_user), tenant_name=current_user.tenant_name
+        settings=SettingsDocument.model_validate(reset_settings),
+        user_id=_settings_user_id(current_user),
+        tenant_name=current_user.tenant_name,
     )
 
 
@@ -167,4 +169,4 @@ async def get_default_settings() -> SettingsResponse:
     settings_service = await get_settings_service()
 
     settings = settings_service.get_default_settings()
-    return SettingsResponse(settings=settings, user_id=None, tenant_name=None)
+    return SettingsResponse(settings=SettingsDocument.model_validate(settings), user_id=None, tenant_name=None)

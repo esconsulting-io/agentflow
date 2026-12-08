@@ -42,9 +42,11 @@ from app.endpoints.shared import (
     AgentPromptBlocksResponse,
     AgentPromptBlocksUpdateRequest,
     AgentPromptPreviewDefinition,
+    AssignedPromptBlock,
     PromptBlockCatalog,
     PromptBlockCatalogItem,
     ProspectiveSystemPromptPreviewRequest,
+    RenderedPromptBlock,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
     UnavailablePromptSection,
@@ -1088,7 +1090,7 @@ async def _preview_system_prompt_for_agent(
             )
 
         db_rows_by_name = {block.name: block for block in db_prompt_blocks}
-        rendered_blocks: list[dict[str, str]] = []
+        rendered_blocks: list[RenderedPromptBlock] = []
         for block_id in effective_block_ids:
             override = prompt_block_overrides.get(block_id)
             body: str | None = (
@@ -1105,7 +1107,7 @@ async def _preview_system_prompt_for_agent(
                 if registration is not None and isinstance(registration.content, str):
                     body = registration.content
             if body is not None:
-                rendered_blocks.append({"block_id": block_id, "body": body})
+                rendered_blocks.append(RenderedPromptBlock(block_id=block_id, body=body))
 
         preview_catalog_by_id = {item.id: item for item in preview_catalog}
         return SystemPromptPreviewResponse(
@@ -1116,7 +1118,7 @@ async def _preview_system_prompt_for_agent(
             token_count_model=count_model,
             provider_token_count_available=provider_count_available,
             assigned_blocks=[
-                {"block_id": block_id, "label": preview_catalog_by_id[block_id].label}
+                AssignedPromptBlock(block_id=block_id, label=preview_catalog_by_id[block_id].label)
                 for block_id in effective_block_ids
             ],
             rendered_blocks=rendered_blocks,

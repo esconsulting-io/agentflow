@@ -72,6 +72,7 @@ from framework.integrations.native_provisioning import (
 )
 from framework.integrations.probes import run_integration_probe
 from framework.integrations.shared_actions import execute_shared_integration_action
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
@@ -236,7 +237,7 @@ class CustomApiParameterRequest(BaseModel):
     required: bool
     schema_: dict[str, Any] = Field(alias="schema")
 
-    def to_service_dict(self) -> dict[str, Any]:
+    def to_service_dict(self) -> JsonObject:
         return {"name": self.name, "location": self.location, "required": self.required, "schema": self.schema_}
 
 
@@ -251,7 +252,7 @@ class CustomApiOperationRequest(BaseModel):
     request_body_schema: dict[str, Any] | None = None
     request_body_required: bool = False
 
-    def to_service_dict(self) -> dict[str, Any]:
+    def to_service_dict(self) -> JsonObject:
         return {
             "key": self.key,
             "description": self.description,

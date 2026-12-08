@@ -27,6 +27,7 @@ from app.middleware.auth0_middleware import (
 import config.settings as config_settings
 from framework.budget import BudgetContext
 from framework.execution.runtime_session_tokens import RuntimeSessionError
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -98,7 +99,7 @@ async def get_scoped_config_effective_service() -> ScopedConfigEffectiveService:
     return ScopedConfigEffectiveService()
 
 
-def runtime_scoped_context_from_principal(principal: AuthenticatedPrincipal) -> dict[str, Any]:
+def runtime_scoped_context_from_principal(principal: AuthenticatedPrincipal) -> JsonObject:
     """Return runtime scope/config metadata from an authenticated principal."""
     if isinstance(principal.runtime_context, dict) and principal.runtime_context:
         return dict(principal.runtime_context)

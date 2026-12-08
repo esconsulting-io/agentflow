@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from framework.json_types import JsonObject
 from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS, get_global_default, get_global_mmr_lambda
 from framework.knowledge.search_models import SearchParams
@@ -117,7 +118,7 @@ class KBSearchRequest(BaseModel):
             validate_metadata_filters(self.metadata_filters)
         return self
 
-    def to_search_params(self, *, conversation_history: list[dict[str, Any]] | None) -> SearchParams:
+    def to_search_params(self, *, conversation_history: list[JsonObject] | None) -> SearchParams:
         """Convert an API request into the framework's canonical search params."""
         return SearchParams(
             query=self.query,

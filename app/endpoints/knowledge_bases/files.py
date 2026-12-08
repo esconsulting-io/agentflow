@@ -10,7 +10,10 @@ from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.file_metadata import derive_document_file_type, derive_document_viewer_media_type
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
+from app.endpoints.knowledge_bases.response_models import (
+    KnowledgeBaseDocumentResponse,
+    KnowledgeBaseDocumentViewerLocator,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
@@ -91,7 +94,9 @@ async def list_kb_documents(
                 display_name=filename,
                 filepath=filepath,
                 document_id=document_id,
-                viewer_locator=build_knowledge_base_viewer_locator(str(kb.id), document_id)
+                viewer_locator=KnowledgeBaseDocumentViewerLocator.model_validate(
+                    build_knowledge_base_viewer_locator(str(kb.id), document_id)
+                )
                 if document_viewer_is_addressable(doc, default_source_type=kb.source_type)
                 else None,
                 s3_key=doc["s3_key"],

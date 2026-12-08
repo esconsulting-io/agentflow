@@ -24,6 +24,7 @@ from framework.cancellation import cancel_call, is_call_active
 from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.root_turn_authority import current_root_turn
+from framework.json_types import JsonObject
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
@@ -517,7 +518,7 @@ async def start_detached_agent_events(
     tenant_name: str | None = None,
     run_detached: Callable[[_DetachedSseRelay], Coroutine[Any, Any, None]],
     description: str,
-    accepted_event: dict[str, Any] | None = None,
+    accepted_event: JsonObject | None = None,
     event_generator: Any | None = None,
     include_trace_phases: bool = False,
     sse_lease: SseSlotLease | None = None,

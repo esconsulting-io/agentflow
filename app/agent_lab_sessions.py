@@ -1,5 +1,6 @@
 """Stored Agent Lab candidate records and the write-access policy shared by application entry points."""
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from fastapi import HTTPException, status
@@ -9,6 +10,7 @@ from app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOver
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from framework.json_types import JsonObject
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabSource
 from framework.services.agent_lab_conversations import (
@@ -72,7 +74,7 @@ class AgentLabStoredMessageResponse(BaseModel):
     recommended_reason: str | None = Field(default=None, max_length=2000)
 
 
-def agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
+def agent_lab_payload(conversation: ConversationData) -> JsonObject:
     payload = conversation.metadata.get(AGENT_LAB_METADATA_KEY)
     if AGENT_LAB_METADATA_KEY not in conversation.metadata:
         return {}
@@ -84,7 +86,7 @@ def agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
 def stored_candidates(
     conversation: ConversationData,
     *,
-    payload: dict[str, Any] | None = None,
+    payload: Mapping[str, object] | None = None,
 ) -> list[AgentLabExperimentCandidate]:
     session_payload = payload if payload is not None else agent_lab_payload(conversation)
     raw_candidates = session_payload.get(AGENT_LAB_CANDIDATES_KEY)

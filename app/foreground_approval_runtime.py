@@ -44,6 +44,7 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from framework.json_types import JsonObject
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
 from framework.services.access_control_service import require_conversation_access
@@ -72,7 +73,7 @@ from framework.utils.redis_pool import get_shared_redis
 
 
 async def process_foreground_approval_job(
-    *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str | None
+    *, job_id: str, request_payload: JsonObject, tenant_id: str, user_id: str | None
 ) -> None:
     if user_id is None:
         raise PermissionError("Foreground approval has no original recipient")

@@ -29,6 +29,7 @@ from app.middleware.auth0_middleware import (
 from framework.budget.contributed_context import resolve_budget_context
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
+from framework.json_types import JsonObject
 from framework.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
 from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime, load_knowledge_base_without_initialization
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -276,7 +277,7 @@ async def resolve_history_for_rewrite(
     conversation_id: str | None,
     enable_query_rewrite: bool,
     user_id: str,
-) -> list[dict[str, Any]] | None:
+) -> list[JsonObject] | None:
     """Fetch recent turns for conversation-aware KB query rewriting.
 
     Returns None when the caller didn't opt in (`enable_query_rewrite=False` or no `conversation_id`). A conversation

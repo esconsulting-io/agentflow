@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
-from typing import Any, Iterator, TypeVar
+from typing import Iterator, TypeVar
 
 from fastapi import BackgroundTasks
 from fastapi.responses import JSONResponse
@@ -36,6 +36,7 @@ from framework.execution.model_policy_snapshot import require_runtime_model_poli
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
@@ -155,7 +156,7 @@ def request_owned_lab_response(
 async def process_agent_lab_lane_job(
     *,
     job_id: str,
-    request_payload: dict[str, Any],
+    request_payload: JsonObject,
     tenant_id: str,
     user_id: str | None,
     ownership: BatchJobOwnership | None = None,

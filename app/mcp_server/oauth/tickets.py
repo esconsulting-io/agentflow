@@ -7,15 +7,17 @@ the browser that started the flow, which defeats login CSRF and consent CSRF.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 import hmac
 import secrets
 import time
-from typing import Any, Final, Literal
+from typing import Final, Literal
 
 import jwt
 
 from framework.agent_mcp.tokens import TOKEN_ALGORITHM, agent_mcp_issuer, derive_agent_mcp_key
+from framework.json_types import JsonObject
 
 TicketKind = Literal["authorize", "consent", "client"]
 
@@ -37,7 +39,7 @@ def _audience(kind: TicketKind) -> str:
     return f"{agent_mcp_issuer()}/oauth/{kind}"
 
 
-def sign_ticket(kind: TicketKind, payload: dict[str, Any], *, ttl_seconds: int | None) -> str:
+def sign_ticket(kind: TicketKind, payload: Mapping[str, object], *, ttl_seconds: int | None) -> str:
     claims = dict(payload)
     now = int(time.time())
     claims.update({"iss": agent_mcp_issuer(), "aud": _audience(kind), "iat": now})
@@ -48,7 +50,7 @@ def sign_ticket(kind: TicketKind, payload: dict[str, Any], *, ttl_seconds: int |
     )
 
 
-def verify_ticket(kind: TicketKind, token: str, *, expiring: bool) -> dict[str, Any]:
+def verify_ticket(kind: TicketKind, token: str, *, expiring: bool) -> JsonObject:
     try:
         header = jwt.get_unverified_header(token)
         if header.get("typ") != _typ(kind):
@@ -77,7 +79,7 @@ def binding_hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def binding_matches(ticket: dict[str, Any], cookie_value: str | None) -> bool:
+def binding_matches(ticket: Mapping[str, object], cookie_value: str | None) -> bool:
     expected = ticket.get("binding")
     if not isinstance(expected, str) or not is_well_formed_binding(cookie_value):
         return False

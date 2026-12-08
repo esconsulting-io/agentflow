@@ -476,7 +476,7 @@ class SlackAgentTurnHandler:
                     team_id=turn.team_id,
                     channel_id=turn.channel_id,
                     thread_ts=turn.thread_ts,
-                    user_id=turn.user_id,
+                    user_id=_require_slack_user(turn.user_id),
                     principal_user_id=_require_mapped(context.principal_user_id),
                     conversation_id=conversation_id,
                     parts=parts,
@@ -878,6 +878,8 @@ class SlackAgentTurnHandler:
         )
 
     async def _persist_thread_assistant_context(self, turn: SlackTurn) -> None:
+        if turn.thread_ts is None:  # handle_turn already requires it; the binding update raised the same ValueError
+            raise ValueError("Slack thread timestamp is required.")
         await self._integration_service.update_thread_binding_metadata(
             tenant_id=self._tenant_id,
             slack_team_id=turn.team_id,
@@ -939,6 +941,12 @@ class SlackAgentTurnHandler:
             message_id=f"slack-bot:{bot_id}:{turn.message_id}",
             origin_metadata={**turn.origin_metadata, "slack_bot_id": bot_id},
         )
+
+
+def _require_slack_user(user_id: str | None) -> str:
+    if user_id is None:  # SlackResponseDelivery validation rejected a missing user with a ValueError
+        raise ValueError("Slack response delivery requires the requesting Slack user")
+    return user_id
 
 
 def _require_mapped(principal_id: str | None) -> str:

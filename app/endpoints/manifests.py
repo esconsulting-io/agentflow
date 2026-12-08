@@ -23,7 +23,7 @@ can tell which approvals an owner may pre-authorize:
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from fastapi import APIRouter, HTTPException, Path, Security
 from pydantic import BaseModel, Field
@@ -257,7 +257,16 @@ def _integration_dependencies_payload(tool) -> list[dict]:
     ]
 
 
-def manifest_approval(agent: Agent, executable: Any) -> dict[str, Any]:
+class ManifestApprovalPayload(TypedDict):
+    """ManifestApproval as the dict the manifest builders assemble."""
+
+    mode: ApprovalMode
+    pre_authorizable: bool
+    asks_when: str | None
+    fingerprint: str | None
+
+
+def manifest_approval(agent: Agent, executable: Any) -> ManifestApprovalPayload:
     """How ``executable`` asks for approval when ``agent`` runs it, and whether an automation owner can
     pre-authorize it (the same contract and fingerprint as ``POST /approvals/tool-contracts``)."""
     effective: ApprovalConfig | None = agent.tool_manager.get_effective_approval_config(executable.name)

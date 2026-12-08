@@ -25,6 +25,7 @@ from framework.database.base import conversation_part_attachment_reference_ids
 from framework.database.connection import get_database, tenant_context
 from framework.error_codes import ErrorCode
 from framework.execution.attachments import gather_attachment_contents
+from framework.json_types import JsonObject
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -46,7 +47,7 @@ async def get_attachment_read_principal(
     return current_principal
 
 
-def _metadata_value(metadata: dict[str, Any], key: str) -> Any | None:
+def _metadata_value(metadata: JsonObject, key: str) -> Any | None:
     value = metadata.get(key)
     if value is not None:
         return value
@@ -54,7 +55,7 @@ def _metadata_value(metadata: dict[str, Any], key: str) -> Any | None:
     return nested.get(key) if isinstance(nested, dict) else None
 
 
-def _metadata_matches_conversation(metadata: dict[str, Any], conversation_id: str) -> bool:
+def _metadata_matches_conversation(metadata: JsonObject, conversation_id: str) -> bool:
     nested = metadata.get("metadata")
     return attachment_belongs_to_conversation(
         conversation_id,
@@ -63,12 +64,12 @@ def _metadata_matches_conversation(metadata: dict[str, Any], conversation_id: st
     )
 
 
-def attachment_uploader_id(metadata: dict[str, Any]) -> str | None:
+def attachment_uploader_id(metadata: JsonObject) -> str | None:
     value = _metadata_value(metadata, "uploaded_by_user_id")
     return str(value) if value else None
 
 
-def attachment_deletable_by(metadata: dict[str, Any], current_user: AuthenticatedPrincipal, *, is_admin: bool) -> bool:
+def attachment_deletable_by(metadata: JsonObject, current_user: AuthenticatedPrincipal, *, is_admin: bool) -> bool:
     """Whether a caller who can read this attachment may delete it: its uploader or a tenant admin."""
     return is_admin or attachment_uploader_id(metadata) == current_user.user_id
 
@@ -87,14 +88,14 @@ def _require_unpadded_id(value: str, *, field_name: str) -> str:
     return value
 
 
-async def _require_attachment_metadata(file_id: str, tenant: str) -> dict[str, Any]:
+async def _require_attachment_metadata(file_id: str, tenant: str) -> JsonObject:
     metadata = await get_attachment_metadata(file_id, tenant=tenant)
     if not metadata:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Attachment not found: {file_id}")
     return metadata
 
 
-async def require_attachment_access(metadata: dict[str, Any], current_user: AuthenticatedPrincipal) -> None:
+async def require_attachment_access(metadata: JsonObject, current_user: AuthenticatedPrincipal) -> None:
     """Require caller access to an attachment.
 
     Attachments can be linked to conversations after upload, so the durable
@@ -142,7 +143,7 @@ async def get_authorized_attachment_metadata(
     *,
     artifact_id: str | None = None,
     reference_message_id: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Fetch attachment metadata and verify the caller can see it before content reads."""
     if artifact_id is not None:
         return await require_attachment_access_via_artifact(
@@ -165,7 +166,7 @@ async def get_authorized_attachment_metadata(
     return metadata
 
 
-async def get_deletable_attachment_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> dict[str, Any]:
+async def get_deletable_attachment_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> JsonObject:
     """Fetch attachment metadata when the caller may delete the file: its uploader or a tenant admin.
 
     The caller must first be able to read the attachment. Every other reader, including conversation editors,
@@ -181,7 +182,7 @@ async def get_deletable_attachment_metadata(file_id: str, current_user: Authenti
 async def gather_authorized_attachment_metadata_by_file_id(
     attachment_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, JsonObject]:
     """Fetch authorized attachment metadata keyed by requested file ID."""
     if not attachment_ids:
         return {}
@@ -226,7 +227,7 @@ async def require_attachment_access_via_artifact(
     file_id: str,
     artifact_id: str,
     current_user: AuthenticatedPrincipal,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Authorize an attachment download via its owning artifact.
 
     Required because ``attachments.conversation_id`` is ``ondelete=SET NULL`` —
@@ -280,7 +281,7 @@ async def require_attachment_access_via_artifact(
 async def gather_authorized_attachment_contents(
     attachment_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
-) -> list[dict[str, Any]]:
+) -> list[JsonObject]:
     """Fetch attachment contents after verifying each ID is visible to the caller."""
 
     try:

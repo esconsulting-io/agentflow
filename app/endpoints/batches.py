@@ -534,7 +534,7 @@ async def _batch_status_events(batch_id: str, *, current_user: AuthenticatedPrin
             str(job.get("status") or ""),
             int(job.get("processed_items") or 0),
             int(job.get("total_items") or 0),
-            job.get("completed_at").isoformat() if job.get("completed_at") else None,
+            completed_at.isoformat() if (completed_at := job.get("completed_at")) else None,
             str(job.get("error") or "") or None,
         )
         if signature != last_signature:

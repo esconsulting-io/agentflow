@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from framework.json_types import JsonObject
 from framework.streaming.run_contract import AcceptedFrame, DetachedFrame, RunStartedFrame
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.utils.datetime_utils import utc_now_aware
@@ -25,7 +26,7 @@ def stream_detached_event(
     conversation_id: str | None,
     reason: str,
     timestamp: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     return DetachedFrame.model_validate(
         {
             "type": "stream_detached",
@@ -54,7 +55,7 @@ def stream_accepted_event(
     root_call_id: str,
     conversation_run_id: str | None,
     timestamp: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     content: dict[str, Any] = {
         "conversation_id": conversation_id,
         "message_id": message_id,
@@ -79,7 +80,7 @@ def stream_run_started_event(
     root_call_id: str,
     conversation_run_id: str,
     timestamp: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     return RunStartedFrame.model_validate(
         {
             "type": "stream_run_started",
@@ -103,7 +104,7 @@ def stream_progress_event(
     conversation_id: str | None = None,
     parent_call_id: str | None = None,
     timestamp: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Transient live-status delta for stream setup and model prefill."""
     metadata = {
         "content_type": TOOL_PROGRESS_CONTENT_TYPE,
@@ -136,9 +137,9 @@ def conversation_stream_event(
     conversation_id: str,
     event_id: str,
     seq: int,
-    content: dict[str, Any],
+    content: JsonObject,
     timestamp: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     return {
         "event_id": event_id,
         "type": event_type,
@@ -153,10 +154,10 @@ def conversation_stream_complete_event(
     *,
     conversation_id: str,
     event_id: str,
-    cursor: dict[str, Any],
+    cursor: JsonObject,
     seq: int,
     timestamp: str | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     return {
         "event_id": event_id,
         "type": "conversation_stream_complete",

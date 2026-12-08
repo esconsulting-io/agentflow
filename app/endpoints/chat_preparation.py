@@ -2,7 +2,7 @@
 persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from datetime import datetime
 import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -84,7 +84,7 @@ from framework.goals.turn_context import (
 )
 from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
-from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
+from framework.knowledge.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
@@ -1142,7 +1142,7 @@ class AdmittedChatInput(NamedTuple):
     user_seq: int
     started_at: datetime | None
     file_contents: list[dict[str, Any]]
-    retrieval_mode: str
+    retrieval_mode: RetrievalMode
 
 
 async def admit_agent_chat_input(
@@ -1449,7 +1449,7 @@ async def _prepare_agent_chat_run(
     origin_type: str,
     origin_metadata: dict[str, Any] | None = None,
     root_call_id: str | None = None,
-    preparation_progress_callback: Callable[[str, str], Awaitable[None]] | None = None,
+    preparation_progress_callback: Callable[[str, str], Coroutine[Any, Any, None]] | None = None,
     gather_label: str = "chat",
     kb_failure_label: str = "Knowledge base search",
     context_refs_failure_label: str = "Context reference resolution",

@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-from typing import Any
 
 from fastapi import Depends, Path, Request
 from fastapi.responses import StreamingResponse
@@ -12,6 +11,7 @@ from app.agent_start_service import MANUAL_COMPRESSION_MAX_WAIT_SECONDS, MANUAL_
 from app.authorization import RESOURCE_ACCESS, authorize
 from app.conversation_access import require_conversation_access
 from app.endpoints.conversation_compression_jobs import (
+    ConversationCompressionResult,
     conversation_compression_result,
     fail_manual_compression_job,
     fail_manual_compression_job_best_effort,
@@ -78,7 +78,7 @@ async def compress_conversation_history(
     async def compress_stream(ownership: BatchJobOwnership):
         call_id = compression_call_id
         ctx = ExecutionContext(call_id=call_id)
-        compaction_task: asyncio.Task[dict[str, Any]] | None = None
+        compaction_task: asyncio.Task[ConversationCompressionResult] | None = None
         pre_compaction_failure_recorded = False
         try:
             agent = await get_agent_by_id(id)
@@ -133,7 +133,7 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-            async def _compute_compaction() -> dict[str, Any]:
+            async def _compute_compaction() -> ConversationCompressionResult:
                 # Snapshot coverage before compaction so success can be judged on
                 # checkpoint advancement, not summary-text string equality.
                 prior_checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
@@ -177,7 +177,7 @@ async def compress_conversation_history(
                 result["background_job"] = manual_compression_job_payload(background_job_id)
                 return result
 
-            async def _run_compaction() -> dict[str, Any]:
+            async def _run_compaction() -> ConversationCompressionResult:
                 try:
                     result = await run_with_processing_lease(_compute_compaction(), ownership)
                     await finish_manual_compression_job(ownership, result)
@@ -198,7 +198,7 @@ async def compress_conversation_history(
 
             deadline = asyncio.get_running_loop().time() + MANUAL_COMPRESSION_MAX_WAIT_SECONDS
             progress_count = 0
-            compaction_result: dict[str, Any] | None = None
+            compaction_result: ConversationCompressionResult | None = None
             while not compaction_task.done():
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:

@@ -21,7 +21,7 @@ import json
 import socket
 import time
 from typing import Any, Final, Literal
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import httpx
 
@@ -79,7 +79,7 @@ class ClientRegistration:
         return urlsplit(self.client_id).hostname if self.kind == "cimd" else None
 
 
-def _split(uri: str) -> Any | None:
+def _split(uri: str) -> SplitResult | None:
     try:
         parts = urlsplit(uri)
         _ = parts.port
@@ -111,11 +111,13 @@ def redirect_uri_matches_registration(uri: str, registered: tuple[str, ...]) -> 
     if not is_loopback_redirect_uri(uri):
         return False
     requested = _split(uri)
+    if requested is None:  # unreachable: a loopback redirect URI always splits
+        return False
     for candidate in registered:
         if not is_loopback_redirect_uri(candidate):
             continue
         parts = _split(candidate)
-        if (parts.scheme, parts.hostname, parts.path, parts.query) == (
+        if parts is not None and (parts.scheme, parts.hostname, parts.path, parts.query) == (
             requested.scheme,
             requested.hostname,
             requested.path,

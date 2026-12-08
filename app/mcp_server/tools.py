@@ -51,6 +51,7 @@ from framework.exceptions import ToolError
 from framework.execution.request_preparation import _load_user_settings
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventType
 from framework.registry import tool_registry
@@ -240,7 +241,7 @@ def _tool_runtime(context: AgentMcpRequestContext, *, call_id: str) -> ToolRunti
     )
 
 
-async def run_agent_tool(context: AgentMcpRequestContext, tool_name: str, arguments: dict[str, Any]) -> Any:
+async def run_agent_tool(context: AgentMcpRequestContext, tool_name: str, arguments: JsonObject) -> Any:
     """Run one of the agent's registered tools exactly as the agent would, and return its result."""
     tool = tool_registry.get_tool(tool_name)
     if tool is None or tool_name not in context.available_tool_names:

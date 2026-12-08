@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 import json
 from typing import Any
@@ -15,6 +16,7 @@ from app.endpoints.shared import (
     BaseAgentRequest,
     conflict_error,
 )
+from framework.json_types import JsonObject
 from framework.services.failed_turn_retry import (
     AcceptedChatTurnTarget,
     FailedTurnRetryInFlight,
@@ -65,9 +67,7 @@ def restore_failed_turn_request(
     )
 
 
-def restore_accepted_chat_input(
-    target: AcceptedChatTurnTarget, *, conversation_id: str, message_id: str
-) -> dict[str, Any]:
+def restore_accepted_chat_input(target: AcceptedChatTurnTarget, *, conversation_id: str, message_id: str) -> JsonObject:
     """Restore only explicit accepted execution values, preserving omitted defaults."""
     fields = set(target.request_fields_set)
     if fields & FAILED_TURN_RETRY_TRANSPORT_FIELDS or not fields <= BaseAgentRequest.model_fields.keys():
@@ -89,7 +89,7 @@ def restore_accepted_chat_input(
     return restored.model_dump(include=fields)
 
 
-def accepted_chat_request(request: BaseAgentRequest) -> dict[str, Any]:
+def accepted_chat_request(request: BaseAgentRequest) -> JsonObject:
     """The sanitized request a chat turn is accepted with, before any server-side enrichment.
 
     Persisted on the run row; the callback credential and transport fields are
@@ -103,13 +103,13 @@ _LIST_DICT_STR_ANY_ADAPTER = TypeAdapter(list[dict[str, Any]])
 
 
 def accepted_execution_request(
-    inputs: dict[str, Any],
+    inputs: JsonObject,
     agent: Any,
-    settings: dict[str, Any],
+    settings: Mapping[str, object],
     user_id: str,
     *,
     request_fields_set: set[str] | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Audit the hydrated execution graph without freezing its configuration for future retries."""
     pending, seen, configurations = [agent], set(), []
     while pending:
