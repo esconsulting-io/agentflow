@@ -947,6 +947,7 @@ class GoalRun(Base):
         Index(
             "idx_goal_runs_active_deadline",
             "deadline_at",
+            # allow[QRY-5/formatted-sql:module-constant]: goal status tuples are literal module constants
             postgresql_where=sa.text(
                 f"deadline_at IS NOT NULL AND archived_at IS NULL "
                 f"AND status IN ({_sql_string_values(GOAL_OPEN_STATUS_VALUES)})"
@@ -956,6 +957,7 @@ class GoalRun(Base):
             "uq_goal_runs_one_open_per_conversation",
             "conversation_id",
             unique=True,
+            # allow[QRY-5/formatted-sql:module-constant]: goal status tuples are literal module constants
             postgresql_where=sa.text(
                 f"status IN ({_sql_string_values(GOAL_OPEN_STATUS_VALUES)}) AND archived_at IS NULL"
             ),
@@ -1125,6 +1127,7 @@ class GoalContinuation(Base):
             "idx_goal_continuations_active_health",
             "health_check_at",
             "created_at",
+            # allow[QRY-5/formatted-sql:module-constant]: goal status tuples are literal module constants
             postgresql_where=sa.text(f"status IN ({_sql_string_values(GOAL_ACTIVE_CONTINUATION_STATUS_VALUES)})"),
         ),
         Index(
@@ -2367,11 +2370,12 @@ _VISIBLE_MESSAGE_PART_TYPES = ("user", AGENT_TEXT_PART_TYPE)
 _VISIBILITY_TRUTHY_VALUES_SQL = repr(VISIBILITY_TRUTHY_STRING_FLAG_VALUES)
 
 
-def visible_message_flag_predicates(table_name: str = "conversation_parts") -> list[sa.TextClause]:
+def visible_message_flag_predicates() -> list[sa.TextClause]:
     """SQL predicates matching framework.database.base.is_user_visible_part flag decoding."""
     return [
+        # allow[QRY-5/formatted-sql:module-constant]: flags and truthy values are framework.database.base literal tuples
         sa.text(
-            f"NOT COALESCE(LOWER(TRIM({table_name}.extra_metadata->>'{flag}')) "
+            f"NOT COALESCE(LOWER(TRIM(conversation_parts.extra_metadata->>'{flag}')) "
             f"IN {_VISIBILITY_TRUTHY_VALUES_SQL}, false)"
         )
         for flag in VISIBILITY_SUPPRESSING_FLAGS
@@ -3194,6 +3198,7 @@ class TenantConfigModel(Base):
     llm_enabled_models: Mapped[Any] = mapped_column(
         postgresql.JSONB,
         nullable=False,
+        # allow[QRY-5/formatted-sql:module-constant]: _SCHEMA_ENABLED_MODELS is a literal tuple of model ids
         server_default=sa.text(f"'{json.dumps(_SCHEMA_ENABLED_MODELS)}'::jsonb"),
     )
     llm_enabled_embedding_models: Mapped[Any] = mapped_column(

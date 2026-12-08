@@ -530,7 +530,7 @@ def test_hook_mode_reports_to_claude_with_exit_2(
 
 def test_rule_selection_by_rulebook_id_pulls_in_waiver_twins() -> None:
     chosen = {rule.id for rule in cli.select(RULES, ["QRY-5"])}
-    assert chosen == {"QRY-5/S608", "QRY-5/formatted-sql", "QRY-5/formatted-sql-waived"}
+    assert chosen == {"QRY-5/S608", "QRY-5/formatted-sql"}
     with pytest.raises(SystemExit):
         cli.select(RULES, ["NOPE-1"])
 

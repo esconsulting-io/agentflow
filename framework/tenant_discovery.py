@@ -105,6 +105,7 @@ def discover_tenants_from_postgres(
     excluded = excluded_tenant_database_names(env_map)
 
     with open_connection(admin_url) as conn, conn.cursor() as cur:
+        # allow[QRY-5/formatted-sql:module-constant]: CATALOG_QUERY is a literal tenant_catalog constant
         cur.execute(CATALOG_QUERY + " ORDER BY d.datname")
         rows = cur.fetchall()
 
@@ -232,6 +233,7 @@ def register_migrated_tenant(
         if conn.info.dbname != tenant:
             raise RuntimeError("Tenant registration connection targets a different database")
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (catalog_lock_key(tenant),))
+        # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds
         record = conn.execute(CATALOG_QUERY + " AND d.datname = %s", (tenant,)).fetchone()
         if record is None:
             raise RuntimeError("Tenant registration database is not available")

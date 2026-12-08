@@ -50,10 +50,8 @@ async def write_receipt(connection: psycopg.AsyncConnection, tenant: str, receip
 
 
 async def catalog_settings(connection: psycopg.AsyncConnection, tenant: str) -> TenantCatalog | None:
-    cursor = await connection.execute(
-        CATALOG_QUERY + " AND d.datname = %s",
-        (tenant,),
-    )
+    # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds
+    cursor = await connection.execute(CATALOG_QUERY + " AND d.datname = %s", (tenant,))
     row = await cursor.fetchone()
     return read_catalog(*row) if row is not None else None
 

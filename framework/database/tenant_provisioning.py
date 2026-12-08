@@ -337,6 +337,7 @@ class TenantProvisioner:
                 if provisioning_receipt is not None:
                     completed = {**provisioning_receipt, "model_defaults_pending": False}
                     await connection.execute("SELECT pg_advisory_xact_lock($1)", catalog_lock_key(tenant))
+                    # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds
                     row = await connection.fetchrow(CATALOG_QUERY + " AND d.datname = $1", tenant)
                     if row is None:
                         raise RuntimeError("Tenant provisioning database is not available")

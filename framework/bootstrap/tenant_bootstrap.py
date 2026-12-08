@@ -467,6 +467,24 @@ def _prompt_snapshot_is_current(
     )
 
 
+# Active agents with their shared (user-less) prompt config: every user agent and the system agents still in code.
+_PROMPT_SNAPSHOT_CANDIDATES = text("""
+    SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids,
+           prompt_configs.configuration_source
+    FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id AND prompt_configs.user_id IS NULL
+    WHERE agents.is_active = true
+      AND (agents.is_system_agent IS NOT TRUE OR agents.name = ANY(:system_names))
+""")
+# The same projection, reread for the changed agents once their locks are held.
+_PROMPT_SNAPSHOT_AGENTS = text("""
+    SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids,
+           prompt_configs.configuration_source
+    FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id AND prompt_configs.user_id IS NULL
+    WHERE agents.is_active = true AND agents.id = ANY(:agent_ids)
+    ORDER BY agents.id
+""")
+
+
 async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
     """Converge changed snapshots, leaving already-current agents free of publication locks."""
     implementations = AgentFactory.list_implementations()
@@ -474,18 +492,12 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
         name: ExecutionType.SUB_AGENT.value if issubclass(agent_cls, SubAgentBase) else ExecutionType.AGENT.value
         for name, agent_cls in implementations.items()
     }
-    agent_query = (
-        "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids, "
-        "prompt_configs.configuration_source "
-        "FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id "
-        "AND prompt_configs.user_id IS NULL WHERE agents.is_active = true "
-    )
     # One coherent, nonlocking snapshot is the no-op linearization point. Changed candidates are reread below.
     async with db.async_session_factory() as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         agent_rows = (
             await session.execute(
-                text(agent_query + "AND (agents.is_system_agent IS NOT TRUE OR agents.name = ANY(:system_names))"),
+                _PROMPT_SNAPSHOT_CANDIDATES,
                 {"system_names": list(system_roles)},
             )
         ).all()
@@ -517,7 +529,7 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
         )
         agent_rows = (
             await session.execute(
-                text(agent_query + "AND agents.id = ANY(:agent_ids) ORDER BY agents.id"),
+                _PROMPT_SNAPSHOT_AGENTS,
                 {"agent_ids": agent_ids},
             )
         ).all()

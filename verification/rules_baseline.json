@@ -1615,15 +1615,6 @@
       "app/endpoints/approval.py": 1
     },
     "QRY-4/python-pagination-waived": {},
-    "QRY-5/formatted-sql": {
-      "framework/bootstrap/tenant_bootstrap.py": 2,
-      "framework/database/migration_models.py": 5,
-      "framework/database/schema_readiness.py": 1,
-      "framework/database/tenant_provisioning.py": 1,
-      "framework/database/tenant_provisioning_state.py": 1,
-      "framework/tenant_discovery.py": 2
-    },
-    "QRY-5/formatted-sql-waived": {},
     "SEC-6/unbounded-pipe-read": {
       "framework/database/tenant_provisioning.py": 3,
       "framework/document_parsing/native_parser.py": 1,

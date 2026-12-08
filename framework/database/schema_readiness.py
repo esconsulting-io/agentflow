@@ -66,6 +66,7 @@ async def fleet_migrations_current(session: Any, plan: MigrationPlan, env: dict[
     roster = resolve_business_tenants(env) if explicit else []
     rows = (
         await session.execute(
+            # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds
             sa.text(CATALOG_QUERY + " AND (NOT :explicit OR d.datname=ANY(CAST(:roster AS text[])))"),
             {"explicit": explicit, "roster": roster},
         )
