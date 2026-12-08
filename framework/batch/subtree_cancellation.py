@@ -42,9 +42,12 @@ from framework.services.response_write_fences import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import require_non_empty_str
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from framework.batch.job_store import BatchJobOwnership
     from framework.services.response_write_fences import SelectedResponseWriter
 
@@ -778,10 +781,12 @@ async def has_unfinished_background_descendants(
     )
 
 
-async def _fence_subtree(params: dict[str, Any], root_scope: RootCancellationScope | None) -> list[str]:
+async def _fence_subtree(
+    params: dict[str, Any], root_scope: RootCancellationScope | None, *, session: AsyncSession | None = None
+) -> list[str]:
     """Cancel every owned descendant row in one transaction; return the calls to signal."""
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as session:
         if root_scope is not None and params["response_stop_root"] is not None:
             await _response_stop_proof(
                 session,
@@ -945,17 +950,23 @@ async def cancel_background_descendants(
         if not await wait_for_call_inactive(call_id, timeout=remaining, require_visibility=True):
             raise OperationCancelled(call_id, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        survivors = await session.scalar(sa.text(_SURVIVORS_SQL), params)
-    if survivors:
+    if await _subtree_has_survivors(params):
         raise OperationCancelled(parent_call_id, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
 
 
-async def subtree_cancellation_started_at(job_id: str) -> datetime:
+async def _subtree_has_survivors(params: dict[str, Any], *, session: AsyncSession | None = None) -> bool:
+    """The settled Stop's census: whether any fenced descendant is still unfinished."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        created_at = await session.scalar(sa.text("SELECT created_at FROM batch_jobs WHERE id=:id"), {"id": job_id})
+    async with session_scope(db, session) as read_session:
+        return bool(await read_session.scalar(sa.text(_SURVIVORS_SQL), params))
+
+
+async def subtree_cancellation_started_at(job_id: str, *, session: AsyncSession | None = None) -> datetime:
+    db = await get_database()
+    async with session_scope(db, session) as read_session:
+        created_at = await read_session.scalar(
+            sa.text("SELECT created_at FROM batch_jobs WHERE id=:id"), {"id": job_id}
+        )
     if created_at is None:
         raise ValueError(f"Subtree cancellation job is missing: {job_id}")
     return created_at
@@ -1020,6 +1031,7 @@ async def subtree_stopped_since(
     user_id: str,
     since: datetime,
     root_scope: RootCancellationScope | None = None,
+    session: AsyncSession | None = None,
 ) -> bool:
     """Whether the Stop that began at ``since`` cancelled any descendant (no event for an empty subtree)."""
     params = _subtree_params(
@@ -1031,11 +1043,11 @@ async def subtree_stopped_since(
         since=since,
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         if root_scope is not None:
             runs = (
                 (
-                    await session.execute(
+                    await read_session.execute(
                         sa.text("""
                     SELECT run.id, run.conversation_id, run.root_call_id, run.root_turn_generation,
                            run.user_id, run.status, run.extra_metadata
@@ -1062,7 +1074,7 @@ async def subtree_stopped_since(
                 ) != set(fence["response_root_call_ids"]):
                     raise PermissionError("Stopped subtree has no admitted whole-run scope revocation")
                 params["scope_root_call_ids"] = list(fence["response_root_call_ids"])
-        stopped = await session.execute(
+        stopped = await read_session.execute(
             sa.text(_SUBTREE_SQL + "SELECT NULL AS call_id WHERE false" + _STOPPED_SINCE + " LIMIT 1"), params
         )
         return stopped.first() is not None
@@ -1339,19 +1351,23 @@ async def _retained_scope_started_at(
     root_scope: RootCancellationScope | None,
     tenant_id: str,
     user_id: str,
+    session: AsyncSession | None = None,
 ) -> datetime:
-    """Validate the actual source; terminal runs retain their original server-owned Stop cutoff."""
+    """Validate the actual source; terminal runs retain their original server-owned Stop cutoff.
+
+    ``session`` serves the source validation; stopping and recovering the producer happen after it.
+    """
     producer_settled: bool | None = None
     recovery_run = None
     db = await get_database()
     response_handle = None
     response_handles: tuple[str, ...] = ()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         if isinstance(source, ResponseCancellationSource):
             if root_scope is None:
                 raise PermissionError("Response cancellation requires its exact admitted response scope")
             created_at, response_handle = await _response_stop_proof(
-                session,
+                read_session,
                 source,
                 stop_job_id=stop_job_id,
                 conversation_id=conversation_id,
@@ -1362,7 +1378,7 @@ async def _retained_scope_started_at(
             )
         elif isinstance(source, BackgroundCancellationSource):
             created_at = await _background_stop_started_at(
-                session,
+                read_session,
                 source,
                 stop_job_id=stop_job_id,
                 conversation_id=conversation_id,
@@ -1375,7 +1391,7 @@ async def _retained_scope_started_at(
             if root_scope is None or root_scope.root_call_id != parent_call_id:
                 raise PermissionError("Retained cancellation source requires its exact root scope")
             created_at, producer_settled = await _admission_stop_started_at(
-                session,
+                read_session,
                 source,
                 stop_job_id=stop_job_id,
                 conversation_id=conversation_id,
@@ -1388,7 +1404,7 @@ async def _retained_scope_started_at(
             if root_scope is None or root_scope.root_call_id != parent_call_id:
                 raise PermissionError("Retained run cancellation requires its exact root scope")
             created_at = await _run_stop_started_at(
-                session,
+                read_session,
                 source,
                 stop_job_id=stop_job_id,
                 conversation_id=conversation_id,
@@ -1399,7 +1415,7 @@ async def _retained_scope_started_at(
             )
         if isinstance(source, AdmissionCancellationSource | ConversationRunCancellationSource):
             response_handles, recovery_run = await _retained_run_writer_revocation(
-                session,
+                read_session,
                 source,
                 conversation_id=conversation_id,
                 parent_call_id=parent_call_id,
@@ -1427,7 +1443,9 @@ async def _retained_scope_started_at(
     return created_at
 
 
-async def _recover_admission_producer(admission_id: str, stop_job_id: str, run: RowMapping) -> bool:
+async def _recover_admission_producer(
+    admission_id: str, stop_job_id: str, run: RowMapping, *, session: AsyncSession | None = None
+) -> bool:
     """Recover lost cleanup only after revoked writers, visible inactivity and lost root authority.
 
     The caller validated this exact owned run and its complete writer revocation,
@@ -1440,7 +1458,7 @@ async def _recover_admission_producer(admission_id: str, stop_job_id: str, run: 
         return False
     issuer = run["extra_metadata"]["_writer_fence"]["issuer"]
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as session:
         lease = (
             await session.execute(
                 sa.text("""

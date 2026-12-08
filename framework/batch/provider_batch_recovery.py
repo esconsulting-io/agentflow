@@ -21,6 +21,7 @@ from framework.batch.provider_batches import (
 from framework.database.connection import get_database
 from framework.identity.principal import PrincipalKind
 from framework.services.admin_audit_log_service import record_audit_event_in_session
+from framework.utils.db_session import session_scope, write_scope
 
 
 class ProviderBatchRecoveryNotFoundError(LookupError):
@@ -142,6 +143,7 @@ async def list_ambiguous_provider_batch_submissions(
     tenant_id: str,
     limit: int,
     offset: int,
+    session: AsyncSession | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """List only submissions whose provider acceptance must be resolved by evidence."""
 
@@ -152,10 +154,10 @@ async def list_ambiguous_provider_batch_submissions(
         "AND metadata->>'tenant_id' = :tenant_id "
         "AND jsonb_typeof(metadata->'provider_batch_submission') = 'object'"
     )
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     sa.text(
                         f"""
                     SELECT id, created_at, total_items, metadata->'provider_batch_submission' AS submission
@@ -171,7 +173,7 @@ async def list_ambiguous_provider_batch_submissions(
             .mappings()
             .all()
         )
-        total = await session.scalar(
+        total = await read_session.scalar(
             sa.text(f"SELECT count(*) FROM batch_jobs WHERE {where}"),  # noqa: S608  # QRY-5: `where` is a literal predicate string defined just above; the tenant binds as :tenant_id
             {"tenant_id": tenant_id},
         )
@@ -235,17 +237,21 @@ async def attach_provider_batch_submission(
     evidence_reference: str,
     actor_user_id: str,
     actor_principal_kind: PrincipalKind,
+    session: AsyncSession | None = None,
 ) -> dict[str, str]:
-    """Attach a provider-confirmed batch ID and resume ordinary polling exactly once."""
+    """Attach a provider-confirmed batch ID and resume ordinary polling exactly once.
+
+    The checkpoint read and the locked attach are separate transactions around the provider verification call.
+    """
 
     job_id = _required_string(job_id, "job_id")
     provider_batch_id = _required_string(provider_batch_id, "provider_batch_id")
     evidence_reference = _required_string(evidence_reference, "evidence_reference")
     db = await get_database()
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         candidate_metadata = _recoverable_metadata(
-            await _job_row(session, tenant_id=tenant_id, job_id=job_id, lock=False), provider_batch_id
+            await _job_row(read_session, tenant_id=tenant_id, job_id=job_id, lock=False), provider_batch_id
         )
         if candidate_metadata is None:
             return {"job_id": job_id, "status": "submitted"}
@@ -257,7 +263,7 @@ async def attach_provider_batch_submission(
             raise ProviderBatchRecoveryConflictError("Batch job has no recoverable provider request config")
         item_rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     sa.text("SELECT item_data FROM batch_job_items WHERE job_id = :job_id ORDER BY item_index"),
                     {"job_id": job_id},
                 )
@@ -274,8 +280,8 @@ async def attach_provider_batch_submission(
         provider_batch_id=provider_batch_id,
     )
 
-    async with db.async_session_factory() as session:
-        row = await _job_row(session, tenant_id=tenant_id, job_id=job_id, lock=True)
+    async with write_scope(db, session) as write_session:
+        row = await _job_row(write_session, tenant_id=tenant_id, job_id=job_id, lock=True)
         metadata = _recoverable_metadata(row, provider_batch_id)
         if metadata is None:
             return {"job_id": job_id, "status": "submitted"}
@@ -301,7 +307,7 @@ async def attach_provider_batch_submission(
         metadata.pop("provider_batch_submission", None)
         metadata["provider_batch"] = provider_metadata
         try:
-            await session.execute(
+            await write_session.execute(
                 sa.text(
                     """
                     UPDATE batch_jobs
@@ -320,7 +326,7 @@ async def attach_provider_batch_submission(
             raise ProviderBatchRecoveryConflictError(
                 "Provider batch is already attributed to another AgentFlow job"
             ) from exc
-        await session.execute(
+        await write_session.execute(
             sa.text(
                 """
                 UPDATE batch_job_items
@@ -331,7 +337,7 @@ async def attach_provider_batch_submission(
             {"job_id": job_id},
         )
         await record_audit_event_in_session(
-            session,
+            write_session,
             tenant_name=tenant_id,
             actor_user_id=actor_user_id,
             actor_principal_kind=actor_principal_kind,
@@ -353,5 +359,4 @@ async def attach_provider_batch_submission(
                 "evidence_reference": evidence_reference,
             },
         )
-        await session.commit()
     return {"job_id": job_id, "status": "submitted"}

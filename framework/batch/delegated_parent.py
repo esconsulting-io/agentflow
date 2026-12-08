@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
@@ -24,7 +25,11 @@ from framework.services.sub_agent_messaging_service import (
 )
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 from framework.utils.validation import require_non_empty_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 MANAGER_NOTICE_KINDS = frozenset({"background_completion", "child_agent_message"})
 
@@ -46,16 +51,20 @@ async def deliver_to_delegated_manager(
     message_kind: str,
     tenant_id: str,
     user_id: str,
+    session: AsyncSession | None = None,
 ) -> ManagerDelivery:
-    """Keep notice identity and route active and idle recipients through ordinary message scheduling."""
+    """Keep notice identity and route active and idle recipients through ordinary message scheduling.
+
+    ``session`` serves the source, stop and manager reads; message delivery runs in its own transactions.
+    """
 
     if message_kind not in MANAGER_NOTICE_KINDS:
         raise ValueError(f"Unsupported manager notice kind: {message_kind!r}")
     require_non_empty_str(content, "content")
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         source = (
-            await session.execute(owned_background_source(source_job_id=source_job_id, user_id=user_id))
+            await read_session.execute(owned_background_source(source_job_id=source_job_id, user_id=user_id))
         ).one_or_none()
     if source is None:
         raise PermissionError("Background notice source is no longer owned in an editable conversation")
@@ -66,9 +75,9 @@ async def deliver_to_delegated_manager(
         or config.get("tool_call_id") != source_call_id
     ):
         raise PermissionError("Background notice does not match its source job")
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         if await delegated_conversation_is_stopped(
-            session,
+            read_session,
             config.get("delegation_task_id", source_job_id),
             RuntimeScope(
                 user_id=user_id, tenant_id=tenant_id, agent_id=config["agent_id"], conversation_id=conversation_id
@@ -80,9 +89,9 @@ async def deliver_to_delegated_manager(
     if manager_call_id == root_call_id:
         return ManagerDelivery.ROOT_OWNED
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         existing = (
-            await session.execute(
+            await read_session.execute(
                 sa.select(ConversationPart.parent_call_id, ConversationPart.content).where(
                     ConversationPart.id == part_id, ConversationPart.conversation_id == conversation_id
                 )
@@ -95,7 +104,7 @@ async def deliver_to_delegated_manager(
                 return ManagerDelivery.ROOT_OWNED
         manager_id = sub_agent_async_job_id(conversation_id, manager_call_id)
         manager = (
-            await session.execute(owned_background_source(source_job_id=manager_id, user_id=user_id))
+            await read_session.execute(owned_background_source(source_job_id=manager_id, user_id=user_id))
         ).one_or_none()
     if manager is None:
         return ManagerDelivery.MANAGER_FINISHED

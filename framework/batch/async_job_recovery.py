@@ -27,12 +27,15 @@ from framework.batch.job_store import (
     STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
     STALE_RECOVERY_BATCH_SIZE,
     _classify_stale_async_items,
-    _persist_recovered_background_completion_receipt_in_session,
     _recovered_background_result,
     _select_stale_async_jobs_in_session,
 )
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.services.background_follow_up_jobs import (
+    BackgroundCompletion,
+    persist_background_completion_receipt_in_session,
+)
 from framework.services.execution_contract import build_execution_part_id, is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
@@ -180,6 +183,18 @@ _NON_REQUEST_COMPLETIONS_SQL = """
                         ) AS recovered(id, status, completed_at)
                         WHERE parts.id = recovered.id
                         """
+
+
+async def _persist_recovered_background_completion_receipt_in_session(
+    session: Any, *, follow_up_payload: dict[str, Any], config: dict[str, Any], status: str
+) -> None:
+    """Persist the root-level completion receipt for a background job settled by stale recovery."""
+    await persist_background_completion_receipt_in_session(
+        session,
+        completion=BackgroundCompletion.model_validate(follow_up_payload),
+        config=config,
+        status=status,
+    )
 
 
 @dataclass(frozen=True)
