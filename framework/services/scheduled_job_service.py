@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from framework.database.connection import get_async_session, get_current_tenant
+from framework.database.connection import get_async_session, require_current_tenant
 from framework.utils.scheduled_job_time import calculate_next_run
 from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
@@ -23,10 +23,7 @@ def catalog_job_types(tenant_id: str) -> tuple[str, ...]:
 
 
 def _require_tenant() -> str:
-    tenant_id = get_current_tenant()
-    if not tenant_id:
-        raise RuntimeError("Cannot inspect scheduled jobs without a current tenant")
-    return tenant_id
+    return require_current_tenant("Cannot inspect scheduled jobs without a current tenant")
 
 
 async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT) -> list[dict[str, Any]]:

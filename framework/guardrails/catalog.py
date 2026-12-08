@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database, require_current_tenant
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definition import (
@@ -165,10 +165,7 @@ def default_guardrail_model(model_policy: TenantModelPolicy, declared_model: str
 
 
 def _require_tenant() -> str:
-    tenant = get_current_tenant()
-    if not tenant:
-        raise RuntimeError("Tenant context is required for guardrail settings")
-    return tenant
+    return require_current_tenant("Tenant context is required for guardrail settings")
 
 
 async def _available_guardrail_models(tenant: str) -> tuple[str, ...]:

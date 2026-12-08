@@ -20,7 +20,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.connections.key_provider import ConnectionSecretContext, EncryptedSecret, get_key_provider
-from framework.database.connection import get_current_tenant
+from framework.database.connection import require_current_tenant
 from framework.database.migration_models import ConnectionModel
 from framework.utils.datetime_utils import utc_now_aware
 
@@ -140,10 +140,7 @@ def _record(row: Any) -> ConnectionRecord:
 
 
 def _current_tenant() -> str:
-    tenant = get_current_tenant()
-    if not tenant:
-        raise ConnectionStoreError("Connection secrets require a tenant context")
-    return tenant
+    return require_current_tenant("Connection secrets require a tenant context", error=ConnectionStoreError)
 
 
 def _secret_context(

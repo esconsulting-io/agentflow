@@ -287,6 +287,18 @@ def require_resolved_tenant_name() -> str:
     return validate_tenant_name(tenant_name)
 
 
+def require_current_tenant(message: str, *, error: type[Exception] = RuntimeError) -> str:
+    """The request/task tenant, or raise ``error(message)`` when none is bound.
+
+    Unlike ``require_resolved_tenant_name`` it never falls back to the configured standalone tenant: callers that
+    must run inside an authenticated tenant scope use this one.
+    """
+    tenant = get_current_tenant()
+    if not tenant:
+        raise error(message)
+    return tenant
+
+
 async def get_database() -> PostgreSQLDatabase:
     """
     Get a database instance, creating it if necessary.

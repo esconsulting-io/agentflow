@@ -157,7 +157,7 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
     monkeypatch.setattr(connection, "get_database", get_db)
     monkeypatch.setattr(settings_service, "get_database", get_db)
     monkeypatch.setattr(tenant_config_service, "get_database", get_db)
-    monkeypatch.setattr(settings_service, "get_current_tenant", lambda: principal.tenant_name)
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: principal.tenant_name)
     monkeypatch.setattr(settings_service.extension_registry, "uses_tenant_chat_settings", lambda: shared_settings)
     agent = SimpleNamespace(config=SimpleNamespace(available=True), name="MainAgent")
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)

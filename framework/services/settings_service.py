@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings as app_settings
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database, require_current_tenant
 from framework.extensions.registry import extension_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import (
@@ -209,10 +209,7 @@ class SettingsService:
 
     @staticmethod
     def _require_tenant_context(operation: str) -> str:
-        tenant = get_current_tenant()
-        if not tenant:
-            raise RuntimeError(f"SettingsService.{operation} requires an active tenant context")
-        return tenant
+        return require_current_tenant(f"SettingsService.{operation} requires an active tenant context")
 
     async def get_settings(self, user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:
         """Get application defaults plus the installation-selected user or tenant overrides.

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from framework.database import connection
 from framework.services import scheduled_job_service
 from framework.workers.scheduled_job_handlers import DEFAULT_SCHEDULED_JOBS
 
@@ -99,7 +100,7 @@ async def test_activate_scheduled_job_upserts_catalog_defaults(monkeypatch):
     }
     session = _FakeSession([returned])
     monkeypatch.setattr(scheduled_job_service, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(scheduled_job_service, "calculate_next_run", lambda _schedule, _tz: next_run)
 
     result = await scheduled_job_service.activate_scheduled_job(_INACTIVE_JOB["job_type"])
@@ -137,7 +138,7 @@ async def test_activate_scheduled_job_accepts_extension_catalog_job(monkeypatch)
         lambda _tenant=None: DEFAULT_SCHEDULED_JOBS + (_EXTENSION_JOB,),
     )
     monkeypatch.setattr(scheduled_job_service, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(scheduled_job_service, "calculate_next_run", lambda _schedule, _tz: next_run)
 
     result = await scheduled_job_service.activate_scheduled_job(_EXTENSION_JOB["job_type"])
@@ -147,13 +148,13 @@ async def test_activate_scheduled_job_accepts_extension_catalog_job(monkeypatch)
 
 
 async def test_activate_scheduled_job_rejects_unknown_type(monkeypatch):
-    monkeypatch.setattr(scheduled_job_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     with pytest.raises(scheduled_job_service.UnknownScheduledJobTypeError):
         await scheduled_job_service.activate_scheduled_job("not_a_real_job")
 
 
 async def test_activate_scheduled_job_rejects_noncanonical_type(monkeypatch):
-    monkeypatch.setattr(scheduled_job_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     with pytest.raises(scheduled_job_service.UnknownScheduledJobTypeError):
         await scheduled_job_service.activate_scheduled_job(" recommendation_generation ")
 

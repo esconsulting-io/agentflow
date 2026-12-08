@@ -9,6 +9,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
+from framework.database import connection
 from framework.services import settings_service as settings_service_module
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsPatch, SettingsService
 from framework.utils.settings_merge import merge_settings_objects
@@ -87,7 +88,7 @@ def test_defaults_include_portable_client_and_memory_preferences():
 
 
 async def test_get_settings_returns_fresh_portable_preferences(monkeypatch):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     selected_chat_agent_id = str(uuid4())
     service, database = await _make_service(
         monkeypatch,
@@ -119,7 +120,7 @@ async def test_get_settings_returns_fresh_portable_preferences(monkeypatch):
     ],
 )
 async def test_get_settings_rejects_invalid_persisted_contract(monkeypatch, override):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     service, _database = await _make_service(monkeypatch, override=override)
 
     with pytest.raises(ValidationError):
@@ -127,7 +128,7 @@ async def test_get_settings_rejects_invalid_persisted_contract(monkeypatch, over
 
 
 async def test_update_settings_writes_typed_patch(monkeypatch):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
     monkeypatch.setattr(
         settings_service_module,
@@ -182,7 +183,7 @@ async def test_update_settings_writes_typed_patch(monkeypatch):
     ],
 )
 async def test_update_settings_rejects_invalid_persisted_result(monkeypatch, invalid_override):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     invalidate = AsyncMock()
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", invalidate)
     service, database = await _make_service(monkeypatch, override=invalid_override)
@@ -197,7 +198,7 @@ async def test_update_settings_rejects_invalid_persisted_result(monkeypatch, inv
 
 
 async def test_update_settings_dev_fallback_handles_database_errors(monkeypatch):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(settings_service_module, "get_database", AsyncMock(side_effect=RuntimeError("db down")))
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
@@ -211,7 +212,7 @@ async def test_update_settings_dev_fallback_handles_database_errors(monkeypatch)
 
 
 async def test_reset_settings_replaces_persisted_overrides(monkeypatch):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
     monkeypatch.setattr(
         settings_service_module,
@@ -232,7 +233,7 @@ async def test_reset_settings_replaces_persisted_overrides(monkeypatch):
 
 @pytest.mark.parametrize("operation", ["get", "update", "reset"])
 async def test_settings_operations_require_tenant_context(monkeypatch, operation):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: None)
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: None)
     get_database = AsyncMock()
     monkeypatch.setattr(settings_service_module, "get_database", get_database)
     service = SettingsService()
@@ -249,7 +250,7 @@ async def test_settings_operations_require_tenant_context(monkeypatch, operation
 
 
 async def test_get_settings_surfaces_database_errors(monkeypatch):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", False)
     broken_database = type(
         "BrokenDB",
@@ -263,7 +264,7 @@ async def test_get_settings_surfaces_database_errors(monkeypatch):
 
 
 async def test_get_settings_dev_fallback_retries_database(monkeypatch):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module.app_settings, "DEV_AUTH_BYPASS", True)
     broken_database = type(
         "BrokenDB",
@@ -281,7 +282,7 @@ async def test_get_settings_dev_fallback_retries_database(monkeypatch):
 
 async def test_service_resolves_database_per_tenant_call(monkeypatch):
     tenant = {"current": "tenant-a"}
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: tenant["current"])
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: tenant["current"])
     tenant_a_database = _StubDB(override={"personalization": {"aboutUser": "tenant-a"}})
     tenant_b_database = _StubDB(override={"personalization": {"aboutUser": "tenant-b"}})
 
@@ -302,7 +303,7 @@ async def test_service_resolves_database_per_tenant_call(monkeypatch):
 
 
 async def _timezone_service(monkeypatch, stored: str = "") -> tuple[SettingsService, _StubDB]:
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **kwargs: kwargs)
     override = {"personalization": {"detectedTimezone": stored}} if stored else None
     return await _make_service(monkeypatch, override=override)
@@ -396,7 +397,7 @@ async def test_empty_or_invalid_client_timezone_never_overwrites_the_stored_one(
 
 
 async def test_storing_a_detected_timezone_invalidates_the_user_prompt_block_cache(monkeypatch):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     invalidations: list[dict[str, str]] = []
     monkeypatch.setattr(
         settings_service_module,
@@ -419,7 +420,7 @@ async def test_storing_a_detected_timezone_invalidates_the_user_prompt_block_cac
 async def test_capture_reads_a_document_that_always_carries_the_detected_field(monkeypatch):
     """A stored override with no personalization section still yields a complete
     document, so capture's direct field access cannot fail a bootstrap read."""
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **kwargs: kwargs)
     service, database = await _make_service(monkeypatch, override={"capabilities": {"memoryEnabled": True}})
 

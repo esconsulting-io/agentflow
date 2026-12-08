@@ -53,7 +53,7 @@ from framework.connections.store import (
     replace_connection_secret,
     save_user_oauth_connection,
 )
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database, require_current_tenant
 from framework.database.migration_models import ConnectionOauthState
 from framework.integrations import action_completion
 from framework.integrations.failure_ledger import record_integration_success
@@ -149,10 +149,7 @@ def tenant_from_connection_state(state: str) -> str | None:
 
 
 def _current_tenant() -> str:
-    tenant = get_current_tenant()
-    if not tenant:
-        raise ConnectionFlowError("Connection OAuth flows require a tenant context")
-    return tenant
+    return require_current_tenant("Connection OAuth flows require a tenant context", error=ConnectionFlowError)
 
 
 def _state_associated_data(*, tenant: str, state: str, provider_id: str, user_id: str) -> bytes:
