@@ -24,7 +24,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
-| [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | ratchet | visitor |
+| [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
@@ -888,10 +888,10 @@ class Tool:
 
 ## DATA-6/table: SQLAlchemy Table declared outside the model files
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/data_6_table.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
-- Waiver: `# allow[DATA-6/table:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[DATA-6/table:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Declare the table once, as a mapped class in framework/database/migration_models.py (or in sql_managed_schema.py for SQL-managed tables), and import it from there.
 - Good example in the tree: `framework/database/sql_managed_schema.py:11`
 

@@ -10,7 +10,7 @@ for inline artifact expansion.
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 import uuid
 
 import sqlalchemy as sa
@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
+from framework.database.migration_models import CachedResult
 from framework.logging.enhanced_logger import get_logger
 
 # How long a reader waits for the response outbox to apply a just-finished tool response.
@@ -25,19 +26,8 @@ OUTBOX_READY_WAIT_SECONDS = 1.5
 
 logger = get_logger()
 
-CACHED_RESULTS_TABLE = sa.Table(
-    "cached_results",
-    sa.MetaData(),
-    sa.Column("id", sa.String(20), primary_key=True),
-    sa.Column("tenant_id", sa.String(255), nullable=True),
-    sa.Column("conversation_id", sa.String(255), nullable=False),
-    sa.Column("data", JSONB, nullable=False),
-    sa.Column("items_key", sa.String(255), nullable=True),
-    sa.Column("tool_name", sa.String(255), nullable=True),
-    sa.Column("tool_call_id", sa.String(255), nullable=True),
-    sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
-    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
-)
+# The one declaration of the table is the ORM model; this module issues Core statements against it.
+CACHED_RESULTS_TABLE = cast(sa.Table, CachedResult.__table__)
 
 _NOT_EXPIRED = sa.or_(
     CACHED_RESULTS_TABLE.c.expires_at.is_(None),

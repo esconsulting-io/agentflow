@@ -140,10 +140,6 @@
       "tools/youtube/client_singleton.py": 1
     },
     "CONN-3/http-client-waived": {},
-    "DATA-6/table": {
-      "framework/tools/result_cache.py": 1
-    },
-    "DATA-6/table-waived": {},
     "ERR-1/HTTPException": {
       "app/agent_catalog.py": 1,
       "app/agent_lab_response_writes.py": 8,
