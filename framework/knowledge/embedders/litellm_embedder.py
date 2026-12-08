@@ -698,7 +698,7 @@ class LiteLLMEmbedder:
                 logger.error(f"LiteLLM batched query embedding failed: {e}", exc_info=True)
                 raise
             logger.warning(f"Batched query embedding failed ({self.model}); falling back to per-query: {e}")
-            fallback_results = await asyncio.gather(
+            fallback_results = await bounded_gather(
                 *(
                     self._embed_query_resolved(
                         query,

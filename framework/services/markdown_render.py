@@ -25,7 +25,6 @@ HTML to xhtml2pdf.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Sequence
 import json
 import re
@@ -41,6 +40,7 @@ from mdit_py_plugins.footnote import footnote_plugin
 from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 
@@ -265,7 +265,7 @@ async def fetch_image_bytes_concurrent(
             return fid, b""
         return fid, content
 
-    results = await asyncio.gather(*(_safe_fetch(fid) for fid in ordered_ids))
+    results = await bounded_gather(*(_safe_fetch(fid) for fid in ordered_ids))
     return dict(results)
 
 

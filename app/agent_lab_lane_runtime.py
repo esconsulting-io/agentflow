@@ -97,6 +97,7 @@ async def _run_request_owned_lanes(
         asyncio.create_task(run(claim), context=job_capacity_context(claim.ownership.job_id, claim.capacity))
         for claim in claims
     ]
+    # allow[ASYNC-3/unbounded-gather:capped-upstream]: claims are already capped by the claimed job capacity
     results = await asyncio.gather(*tasks, return_exceptions=True)
     for claim, result in zip(claims, results, strict=True):
         if isinstance(result, BaseException):

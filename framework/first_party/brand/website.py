@@ -51,6 +51,7 @@ from framework.security.url_safety import (
     fetch_text_with_safe_redirects,
 )
 from framework.services import tenant_llm_service
+from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 BRAND_PROFILE_MAX_TOKENS = 4096
@@ -720,7 +721,7 @@ async def _fetch_linked_stylesheet_texts(
     # not one timeout per linked stylesheet.
     timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
     async with _make_safe_session(timeout=timeout) as session:
-        results = await asyncio.gather(
+        results = await bounded_gather(
             *(_fetch_stylesheet_text(session, url) for url in stylesheet_urls),
             return_exceptions=False,
         )

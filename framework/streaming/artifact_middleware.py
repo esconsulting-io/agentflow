@@ -96,7 +96,7 @@ from framework.streaming.artifact_parsers import (
     primed_artifact_tenant,
 )
 from framework.tools.draft import ToolDraftGenerationError
-from framework.utils.async_tasks import fire_and_forget
+from framework.utils.async_tasks import bounded_gather, fire_and_forget
 
 logger = get_logger()
 
@@ -677,7 +677,7 @@ class ArtifactMiddleware:
         resolvable: dict[int, tuple[str, str]] = {}
         dropped: set[int] = set()
         unauthorized_refs: dict[int, str] = {}
-        pending: dict[tuple[str, str], asyncio.Task] = {}
+        pending: dict[tuple[str, str], str] = {}
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
                 continue
@@ -713,16 +713,16 @@ class ArtifactMiddleware:
             if not is_view:
                 legacy_refs.append(cache_id)
             elif cache_key not in self._resolved_cache_refs and cache_key not in pending:
-                pending[cache_key] = asyncio.create_task(self._lookup_view_dataset(cache_id))
+                pending[cache_key] = cache_id
 
+        lookups = asyncio.ensure_future(
+            bounded_gather(*(self._lookup_view_dataset(cid) for cid in pending.values()), return_exceptions=True)
+        )
         await self._prefetch_public_result_sources(legacy_refs)
-        if pending:
-            await asyncio.gather(*pending.values(), return_exceptions=True)
-        for cache_key, task in pending.items():
-            exc = task.exception()
-            if exc is not None:
-                logger.warning(f"Cache lookup failed for {cache_key[1]}: {exc}")
-            self._resolved_cache_refs[cache_key] = None if exc is not None else task.result()
+        for cache_key, result in zip(pending, await lookups, strict=True):
+            if isinstance(result, BaseException):
+                logger.warning(f"Cache lookup failed for {cache_key[1]}: {result}")
+            self._resolved_cache_refs[cache_key] = None if isinstance(result, BaseException) else result
 
         parts: list[str] = []
         last_end = 0
@@ -925,9 +925,9 @@ class ArtifactMiddleware:
                     await ArtifactService.present_artifact(art_id, presenter=self.authoring_scope)
                     for art_id in ids_to_fetch
                 ]
-                results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
+                results = await bounded_gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
             else:
-                results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
+                results = await bounded_gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
             for art_id, (artifact, can_create_with_id) in zip(ids_to_fetch, results, strict=True):
                 if artifact is None:
                     reason = "does not exist" if can_create_with_id else "is not reusable in this conversation"

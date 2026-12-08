@@ -1,7 +1,7 @@
-# path: framework/knowledge/internals/concurrency.py
+# path: framework/utils/async_tasks.py
 import asyncio
 
 
-async def semaphore_gather(*coroutines, max_concurrent=None):
+async def bounded_gather(*coroutines, max_concurrent=None):
     active = [asyncio.create_task(coroutine) for coroutine in coroutines]
     return await asyncio.gather(*active)

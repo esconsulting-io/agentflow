@@ -1145,6 +1145,44 @@ class TestStreamingArtifacts:
         assert result == '<report ref="cr_123456abcdef" />'
 
     @pytest.mark.asyncio
+    async def test_view_lookups_overlap_the_prefetch_and_a_failed_lookup_memoises_none(self, middleware, monkeypatch):
+        lookup_started = asyncio.Event()
+        looked_up: list[str] = []
+        warnings: list[str] = []
+        resolved = object()
+
+        async def _resolve(conversation_id, cache_id):
+            lookup_started.set()
+            looked_up.append(cache_id)
+            if cache_id == "cr_aaaaaaaaaaaa":
+                raise RuntimeError("store down")
+            return resolved
+
+        async def _prefetch(cache_ids):
+            await asyncio.wait_for(lookup_started.wait(), timeout=1)  # lookups start before the prefetch ends
+
+        monkeypatch.setattr("framework.streaming.artifact_middleware.resolve_dataset", _resolve)
+        monkeypatch.setattr(middleware, "_prefetch_public_result_sources", _prefetch)
+        monkeypatch.setattr(middleware, "_data_view_is_valid", lambda *_args: True)
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.logger.warning",
+            lambda message, **_kwargs: warnings.append(message),
+        )
+
+        text = (
+            '<line_chart ref="cr_aaaaaaaaaaaa" /><bar_chart ref="cr_bbbbbbbbbbbb" />'
+            '<line_chart ref="cr_aaaaaaaaaaaa" />'
+        )
+        assert await middleware._expand_cache_refs_in(text) == text
+
+        assert looked_up == ["cr_aaaaaaaaaaaa", "cr_bbbbbbbbbbbb"]
+        assert middleware._resolved_cache_refs == {
+            ("_data_view", "cr_aaaaaaaaaaaa"): None,
+            ("_data_view", "cr_bbbbbbbbbbbb"): resolved,
+        }
+        assert warnings == ["Cache lookup failed for cr_aaaaaaaaaaaa: store down"]
+
+    @pytest.mark.asyncio
     async def test_malformed_cache_ref_tag_is_dropped_without_lookup(self, middleware, monkeypatch):
         result = await middleware.process_chunk('Before <report ref="cr_bad/../id" /> after.')
 

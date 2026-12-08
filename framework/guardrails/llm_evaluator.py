@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -38,6 +37,7 @@ from framework.services.tenant_llm_service import (
     get_available_guardrail_model_ids,
     get_tenant_llm_service,
 )
+from framework.utils.async_tasks import bounded_gather
 
 if TYPE_CHECKING:
     from framework.guardrails.execution import GuardrailRuntime
@@ -168,7 +168,7 @@ async def evaluate_guardrail_policies(
         else set()
     )
     grouped = _group_guardrails_by_model(guardrails, context_rule_ids=context_rule_ids)
-    group_results = await asyncio.gather(
+    group_results = await bounded_gather(
         *(
             evaluate_model_group(model, policies, with_context)
             for (model, with_context, _), policies in grouped.items()

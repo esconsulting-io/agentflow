@@ -245,7 +245,7 @@ from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpi
 from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 from framework.tools.datasets import DatasetColumn
 from framework.tools.result_summarizers import cached_result_items
-from framework.utils.async_tasks import fire_and_forget
+from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.redis_pool import get_shared_redis
@@ -1380,7 +1380,7 @@ async def _list_conversation_stream_runs(
     )
     stale_runs = [run for run in active_status_runs if is_stale_conversation_run(run)]
     if stale_runs:
-        stale_results = await asyncio.gather(
+        stale_results = await bounded_gather(
             *(_mark_conversation_run_stale(run) for run in stale_runs),
             return_exceptions=True,
         )
@@ -2779,7 +2779,7 @@ async def _wait_for_compare_variant_runs_to_stop(root_call_ids: Sequence[str]) -
     """
     if not root_call_ids:
         return []
-    settled = await asyncio.gather(
+    settled = await bounded_gather(
         *(
             wait_for_call_inactive(
                 root_call_id,

@@ -93,6 +93,7 @@ from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_fille
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_serialize
@@ -390,7 +391,7 @@ async def run_tool_directly(
         # If tool not found on main agent, search sub-agents by the same identifier.
         if not tool:
             sub_agent_ids = agent.list_sub_agent_ids()
-            sub_agents = await asyncio.gather(
+            sub_agents = await bounded_gather(
                 *(agent.get_sub_agent(sid) for sid in sub_agent_ids),
                 return_exceptions=True,
             )

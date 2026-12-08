@@ -1,7 +1,7 @@
 # path: framework/services/example_fan_out.py
 import asyncio
 
-from framework.knowledge.internals.concurrency import semaphore_gather
+from framework.utils.async_tasks import bounded_gather
 
 LOAD_CONCURRENCY = 8
 KINDS = ("agents", "tools")
@@ -12,7 +12,7 @@ async def fixed_pair(a, b):
 
 
 async def helper(rows, load):
-    return await semaphore_gather(*(load(row) for row in rows), max_concurrent=LOAD_CONCURRENCY)
+    return await bounded_gather(*(load(row) for row in rows), max_concurrent=LOAD_CONCURRENCY)
 
 
 async def with_semaphore(rows, load):
@@ -27,6 +27,11 @@ async def with_semaphore(rows, load):
 
 async def constant_input(load):
     return await asyncio.gather(*(load(kind) for kind in KINDS))
+
+
+async def sorted_constant(load):
+    kinds = sorted(KINDS)
+    return await asyncio.gather(*(load(kind) for kind in kinds))
 
 
 async def literal_input(load):

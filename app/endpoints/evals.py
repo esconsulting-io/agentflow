@@ -218,7 +218,7 @@ from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.utils.async_tasks import queue_items
+from framework.utils.async_tasks import bounded_gather, queue_items
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 # User-only route gates (rulebook SEC-2), each keeping the message the route refused machines with.
@@ -2594,7 +2594,7 @@ async def _cancel_evaluation_run_for_user(run_id: str, current_user: Authenticat
         conversation_ids = await EvaluationRunService.cancel_run(run_id=run_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    await asyncio.gather(
+    await bounded_gather(
         *(
             _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
             for conversation_id in conversation_ids

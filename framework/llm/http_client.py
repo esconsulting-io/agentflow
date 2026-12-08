@@ -364,6 +364,7 @@ async def prewarm_provider_connections(
     # coroutine and never creates that intermediate future.
     try:
         async with asyncio.timeout(timeout_total):
+            # allow[ASYNC-3/unbounded-gather:capped-upstream]: one task per entry in _PROVIDER_BASE_URLS
             await asyncio.gather(*tasks, return_exceptions=True)
     except asyncio.TimeoutError:
         logger.info(

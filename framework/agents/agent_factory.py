@@ -24,7 +24,7 @@ from framework.services.agent_relationship_authority_service import get_active_s
 from framework.services.agent_tool_assignment_service import active_tool_authority
 from framework.tools.catalog import AGENT_MESSAGE_TOOL_NAME
 from framework.tools.tool import Tool
-from framework.utils.async_tasks import cancel_and_drain
+from framework.utils.async_tasks import bounded_gather, cancel_and_drain
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +508,7 @@ class AgentFactory:
 
                 to_load.append(child_id)
 
-            results = await asyncio.gather(
+            results = await bounded_gather(
                 *(
                     cls.create_from_db(
                         cid,
@@ -550,7 +550,7 @@ class AgentFactory:
 
         tenant_id = get_current_tenant()
         ensure_request_cache()
-        availability_checks = await asyncio.gather(
+        availability_checks = await bounded_gather(
             *(
                 agent_available_for_integrations(
                     child_name,

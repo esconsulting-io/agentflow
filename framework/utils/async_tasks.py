@@ -13,7 +13,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
 import itertools
 import time
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar, overload
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
@@ -24,6 +24,24 @@ _T = TypeVar("_T")
 
 # Module-level strong references so fire-and-forget tasks are not GC'd.
 _background_tasks: set[asyncio.Task[Any]] = set()
+
+
+@overload
+async def bounded_gather(
+    *coroutines: Coroutine[Any, Any, _T], max_concurrent: int | None = None, return_exceptions: Literal[False] = False
+) -> list[_T]: ...
+
+
+@overload
+async def bounded_gather(
+    *coroutines: Coroutine[Any, Any, _T], max_concurrent: int | None = None, return_exceptions: Literal[True]
+) -> list[_T | BaseException]: ...
+
+
+@overload
+async def bounded_gather(
+    *coroutines: Coroutine[Any, Any, _T], max_concurrent: int | None = None, return_exceptions: bool
+) -> list[_T | BaseException]: ...
 
 
 async def bounded_gather(

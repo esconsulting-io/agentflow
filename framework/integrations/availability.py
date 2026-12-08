@@ -31,6 +31,7 @@ from framework.tools.integration_dependencies import (
     catalog_visible_integration_dependencies,
     normalize_tool_integration_dependencies,
 )
+from framework.utils.async_tasks import bounded_gather
 from framework.utils.shared_read import SharedRead
 
 if TYPE_CHECKING:
@@ -379,7 +380,7 @@ async def build_tool_integration_availability_snapshot(
         return await get_integration_dependency_availability(dependency, tenant_id=effective_tenant_id)
 
     dependency_keys = tuple(unique_dependencies)
-    resolved_dependencies = await asyncio.gather(
+    resolved_dependencies = await bounded_gather(
         *(resolve_dependency(unique_dependencies[key]) for key in dependency_keys),
         return_exceptions=True,
     )

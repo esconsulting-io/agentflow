@@ -11,7 +11,7 @@ The gather is bounded, and not flagged, when its function (or any function it is
 enters one (``async with sem``), or when the comprehension calls a function of this module that enters one. A name
 the rule cannot trace inside the function (a parameter, ``list(self._tasks)``) is not flagged: draining tasks someone
 else owns is not a fan-out, and neither is a teardown that gathers the tasks it just cancelled
-(``for t in X: t.cancel()``). ``framework/knowledge/internals/concurrency.py`` owns ``semaphore_gather`` and is exempt.
+(``for t in X: t.cancel()``). ``framework/utils/async_tasks.py`` owns ``bounded_gather`` and is exempt.
 """
 
 from __future__ import annotations
@@ -23,10 +23,11 @@ import re
 from rules._ast import call_name
 from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
-_HELPER = "framework/knowledge/internals/concurrency.py"
+_HELPER = "framework/utils/async_tasks.py"
 _SEMAPHORE_NAME = re.compile(r"sem(aphore)?|gate|limiter|slots?|capacity|concurrency", re.IGNORECASE)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_COPIES = frozenset({"sorted", "list", "tuple", "set", "frozenset"})
 _GROW = frozenset({"append", "extend", "add", "update", "insert", "setdefault"})
 
 
@@ -50,11 +51,16 @@ def _is_constant_name(node: ast.expr) -> bool:
 
 
 def _bounded_value(node: ast.expr) -> bool:
-    """A value whose size the code caps: a slice (``rows[i:i + N]``), ``min(...)``, a literal or a constant."""
+    """A value whose size the code caps: a slice (``rows[i:i + N]``), ``min(...)``, a literal or a constant.
+
+    A copy of a constant (``sorted(CONSTANT)``, ``list(CONSTANT)``) is as fixed as the constant.
+    """
     if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
         return True
     if isinstance(node, ast.Call) and call_name(node.func) == "min":
         return True
+    if isinstance(node, ast.Call) and call_name(node.func) in _COPIES and node.args:
+        return all(_bounded_value(arg) for arg in node.args)
     if isinstance(node, ast.Constant) or _is_constant_name(node):
         return True
     return isinstance(node, (ast.Tuple, ast.List, ast.Set)) and not any(
@@ -297,11 +303,10 @@ RULE = Rule(
     id="ASYNC-3/unbounded-gather",
     title="asyncio.gather over data-sized input without a concurrency bound",
     detector=Visitor(check),
-    mode="ratchet",
     scope=PRODUCTION.but(exclude=[_HELPER]),
     fix=(
-        "Bound the fan-out: `await semaphore_gather(*(load(r) for r in rows), max_concurrent=N)` "
-        "(framework.knowledge.internals.concurrency; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in "
+        "Bound the fan-out: `await bounded_gather(*(load(r) for r in rows), max_concurrent=N)` "
+        "(framework.utils.async_tasks; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in "
         "`async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate "
         "a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead "
         "(QRY-4): a gather does not fix an N+1."

@@ -210,7 +210,7 @@ async def _embed_search_queries(
         embedded = dict(
             zip(
                 embedders,
-                await asyncio.gather(
+                await bounded_gather(
                     *(_embed_queries(embedder, queries, search_type=search_type) for embedder in embedders.values()),
                     return_exceptions=isolate,
                 ),
@@ -366,7 +366,7 @@ async def search_knowledge_bases(
             errors: list[dict[str, Any]] = []
             searchable = _without_failures(
                 knowledge_bases,
-                await asyncio.gather(*(_require_searchable(kb) for kb in knowledge_bases), return_exceptions=isolate),
+                await bounded_gather(*(_require_searchable(kb) for kb in knowledge_bases), return_exceptions=isolate),
                 errors,
             )
             prepared = await search_queries(params)

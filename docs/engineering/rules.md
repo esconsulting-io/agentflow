@@ -19,7 +19,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
 | [ASYNC-3/module-global-state](#async_3_module_global_state) | mutable module-level state | ratchet | visitor |
 | [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
-| [ASYNC-3/unbounded-gather](#async_3_unbounded_gather) | asyncio.gather over data-sized input without a concurrency bound | ratchet | visitor |
+| [ASYNC-3/unbounded-gather](#async_3_unbounded_gather) | asyncio.gather over data-sized input without a concurrency bound | block | visitor |
 | [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
@@ -787,12 +787,12 @@ async def lane(pending, poll) -> None:
 
 ## ASYNC-3/unbounded-gather: asyncio.gather over data-sized input without a concurrency bound
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/async_3_unbounded_gather.py`
-- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/knowledge/internals/concurrency.py
-- Waiver: `# allow[ASYNC-3/unbounded-gather:<case>]: <reason>` on the line or the comment line above; allowed cases: `capped-upstream`: the input is already capped by an admission limit the gather cannot see (claimed job capacity, a validated maximum list length); the waiver names the limit. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/async_tasks.py
+- Waiver: `# allow[ASYNC-3/unbounded-gather:<case>]: <reason>` on the line or the comment line above; allowed cases: `capped-upstream`: the input is already capped by an admission limit the gather cannot see (claimed job capacity, a validated maximum list length); the waiver names the limit. A waiver without an allowed case is debt (a violation).
 - Why: A gather over data-sized input starts one coroutine per row at once: one database connection, provider call or socket each, so a large tenant exhausts the connection pool or trips provider rate limits for everyone.
-- Fix: Bound the fan-out: `await semaphore_gather(*(load(r) for r in rows), max_concurrent=N)` (framework.knowledge.internals.concurrency; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in `async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead (QRY-4): a gather does not fix an N+1.
+- Fix: Bound the fan-out: `await bounded_gather(*(load(r) for r in rows), max_concurrent=N)` (framework.utils.async_tasks; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in `async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead (QRY-4): a gather does not fix an N+1.
 - Good example in the tree: `framework/knowledge/multi_kb_search.py:189`
 
 Violation (`framework/services/example_fan_out.py`):
@@ -838,7 +838,7 @@ Compliant (`framework/services/example_fan_out.py`):
 ```python
 import asyncio
 
-from framework.knowledge.internals.concurrency import semaphore_gather
+from framework.utils.async_tasks import bounded_gather
 
 LOAD_CONCURRENCY = 8
 KINDS = ("agents", "tools")
@@ -849,7 +849,7 @@ async def fixed_pair(a, b):
 
 
 async def helper(rows, load):
-    return await semaphore_gather(*(load(row) for row in rows), max_concurrent=LOAD_CONCURRENCY)
+    return await bounded_gather(*(load(row) for row in rows), max_concurrent=LOAD_CONCURRENCY)
 
 
 async def with_semaphore(rows, load):
@@ -864,6 +864,11 @@ async def with_semaphore(rows, load):
 
 async def constant_input(load):
     return await asyncio.gather(*(load(kind) for kind in KINDS))
+
+
+async def sorted_constant(load):
+    kinds = sorted(KINDS)
+    return await asyncio.gather(*(load(kind) for kind in kinds))
 
 
 async def literal_input(load):
@@ -909,13 +914,13 @@ async def resolve_all(refs, resolve):
     return await asyncio.gather(*(_resolve_bounded(ref, resolve) for ref in refs))
 ```
 
-Compliant (`framework/knowledge/internals/concurrency.py`):
+Compliant (`framework/utils/async_tasks.py`):
 
 ```python
 import asyncio
 
 
-async def semaphore_gather(*coroutines, max_concurrent=None):
+async def bounded_gather(*coroutines, max_concurrent=None):
     active = [asyncio.create_task(coroutine) for coroutine in coroutines]
     return await asyncio.gather(*active)
 ```

@@ -45,6 +45,7 @@ from framework.services.agent_tool_assignment_service import (
     active_tool_authority,
     get_active_agent_tool_assignments,
 )
+from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
 from framework.utils.validation import is_exact_str
 
@@ -467,7 +468,7 @@ class DatabaseBackedRegistry:
             tool_assignments_by_agent_id=tool_assignments_by_agent_id,
             relationships_by_parent_id=relationships_by_parent_id,
         )
-        loaded_agents = await asyncio.gather(
+        loaded_agents = await bounded_gather(
             *(
                 self._get_agent_by_id(
                     agent_id,

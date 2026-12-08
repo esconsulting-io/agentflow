@@ -26,6 +26,7 @@ from typing import Any, Literal, TypeVar
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.security.redaction import redact_text
+from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 
@@ -216,7 +217,7 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
         else:
             tasks[system] = asyncio.wait_for(resolver(system_refs), timeout=RESOLVER_TIMEOUT_SEC)
 
-    results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    results = await bounded_gather(*tasks.values(), return_exceptions=True)
 
     entities: list[ResolvedMention] = []
     for system, result in zip(tasks, results, strict=True):

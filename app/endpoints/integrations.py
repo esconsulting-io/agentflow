@@ -78,6 +78,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
+from framework.utils.async_tasks import bounded_gather
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 _TENANT_ADMIN_GATE = authorize(
@@ -632,7 +633,7 @@ async def _native_states_for_statuses(
     ]
     if not native_ids:
         return {}
-    resolved = await asyncio.gather(
+    resolved = await bounded_gather(
         *(_safe_native_state(integration_id, tenant_id) for integration_id in native_ids),
     )
     return {
@@ -672,7 +673,7 @@ async def _managed_oauth_availabilities_for_statuses(
     ]
     if not integration_ids:
         return {}
-    resolved = await asyncio.gather(
+    resolved = await bounded_gather(
         *(get_integration_availability(integration_id, tenant_id=tenant_id) for integration_id in integration_ids),
     )
     return dict(zip(integration_ids, resolved, strict=True))

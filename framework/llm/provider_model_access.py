@@ -327,7 +327,8 @@ async def validate_candidate_provider_credentials(
                 credentials=ResolvedLiteLLMCredentials(params={"api_key": api_key}),
                 **({"decision_models": True} if native else {}),
             )
-            for native in inventories
+            for native in (False, True)
+            if native in inventories
         )
     )
     listed_models = set().union(*lists)

@@ -56,7 +56,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.async_tasks import fire_and_forget
+from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -403,7 +403,7 @@ async def apply_prompt_guardrail_block(
             )
         # The targets wind down in parallel, so waiting on them one at a time
         # would cost a whole settle window per compare variant.
-        settlements = await asyncio.gather(
+        settlements = await bounded_gather(
             *(
                 wait_for_call_inactive(
                     target_root_call_id,

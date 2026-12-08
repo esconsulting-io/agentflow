@@ -58,7 +58,7 @@ from framework.prompts.metadata_overrides import (
     prompt_block_ttl,
 )
 from framework.utils import redis_pool
-from framework.utils.async_tasks import fire_and_forget
+from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.prompt_read_budget import prompt_database_reads
 from framework.utils.validation import validate_unique_string_list
 
@@ -994,7 +994,7 @@ class PromptBlockRegistry:
         if not to_build:
             return _ordered_block_content(candidate_overrides, content_by_name)
 
-        built = await asyncio.gather(
+        built = await bounded_gather(
             *(
                 self._run_builder_with_timeout(
                     reg,

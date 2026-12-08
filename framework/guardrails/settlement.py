@@ -9,7 +9,6 @@ live worker and stale recovery cannot both settle it.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -19,6 +18,7 @@ from framework.database.base import ConversationRunData
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
+from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -172,7 +172,7 @@ async def recover_stale_settlements(runs: Iterable[ConversationRunData]) -> bool
     read. Failures are logged per run and do not stop the others.
     """
     pending = [run for run in runs if run_has_pending_settlement(run)]
-    results = await asyncio.gather(*(_recover_stale_settlement(run) for run in pending), return_exceptions=True)
+    results = await bounded_gather(*(_recover_stale_settlement(run) for run in pending), return_exceptions=True)
     recovered = False
     for run, result in zip(pending, results, strict=True):
         if isinstance(result, BaseException):
