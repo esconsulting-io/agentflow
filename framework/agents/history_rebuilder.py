@@ -849,7 +849,7 @@ def drop_superseded_compare_variants(parts: list[Any]) -> list[Any]:
         root_call_id = getattr(part, "root_call_id", None)
         split = split_compare_variant_root_call_id(root_call_id)
         group = split[0] if split else root_call_id
-        if not isinstance(group, str) or not group:
+        if not isinstance(group, str) or not group or not isinstance(root_call_id, str):
             continue
         incumbent = variant_roots_by_group.get(group)
         if incumbent is None or compare_variant_index(root_call_id) < compare_variant_index(incumbent):

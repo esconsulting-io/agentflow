@@ -23,6 +23,14 @@ _LLM_TOOL_NAME_INVALID_CHARS = re.compile(r"[^a-zA-Z0-9_-]+")
 _MAX_LLM_TOOL_NAME_LENGTH = 64
 
 
+def _registered_tool_id(tool: Executable) -> str:
+    """The non-empty ``id`` a registered tool or sub-agent exposes (``Executable`` itself declares none)."""
+    tool_id = getattr(tool, "id", None)
+    if not tool_id:
+        raise ValueError(f"Executable '{tool.name}' must expose a non-empty 'id' attribute")
+    return tool_id
+
+
 class ToolManager:
     """Manages the registration and retrieval of tools (and sub-agents) for an agent.
 
@@ -206,9 +214,7 @@ class ToolManager:
             raise TypeError(f"Expected an Executable (Tool or SubAgent) instance, got {type(tool_instance)}")
 
         tool_name = tool_instance.name
-        tool_id = getattr(tool_instance, "id", None)
-        if not tool_id:
-            raise ValueError(f"Executable '{tool_name}' must expose a non-empty 'id' attribute")
+        tool_id = _registered_tool_id(tool_instance)
 
         existing = self._tools_by_name.get(tool_name)
         if existing is not None and getattr(existing, "id", None) != tool_id:
@@ -242,27 +248,26 @@ class ToolManager:
 
     def replace_tool(self, tool_instance: Executable) -> None:
         """Replace a tool by name or ID, restoring the old tool if registration fails."""
-        existing = self._tools_by_name.get(tool_instance.name) or self._tools_by_id.get(
-            getattr(tool_instance, "id", None)
-        )
+        tool_id = getattr(tool_instance, "id", None)
+        existing = self._tools_by_name.get(tool_instance.name) or (self._tools_by_id.get(tool_id) if tool_id else None)
         if existing is None:
             self.register_tool(tool_instance)
             return
 
         approval_override_present = existing.name in self._approval_overrides
         approval_override = self._approval_overrides.get(existing.name)
-        timeout_override_present = existing.name in self._execution_timeout_overrides
         timeout_override = self._execution_timeout_overrides.get(existing.name)
         locked_arguments = self._locked_arguments.get(existing.name)
+        existing_id = _registered_tool_id(existing)
         self.remove_tool(existing.name)
         try:
             self.register_tool(tool_instance)
         except Exception:
-            self._tools_by_id[existing.id] = existing
+            self._tools_by_id[existing_id] = existing
             self._tools_by_name[existing.name] = existing
             if approval_override_present:
                 self._approval_overrides[existing.name] = approval_override
-            if timeout_override_present:
+            if timeout_override is not None:
                 self._execution_timeout_overrides[existing.name] = timeout_override
             if locked_arguments is not None:
                 self._locked_arguments[existing.name] = locked_arguments
@@ -272,7 +277,7 @@ class ToolManager:
             raise
         if approval_override_present:
             self._approval_overrides[tool_instance.name] = approval_override
-        if timeout_override_present:
+        if timeout_override is not None:
             self._execution_timeout_overrides[tool_instance.name] = timeout_override
         if locked_arguments is not None:
             self._locked_arguments[tool_instance.name] = locked_arguments

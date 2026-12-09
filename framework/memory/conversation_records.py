@@ -616,7 +616,8 @@ async def render_current_conversation_recall(
     snippets = {match.anchor_seq: match.snippet for match in matches}
     snippet_parts = [part.model_copy(update={"content": snippets[part.seq]}) for part in parts if part.seq in snippets]
     expanded = await expand_visible_citation_parts([*parts, *snippet_parts], surface="current_conversation_recall")
-    snippets = {part.seq: part.content for part in expanded[len(parts) :]}
+    # Expansion keeps every snippet part's str content; the None filter only narrows the type.
+    snippets = {part.seq: part.content for part in expanded[len(parts) :] if part.content is not None}
     parts = expanded[: len(parts)]
     groups = _current_window_groups(parts, matches)
     if not groups:

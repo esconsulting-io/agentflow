@@ -194,8 +194,8 @@ def _field_references(spec: dict[str, JsonValue]) -> list[str]:
     members = spec.get("members")
     if isinstance(members, list):
         for entry in members:
-            if isinstance(entry, dict) and isinstance(entry.get("keys"), list):
-                references.extend(entry["keys"])
+            if isinstance(entry, dict) and isinstance(keys := entry.get("keys"), list):
+                references.extend(keys)
     return [reference for reference in references if isinstance(reference, str)]
 
 
@@ -284,7 +284,7 @@ def validate_view_spec(
         value_key = only_series.get("key") if isinstance(only_series, dict) else None
         if not isinstance(label_key, str) or not isinstance(value_key, str):
             raise ValueError("A ref-bound donut_chart needs label_key and exactly one series")
-        slices = [{"label": row.get(label_key), "value": row.get(value_key)} for row in rows]
+        slices: list[JsonValue] = [{"label": row.get(label_key), "value": row.get(value_key)} for row in rows]
         donut_attributes = {
             "rows": "{{/rows}}",
             **({"title": title} if title is not None else {}),
@@ -295,7 +295,7 @@ def validate_view_spec(
     validate_component_values(
         component,
         {**attributes, "rows": "{{/rows}}"},
-        {"rows": rows},
+        {"rows": list(rows)},  # A shallow copy typed as JSON rows, as the table branch passes.
         null_series_gaps=view in _NULL_GAP_CHARTS,
         row_limit=None if bound_by_ref and view == "line_chart" else CHART_ROW_LIMIT,
     )

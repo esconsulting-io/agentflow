@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import time
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 import uuid
 from uuid import UUID
 
@@ -1295,6 +1295,9 @@ async def _retained_run_writer_revocation(
     user_id: str,
 ) -> tuple[tuple[str, ...], RowMapping | None]:
     """Return the revoked response handles and recovery run when the actual run carries a writer fence."""
+    if root_scope is None:
+        # The caller already refused admission and run sources without their exact root scope.
+        raise PermissionError("Retained run cancellation requires its exact root scope")
     actual_runs = (
         (
             await session.execute(
@@ -1493,7 +1496,7 @@ async def _recover_admission_producer(
                 "agent_id": run["extra_metadata"]["agent_id"],
             },
         )
-        if result.rowcount != 1:
+        if cast(sa.CursorResult[Any], result).rowcount != 1:
             raise PermissionError("Producer recovery lost its actual Stop admission")
     logger.info(
         "Recovered fenced inactive client-request producer after lost cleanup",

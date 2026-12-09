@@ -613,7 +613,7 @@ async def register_call(
             else:
                 async with active_calls.lock:
                     active = active_calls.calls.get(call_id)
-                    if active is registration:
+                    if active is not None and active is registration:
                         if terminal_outcome is not None and not cancellation_token.is_set():
                             active.terminal_outcome = terminal_outcome
                             cancellation_token.set()

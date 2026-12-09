@@ -242,7 +242,7 @@ def _chunk_search_targets(
             query_embeddings=embeddings_by_kb.get(str(kb.id), ()),
             vector_fields=tuple(kb.vector_db.additional_vector_fields),
             title_alpha=params.title_alpha if params.title_alpha is not None else kb.default_title_alpha,
-            field_alphas=dict(params.field_alphas if params.field_alphas is not None else kb.default_field_alphas),
+            field_alphas={**params.field_alphas} if params.field_alphas is not None else {**kb.default_field_alphas},
             denied_resource_ids=_denied_resource_ids(principal, kb, params),
             text_search_config=kb.text_search_config,
         )
@@ -382,6 +382,9 @@ async def search_knowledge_bases(
             kb_by_storage_id = {kb.vector_db.kb_id: kb for kb in searchable}
 
             principal = get_auth_principal()
+            similarity_threshold = params.similarity_threshold
+            if similarity_threshold is None:  # SearchParams resolves the configured default at construction.
+                raise RuntimeError("Search params carry no resolved similarity_threshold")
             reranking = params.rerank is not False and any(kb.reranker is not None for kb in searchable)
             depth = (candidate_limit or limit * 2) * (RERANKER_EXPANSION_FACTOR if reranking else 1)
             ranked_lists = await search_chunks(
@@ -390,7 +393,7 @@ async def search_knowledge_bases(
                 search_type=search_type,
                 alpha=params.alpha,
                 limit=depth,
-                threshold=params.similarity_threshold if search_type != "keyword" else 0.0,
+                threshold=similarity_threshold if search_type != "keyword" else 0.0,
                 metadata_filters=params.metadata_filters,
             )
             candidates = _fused_candidates(

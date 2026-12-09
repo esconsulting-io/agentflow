@@ -12,7 +12,7 @@ from typing import Any
 from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
 from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.execution_charges import BillableLineItem, canonical_decimal, require_exact_string
-from framework.billing.pricing import conservative_cache_rate
+from framework.billing.pricing import CacheBucket, conservative_cache_rate
 from framework.billing.provider_rate_cards import (
     DYNAMIC_PROVIDER_RATE_DIMENSIONS,
     ProviderRateCard,
@@ -214,10 +214,11 @@ class AttemptPriceSnapshot:
         bounded by the captured input rate: 1x for reads and 2x for writes.
         """
 
-        bucket = {
+        cache_buckets: dict[str, CacheBucket] = {
             "cached_input_tokens": "cached",
             "cache_write_input_tokens": "cache_write",
-        }.get(line.meter)
+        }
+        bucket = cache_buckets.get(line.meter)
         if bucket is None or line.rate_entry_id is not None:
             return False
         return any(

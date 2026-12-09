@@ -26,7 +26,10 @@ class ImageGenerationOptions(BaseModel):
 
     def for_model(self, model: str) -> "ImageGenerationOptions":
         validate_image_generation_model_id(model)
-        capabilities = get_model_spec(model).image_generation
+        spec = get_model_spec(model)
+        capabilities = spec.image_generation if spec is not None else None
+        if capabilities is None:  # Unreachable: the validator only accepts models with image capabilities.
+            raise ValueError(f"Model {model!r} does not support image generation")
         selected = self.model_copy(
             update={
                 "size": self.size if self.size is not None else capabilities.default_size,

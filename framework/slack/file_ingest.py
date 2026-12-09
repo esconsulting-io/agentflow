@@ -134,7 +134,8 @@ async def _read_response_bytes(response: Any, *, max_size_bytes: int) -> bytes:
 
     header_get = getattr(getattr(response, "headers", {}), "get", None)
     if callable(header_get):
-        content_length = header_get("content-length") or header_get("Content-Length")
+        # The response is an untyped Slack SDK/httpx object; its header value is whatever that client returns.
+        content_length: Any = header_get("content-length") or header_get("Content-Length")
         if content_length:
             try:
                 declared_size = int(content_length)

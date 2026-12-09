@@ -261,7 +261,7 @@ async def process_decision_job(
     job_id: str,
     request_payload: dict,
     tenant_id: str,
-    user_id: str,
+    user_id: str | None,
     *,
     cancellation_token: asyncio.Event | None = None,
 ) -> None:

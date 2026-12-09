@@ -15,7 +15,7 @@ import inspect
 import json
 import re
 from types import UnionType
-from typing import Annotated, Any, ClassVar, Literal, Self, Union, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, ClassVar, Literal, Self, Union, cast, get_args, get_origin, get_type_hints
 import warnings
 
 from pydantic import (
@@ -280,13 +280,14 @@ def _json_schema_to_python_type(
                 union_types.append(branch_type)
         if len(union_types) == 1:
             return union_types[0]
-        return Union.__getitem__(tuple(union_types))
+        # typeshed declares the typing special forms as type-expression-only; at runtime they are subscriptable.
+        return cast(Any, Union)[tuple(union_types)]
 
     enum_values = prop_schema.get("enum")
     if isinstance(enum_values, list) and enum_values:
         try:
             # Build Literal[value1, value2, ...] dynamically; unhashable values cannot be Literal arguments.
-            return Literal.__getitem__(tuple(enum_values))
+            return cast(Any, Literal)[tuple(enum_values)]
         except TypeError:
             logger.warning(f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping.")
 

@@ -40,7 +40,7 @@ async def search_example_documents(
         query: Words to search for.
     """
     # Relative URLs resolve against the first api_base_url; json() raises CONNECTION_PROVIDER_ERROR on non-2xx.
-    payload = await runtime.connections.client("example").json("GET", "/documents", params={"q": query})
+    payload = await runtime.require_connections().client("example").json("GET", "/documents", params={"q": query})
     return {
         "documents": [{"id": item["id"], "title": item["title"], "url": item["url"]} for item in payload["items"]],
         "content_trust": UNTRUSTED_WEB,

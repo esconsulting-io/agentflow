@@ -865,7 +865,7 @@ def _validate_tool_actions(
     return validated_tool_actions
 
 
-def _validate_action_name(name: str, action_name: str, *, field_name: str) -> str:
+def _validate_action_name(name: str, action_name: object, *, field_name: str) -> str:
     if not isinstance(action_name, str) or not _ACTION_NAME_PATTERN.fullmatch(action_name):
         raise ValueError(
             f"@artifact(name={name!r}) {field_name} entry {action_name!r} must match {_ACTION_NAME_PATTERN.pattern}."

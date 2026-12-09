@@ -634,7 +634,9 @@ def argument_defaults(
     reasoning control.
     """
     typed = _optional_arguments(tool)
-    kinds = {name: _model_argument_kind(bare, metadata) for name, (bare, metadata, _nullable) in typed.items()}
+    kinds: dict[str, ModelArgumentKind | None] = {
+        name: _model_argument_kind(bare, metadata) for name, (bare, metadata, _nullable) in typed.items()
+    }
     running_model = default_models.get("chat_model")
     for name, kind in kinds.items():
         if kind == "chat_model" and isinstance(values.get(name), str):
@@ -697,7 +699,9 @@ async def framework_filled_arguments(
     decided = {**arguments, **locked_arguments}
     typed = _optional_arguments(tool)
     filled.update(await _seated_council_models(typed, decided))
-    kinds = {name: _model_argument_kind(bare, metadata) for name, (bare, metadata, _nullable) in typed.items()}
+    kinds: dict[str, ModelArgumentKind | None] = {
+        name: _model_argument_kind(bare, metadata) for name, (bare, metadata, _nullable) in typed.items()
+    }
     unset = [
         name
         for name, (bare, _metadata, _nullable) in typed.items()

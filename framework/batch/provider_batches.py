@@ -20,6 +20,7 @@ from litellm.exceptions import (
     RateLimitError,
     UnprocessableEntityError,
 )
+from typing_extensions import TypeIs
 
 from framework.batch.models import BATCH_MAX_TOKENS, CompletionRequest
 from framework.identity.principal import AuthenticatedPrincipal
@@ -36,7 +37,8 @@ from framework.services.tenant_llm_service import resolve_tenant_litellm_credent
 logger = get_logger()
 
 PROVIDER_BATCH_EXECUTION_MODE = "provider_batch"
-LITELLM_BATCH_PROVIDERS = frozenset({"openai", "azure", "vertex_ai"})
+LitellmBatchProvider: TypeAlias = Literal["openai", "azure", "vertex_ai"]
+LITELLM_BATCH_PROVIDERS: frozenset[LitellmBatchProvider] = frozenset({"openai", "azure", "vertex_ai"})
 SUBMITTABLE_LITELLM_BATCH_PROVIDERS = frozenset({"openai", "azure"})
 NATIVE_BATCH_PROVIDERS = frozenset({"anthropic", "xai", "google"})
 SUPPORTED_PROVIDER_BATCH_PROVIDERS = SUBMITTABLE_LITELLM_BATCH_PROVIDERS | NATIVE_BATCH_PROVIDERS
@@ -48,6 +50,7 @@ _HTTP_TIMEOUT = httpx.Timeout(120.0, connect=20.0)
 # The completion window AgentFlow requests (OpenAI/Azure ``completion_window``)
 # and the one Anthropic and xAI document; a batch can be billed until it closes.
 PROVIDER_BATCH_COMPLETION_WINDOW_HOURS = 24
+_LITELLM_COMPLETION_WINDOW: Literal["24h"] = "24h"  # PROVIDER_BATCH_COMPLETION_WINDOW_HOURS, as litellm types it
 _ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_JOB_CUSTOM_ID_SCHEMA = "agentflow_job_v1"
 _AUTHORITATIVE_NO_ACCEPTANCE_HTTP_STATUSES = frozenset({400, 401, 403, 404, 413, 415, 422, 429})
@@ -278,7 +281,7 @@ async def submit_provider_batch(
     provider = validate_provider_batch_model(model)
     work_items, response_format = build_provider_batch_work_items(request)
 
-    if provider in LITELLM_BATCH_PROVIDERS:
+    if _is_litellm_batch_provider(provider):
         metadata = await _submit_litellm_batch(
             provider=provider,
             job_id=job_id,
@@ -332,7 +335,7 @@ async def poll_provider_batch(
         provider,
         _required_str(provider_metadata, "provider_batch_id"),
     )
-    if provider in LITELLM_BATCH_PROVIDERS:
+    if _is_litellm_batch_provider(provider):
         return await _poll_litellm_batch(
             request=request, provider_metadata=provider_metadata, credential_params=credential_params
         )
@@ -355,7 +358,7 @@ async def cancel_provider_batch(*, provider_metadata: dict[str, Any], credential
     provider = str(provider_metadata.get("provider") or "").lower()
     model = str(provider_metadata.get("model") or "")
     batch_id = _validated_provider_batch_id(provider, _required_str(provider_metadata, "provider_batch_id"))
-    if provider in LITELLM_BATCH_PROVIDERS:
+    if _is_litellm_batch_provider(provider):
         configure_transport()
         kwargs = dict(credential_params)
         await litellm.acancel_batch(batch_id=batch_id, custom_llm_provider=provider, model=model, **kwargs)
@@ -390,9 +393,13 @@ async def cancel_provider_batch(*, provider_metadata: dict[str, Any], credential
     raise ProviderBatchError(f"Unsupported provider batch provider: {provider}")
 
 
+def _is_litellm_batch_provider(provider: str) -> TypeIs[LitellmBatchProvider]:
+    return provider in LITELLM_BATCH_PROVIDERS
+
+
 async def _submit_litellm_batch(
     *,
-    provider: str,
+    provider: LitellmBatchProvider,
     job_id: str,
     request: CompletionRequest,
     work_items: list[ProviderBatchWorkItem],
@@ -417,7 +424,7 @@ async def _submit_litellm_batch(
         raise ProviderBatchError(f"{provider} file upload did not return a file id")
     batch = await _litellm_submission_request(
         litellm.acreate_batch(
-            completion_window=f"{PROVIDER_BATCH_COMPLETION_WINDOW_HOURS}h",
+            completion_window=_LITELLM_COMPLETION_WINDOW,
             endpoint="/v1/chat/completions",
             input_file_id=input_file_id,
             custom_llm_provider=provider,
@@ -447,6 +454,9 @@ async def _poll_litellm_batch(
 ) -> ProviderBatchPollResult:
     configure_transport()
     provider = str(provider_metadata["provider"])
+    if not _is_litellm_batch_provider(provider):
+        # The caller routed here on the lower-cased provider; litellm rejects any other spelling.
+        raise ProviderBatchError(f"Unsupported provider batch provider: {provider}")
     model = str(provider_metadata.get("model") or request_model(request))
     batch_id = _required_str(provider_metadata, "provider_batch_id")
     kwargs = dict(credential_params)
@@ -734,7 +744,8 @@ async def _poll_gemini_batch(
         )
         response.raise_for_status()
         payload = response.json()
-        metadata_payload = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        raw_metadata_payload = payload.get("metadata")
+        metadata_payload = raw_metadata_payload if isinstance(raw_metadata_payload, dict) else {}
         provider_status = str(metadata_payload.get("state") or payload.get("state") or "unknown")
         metadata = {
             "provider_status": provider_status,
@@ -748,7 +759,8 @@ async def _poll_gemini_batch(
             "JOB_STATE_EXPIRED",
         }:
             return ProviderBatchPending(provider_metadata=metadata)
-        response_payload = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+        raw_response_payload = payload.get("response")
+        response_payload = raw_response_payload if isinstance(raw_response_payload, dict) else {}
         responses_file = response_payload.get("responsesFile") or response_payload.get("responses_file")
         has_inline_responses = "inlinedResponses" in response_payload or "inlined_responses" in response_payload
         billable_results_complete = bool(responses_file or has_inline_responses)
@@ -906,7 +918,8 @@ async def _upload_gemini_file(client: httpx.AsyncClient, api_key: str, job_id: s
     )
     _raise_for_submission_status(upload)
     payload = upload.json()
-    file_payload = payload.get("file") if isinstance(payload.get("file"), dict) else payload
+    raw_file_payload = payload.get("file")
+    file_payload = raw_file_payload if isinstance(raw_file_payload, dict) else payload
     input_file_id = str(file_payload.get("name") or "")
     if not input_file_id:
         raise ProviderBatchError("Gemini file upload did not return a file name")
@@ -927,7 +940,8 @@ async def _fetch_xai_results(client: httpx.AsyncClient, batch_id: str, api_key: 
         )
         response.raise_for_status()
         payload = response.json()
-        page_results = payload.get("results") if isinstance(payload.get("results"), list) else []
+        raw_page_results = payload.get("results")
+        page_results = raw_page_results if isinstance(raw_page_results, list) else []
         all_results.extend(page_results)
         pagination_token = payload.get("pagination_token")
         if not pagination_token:
@@ -943,8 +957,10 @@ def _parse_openai_compatible_jsonl(content: str, response_format: dict[str, Any]
         row = json.loads(line)
         index = _custom_id_to_index(str(row.get("custom_id") or ""))
         error = row.get("error")
-        response = row.get("response") if isinstance(row.get("response"), dict) else {}
-        body = response.get("body") if isinstance(response.get("body"), dict) else {}
+        raw_response = row.get("response")
+        response = raw_response if isinstance(raw_response, dict) else {}
+        raw_body = response.get("body")
+        body = raw_body if isinstance(raw_body, dict) else {}
         status_code = int(response.get("status_code") or 0)
         if error or status_code >= 400:
             results.append(_failed_item_result(index, _stringify_error(error or body)))
@@ -978,12 +994,14 @@ def _parse_anthropic_jsonl(
             if expected_job_id is not None
             else _custom_id_to_index(custom_id)
         )
-        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        raw_result = row.get("result")
+        result = raw_result if isinstance(raw_result, dict) else {}
         result_type = result.get("type")
         if result_type != "succeeded":
             results.append(_failed_item_result(index, _stringify_error(result)))
             continue
-        message = result.get("message") if isinstance(result.get("message"), dict) else {}
+        raw_message = result.get("message")
+        message = raw_message if isinstance(raw_message, dict) else {}
         content_value = _extract_anthropic_message_text(message)
         item_result = _successful_item_result(index, content_value, response_format)
         usage = message.get("usage")
@@ -1004,9 +1022,12 @@ def _parse_xai_results(content: str, response_format: dict[str, Any] | None) -> 
             continue
         row = json.loads(line)
         index = _custom_id_to_index(str(row.get("custom_id") or row.get("batch_request_id") or ""))
-        batch_result = row.get("batch_result") if isinstance(row.get("batch_result"), dict) else {}
-        response = batch_result.get("response") if isinstance(batch_result.get("response"), dict) else {}
-        chat = response.get("chat_get_completion") if isinstance(response.get("chat_get_completion"), dict) else None
+        raw_batch_result = row.get("batch_result")
+        batch_result = raw_batch_result if isinstance(raw_batch_result, dict) else {}
+        raw_response = batch_result.get("response")
+        response = raw_response if isinstance(raw_response, dict) else {}
+        raw_chat = response.get("chat_get_completion")
+        chat = raw_chat if isinstance(raw_chat, dict) else None
         if not chat:
             results.append(_failed_item_result(index, _stringify_error(row.get("error_message") or row)))
             continue
@@ -1032,7 +1053,8 @@ def _parse_gemini_jsonl(content: str, response_format: dict[str, Any] | None) ->
         if row.get("error"):
             results.append(_failed_item_result(index, _stringify_error(row.get("error"))))
             continue
-        response = row.get("response") if isinstance(row.get("response"), dict) else row
+        raw_response = row.get("response")
+        response = raw_response if isinstance(raw_response, dict) else row
         content_value = _extract_gemini_text(response)
         item_result = _successful_item_result(index, content_value, response_format)
         usage = _normalize_gemini_usage(response)
@@ -1057,7 +1079,8 @@ def _parse_gemini_inline(
         if raw.get("error"):
             results.append(_failed_item_result(index, _stringify_error(raw.get("error"))))
             continue
-        response = raw.get("response") if isinstance(raw.get("response"), dict) else raw
+        raw_response = raw.get("response")
+        response = raw_response if isinstance(raw_response, dict) else raw
         content_value = _extract_gemini_text(response)
         item_result = _successful_item_result(index, content_value, response_format)
         usage = _normalize_gemini_usage(response)
@@ -1103,11 +1126,13 @@ def _normalize_anthropic_usage(usage: dict[str, Any]) -> dict[str, int]:
 
 
 def _extract_openai_chat_content(body: dict[str, Any]) -> str:
-    choices = body.get("choices") if isinstance(body.get("choices"), list) else []
+    raw_choices = body.get("choices")
+    choices = raw_choices if isinstance(raw_choices, list) else []
     if not choices:
         return ""
     first = choices[0] if isinstance(choices[0], dict) else {}
-    message = first.get("message") if isinstance(first.get("message"), dict) else {}
+    raw_message = first.get("message")
+    message = raw_message if isinstance(raw_message, dict) else {}
     return str(message.get("content") or "")
 
 

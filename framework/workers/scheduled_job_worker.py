@@ -12,10 +12,10 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 import json
 import time
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 
 from framework.context.tool_context import service_principal_context
 from framework.database.connection import get_async_session, tenant_context
@@ -178,7 +178,7 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
                     "scheduled_run_at": scheduled_run_at,
                 },
             )
-            if advance_result.rowcount != 1:
+            if cast(CursorResult[Any], advance_result).rowcount != 1:
                 logger.warning(
                     f"Failed to advance scheduled job {job_id} while claiming occurrence {execution_key}",
                     event="worker.scheduled.claim_advance_mismatch",
@@ -251,7 +251,7 @@ async def reap_stale_executions(
             },
         )
         await session.commit()
-        return int(result.rowcount or 0)
+        return int(cast(CursorResult[Any], result).rowcount or 0)
 
 
 def _jsonb_param(value: Any) -> str | None:
@@ -272,7 +272,7 @@ async def _complete_execution(exec_id: str, status: str, error: str | None = Non
             {"id": exec_id, "status": status, "error": error, "result_json": _jsonb_param(result_json)},
         )
         await session.commit()
-        if not result.rowcount:
+        if not cast(CursorResult[Any], result).rowcount:
             logger.warning(
                 f"Scheduled job execution {exec_id} was not completed because it is no longer running",
                 event="worker.scheduled.complete_not_running",
@@ -291,7 +291,7 @@ async def _mark_execution_started(exec_id: str) -> bool:
             {"id": exec_id},
         )
         await session.commit()
-        started = bool(result.rowcount)
+        started = bool(cast(CursorResult[Any], result).rowcount)
         if not started:
             logger.warning(
                 f"Scheduled job execution {exec_id} could not be marked started",

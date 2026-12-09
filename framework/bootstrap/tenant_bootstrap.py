@@ -18,7 +18,7 @@ import json
 from typing import TYPE_CHECKING, Any, cast
 import uuid
 
-from sqlalchemy import Row, text
+from sqlalchemy import CursorResult, Row, text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent_name
@@ -377,7 +377,7 @@ async def _sync_relationships(db: PostgreSQLDatabase) -> int:
             {"system_agent_ids": list(name_to_id.values()), **edge_params},
         )
         await session.commit()
-    return inserted.rowcount
+    return cast(CursorResult[Any], inserted).rowcount
 
 
 async def _sync_sub_agent_counts(db: PostgreSQLDatabase) -> int:
@@ -399,7 +399,7 @@ async def _sync_sub_agent_counts(db: PostgreSQLDatabase) -> int:
             {"agent_ids": agent_ids},
         )
         await session.commit()
-        return result.rowcount or 0
+        return cast(CursorResult[Any], result).rowcount or 0
 
 
 def _prompt_snapshot_seeds(

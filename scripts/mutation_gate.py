@@ -751,8 +751,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M2-reasoning-effort",
         "framework/llm/model_registry.py",
-        'DEFAULT_REASONING_EFFORT = "low"',
-        'DEFAULT_REASONING_EFFORT = "high"',
+        'DEFAULT_REASONING_EFFORT: ReasoningEffortValue = "low"',
+        'DEFAULT_REASONING_EFFORT: ReasoningEffortValue = "high"',
         "Every turn jumps to high reasoning: large TTFT and cost regression.",
         ("tests/unit/framework/test_model_registry.py",),
     ),

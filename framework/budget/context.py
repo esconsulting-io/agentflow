@@ -119,10 +119,10 @@ class BudgetGuardrailIdentity(BaseModel):
     ) -> BudgetGuardrailIdentity:
         return cls(
             status=BudgetGuardrailResolutionStatus.RESOLVED,
-            primary_subject=primary_subject,
-            user_id=user_id,
-            team_ids=team_ids,
-            source_version=source_version,
+            primarySubject=primary_subject,
+            userId=user_id,
+            teamIds=team_ids,
+            sourceVersion=source_version,
         )
 
     @classmethod
@@ -134,13 +134,13 @@ class BudgetGuardrailIdentity(BaseModel):
     ) -> BudgetGuardrailIdentity:
         return cls(
             status=BudgetGuardrailResolutionStatus.RESOLVED_EMPTY,
-            primary_subject=primary_subject,
-            source_version=source_version,
+            primarySubject=primary_subject,
+            sourceVersion=source_version,
         )
 
     @classmethod
     def unavailable(cls, primary_subject: BudgetSubject) -> BudgetGuardrailIdentity:
-        return cls(status=BudgetGuardrailResolutionStatus.UNAVAILABLE, primary_subject=primary_subject)
+        return cls(status=BudgetGuardrailResolutionStatus.UNAVAILABLE, primarySubject=primary_subject)
 
 
 class BudgetContext(BaseModel):

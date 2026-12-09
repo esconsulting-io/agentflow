@@ -139,7 +139,7 @@ async def _build_prompt_blocks_for_request(
     agent_name: str,
     *,
     names: list[str] | None,
-    metadata_overrides: dict[str, dict[str, Any]],
+    metadata_overrides: Mapping[str, PromptBlockDefinition],
     eval_environment: str | None,
     is_evaluation: bool = False,
     raise_on_error: bool = False,

@@ -265,10 +265,11 @@ def _is_string_map(value: Any, *, item_check: Callable[[Any], bool]) -> bool:
 
 def _parse_row_filter(index: int, argument: str, spec: Any) -> RowFilter:
     operator = spec.get("operator") if isinstance(spec, dict) else None
-    expected_keys = {
+    keys_by_operator: dict[object, set[str]] = {
         "overlaps": {"operator", "values"},
         "selects": {"operator", "row", "sets"},
-    }.get(operator, {"operator", "row", "type"})
+    }
+    expected_keys = keys_by_operator.get(operator, {"operator", "row", "type"})
     if (
         operator not in _ROW_FILTER_OPERATORS
         or set(spec) != expected_keys

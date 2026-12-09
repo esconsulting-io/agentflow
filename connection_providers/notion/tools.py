@@ -138,7 +138,7 @@ async def search_notion(
         body["filter"] = {"property": "object", "value": object_type}
     if start_cursor is not None:
         body["start_cursor"] = start_cursor
-    payload = await runtime.connections.client("notion").json("POST", "/search", json=body)
+    payload = await runtime.require_connections().client("notion").json("POST", "/search", json=body)
     return {
         "results": [_summary(item) for item in payload["results"]],
         "next_cursor": payload["next_cursor"],
@@ -184,7 +184,7 @@ async def read_notion_page(
         start_cursor: The next_cursor of a previous read, to continue it.
     """
     notion_id = _notion_id(page_id, "read_notion_page")
-    notion = runtime.connections.client("notion")
+    notion = runtime.require_connections().client("notion")
     params: dict[str, Any] = {"page_size": 100}
     if start_cursor is not None:
         params["start_cursor"] = start_cursor
@@ -238,7 +238,9 @@ async def query_notion_database(
     }
     if start_cursor is not None:
         body["start_cursor"] = start_cursor
-    payload = await runtime.connections.client("notion").json("POST", f"/databases/{notion_id}/query", json=body)
+    payload = (
+        await runtime.require_connections().client("notion").json("POST", f"/databases/{notion_id}/query", json=body)
+    )
     return {
         "rows": [
             {

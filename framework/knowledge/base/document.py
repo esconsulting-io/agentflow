@@ -12,9 +12,9 @@ class Document(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     content: str = Field(description="Primary text content of the document")
     metadata: dict[str, Any] = Field(default_factory=dict)
-    chunk_index: int | None = Field(None, description="Index if this is a chunk of a larger document")
-    parent_doc_id: str | None = Field(None, description="ID of parent document if this is a chunk")
-    chunk_type: str | None = Field(None, description="Type of chunk (e.g., 'semantic', 'page', 'section')")
+    chunk_index: int | None = Field(default=None, description="Index if this is a chunk of a larger document")
+    parent_doc_id: str | None = Field(default=None, description="ID of parent document if this is a chunk")
+    chunk_type: str | None = Field(default=None, description="Type of chunk (e.g., 'semantic', 'page', 'section')")
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

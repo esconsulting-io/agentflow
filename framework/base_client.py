@@ -8,11 +8,11 @@ metadata helpers for declaring client dependencies.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import functools
 import logging
 import threading
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, TypeVar, cast
 
 T = TypeVar("T")
 CLIENT_DEPENDENCIES_ATTR = "__agentflow_client_dependencies__"
@@ -120,8 +120,9 @@ def client(name: str | None = None):
         if not issubclass(cls, BaseClientSingleton):
             raise TypeError(f"Class {cls.__name__} is not a subclass of BaseClientSingleton")
 
-        # Create singleton instance
-        instance = cls()
+        # Create singleton instance. A registered subclass supplies its own client_class, so its constructor
+        # takes no arguments; the base constructor's signature is not the subclass's.
+        instance = cast(Callable[[], BaseClientSingleton[Any]], cls)()
         client_name = name or instance.name
 
         # Import-time built-ins preserve the historical last-import-wins

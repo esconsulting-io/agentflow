@@ -84,7 +84,7 @@ def interactive_retryable_errors() -> tuple[type[Exception], ...]:
     return ProviderConnectionError, ProviderRateLimitError, ProviderUnavailableError, *sdk_transient_errors()
 
 
-def sdk_refuses_retry(exc: Exception) -> bool:
+def sdk_refuses_retry(exc: BaseException) -> bool:
     if "litellm.exceptions" not in sys.modules:
         return False
     from litellm.exceptions import AuthenticationError, BadRequestError, BudgetExceededError, PermissionDeniedError

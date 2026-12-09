@@ -1086,7 +1086,7 @@ class Agent(PromptMixin, Executable):
         set_agent_id(self._agent_context_id())
         set_agent_name(self.name)
 
-    async def run(self, input: str, **kwargs: Any) -> AsyncIterator[Event]:
+    async def run(self, input: str, **kwargs: Any) -> AsyncGenerator[Event, None]:
         """Bind this agent's context for the full execution.
 
         Sub-agent subclasses wrap ``_do`` to add progress or custom behavior, so
@@ -1815,7 +1815,7 @@ class Agent(PromptMixin, Executable):
         resolved_tenant_model: ResolvedTenantModel | None = None,
         context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
         defer_artifact_publication: bool = False,
-    ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
+    ) -> AsyncGenerator[tuple[Event | None, ChatTurnPayload | None], None]:
         """Stream a model turn from the run's prepared context, system messages and tools.
 
         Yields ``(event, None)`` for each streamed delta and a single final
@@ -2538,7 +2538,7 @@ class Agent(PromptMixin, Executable):
                     authoring_scope=ArtifactAuthoringScope(
                         conversation_id=context.conversation_id,
                         agent_call_id=context.call_id,
-                        root_call_id=context.root_call_id,
+                        root_call_id=context.resolved_root_call_id,
                         defer_publication=defer_artifact_publication,
                     ),
                 )
@@ -3821,7 +3821,7 @@ class Agent(PromptMixin, Executable):
         guardrail_run_id: str | None = None,
         guardrail_user_prompt: str | None = None,
         **kwargs,  # noqa: ARG002
-    ) -> AsyncIterator[Event]:
+    ) -> AsyncGenerator[Event, None]:
         """Main agent orchestration: thin wrapper that wires together the
         per-stage helpers — request-context prep, the per-turn loop, the
         forced no-tools final turn, and final metric emission. The per-turn
@@ -4690,7 +4690,7 @@ class Agent(PromptMixin, Executable):
         *,
         context: ExecutionContext,
         run_state: _RunState,
-    ) -> AsyncIterator[Event]:
+    ) -> AsyncGenerator[Event, None]:
         """Drive the turn loop: per-turn dispatch + forced final turn when max_turns hit."""
         requested_model = run_state.params.model or self.config.llm_config.get("model")
         resolved_model = run_state.resolved_tenant_model
@@ -5904,7 +5904,7 @@ class Agent(PromptMixin, Executable):
         scope = ArtifactAuthoringScope(
             conversation_id=context.conversation_id,
             agent_call_id=context.call_id,
-            root_call_id=context.root_call_id,
+            root_call_id=context.resolved_root_call_id,
         )
         with artifact_authoring_scope(scope):
             for artifact in turn_result.artifact_publications:
@@ -5928,7 +5928,7 @@ class Agent(PromptMixin, Executable):
                 scope = ArtifactAuthoringScope(
                     conversation_id=context.conversation_id,
                     agent_call_id=context.call_id,
-                    root_call_id=context.root_call_id,
+                    root_call_id=context.resolved_root_call_id,
                     defer_publication=True,
                 )
                 with artifact_authoring_scope(scope):

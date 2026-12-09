@@ -7,7 +7,7 @@ LLM features and retry logic handled by dedicated modules.
 
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -205,6 +205,11 @@ class ExecutionContext:
             raise ValueError("seq_block_end requires an initial_seq inside the owned block")
         if self.root_call_id is None:
             self.root_call_id = self.call_id
+
+    @property
+    def resolved_root_call_id(self) -> str:
+        """``root_call_id`` as ``__post_init__`` defaults it: this execution's own ``call_id`` at the root."""
+        return self.root_call_id if self.root_call_id is not None else self.call_id
 
     @property
     def execution_role(self) -> ExecutionType:
@@ -1119,8 +1124,8 @@ class Executable(ABC):
         if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL) and base_error_info.get("tool_name") == self.name:
             base_error_info = {**base_error_info, "tool_display_name": self._resolve_display_name(self.label)}
         explicit_retryable = getattr(e, "is_retryable", None)
-        if explicit_retryable is None and isinstance(base_error_info.get("retryable"), bool):
-            explicit_retryable = base_error_info["retryable"]
+        if explicit_retryable is None and isinstance(stored_retryable := base_error_info.get("retryable"), bool):
+            explicit_retryable = stored_retryable
         error_classification = classify_agent_chat_error(
             error_type=safe_error_type,
             error_message=safe_error_message,
@@ -1438,7 +1443,7 @@ class Executable(ABC):
         }
 
     @abstractmethod
-    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncGenerator[Event, None]:
         """Execute core business logic. Yield Event.delta() for results."""
         raise NotImplementedError("Subclasses must implement _do method")
         if False:  # pragma: no cover

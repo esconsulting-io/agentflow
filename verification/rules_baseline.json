@@ -1240,7 +1240,7 @@
       "framework/services/response_write_fences.py": 2390,
       "framework/services/tenant_llm_service.py": 3519,
       "framework/streaming/artifact_middleware.py": 2717,
-      "framework/tools/tool.py": 2670
+      "framework/tools/tool.py": 2669
     },
     "ORG-2/local-string-validator": {
       "framework/artifacts/authored_content.py": 1,

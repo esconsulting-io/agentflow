@@ -1,7 +1,7 @@
 """Sub-agent relationships, configuration, and resource assignments."""
 
 import json
-from typing import Any
+from typing import Any, cast
 import uuid
 
 import sqlalchemy as sa
@@ -687,7 +687,7 @@ class AgentConfigurationService:
                 name,
                 owner_agent_id=agent_id,
                 role=ExecutionType.SUB_AGENT.value,
-                rows=await db.list_prompt_blocks(),
+                rows=[*await db.list_prompt_blocks()],
             )
             block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
@@ -1018,7 +1018,7 @@ class AgentConfigurationService:
             )
             parent_ids = [str(parent_id) for parent_id in parent_result.scalars().all()]
             delete_result = await session.execute(sa.delete(AgentModel).where(AgentModel.id == agent_id))
-            success = bool(delete_result.rowcount)
+            success = bool(cast(sa.CursorResult[Any], delete_result).rowcount)
             if success:
                 for active_parent_id in parent_ids:
                     await AgentConfigurationService._write_parent_sub_agent_count(session, active_parent_id)

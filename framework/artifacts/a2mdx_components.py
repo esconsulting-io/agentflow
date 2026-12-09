@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 import json
@@ -278,7 +278,7 @@ def _table_column_contracts(raw_columns: JsonValue) -> list[tuple[str, str]]:
     return contracts
 
 
-def _validate_table_rows(rows: list[JsonValue], contracts: list[tuple[str, str]], row_key: str | None) -> None:
+def _validate_table_rows(rows: Sequence[JsonValue], contracts: list[tuple[str, str]], row_key: str | None) -> None:
     ids: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
@@ -315,7 +315,7 @@ def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> N
     _validate_table_rows(rows, contracts, attributes.get("row_key", "id"))
 
 
-def validate_table_view(attributes: dict[str, str], rows: list[JsonValue]) -> None:
+def validate_table_view(attributes: dict[str, str], rows: Sequence[JsonValue]) -> None:
     """Validate a dataset-bound table with the Table cell and column contracts.
 
     Dataset rows come from a cached tool result already bounded by the result
@@ -866,10 +866,10 @@ def _validate_annotations(
         )
     order = {label: index for index, label in reversed(list(enumerate(labels))) if isinstance(label, str)}
     values = [
-        float(row[key])
+        float(value)
         for row in rows
         for key in value_keys
-        if isinstance(row.get(key), (int, float)) and not isinstance(row.get(key), bool)
+        if isinstance(value := row.get(key), (int, float)) and not isinstance(value, bool)
     ]
 
     def position(point: JsonValue, field: str) -> float:
@@ -890,7 +890,7 @@ def _validate_annotations(
             if not min(known) <= moment <= max(known):
                 raise ValueError(
                     f"Chart annotation {field} {point!r} is outside the data's range "
-                    f"{min(labels, key=_axis_moment)}..{max(labels, key=_axis_moment)}"
+                    f"{labels[moments.index(min(known))]}..{labels[moments.index(max(known))]}"
                 )
             return (moment - min(known)).total_seconds()
         if not isinstance(point, str) or point not in order:

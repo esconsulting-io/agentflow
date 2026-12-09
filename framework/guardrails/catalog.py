@@ -478,7 +478,7 @@ async def set_guardrail_setting(
             cadence=cleaned_cadence,
             check_every_n_messages=cleaned_count,
             on_violation=cleaned_action,
-            available=current["available"] if available is None else available,
+            available=cast(bool, current["available"]) if available is None else available,  # untyped catalog row
             updated_by=updated_by,
         )
         if row is None:

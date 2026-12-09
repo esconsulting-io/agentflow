@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
+LimitName = Literal["read_path", "chat", "chat_first_token"]
+
 
 class CampaignModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -45,7 +47,7 @@ class Campaign(CampaignModel):
     model: str = Field(default="anthropic/claude-sonnet-4-6", min_length=1)
     prompt: str = Field(default="Say hello in one short sentence.", min_length=1)
     expected_answer: str = Field(default="pong " * 39 + "pong", min_length=1)
-    p95_limits_ms: dict[Literal["read_path", "chat", "chat_first_token"], float] = Field(default_factory=dict)
+    p95_limits_ms: dict[LimitName, float] = Field(default_factory=dict)
     ecs_service: str | None = None
     aurora_cluster: str | None = None
     aws_region: str | None = None

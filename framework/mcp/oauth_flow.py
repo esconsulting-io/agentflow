@@ -44,7 +44,7 @@ from mcp.shared.auth import (
     TokenEndpointAuthMethod,
 )
 from mcp.shared.auth_utils import resource_url_from_server_url
-from pydantic import StrictBool
+from pydantic import AnyUrl, StrictBool
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -519,7 +519,7 @@ async def resolve_client(
             client_info = OAuthClientInformationFull(
                 client_id=server.oauth_client_id,
                 client_secret=client_secret,
-                redirect_uris=[redirect_uri],
+                redirect_uris=[AnyUrl(redirect_uri)],
                 token_endpoint_auth_method=auth_method,
                 grant_types=_client_grant_types(discovered),
                 response_types=["code"],
@@ -544,7 +544,7 @@ async def resolve_client(
     )
     try:
         client_metadata = OAuthClientMetadata(
-            redirect_uris=[redirect_uri],
+            redirect_uris=[AnyUrl(redirect_uri)],
             token_endpoint_auth_method=auth_method,
             grant_types=_client_grant_types(discovered),
             response_types=["code"],
@@ -1386,7 +1386,7 @@ async def mark_oauth_flow_completed(*, state: str, session: AsyncSession | None 
                 expires_at=utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
             )
         )
-        if result.rowcount != 1:
+        if cast(sa.CursorResult[Any], result).rowcount != 1:
             raise McpOauthFlowError("MCP OAuth flow changed before completion")
 
     if session is not None:

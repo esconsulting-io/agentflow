@@ -25,6 +25,12 @@ from framework.llm.model_registry import (
 from framework.llm.operation_catalog import OPERATION_CATALOG_DIGEST, OPERATION_EFFECTIVE_FROM, OPERATION_PRICES
 
 
+def _published_rate(rate: Decimal | None) -> Decimal:
+    if rate is None:  # An unpublished bucket: the same error ProviderRateEntry raises for a missing price.
+        raise TypeError("unit_price must be a Decimal")
+    return rate
+
+
 def code_catalog_rate_card(*, model: str, provider: str, operation: str = "chat_completion") -> ProviderRateCard:
     """Materialize an immutable schedule; historical scope policy cannot select rates."""
     canonical = get_canonical_model_id(model) or model
@@ -45,6 +51,7 @@ def code_catalog_rate_card(*, model: str, provider: str, operation: str = "chat_
         spec = get_code_model_spec(canonical)
         if not spec.decision_question_types or spec.cost_per_1k_tokens is None:
             raise ProviderRateCardMissingEntryError(f"No reviewed decision price for {model!r}")
+        rates = spec.cost_per_1k_tokens
         entries = tuple(
             ProviderRateEntry(
                 model=canonical,
@@ -52,7 +59,7 @@ def code_catalog_rate_card(*, model: str, provider: str, operation: str = "chat_
                 meter=meter,
                 unit="token",
                 unit_size=Decimal(1000),
-                unit_price=spec.cost_per_1k_tokens[bucket],
+                unit_price=_published_rate(rates[bucket]),
             )
             for meter, bucket in (("input_tokens", "input"), ("output_tokens", "output"))
         )

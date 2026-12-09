@@ -101,7 +101,7 @@ async def search_google_drive_files(
         params["orderBy"] = "modifiedTime desc"
     if page_token is not None:
         params["pageToken"] = page_token
-    payload = await runtime.connections.client("google_drive").json("GET", "/files", params=params)
+    payload = await runtime.require_connections().client("google_drive").json("GET", "/files", params=params)
     return {
         "files": [_file_summary(item) for item in payload["files"]],
         "next_page_token": payload.get("nextPageToken"),
@@ -135,7 +135,7 @@ async def read_google_drive_file(file_id: str, *, runtime: ToolRuntimeContext) -
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
-    drive = runtime.connections.client("google_drive")
+    drive = runtime.require_connections().client("google_drive")
     metadata = await drive.json(
         "GET", f"/files/{file_id}", params={"fields": _FILE_FIELDS, "supportsAllDrives": "true"}
     )

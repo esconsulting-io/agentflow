@@ -60,7 +60,7 @@ class TextContentPatch(_EditModel):
 ArtifactContentPatch = Annotated[JsonContentPatch | TextContentPatch, Field(discriminator="format")]
 
 
-def _json_patch_test_matches(left: JsonValue, right: JsonValue) -> bool:
+def _json_patch_test_matches(left: object, right: object) -> bool:
     # RFC 6902 compares numbers numerically, but booleans must remain distinct, including in containers.
     if isinstance(left, bool) != isinstance(right, bool):
         return False

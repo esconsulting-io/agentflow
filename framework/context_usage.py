@@ -38,7 +38,7 @@ _CATEGORY_DEFS: tuple[tuple[str, str], ...] = (
     ("tools", "Tools"),
     ("conversation", "Conversation"),
 )
-_CATEGORY_LABELS = dict(_CATEGORY_DEFS)
+_CATEGORY_LABELS: dict[str, str] = dict(_CATEGORY_DEFS)
 _CATEGORY_ORDER = [category_id for category_id, _label in _CATEGORY_DEFS]
 
 _PROMPT_BLOCK_RE = re.compile(

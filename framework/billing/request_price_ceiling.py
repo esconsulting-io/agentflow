@@ -103,7 +103,9 @@ def estimate_image_reservation(snapshot: AttemptPriceSnapshot, quantities: Mappi
         rate.unit != "token" or rate.dimensions for rate in snapshot.rates
     ):
         raise AuthorityUnavailable("Image admission requires captured prices for its token meters")
-    ceiling = sum(Decimal(quantities[rate.meter]) * rate.unit_price / rate.unit_size for rate in snapshot.rates)
+    ceiling = sum(
+        (Decimal(quantities[rate.meter]) * rate.unit_price / rate.unit_size for rate in snapshot.rates), Decimal(0)
+    )
     ceiling = ceiling.quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
     usd_units(ceiling)
     return replace(snapshot, conservative=False, ceiling_usd=ceiling)
@@ -128,7 +130,10 @@ def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
         or request_params["n"] != 1
     ):
         raise AuthorityUnavailable("Image admission requires one output and a nonempty text prompt")
-    if get_model_spec(model).provider == "openai":
+    spec = get_model_spec(model)
+    if spec is None:  # validate_image_generation_model_id accepted it, so the registry has it.
+        raise RuntimeError(f"Image model {model!r} has no registry spec")
+    if spec.provider == "openai":
         assert options.size is not None and options.quality is not None
         # GPT Image 2.6's published calculator: quality grid, half-even short edge, then area and quality scaling.
         # https://developers.openai.com/api/docs/guides/image-generation#calculating-costs
@@ -139,8 +144,10 @@ def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
         image_tokens = ceil(base_tokens * {"low": Fraction(42, 10), "medium": Fraction(33, 10)}.get(options.quality, 1))
         text_tokens = 0
     else:
+        if options.size is None:  # for_model fills the model's default size.
+            raise RuntimeError(f"Image model {model!r} resolved no size")
         image_tokens = {"1K": 1120, "2K": 1680, "4K": 2520}[options.size]
-        text_tokens = get_model_spec(model).max_tokens  # Explicit output limit, including thinking.
+        text_tokens = spec.max_tokens  # Explicit output limit, including thinking.
     if text_tokens is None:
         raise AuthorityUnavailable("Image admission requires a captured output-token limit")
     return {

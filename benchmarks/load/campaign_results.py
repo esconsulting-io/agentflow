@@ -1,9 +1,12 @@
 """Keep global k6 distributions and tenant outcomes separate in campaign reports."""
 
+from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
 from typing import Any
+
+from benchmarks.load.campaign_config import LimitName
 
 
 def measurements(summary: dict[str, Any], *, profile: str, tenant: str | None = None) -> dict[str, Any]:
@@ -44,7 +47,7 @@ def measurements(summary: dict[str, Any], *, profile: str, tenant: str | None = 
     }
 
 
-def assess(stage: dict, summary: dict, limits: dict[str, float], exit_code: int) -> dict:
+def assess(stage: dict, summary: dict, limits: Mapping[LimitName, float], exit_code: int) -> dict:
     """A failing tenant fails the stage even when its global average passes."""
     overall = measurements(summary, profile=stage["profile"])
     tenants = {name: measurements(summary, profile=stage["profile"], tenant=name) for name in stage["tenants"]}

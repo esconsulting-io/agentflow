@@ -307,6 +307,10 @@ def check_runner_end_to_end(checks: Checks) -> None:
 def check_destination_isolation(checks: Checks, database_url: str | None) -> None:
     local = make_url(database_url or "postgresql://postgres:postgres@localhost:5432/loadtest")
 
+    database = local.database
+    if database is None:
+        raise ValueError("the isolation check needs a database URL that names a database")
+
     def destination(marker: str, **overrides: str) -> subprocess.CompletedProcess:
         pinned = {
             "DATABASE_URL": local.render_as_string(hide_password=False),
@@ -324,7 +328,7 @@ def check_destination_isolation(checks: Checks, database_url: str | None) -> Non
                 sys.executable,
                 str(LOAD_DIR / "destination.py"),
                 "--tenant",
-                local.database,
+                database,
                 "--port",
                 str(local.port),
                 "--marker",

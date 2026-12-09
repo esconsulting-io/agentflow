@@ -35,6 +35,7 @@ header instead and only works against a local development server.
 
 import argparse
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -43,7 +44,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -392,7 +393,8 @@ def main() -> int:
 
     args = parser.parse_args()
     # Child processes write to the same stream; unbuffered keeps the lines in order.
-    sys.stdout.reconfigure(line_buffering=True)
+    # typeshed types sys.stdout as TextIO; at process start it is the interpreter's TextIOWrapper.
+    cast(io.TextIOWrapper, sys.stdout).reconfigure(line_buffering=True)
     return args.handler(args)
 
 

@@ -227,13 +227,14 @@ async def persist_trace_phase_completion(context: ExecutionContext, event: Event
         or not is_trace_phase_event(event)
     ):
         return
-    if not isinstance(event.content, dict):
+    metadata = event.metadata
+    if metadata is None or not isinstance(event.content, dict):
         return
 
-    phase_name = event.metadata.additional_data.get("phase_name")
+    phase_name = metadata.additional_data.get("phase_name")
     if not isinstance(phase_name, str) or not phase_name:
         return
-    label = event.metadata.display_name or event.metadata.additional_data.get("label")
+    label = metadata.display_name or metadata.additional_data.get("label")
     if not isinstance(label, str) or not label:
         return
     started_at = event.content.get("started_at")
@@ -370,13 +371,11 @@ def completed_phase_events(
         input_data={},
     )
     end_event = phase.end_event(context, result=result, ended_at=ended_at)
-    if end_additional_data:
+    end_metadata = end_event.metadata
+    if end_additional_data and end_metadata is not None:
         end_event = replace(
             end_event,
-            metadata=replace(
-                end_event.metadata,
-                additional_data={**end_event.metadata.additional_data, **end_additional_data},
-            ),
+            metadata=replace(end_metadata, additional_data={**end_metadata.additional_data, **end_additional_data}),
         )
     return [phase.start_event(), end_event]
 

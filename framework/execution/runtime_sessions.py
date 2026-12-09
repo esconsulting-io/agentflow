@@ -59,9 +59,12 @@ def _scope_members(context_document: dict[str, Any]) -> tuple[tuple[int, str, st
         provider = raw_scope.get("provider")
         scope_type = raw_scope.get("scopeType")
         scope_id = raw_scope.get("scopeId")
-        if not all(isinstance(value, str) and value.strip() for value in (provider, scope_type, scope_id)):
+        stripped = [
+            value.strip() for value in (provider, scope_type, scope_id) if isinstance(value, str) and value.strip()
+        ]
+        if len(stripped) != 3:
             raise ValueError("Runtime session scopePath members require provider, scopeType, and scopeId.")
-        members.append((position, provider.strip(), scope_type.strip(), scope_id.strip()))
+        members.append((position, stripped[0], stripped[1], stripped[2]))
     return tuple(members)
 
 

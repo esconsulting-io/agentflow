@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, TypeAlias, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, TypeAlias, get_args, overload
 
 from pydantic import (
     AfterValidator,
@@ -20,6 +20,7 @@ from pydantic import (
     WithJsonSchema,
     model_validator,
 )
+from typing_extensions import TypeIs
 
 from framework.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, EmbeddingCapabilities
 from framework.llm.operation_catalog import OPERATION_PRICES
@@ -117,8 +118,14 @@ ReasoningDisplay: TypeAlias = Literal["none", "summary", "full"]
 # Responses API ``/responses/compact`` endpoint (OpenAI and xAI).
 NativeCompaction: TypeAlias = Literal["none", "responses_compact", "anthropic_compact"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
-DEFAULT_REASONING_EFFORT = "low"
+DEFAULT_REASONING_EFFORT: ReasoningEffortValue = "low"
 REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
+
+
+def is_reasoning_effort(value: str) -> TypeIs[ReasoningEffortValue]:
+    return value in REASONING_EFFORT_VALUES
+
+
 REASONING_EFFORT_RANK: dict[str, int] = {
     "none": 0,
     "minimal": 1,
@@ -192,12 +199,14 @@ class ReasoningCapabilities:
         """
         if supported_efforts is None:
             return NO_REASONING_CONTROLS
-        efforts = tuple(supported_efforts)
-        if not efforts:
+        if not supported_efforts:
             raise ValueError("reasoning-capable models must declare at least one supported reasoning effort")
-        if any(effort not in REASONING_EFFORT_VALUES for effort in efforts) or len(set(efforts)) != len(efforts):
+        efforts: tuple[ReasoningEffortValue, ...] = tuple(
+            effort for effort in supported_efforts if is_reasoning_effort(effort)
+        )
+        if len(efforts) != len(supported_efforts) or len(set(efforts)) != len(efforts):
             raise ValueError("reasoning.supported_efforts must contain unique known values")
-        default_effort = (
+        default_effort: ReasoningEffortValue = (
             DEFAULT_REASONING_EFFORT
             if DEFAULT_REASONING_EFFORT in efforts
             else min(efforts, key=lambda candidate: REASONING_EFFORT_RANK[candidate])
@@ -840,6 +849,10 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     return _code_model_specs()[canonical_id]
 
 
+@overload
+def get_model_provider(model: str, *, default: str | RequiredProvider = ...) -> str: ...
+@overload
+def get_model_provider(model: str, *, default: str | None | RequiredProvider) -> str | None: ...
 def get_model_provider(model: str, *, default: str | None | RequiredProvider = PROVIDER_REQUIRED) -> str | None:
     """Return the application/provider-key owner for a model.
 

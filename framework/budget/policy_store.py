@@ -381,9 +381,10 @@ def registered_budget_policy_default(policy_id: str) -> BudgetPolicyDocument:
     if policy_id != "default":
         raise ValueError(f"Budget policy template {policy_id!r} is not registered")
     return BudgetPolicyDocument(
-        monthly_cap_usd=LLM_BUDGET_PER_TENANT,
+        # Decimal(str(float)) is the value pydantic's float-to-Decimal validation produced from the float.
+        monthly_cap_usd=Decimal(str(LLM_BUDGET_PER_TENANT)),
         user_budget_enabled=LLM_BUDGET_PER_USER_ENABLED_DEFAULT,
-        user_monthly_cap_usd=(LLM_BUDGET_PER_USER if LLM_BUDGET_PER_USER_ENABLED_DEFAULT else None),
+        user_monthly_cap_usd=(Decimal(str(LLM_BUDGET_PER_USER)) if LLM_BUDGET_PER_USER_ENABLED_DEFAULT else None),
     )
 
 

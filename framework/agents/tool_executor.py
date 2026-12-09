@@ -1719,9 +1719,9 @@ class ToolExecutor:
             if owner_id is not None:
                 tool_names_by_owner.setdefault(owner_id, (set(), owner_fingerprints))[0].add(requested_name)
         recheck_tools = bool(tool_names_by_owner)
-        recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
+        relationship_parent_id = self.sub_agent_parent_id if requested_sub_agent_ids else None
         unavailable_sub_agent_ids: frozenset[str] = frozenset()
-        if recheck_tools or recheck_relationships:
+        if recheck_tools or relationship_parent_id is not None:
             # A DB round trip that every tool in the batch waits behind, on the
             # deliberately small per-tenant pool. It is the serial head of the
             # dispatch phase, so time spent here is not time spent in any tool.
@@ -1748,11 +1748,11 @@ class ToolExecutor:
                             session=recheck_session,
                             runtime_fingerprints=self.runtime_tool_fingerprints,
                         )
-                    if recheck_relationships:
+                    if relationship_parent_id is not None:
                         try:
                             await require_active_sub_agent_relationships(
                                 db,
-                                self.sub_agent_parent_id,
+                                relationship_parent_id,
                                 requested_sub_agent_ids,
                                 self.expected_sub_agent_fingerprints,
                                 session=recheck_session,
@@ -3194,7 +3194,7 @@ class ToolExecutor:
                     setup_errors[0][1]
                 )
 
-        async def _handle_sub_agent_approval_if_needed() -> Event | None:
+        async def _handle_sub_agent_approval_if_needed(tool_name: str, tool_call_id: str) -> Event | None:
             if not (is_sub_agent and tool_obj is not None and effective_approval and effective_approval.enabled):
                 return None
             async for approval_event in handle_executable_approval_workflow(
@@ -3727,7 +3727,7 @@ class ToolExecutor:
 
             sub_agent_approval_terminal_event = None
             if tool_blocking and is_sub_agent:
-                sub_agent_approval_terminal_event = await _handle_sub_agent_approval_if_needed()
+                sub_agent_approval_terminal_event = await _handle_sub_agent_approval_if_needed(tool_name, tool_call_id)
                 if "blocking" in sub_agent_control_field_names:
                     tool_args["blocking"] = tool_blocking
                 raw_args = json.dumps(tool_args, ensure_ascii=False)

@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
 import os
 import re
-from typing import Any
+from typing import Any, LiteralString, cast
 from urllib.parse import unquote, urlparse
 
 import psycopg
@@ -240,7 +240,8 @@ def register_migrated_tenant(
         catalog = read_catalog(*record)
         plan = migrations.build_migration_plan()
         expected = {index: target.head for index, target in enumerate(plan.targets)}
-        rows = conn.execute(lineage_query(plan)).fetchall()
+        # psycopg types queries as LiteralString; lineage_query quotes its validated schema identifiers (QRY-5).
+        rows = conn.execute(cast(LiteralString, lineage_query(plan))).fetchall()
         if len(rows) != len(expected) or dict(rows) != expected:
             raise RuntimeError(
                 f"Database {tenant!r} requires the current Core and extension migrations before adoption"

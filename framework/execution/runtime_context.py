@@ -547,7 +547,7 @@ _RUNTIME_CONTEXT_FIELD_NAMES = frozenset(
         "oauth_continuation_authority",
     }
 )
-_PROMPT_BLOCK_DEFINITION_FIELDS = frozenset(PromptBlockDefinition.model_fields)
+_PROMPT_BLOCK_DEFINITION_FIELDS: set[str] = set(PromptBlockDefinition.model_fields)  # pydantic types include= as set
 
 
 def _set_optional(payload: dict[str, Any], key: str, value: Any) -> None:

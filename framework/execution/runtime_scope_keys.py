@@ -16,12 +16,14 @@ def canonical_scope_partition(tenant_name: str, scope_path: list[dict[str, Any]]
         provider = raw.get("provider")
         scope_type = raw.get("scopeType")
         scope_id = raw.get("scopeId")
-        if any(
-            not isinstance(value, str) or not value or value != value.strip()
+        segment = [
+            value
             for value in (provider, scope_type, scope_id)
-        ):
+            if isinstance(value, str) and value and value == value.strip()
+        ]
+        if len(segment) != 3:
             raise ValueError("Runtime scope path segments require canonical provider, scopeType, and scopeId strings.")
-        segments.append([provider, scope_type, scope_id])
+        segments.append(segment)
     canonical = {"path": segments, "tenant": tenant_name, "version": 1}
     digest = hashlib.sha256(_canonical_payload_bytes(canonical)).hexdigest()
     return f"scope:v1:sha256:{digest}"

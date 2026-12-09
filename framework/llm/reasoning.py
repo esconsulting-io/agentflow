@@ -16,6 +16,7 @@ from framework.llm.model_registry import (
     ReasoningCapabilities,
     ReasoningEffortValue,
     get_model_spec,
+    is_reasoning_effort,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
@@ -86,7 +87,7 @@ class ReasoningConfig(BaseModel):
         """The config that selects one flat effort value: ``"none"`` disables reasoning, ``None`` keeps the default."""
         if effort is None:
             return cls()
-        if effort not in REASONING_EFFORT_VALUES:
+        if not is_reasoning_effort(effort):
             supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
             raise ValueError(f"reasoning effort must be one of: {supported}")
         if effort == "none":

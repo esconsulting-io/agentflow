@@ -219,9 +219,14 @@ async def capture_provider_charge_plan(
         )
     except ExtensionModelPricingNotEffectiveError as exc:
         raise ModelPricingMissingError(model) from exc
-    extension_provenance = extension_selection.provenance if extension_selection is not None else None
     extension_owned_bedrock_pricing = extension_selection is not None
-    use_extension_pricing = extension_selection is not None and extension_selection.authority == "extension_model_spec"
+    # Set exactly when the extension's model spec is the pricing authority.
+    extension_provenance = (
+        extension_selection.provenance
+        if extension_selection is not None and extension_selection.authority == "extension_model_spec"
+        else None
+    )
+    use_extension_pricing = extension_provenance is not None
     rate_card = None
     if extension_owned_bedrock_pricing:
         if not tenant_id:
@@ -249,7 +254,7 @@ async def capture_provider_charge_plan(
             raise LLMUsageAccountingError(
                 f"Exact Bedrock inference profile is not active or visible for {canonical_model!r}"
             )
-    if use_extension_pricing:
+    if extension_provenance is not None:
         try:
             rate_card = build_extension_model_spec_rate_card(
                 model_id=canonical_model,
@@ -310,7 +315,7 @@ async def capture_provider_charge_plan(
         rate_card=rate_card,
         requested_cache_write_ttl=requested_cache_write_ttl,
         pricing_authority="extension_model_spec" if use_extension_pricing else "provider_rate_card",
-        extension_pricing_digest=(extension_provenance.content_digest if use_extension_pricing else None),
+        extension_pricing_digest=(extension_provenance.content_digest if extension_provenance is not None else None),
         requires_price_snapshot=extension_owned_bedrock_pricing,
     )
     return charge_plan

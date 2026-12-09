@@ -2646,13 +2646,13 @@ async def _consume_background_runner_events(
         if event.type == EventType.END and event.call_id == tool_call_id and isinstance(event.content, dict):
             run_metadata = end_event_run_metadata(event.content)
         if event.type == EventType.ERROR or (event.type == EventType.END and isinstance(event.content, dict)):
-            background_result = (
-                event.content if event.type == EventType.ERROR else get_full_tool_result(event.content.get("result"))
-            )
             if event.type == EventType.ERROR:
+                background_result = event.content
                 diagnostics = summarize_llm_stream_diagnostics(terminal_metadata.get("llm_stream_diagnostics"))
                 if diagnostics and isinstance(background_result, dict):
                     background_result = {**background_result, "llm_stream_diagnostics": diagnostics}
+            elif isinstance(event.content, dict):  # Always true: an END reaches here only with dict content.
+                background_result = get_full_tool_result(event.content.get("result"))
             terminal_outcome, metadata_status = terminal_outcome_from_metadata(terminal_metadata)
             if terminal_outcome is not None:
                 if role == "sub-agent":

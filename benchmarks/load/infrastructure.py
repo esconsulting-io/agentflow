@@ -53,7 +53,7 @@ class InfrastructureWatch:
 
     def _client(self, name: str) -> Any:
         if self._session is None:
-            import boto3
+            import boto3.session
 
             self._session = boto3.session.Session(region_name=self._region)
         return self._session.client(name)
@@ -189,14 +189,14 @@ class InfrastructureWatch:
                 ),
             )
             record["ecs"] = ecs
-        if self._aurora_cluster:
-            aurora: dict[str, Any] = {"cluster": self._aurora_cluster}
+        if aurora_cluster := self._aurora_cluster:
+            aurora: dict[str, Any] = {"cluster": aurora_cluster}
             self._collect(
                 "Aurora CloudWatch metrics",
                 aurora,
                 "metrics",
                 lambda: self._metric_series(
-                    "AWS/RDS", AURORA_METRICS, [{"Name": "DBClusterIdentifier", "Value": self._aurora_cluster}]
+                    "AWS/RDS", AURORA_METRICS, [{"Name": "DBClusterIdentifier", "Value": aurora_cluster}]
                 ),
             )
             record["aurora"] = aurora

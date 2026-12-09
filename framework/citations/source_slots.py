@@ -14,9 +14,10 @@ _MISSING = object()
 
 def _at(value: Any, path: SourcePath) -> Any:
     for token in path:
-        if (isinstance(token, str) and isinstance(value, Mapping) and token in value) or (
-            type(token) is int and isinstance(value, list) and 0 <= token < len(value)
-        ):
+        # Separate branches narrow the token to the key type of the container it indexes.
+        if isinstance(token, str) and isinstance(value, Mapping) and token in value:  # noqa: SIM114
+            value = value[token]
+        elif type(token) is int and isinstance(value, list) and 0 <= token < len(value):
             value = value[token]
         else:
             return _MISSING

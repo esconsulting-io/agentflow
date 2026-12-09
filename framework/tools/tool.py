@@ -12,7 +12,7 @@ import contextvars
 import copy
 from dataclasses import replace
 from datetime import datetime
-from functools import cached_property
+from functools import cached_property, partial
 import inspect
 import json
 import math
@@ -475,13 +475,13 @@ class Tool(Executable):
         directory_fields: Sequence[str] = (),
         # Optional metadata for tools that call an LLM internally.
         llm_usage: dict[str, Any] | None = None,
-        # Developer-facing execution policy.
-        auth: ToolAuth | None = None,
+        # Developer-facing execution policy; auth and runtime_visibility are validated (stored MCP values are str).
+        auth: str | None = None,
         supports_async: bool = False,
         concurrency: ToolConcurrencyMode = "bounded",
         parallel_safe: bool = False,
         side_effects: ToolSideEffects = "unclassified",
-        runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
+        runtime_visibility: str | None = TOOL_RUNTIME_VISIBILITY_ALWAYS,
         # Whether the tool only acts on sub-agents the calling agent delegates to.
         requires_sub_agents: bool = False,
         # Artifact types the tool produces; the tool is offered only when all are available to the run.
@@ -1429,8 +1429,7 @@ class Tool(Executable):
             # its authenticated principal for scoped credential checks.
             execution_context = contextvars.copy_context()
             result = await run_with_timeout(
-                execution_context.run,
-                execute_sync,
+                partial(execution_context.run, execute_sync),  # partial keeps the export result type
                 timeout=execution_timeout,
                 wrap_errors=False,
                 _executor=get_sandbox_tool_executor(),
@@ -2047,7 +2046,7 @@ class Tool(Executable):
             tool_name=self.name,
         )
 
-    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncGenerator[Event, None]:
         """Run one call; a tool error leaves carrying each bound system value's label, never its value, and a refused
         model the workspace fixed is reported to the admin who can change it."""
         locked_arguments = kwargs.get("locked_arguments")
@@ -2077,7 +2076,7 @@ class Tool(Executable):
                 conceal_bound_values(exc, locked_arguments, runtime)
             raise
 
-    async def _do_call(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+    async def _do_call(self, input: str, context: ExecutionContext, **kwargs) -> AsyncGenerator[Event, None]:
         """
         Execute the wrapped function using Executable protocol.
 

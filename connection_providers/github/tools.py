@@ -84,8 +84,10 @@ async def list_github_repositories(limit: Limit = 30, page: Page = 1, *, runtime
         limit: Repositories per page.
         page: Page number, starting at 1.
     """
-    items = await runtime.connections.client("github").json(
-        "GET", "/user/repos", params={"per_page": limit, "page": page, "sort": "updated"}
+    items = (
+        await runtime.require_connections()
+        .client("github")
+        .json("GET", "/user/repos", params={"per_page": limit, "page": page, "sort": "updated"})
     )
     return {
         "repositories": [
@@ -128,8 +130,10 @@ async def search_github_issues(
         limit: Results per page.
         page: Page number, starting at 1.
     """
-    payload = await runtime.connections.client("github").json(
-        "GET", "/search/issues", params={"q": query, "per_page": limit, "page": page}
+    payload = (
+        await runtime.require_connections()
+        .client("github")
+        .json("GET", "/search/issues", params={"q": query, "per_page": limit, "page": page})
     )
     return {
         "total_count": payload["total_count"],
@@ -166,7 +170,7 @@ async def get_github_issue(
         number: The issue or pull request number.
     """
     base = _repository_path(repository, "get_github_issue")
-    github = runtime.connections.client("github")
+    github = runtime.require_connections().client("github")
     issue = await github.json("GET", f"{base}/issues/{number}")
     comments = await github.json("GET", f"{base}/issues/{number}/comments", params={"per_page": 100})
     return {
@@ -201,7 +205,7 @@ async def get_github_pull_request(
         number: The pull request number.
     """
     base = _repository_path(repository, "get_github_pull_request")
-    github = runtime.connections.client("github")
+    github = runtime.require_connections().client("github")
     pull = await github.json("GET", f"{base}/pulls/{number}")
     files = await github.json("GET", f"{base}/pulls/{number}/files", params={"per_page": 100})
     return {
@@ -256,8 +260,10 @@ async def search_github_code(
         limit: Results per page.
         page: Page number, starting at 1.
     """
-    payload = await runtime.connections.client("github").json(
-        "GET", "/search/code", params={"q": query, "per_page": limit, "page": page}
+    payload = (
+        await runtime.require_connections()
+        .client("github")
+        .json("GET", "/search/code", params={"q": query, "per_page": limit, "page": page})
     )
     return {
         "total_count": payload["total_count"],
@@ -313,7 +319,7 @@ async def read_github_file(
     """
     url = f"{_repository_path(repository, 'read_github_file')}/contents/{_contents_path(path, 'read_github_file')}"
     params = {"ref": ref} if ref is not None else {}
-    github = runtime.connections.client("github")
+    github = runtime.require_connections().client("github")
     payload = await github.json("GET", url, params=params)
     result: dict[str, Any] = {"repository": repository, "path": path.strip("/"), "ref": ref}
     if isinstance(payload, list):

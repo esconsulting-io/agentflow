@@ -7,7 +7,7 @@ from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass
 import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import httpx
 
@@ -56,6 +56,16 @@ PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS = 3.0
 ProviderCredentialMode = Literal["active", "platform", "byo"]
 _CredentialScopeKey = tuple[str, str, str, ProviderCredentialMode]
 _ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode, bool]
+
+
+class _DecisionModelsKwargs(TypedDict, total=False):
+    """Optional ``decision_models`` kwarg, forwarded only when set so fetchers keep their default."""
+
+    decision_models: bool
+
+
+def _decision_models_kwargs(enabled: bool) -> _DecisionModelsKwargs:
+    return {"decision_models": True} if enabled else {}
 
 
 @dataclass(frozen=True)
@@ -303,7 +313,7 @@ async def _fetch_provider_model_ids(
             credential_mode=credential_mode,
             credentials=credentials,
             timeout_s=timeout_s,
-            **({"decision_models": True} if decision_models else {}),
+            **_decision_models_kwargs(decision_models),
         )
     except ProviderCredentialValidationError as exc:
         # Only the provider-wide credential validator establishes rejection;
@@ -325,7 +335,7 @@ async def validate_candidate_provider_credentials(
                 tenant_id="candidate",
                 provider=provider,
                 credentials=ResolvedLiteLLMCredentials(params={"api_key": api_key}),
-                **({"decision_models": True} if native else {}),
+                **_decision_models_kwargs(native),
             )
             for native in (False, True)
             if native in inventories
@@ -484,7 +494,7 @@ async def _fetch_and_cache_provider_model_ids(
             tenant_id=tenant_id,
             provider=provider,
             credentials=credentials,
-            **({"decision_models": True} if key[4] else {}),
+            **_decision_models_kwargs(key[4]),
         )
     except Exception as exc:  # noqa: BLE001 - provider probing must remain advisory
         get_logger().warning(
@@ -712,7 +722,7 @@ async def resolve_provider_model_access(
                 provider=provider,
                 credential_mode=credential_mode,
                 provider_snapshot=provider_snapshot,
-                **({"decision_models": True} if native else {}),
+                **_decision_models_kwargs(native),
             )
         )
         for provider, native in sorted_providers

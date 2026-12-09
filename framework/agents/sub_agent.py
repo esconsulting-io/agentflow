@@ -112,7 +112,7 @@ _SUB_AGENT_CONTROL_FIELD_NAMES = _CALLER_ONLY_CONTROL_FIELD_NAMES | frozenset(_s
 def _refuse_caller_only_arguments(caller_only_field_names: frozenset[str]) -> Any:
     """A before-validator that refuses tool-call arguments naming a caller-only control."""
 
-    def refuse(_cls: type[BaseModel], arguments: Any) -> Any:
+    def refuse(cls: type[BaseModel], arguments: Any) -> Any:  # noqa: ARG001 - pydantic binds the model class
         if not isinstance(arguments, dict):
             return arguments
         supplied = sorted(caller_only_field_names.intersection(arguments))
@@ -129,7 +129,8 @@ def _refuse_caller_only_arguments(caller_only_field_names: frozenset[str]) -> An
             )
         return arguments
 
-    return model_validator(mode="before")(classmethod(refuse))
+    # A first parameter named ``cls`` makes model_validator bind it as a classmethod.
+    return model_validator(mode="before")(refuse)
 
 
 def _control_field_names(implementation: type["SubAgent"]) -> frozenset[str]:
@@ -597,7 +598,7 @@ class SubAgent(Agent):
             if delegated:
                 set_personalization(previous_personalization)
 
-    async def _do(self, input: Any, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+    async def _do(self, input: Any, context: ExecutionContext, **kwargs) -> AsyncGenerator[Event, None]:
         """Override Agent._do to emit declared progress.
 
         ``input`` is already the extracted delegated message — extraction

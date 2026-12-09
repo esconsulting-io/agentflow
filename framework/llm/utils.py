@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, overload
 
 from framework.utils.serialization import cleanup_json_response
 
@@ -15,6 +15,10 @@ class RequiredProvider:
 PROVIDER_REQUIRED = RequiredProvider()
 
 
+@overload
+def extract_provider(model: str, *, default: str | RequiredProvider = ...) -> str: ...
+@overload
+def extract_provider(model: str, *, default: str | None | RequiredProvider) -> str | None: ...
 def extract_provider(model: str, *, default: str | None | RequiredProvider = PROVIDER_REQUIRED) -> str | None:
     """Extract the provider prefix from a litellm model identifier.
 

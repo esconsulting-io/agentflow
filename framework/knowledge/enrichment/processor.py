@@ -15,6 +15,7 @@ Usage:
     ])
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 from framework.context.tool_context import get_tenant_id
@@ -97,7 +98,7 @@ class EnrichmentProcessor:
 
     async def enrich_batch(
         self,
-        items: list[tuple[str, dict[str, Any] | None]],
+        items: Sequence[tuple[str, dict[str, Any] | None]],
         runtime_categories: dict[str, list[str]] | None = None,
     ) -> list[dict[str, Any]]:
         """
@@ -170,7 +171,7 @@ class EnrichmentProcessor:
 
     def _build_operation_config(
         self,
-        items: list[tuple[str, dict[str, Any] | None]],
+        items: Sequence[tuple[str, dict[str, Any] | None]],
         runtime_categories: dict[str, list[str]] | None,
     ) -> OperationConfig:
         """

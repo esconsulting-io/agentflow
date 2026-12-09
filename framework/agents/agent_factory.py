@@ -297,7 +297,7 @@ class AgentFactory:
 
         # Store the database agent_id on the instance
         agent._db_agent_id = agent_id
-        if hasattr(agent, "_id"):
+        if isinstance(agent, SubAgent):
             agent._id = agent_id
 
         # Initialize the runtime container before authoritative assignment hydration.
@@ -498,7 +498,7 @@ class AgentFactory:
 
                 cached_sub_agent = parent_agent._sub_agents_cache.get(child_id)
                 registered = parent_agent.tool_manager.get_tool_by_id(child_id)
-                if registered and registered.role == ExecutionType.SUB_AGENT:
+                if isinstance(registered, SubAgent) and registered.role == ExecutionType.SUB_AGENT:
                     cached_sub_agent = registered
 
                 if cached_sub_agent is not None:
@@ -587,6 +587,8 @@ class AgentFactory:
         parent_id = parent_agent._db_agent_id or parent_agent.config.id or parent_agent.name
         if getattr(sub_agent, "parent_agent_id", None) == parent_id:
             return sub_agent
+        if not isinstance(sub_agent, SubAgent):
+            raise RuntimeError(f"Agent '{sub_agent.name}' inherits parent tools but is not a sub-agent")
 
         scoped = type(sub_agent)(
             config=sub_agent.config,

@@ -309,7 +309,7 @@ def _unique_runtime_prompt_block_name(request_context: RuntimeContext, block_nam
 
 def add_prompt_block_groups_to_request_context(
     request_context: RuntimeContext,
-    *groups: RuntimePromptBlockGroups,
+    *groups: RuntimePromptBlockGroups | None,
 ) -> list[str]:
     """Add DB/runtime and registered prompt groups in one sorted pass."""
     merged = merge_prompt_block_groups(*groups)

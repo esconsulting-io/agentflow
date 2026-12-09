@@ -454,7 +454,7 @@ async def mark_connection_needs_reauth(
         )
         .values(status="needs_reauth", last_error_code=error_code, last_checked_at=now, updated_at=now)
     )
-    return result.rowcount == 1
+    return cast(CursorResult[Any], result).rowcount == 1
 
 
 async def delete_user_connection(

@@ -2030,7 +2030,7 @@ class ConversationMemoryManager:
         ):
             # Text and images read as text: an image becomes a short placeholder, never its pixels.
             content = "\n".join(
-                part["text"] if part.get("type") == "text" else image_placeholder_text(part) for part in content
+                part["text"] if part.get("type") == "text" else image_placeholder_text(part) or "" for part in content
             )
         return ConversationMemoryManager._normalize_content(content)
 

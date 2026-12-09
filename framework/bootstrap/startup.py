@@ -229,7 +229,7 @@ class Application:
             status="deferred", reason="tenant bootstrap deferred"
         )
 
-    def _record_tenant_ready(self, tenant_name: str, *, agent_count: int, main_agent_id: str) -> None:
+    def _record_tenant_ready(self, tenant_name: str, *, agent_count: int, main_agent_id: str | None) -> None:
         self._startup_tenant_readiness[tenant_name] = StartupTenantReadiness(
             status="ready",
             agent_count=agent_count,
@@ -296,11 +296,14 @@ class Application:
                 if installed_oauth:
                     validate_mcp_oauth_configuration(tenant_id=tenant_name)
 
+                registry = self.registry
+                if registry is None:  # startup() builds the registry before any tenant is pre-warmed.
+                    raise RuntimeError("Tenant pre-warm ran before the agent registry was built")
                 if AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED:
-                    await self.registry.bootstrap_current_tenant(tenant_db)
+                    await registry.bootstrap_current_tenant(tenant_db)
 
-                await self.registry.initialize()
-                agent_count = await self.registry.get_agent_count()
+                await registry.initialize()
+                agent_count = await registry.get_agent_count()
                 logger.info(f"Registry initialized with {agent_count} agents")
 
                 tenant_state = await tool_registry.get_tenant_state()
@@ -308,7 +311,7 @@ class Application:
                 user_tool_count = len(tenant_state.list_user_tools())
                 logger.info(f"Loaded {assignment_count} active tool-agent assignments and {user_tool_count} user tools")
 
-                main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
+                main_agent = await registry.get_agent_by_name(MAIN_AGENT_NAME)
 
                 if main_agent:
                     logger.info(f"Main agent loaded: {main_agent.name} (ID: {main_agent._db_agent_id})")

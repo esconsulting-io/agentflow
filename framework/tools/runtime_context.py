@@ -154,6 +154,12 @@ class ToolRuntimeContext:
     # context's principal. ``None`` for a tool without connection requirements; never serialized.
     connections: ToolConnections | None = field(default=None, repr=False, compare=False)
 
+    def require_connections(self) -> ToolConnections:
+        """The bound connected accounts; raises when the tool declared no ``requires=``."""
+        if self.connections is None:
+            raise RuntimeError("runtime.connections is unbound: the tool declares no requires= connections")
+        return self.connections
+
 
 @dataclass(frozen=True, slots=True)
 class ToolRuntimeSnapshot:

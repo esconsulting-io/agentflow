@@ -198,7 +198,7 @@ class EnhancedDocument(Document):
     id: str  # Add id field  # type: ignore[reportGeneralTypeIssues]
     token_count: int | None = None
     character_count: int | None = None
-    chunk_index: int = Field(0, description="Index if this is a chunk of a larger document")
+    chunk_index: int = Field(default=0, description="Index if this is a chunk of a larger document")
     total_chunks: int = 0
     document_metadata: DocumentMetadata | None = None
 
