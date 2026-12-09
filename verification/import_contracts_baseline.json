@@ -11,8 +11,6 @@
       "framework.logging.enhanced_logger -> framework.database.connection"
     ],
     "endpoints-no-sqlalchemy": [
-      "app.endpoints.agent_lab -> framework.database.migration_models",
-      "app.endpoints.agent_lab -> sqlalchemy",
       "app.endpoints.agent_lab_post_promotion -> framework.database.migration_models",
       "app.endpoints.agent_lab_post_promotion -> sqlalchemy",
       "app.endpoints.agent_portability -> framework.database.migration_models",

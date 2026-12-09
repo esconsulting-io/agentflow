@@ -20,8 +20,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Qu
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
-from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import agent_lab_sessions
 from app.agent_lab_job_admission import enqueue_lane_in_session
@@ -61,6 +59,11 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.budget.context import BudgetContext
 from framework.citations.egress import expand_visible_citation_parts
 from framework.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from framework.database.agent_lab_rows import (
+    list_lab_created_agents,
+    read_lab_message_part,
+    replace_conversation_metadata,
+)
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -69,7 +72,7 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import Agent as AgentRow, Conversation as ConversationRow, ConversationPart
+from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.tool_behavior import ToolBehavior, tool_contract_hash, tool_output_schema
@@ -1076,7 +1079,7 @@ async def _create_agent_lab_candidate_conversation(
     title: str,
     experiment_id: str,
     candidate: AgentLabCandidate,
-    session: AsyncSession,
+    session: DbSession,
 ) -> tuple[AgentLabCandidate, ConversationData]:
     candidate_conversation = await ConversationService.create_conversation(
         session=session,
@@ -1100,7 +1103,7 @@ async def _create_seeded_agent_lab_message(
     session_id: str,
     candidates: list[AgentLabExperimentCandidate],
     seed: AgentLabSeed,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
     tool_behavior: ToolBehavior | None = None,
 ) -> AgentLabMessage:
     message_id = f"labmsg_{uuid.uuid4().hex}"
@@ -1270,20 +1273,7 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
 
 async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAgent]:
     async with get_async_session() as session:
-        agents = (
-            (
-                await session.execute(
-                    select(AgentRow)
-                    .where(
-                        AgentRow.extra_metadata["agent_lab_origin"]["session_id"].as_string() == session_id,
-                        AgentRow.is_active.is_(True),
-                    )
-                    .order_by(AgentRow.created_at.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
+        agents = await list_lab_created_agents(session, session_id)
     return [
         AgentLabCreatedAgent(
             agent_id=agent.id,
@@ -1303,7 +1293,7 @@ async def _persist_agent_lab_message(
     prompt: str,
     stored_responses: list[AgentLabStoredMessageResponse],
     attachments: list[AttachmentFileMetadataResponse] | None = None,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
     submission: dict[str, str] | None = None,
     tool_behavior: ToolBehavior | None = None,
 ) -> AgentLabMessage:
@@ -1377,12 +1367,7 @@ async def _persist_current_agent_lab_message(
                         ).encode()
                     ).hexdigest(),
                 }
-                existing = await session.scalar(
-                    select(ConversationPart).where(
-                        ConversationPart.id == message_id,
-                        ConversationPart.conversation_id == conversation.id,
-                    )
-                )
+                existing = await read_lab_message_part(session, message_id, conversation.id)
                 if existing is not None:
                     if existing.extra_metadata.get("submission") != submission:
                         raise ApiError(
@@ -3060,25 +3045,21 @@ async def _create_agent_lab_session(
                     conversation_id=child.id,
                 )
             )
-        row = await sql_session.scalar(
-            update(ConversationRow)
-            .where(ConversationRow.id == session.id)
-            .values(
-                extra_metadata={
-                    **session.metadata,
-                    **_agent_lab_metadata(
-                        candidates=experiment_candidates,
-                        title_mode=title_mode,
-                        source_conversation_id=source_conversation_id,
-                        source_seed=source_seed,
-                        evaluation_source=evaluation_source,
-                        source_execution_issues=source_errors,
-                        tool_behavior=behavior,
-                    ),
-                },
-            )
-            .returning(ConversationRow)
-            .execution_options(populate_existing=True)
+        row = await replace_conversation_metadata(
+            sql_session,
+            session.id,
+            {
+                **session.metadata,
+                **_agent_lab_metadata(
+                    candidates=experiment_candidates,
+                    title_mode=title_mode,
+                    source_conversation_id=source_conversation_id,
+                    source_seed=source_seed,
+                    evaluation_source=evaluation_source,
+                    source_execution_issues=source_errors,
+                    tool_behavior=behavior,
+                ),
+            },
         )
         updated = db._conversation_to_data(row)
         seeded_message = None

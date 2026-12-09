@@ -1098,7 +1098,7 @@
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
       "app/agent_start_service.py": 3641,
-      "app/endpoints/agent_lab.py": 3581,
+      "app/endpoints/agent_lab.py": 3562,
       "app/endpoints/chat_preparation.py": 2214,
       "app/endpoints/conversations.py": 4404,
       "app/endpoints/evals.py": 2907,
