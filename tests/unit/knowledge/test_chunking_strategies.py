@@ -401,7 +401,7 @@ async def test_provenance_scans_document_once_without_blocking_event_loop(
     text = "word " * 3200
     if marked:
         text = "--- Page 7 ---\n" + text + "\n--- Page 3 ---\n" + text
-    pattern = chunking._PAGE_MARKER_RE
+    pattern = chunking.PAGE_MARKER_RE
     loop = asyncio.get_running_loop()
     heartbeat = threading.Event()
     scanned_characters = 0
@@ -418,7 +418,7 @@ async def test_provenance_scans_document_once_without_blocking_event_loop(
                 progressed_during_scan = heartbeat.wait(timeout=2)
             return pattern.finditer(source)
 
-    monkeypatch.setattr(chunking, "_PAGE_MARKER_RE", ObservedPageMarkers())
+    monkeypatch.setattr(chunking, "PAGE_MARKER_RE", ObservedPageMarkers())
     chunker = DocumentSplitter.create_chunker(
         ChunkingConfig(
             strategy=ChunkingStrategy.CHARACTER, length_function=LengthFunction.CHARACTER, chunk_size=256, overlap=0

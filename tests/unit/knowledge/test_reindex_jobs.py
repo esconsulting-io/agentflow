@@ -40,6 +40,24 @@ async def test_index_submission_without_funding_does_not_queue(monkeypatch, oper
     submit.assert_not_awaited()
 
 
+class _OwnedStatusSession:
+    commit = AsyncMock()
+
+    async def __aenter__(self):  # noqa: ANN204
+        return self
+
+    async def __aexit__(self, *_args):  # noqa: ANN204
+        return None
+
+
+def _fake_owned_status_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the reindex's owned status write a tenant session whose processing claim is still held."""
+    monkeypatch.setattr(
+        refresh, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=_OwnedStatusSession))
+    )
+    monkeypatch.setattr(refresh, "lock_processing_claim_in_session", AsyncMock())
+
+
 def _file_kb():
     return SimpleNamespace(id=str(uuid4()), source_type="file", source_paths=[])
 
@@ -65,7 +83,8 @@ async def test_reindex_job_cannot_change_another_knowledge_bases_status(monkeypa
     failed = AsyncMock(return_value=True)
     monkeypatch.setattr(refresh, "mark_failed", failed)
     write_status = AsyncMock()
-    monkeypatch.setattr(refresh, "_write_owned_reindex_status", write_status)
+    _fake_owned_status_session(monkeypatch)
+    monkeypatch.setattr(refresh, "write_processing_status", write_status)
 
     await refresh.process_kb_reindex_job(
         ownership=ownership, request_payload={"kb_id": str(uuid4())}, tenant_id="tenant-a"
@@ -91,11 +110,12 @@ async def test_reindex_failure_terminalizes_job_when_status_persistence_also_fai
     failed = AsyncMock(return_value=True)
     monkeypatch.setattr(refresh, "mark_failed", failed)
 
-    async def write_status(_ownership, _kb_id, status):
+    async def write_status(_session, _kb_id, status):
         if status == "failed":
             raise ConnectionError("Status write unavailable")
 
-    monkeypatch.setattr(refresh, "_write_owned_reindex_status", write_status)
+    _fake_owned_status_session(monkeypatch)
+    monkeypatch.setattr(refresh, "write_processing_status", write_status)
 
     await refresh.process_kb_reindex_job(ownership=ownership, request_payload={"kb_id": kb.id}, tenant_id="tenant-a")
 

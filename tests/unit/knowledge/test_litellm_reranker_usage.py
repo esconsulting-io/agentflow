@@ -403,13 +403,14 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
     finish_accounting = asyncio.Event()
     accounting_finished = False
 
-    async def _record(_self, **_kwargs):
+    async def _record(**_kwargs):
         nonlocal accounting_finished
         accounting_started.set()
         await finish_accounting.wait()
         accounting_finished = True
+        return True
 
-    monkeypatch.setattr(LiteLLMReranker, "_safe_record_rerank_usage", _record)
+    monkeypatch.setattr(reranker_module, "record_llm_usage_event", _record)
 
     task = asyncio.create_task(
         LiteLLMReranker(model="rerank-token-priced").rerank("query", [Document(content="document")])

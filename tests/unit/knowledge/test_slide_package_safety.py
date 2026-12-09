@@ -91,7 +91,7 @@ async def test_svg_linked_resources_are_rejected_before_office_conversion(refere
     monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: SourceStore())
     monkeypatch.setattr(slide_deck.shutil, "which", lambda _name: "/test/soffice")
     converter = AsyncMock(side_effect=AssertionError("Unprepared SVG reached Office conversion"))
-    monkeypatch.setattr(slide_deck, "_convert", converter)
+    monkeypatch.setattr(slide_deck, "run_native_parser", converter)
     with pytest.raises(SlidePreparationError, match="linked resources are not loaded"):
         await slide_deck.prepare_slide_deck("review", key, hashlib.sha256(payload).hexdigest())
     converter.assert_not_awaited()

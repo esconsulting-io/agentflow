@@ -167,10 +167,11 @@ def test_refresh_response_rejects_uuid_constructor_type_error(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_failed_refresh_redacts_error_and_keeps_existing_index(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_failed_refresh_redacts_error_and_keeps_existing_index(
+    monkeypatch: pytest.MonkeyPatch, row_writes: list[dict]
+) -> None:
     kb = _FakeWebsiteKB(build_error=RuntimeError("crawl failed api_key=fixture-secret-value-123456789"))
     failed: list[str] = []
-    persisted: list[dict[str, object]] = []
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
@@ -180,11 +181,7 @@ async def test_failed_refresh_redacts_error_and_keeps_existing_index(monkeypatch
         failed.append(error)
         return True
 
-    async def persist_status(_kb: object, **kwargs: object) -> None:
-        persisted.append(kwargs)
-
     monkeypatch.setattr(refresh, "mark_failed", mark_failed)
-    monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
 
     before = await kb.vector_db.document_count()
     await refresh.process_kb_refresh_job(
@@ -197,11 +194,10 @@ async def test_failed_refresh_redacts_error_and_keeps_existing_index(monkeypatch
     assert len(failed) == 1
     assert "api_key=[REDACTED]" in failed[0]
     assert "fixture-secret-value" not in failed[0]
-    assert persisted[-1] == {
-        "status": "failed",
-        "error": failed[0],
-        "clear_refresh_flags": False,
-        "require_refresh_on_failure": False,
+    # The failure is written to the row as-is: no refresh flag is cleared or newly required.
+    assert row_writes[-1] == {
+        ("source_config", "processing_status"): "failed",
+        ("source_config", "website", "processing_error"): failed[0],
     }
 
 
@@ -217,12 +213,11 @@ async def test_successful_rebuild_does_not_recount_published_index() -> None:
 
 @pytest.mark.asyncio
 async def test_published_index_validation_failure_terminalizes_and_requires_retry(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, row_writes: list[dict]
 ) -> None:
     kb = _FakeWebsiteKB()
     kb.vector_db.cache_fingerprint = "stale-fingerprint"
     failed: list[str] = []
-    persisted: list[dict[str, object]] = []
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
@@ -232,11 +227,7 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
         failed.append(error)
         return True
 
-    async def persist_status(_kb: object, **kwargs: object) -> None:
-        persisted.append(kwargs)
-
     monkeypatch.setattr(refresh, "mark_failed", mark_failed)
-    monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
 
     await refresh.process_kb_refresh_job(
         ownership=make_batch_job_ownership("job-validation-failure"),
@@ -245,8 +236,8 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
     )
 
     assert failed and "fingerprint" in failed[0]
-    assert persisted[-1]["status"] == "failed"
-    assert persisted[-1]["require_refresh_on_failure"] is True
+    assert row_writes[-1][("source_config", "processing_status")] == "failed"
+    assert row_writes[-1][("source_config", "website", "needs_refresh")] is True
 
 
 @pytest.mark.asyncio

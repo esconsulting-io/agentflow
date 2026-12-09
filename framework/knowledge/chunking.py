@@ -39,14 +39,14 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.token_count import count_text_tokens, fixed_tokenizer
 
 # Page markers emitted by the PDF reader (framework/knowledge/sources/pdf.py).
-_PAGE_MARKER_RE = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
+PAGE_MARKER_RE = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
 
 logger = get_logger()
 
 
 def _find_page_markers(text: str) -> list[tuple[int, int]]:
     """Scan a document once for its ``(position, page_number)`` page markers, in source order."""
-    return [(marker.start(), int(marker.group(1))) for marker in _PAGE_MARKER_RE.finditer(text)]
+    return [(marker.start(), int(marker.group(1))) for marker in PAGE_MARKER_RE.finditer(text)]
 
 
 def _extract_chunk_provenance(page_markers: list[tuple[int, int]], chunk_start: int, chunk_end: int) -> dict[str, Any]:

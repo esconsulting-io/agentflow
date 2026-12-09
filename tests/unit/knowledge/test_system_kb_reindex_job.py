@@ -33,11 +33,22 @@ class _Database:
         return self._session
 
 
+def _install_reindex(monkeypatch: pytest.MonkeyPatch, reindex_sources) -> None:  # noqa: ANN001
+    """Fake the reindex's collaborators: the tenant database, its system KB specs and the source reindex."""
+    monkeypatch.setattr(reindex_job, "get_database", AsyncMock(return_value=_Database(_Session())))
+    monkeypatch.setattr(reindex_job, "load_tenant_system_kb_specs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reindex_job, "reindex_system_kb_sources", reindex_sources)
+
+
+def _no_active_job(session: _Session) -> None:
+    session.execute.return_value = SimpleNamespace(first=lambda: None)
+
+
 async def test_enqueue_system_kb_reindex_creates_one_durable_batch_job(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _Session()
     create_job = AsyncMock(return_value=None)
+    _no_active_job(session)
     monkeypatch.setattr(reindex_job, "get_database", AsyncMock(return_value=_Database(session)))
-    monkeypatch.setattr(reindex_job, "_active_reindex_job", AsyncMock(return_value=None))
     monkeypatch.setattr(reindex_job, "create_job_in_session", create_job)
 
     submission = await reindex_job.enqueue_system_kb_reindex(tenant_id=TENANT_ID, force_rebuild=True)
@@ -61,12 +72,10 @@ async def test_enqueue_system_kb_reindex_creates_one_durable_batch_job(monkeypat
 async def test_enqueue_system_kb_reindex_deduplicates_an_active_job(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _Session()
     create_job = AsyncMock()
-    monkeypatch.setattr(reindex_job, "get_database", AsyncMock(return_value=_Database(session)))
-    monkeypatch.setattr(
-        reindex_job,
-        "_active_reindex_job",
-        AsyncMock(return_value=("system_kb_reindex_active", "processing")),
+    session.execute.return_value = SimpleNamespace(
+        first=lambda: SimpleNamespace(id="system_kb_reindex_active", status="processing")
     )
+    monkeypatch.setattr(reindex_job, "get_database", AsyncMock(return_value=_Database(session)))
     monkeypatch.setattr(reindex_job, "create_job_in_session", create_job)
 
     submission = await reindex_job.enqueue_system_kb_reindex(tenant_id=TENANT_ID)
@@ -96,7 +105,7 @@ async def test_process_system_kb_reindex_records_result_and_completion(monkeypat
 
     monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(reindex_job, "run_with_processing_lease", run_with_lease)
-    monkeypatch.setattr(reindex_job, "_run_reindex", AsyncMock(return_value=stats))
+    _install_reindex(monkeypatch, AsyncMock(return_value=stats))
     save_results = AsyncMock()
     mark_completed = AsyncMock()
     mark_failed = AsyncMock()
@@ -126,7 +135,7 @@ async def test_process_system_kb_reindex_marks_source_failure_durably(monkeypatc
 
     monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(reindex_job, "run_with_processing_lease", run_with_lease)
-    monkeypatch.setattr(reindex_job, "_run_reindex", AsyncMock(side_effect=RuntimeError("provider failed")))
+    _install_reindex(monkeypatch, AsyncMock(side_effect=RuntimeError("provider failed")))
     mark_failed = AsyncMock()
     monkeypatch.setattr(reindex_job, "mark_failed", mark_failed)
 
@@ -152,11 +161,7 @@ async def test_process_system_kb_reindex_defers_catalog_lock_contention_without_
 
     monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(reindex_job, "run_with_processing_lease", run_with_lease)
-    monkeypatch.setattr(
-        reindex_job,
-        "_run_reindex",
-        AsyncMock(side_effect=SystemKBCatalogBusy("catalog convergence is active")),
-    )
+    _install_reindex(monkeypatch, AsyncMock(side_effect=SystemKBCatalogBusy("catalog convergence is active")))
     defer = AsyncMock(return_value=deferred)
     mark_failed = AsyncMock()
     monkeypatch.setattr(reindex_job, "defer_processing_job", defer)
@@ -186,11 +191,7 @@ async def test_process_system_kb_reindex_fails_after_catalog_lock_deferral_limit
 
     monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(reindex_job, "run_with_processing_lease", run_with_lease)
-    monkeypatch.setattr(
-        reindex_job,
-        "_run_reindex",
-        AsyncMock(side_effect=SystemKBCatalogBusy("catalog convergence is active")),
-    )
+    _install_reindex(monkeypatch, AsyncMock(side_effect=SystemKBCatalogBusy("catalog convergence is active")))
     defer = AsyncMock()
     mark_failed = AsyncMock()
     monkeypatch.setattr(reindex_job, "defer_processing_job", defer)
@@ -227,7 +228,7 @@ async def test_process_system_kb_reindex_terminalizes_malformed_persisted_config
 async def test_process_system_kb_reindex_marks_timeout_durably(monkeypatch: pytest.MonkeyPatch) -> None:
     ownership = object()
 
-    async def block_reindex(**_kwargs):  # noqa: ANN003, ANN202
+    async def block_reindex(*_args, **_kwargs):  # noqa: ANN002, ANN003, ANN202
         await asyncio.Event().wait()
 
     async def time_out(awaitable, *, timeout):  # noqa: ANN001, ANN202
@@ -239,7 +240,7 @@ async def test_process_system_kb_reindex_marks_timeout_durably(monkeypatch: pyte
         raise TimeoutError
 
     monkeypatch.setattr(reindex_job, "mark_processing", AsyncMock(return_value=ownership))
-    monkeypatch.setattr(reindex_job, "_run_reindex", block_reindex)
+    _install_reindex(monkeypatch, block_reindex)
     monkeypatch.setattr(reindex_job.asyncio, "wait_for", time_out)
     mark_failed = AsyncMock()
     monkeypatch.setattr(reindex_job, "mark_failed", mark_failed)
@@ -286,12 +287,12 @@ async def test_process_system_kb_reindex_serializes_cross_tenant_effects(monkeyp
     async def run_with_lease(awaitable, _ownership):  # noqa: ANN001, ANN202
         return await awaitable
 
-    async def run_reindex(*, tenant_id: str, force_rebuild: bool):  # noqa: ANN202
+    async def run_reindex(_db, *, specs, tenant: str, force_rebuild: bool):  # noqa: ANN001, ANN202
         nonlocal active, peak
         assert force_rebuild is False
         active += 1
         peak = max(peak, active)
-        if tenant_id == "tenant-a":
+        if tenant == "tenant-a":
             both_started.set()
             await asyncio.sleep(0.01)
         active -= 1
@@ -305,7 +306,7 @@ async def test_process_system_kb_reindex_serializes_cross_tenant_effects(monkeyp
 
     monkeypatch.setattr(reindex_job, "mark_processing", mark_processing)
     monkeypatch.setattr(reindex_job, "run_with_processing_lease", run_with_lease)
-    monkeypatch.setattr(reindex_job, "_run_reindex", run_reindex)
+    _install_reindex(monkeypatch, run_reindex)
     monkeypatch.setattr(reindex_job, "save_results", AsyncMock())
     monkeypatch.setattr(reindex_job, "mark_completed", AsyncMock())
 

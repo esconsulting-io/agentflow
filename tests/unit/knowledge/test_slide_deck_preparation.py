@@ -162,10 +162,11 @@ async def test_warm_slide_archive_decodes_in_worker_with_exact_evidence_and_iden
     payload = archive.getvalue()
     cold_deck.store.objects[slide_deck.asset_key(cold_deck.key, cold_deck.checksum)] = payload
 
-    def host_decode_forbidden(*_args):
+    def host_decode_forbidden(*_args, **_kwargs):
         raise AssertionError("A cached slide archive was decoded in the host")
 
-    monkeypatch.setattr(slide_archive, "_read_archive", host_decode_forbidden)
+    # The parser worker is a separate interpreter, so only a decode in this (host) process hits the fake.
+    monkeypatch.setattr(slide_archive, "decode_archive_payload", host_decode_forbidden)
     spawn = asyncio.create_subprocess_exec
     children = []
 

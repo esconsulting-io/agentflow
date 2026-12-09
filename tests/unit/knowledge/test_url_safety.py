@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.extensions import register_public_fetch_policy
-from framework.security import public_fetch_policy
+from framework.security.public_fetch_policy import restore_public_fetch_policies, snapshot_public_fetch_policies
 from framework.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -188,10 +188,18 @@ def _stub_public_dns(monkeypatch) -> None:
     monkeypatch.setattr("framework.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
+@pytest.fixture
+def no_public_fetch_policies():
+    """Start from an empty public-fetch policy registry and put the process's policies back afterwards."""
+    snapshot = snapshot_public_fetch_policies()
+    restore_public_fetch_policies({})
+    yield
+    restore_public_fetch_policies(snapshot)
+
+
 @pytest.mark.protected_behavior("security-0516")
-async def test_fetch_text_with_safe_redirects_validates_each_location(monkeypatch) -> None:
+async def test_fetch_text_with_safe_redirects_validates_each_location(monkeypatch, no_public_fetch_policies) -> None:
     _stub_public_dns(monkeypatch)
-    monkeypatch.setattr(public_fetch_policy, "_policies", {})
     access = AsyncMock()
     register_public_fetch_policy(
         "provider.example.test", user_agent="Example Research contact@example.test", before_request=access
