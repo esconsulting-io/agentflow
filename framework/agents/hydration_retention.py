@@ -37,8 +37,8 @@ from framework.models.enums import (
     normalize_role,
 )
 from framework.observability.metrics import safe_histogram, safe_increment
-from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.tools.result_serialization import tool_result_artifact_ids
 
 logger = get_logger()

@@ -1360,7 +1360,7 @@ class ToolService:
             ValueError: A setting does not fit the tool's arguments, an argument is both fixed and bound, or a
                 model argument is fixed to a model the workspace has not enabled.
         """
-        from framework.registry import tool_registry  # noqa: PLC0415  # LAYER-1: framework.registry imports this module
+        from framework.tools.registry import tool_registry  # noqa: PLC0415  # LAYER-1: tools.registry imports this
 
         tool = await ToolService._get_tool_in_session(session, tool_id)
         if tool is None:

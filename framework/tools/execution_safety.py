@@ -323,7 +323,7 @@ def directory_values(result: Any, path: str) -> list[str]:
 def _first_party_tool(tool_name: str | None) -> Any:
     """The registered first-party tool that produced a result, or ``None`` for an external runtime (MCP, custom API,
     toolkit) or an untraceable call."""
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     if tool_name is None:
         return None

@@ -81,7 +81,6 @@ from framework.models.approval_models import (
     ApprovalTimeoutSeconds,
     validate_approval_timeout_seconds,
 )
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.approval_manager import get_approval_manager
@@ -132,6 +131,7 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.registry import tool_registry
 from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
 from framework.tools.sandbox.registration import DenoToolRegistrationError, resolve_deno_tool_registration
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName

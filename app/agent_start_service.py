@@ -208,7 +208,6 @@ from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
 )
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import (
@@ -244,6 +243,7 @@ from framework.streaming.capacity import SseSlotLease, acquire_sse_slot_or_503
 from framework.streaming.event_collection import collect_events_to_json
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import CallbackChatAccepted
+from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware
 

@@ -8,8 +8,8 @@ from sqlalchemy import select
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ToolModel
 from framework.evals.tool_behavior import EvaluationToolMock, validate_tool_mock
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 
 

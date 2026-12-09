@@ -40,7 +40,6 @@ from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.catalog import project_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.configuration import validate_prompt_block_ids
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_resource_tool_requirements import (
@@ -64,6 +63,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 from framework.tools.clean_validation import AppliesWhen
+from framework.tools.registry import tool_registry
 from framework.utils.validation import is_exact_str
 from tools.settings._agent_values import agent_base_values
 

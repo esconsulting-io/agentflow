@@ -58,7 +58,6 @@ from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
 from framework.prompts.configuration import validate_prompt_block_ids
-from framework.registry import tool_registry
 from framework.services import brand_profile_service
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.brand_profile_service import validate_brand_rendering
@@ -70,6 +69,7 @@ from framework.services.tenant_llm_service import (
 )
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
 from framework.tools.discovery import import_tool_modules
+from framework.tools.registry import tool_registry
 from framework.utils.scheduled_job_time import calculate_next_run
 from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 

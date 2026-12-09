@@ -11,7 +11,7 @@ from framework.decorators.agent import build_agent_config
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 
 if TYPE_CHECKING:
     from framework.agents.sub_agent import SubAgent

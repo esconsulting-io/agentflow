@@ -15,9 +15,9 @@ from framework.artifacts import defaults
 from framework.content_validation import validate_content_targeting
 from framework.extensions import contributions
 from framework.integrations import manifests, probes
-from framework.registry import tool_registry
 from framework.skills.defaults import load_skill_defaults
 from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
+from framework.tools.registry import tool_registry
 from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
 

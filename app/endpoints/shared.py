@@ -111,7 +111,6 @@ from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.prompts.user_templates import PromptTemplateInput
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import (
     classification_from_error_info,
@@ -128,6 +127,7 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.registry import tool_registry
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
 from framework.utils.validation import is_exact_str
 from framework.workflow_output import materialize_workflow_output

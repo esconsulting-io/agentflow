@@ -75,9 +75,9 @@ from framework.integrations.probes import run_integration_probe
 from framework.integrations.shared_actions import execute_shared_integration_action
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
+from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])

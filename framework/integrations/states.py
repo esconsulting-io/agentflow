@@ -18,7 +18,7 @@ from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.directory import DirectoryEntry, get_integration_directory
 from framework.integrations.manifests import CONNECTION_PROVIDERS
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 
 
 class UnknownIntegrationEntry(ValueError):

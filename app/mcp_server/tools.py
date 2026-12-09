@@ -54,11 +54,11 @@ from framework.execution.scoped_runtime import merge_runtime_effective_settings,
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventType
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.skills.skill import list_skill_file_entries
 from framework.tools.auth import require_tool_runtime_policy
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context, tool_runtime_scope
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_serialize

@@ -17,8 +17,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
-from framework.registry import tool_registry
 from framework.tools.datasets import ColumnTypeFamily
+from framework.tools.registry import tool_registry
 from framework.tools.result_summarizers import TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10

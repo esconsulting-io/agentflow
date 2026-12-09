@@ -95,7 +95,6 @@ from framework.personalization import (
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.configuration import validate_prompt_block_ids
-from framework.registry import tool_registry
 from framework.services.agent_catalog_access import AgentCatalogAccessDenied
 from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.agent_tool_requirements import RequiredToolError
@@ -107,6 +106,7 @@ from framework.services.tenant_llm_service import (
     resolved_agent_llm_config,
 )
 from framework.tools.assignment import ToolAssignmentOverrides
+from framework.tools.registry import tool_registry
 
 router = APIRouter(tags=["agents"])
 

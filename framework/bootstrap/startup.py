@@ -40,9 +40,9 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
 from framework.mentions.defaults import load_mention_definitions
 from framework.prompts.blocks import discover_extension_prompts
-from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.tools.discovery import import_tool_modules
+from framework.tools.registry import tool_registry
 
 logger = get_logger()
 

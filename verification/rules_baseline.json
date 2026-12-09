@@ -993,7 +993,6 @@
       "framework.prompts <-> framework.services": 1,
       "framework.prompts <-> framework.vision": 1,
       "framework.prompts <-> framework.wiki": 1,
-      "framework.registry <-> framework.tools": 1,
       "framework.services <-> framework.skills": 1,
       "framework.services <-> framework.slack": 1,
       "framework.services <-> framework.streaming": 1,

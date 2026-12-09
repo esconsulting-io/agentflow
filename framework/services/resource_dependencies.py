@@ -35,7 +35,7 @@ def tool_companions() -> dict[str, tuple[str, ...]]:
     """
     # Discovery is complete before tenant convergence or request processing.
     # Keep these imports out of low-level catalog initialization.
-    from framework.registry import tool_registry  # noqa: PLC0415  # LAYER-1: framework.registry imports this module
+    from framework.tools.registry import tool_registry  # noqa: PLC0415  # LAYER-1: tools.registry imports this
 
     companions = dict(TOOL_COMPANIONS)
     for tool in tool_registry.list_all_tools():
@@ -54,7 +54,7 @@ def resource_dependencies() -> ResourceGraph:
     ``required_tools`` / ``required_artifacts`` / ``required_skills`` live on
     its catalog row. An artifact that accepts attachments needs ``create_artifact``.
     """
-    from framework.registry import tool_registry  # noqa: PLC0415  # LAYER-1: framework.registry imports this module
+    from framework.tools.registry import tool_registry  # noqa: PLC0415  # LAYER-1: tools.registry imports this
 
     graph: ResourceGraph = {}
 

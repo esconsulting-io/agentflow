@@ -24,8 +24,8 @@ from framework.mcp.token_refresh import (
     refresh_oauth_credential,
 )
 from framework.prompts.block_registry import invalidate_prompt_block_cache
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
+from framework.tools.registry import tool_registry
 
 logger = get_logger()
 

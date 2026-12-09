@@ -24,8 +24,8 @@ from framework.mcp.credentials import headers_for_credential
 from framework.mcp.models import McpServerRecord
 from framework.mcp.projection_refresh import refresh_projection_candidates
 from framework.mcp.service import McpService
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
+from framework.tools.registry import tool_registry
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()

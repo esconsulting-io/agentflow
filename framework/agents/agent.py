@@ -1200,8 +1200,8 @@ class Agent(PromptMixin, Executable):
             return self
         from copy import copy
 
-        from framework.registry import tool_registry
         from framework.services.run_tool_catalog import load_run_tool_catalog
+        from framework.tools.registry import tool_registry
 
         agent = copy(self)
         agent.tool_manager = self.tool_manager.fork()

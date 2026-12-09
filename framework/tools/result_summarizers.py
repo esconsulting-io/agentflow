@@ -318,7 +318,7 @@ def cached_result_items(tool_name: str, value: Any) -> list[Any] | None:
 
 
 def _register_cached_result_description_hook() -> None:
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     tool_registry.add_tool_registration_hook(apply_cached_result_description_hint)
 

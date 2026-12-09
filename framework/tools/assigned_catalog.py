@@ -3,9 +3,9 @@
 from framework.database.connection import get_current_tenant
 from framework.integrations.availability import filter_required_integration_tools
 from framework.logging.enhanced_logger import get_logger
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 
 logger = get_logger()

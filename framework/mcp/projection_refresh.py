@@ -23,8 +23,8 @@ from framework.mcp.oauth_flow import OAUTH_STATE_TTL_SECONDS
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.oauth.flow_states import complete_grant_flows
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
+from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()

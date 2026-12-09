@@ -112,7 +112,6 @@ from framework.models.evaluation_lab import AgentLabPromotionEvidence, Evaluatio
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.prompts.catalog import build_prompt_block_catalog
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services import conversation_title_store
 from framework.services.admin_audit_log_service import record_audit_event
@@ -193,6 +192,7 @@ from framework.services.tool_service import ToolData, ToolService, tool_runtime_
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.catalog import SYSTEM_TOOL_SOURCE
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata

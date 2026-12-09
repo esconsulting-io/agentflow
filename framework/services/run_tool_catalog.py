@@ -1,9 +1,9 @@
 """Ephemeral Standard tools derived from a run's resources and active workflow."""
 
 from framework.execution.runtime_context import RuntimeContext
-from framework.registry import tool_registry
 from framework.services.tool_service import ToolData, ToolService
 from framework.tools.catalog import RUN_RESOURCE_TOOL_LABELS
+from framework.tools.registry import tool_registry
 
 
 def run_tool_names(context: RuntimeContext | None) -> set[str]:

@@ -46,8 +46,8 @@ def digest(value: Any) -> str:
 
 
 def capture(origin: str) -> dict[str, Any]:
-    from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
+    from framework.tools.registry import tool_registry
 
     validate_api_origin(origin)
     root = Path(__file__).resolve().parents[2]

@@ -26,11 +26,11 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalStatus,
 )
-from framework.registry import tool_registry
 from framework.services.approval_manager import get_approval_manager
 from framework.services.approval_statistics import ApprovalStatisticsUnavailable
 from framework.services.artifact_service import ArtifactService
 from framework.services.tool_pre_authorization import approval_contract
+from framework.tools.registry import tool_registry
 
 # Router with authentication required for all routes
 router = APIRouter(
