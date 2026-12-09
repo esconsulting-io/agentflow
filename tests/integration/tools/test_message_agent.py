@@ -791,7 +791,10 @@ async def test_an_update_a_stopped_child_commits_after_the_fence_is_not_delivere
                 return ["Parent processed the late update."]
             if call.last_tool_results():
                 return ["Watcher started."]
-            return [ToolUse("ResearchAgent", {"message": "Watch the API.", "blocking": False})]
+            if "Start a background watcher." in call.last_user_text():
+                return [ToolUse("ResearchAgent", {"message": "Watch the API.", "blocking": False})]
+            # The child's completion follow-up wakes the parent too; it must not start another watcher.
+            return ["Child completion noted."]
         if "message_agent" in call.last_tool_results():
             return ["Watcher finished."]
         await gate.wait()
@@ -843,7 +846,10 @@ async def test_stopping_a_finished_child_leaves_its_earlier_update_delivered(chi
                 return ["Parent processed the update."]
             if call.last_tool_results():
                 return ["Watcher started."]
-            return [ToolUse("ResearchAgent", {"message": "Watch the API.", "blocking": False})]
+            if "Start a background watcher." in call.last_user_text():
+                return [ToolUse("ResearchAgent", {"message": "Watch the API.", "blocking": False})]
+            # The child's completion follow-up wakes the parent too; it must not start another watcher.
+            return ["Child completion noted."]
         if "message_agent" in call.last_tool_results():
             return ["Watcher finished."]
         return [
@@ -880,6 +886,7 @@ async def test_stopping_a_finished_child_leaves_its_earlier_update_delivered(chi
     assert stops == 0
     assert [job["status"] for job in await _message_jobs()] == ["completed"]
     assert any(p.content == "Parent processed the update." for p in await harness.parts())
+    assert await harness.background_task_ids("ResearchAgent") == [task_id]
     harness.assert_clean()
 
 
