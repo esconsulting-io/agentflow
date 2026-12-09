@@ -37,7 +37,6 @@
       "app/lifespan.py": 3,
       "app/mcp_server/tools.py": 1,
       "app/middleware/auth0_middleware.py": 1,
-      "framework/artifacts/defaults.py": 1,
       "framework/base_client.py": 1,
       "framework/bootstrap/startup.py": 1,
       "framework/database/base.py": 1,
@@ -53,8 +52,6 @@
       "framework/llm/provider_model_access.py": 3,
       "framework/logging/enhanced_logger.py": 1,
       "framework/memory/sleep_time.py": 2,
-      "framework/mentions/defaults.py": 2,
-      "framework/prompts/blocks/__init__.py": 1,
       "framework/utils/async_tasks.py": 1,
       "framework/workers/supervision.py": 1
     },
@@ -262,7 +259,6 @@
       "framework/services/response_write_fences.py": 3,
       "framework/services/sub_agent_continuation.py": 2,
       "framework/services/sub_agent_messaging_service.py": 1,
-      "framework/services/tenant_llm_service.py": 1,
       "framework/services/tool_service.py": 10,
       "framework/tools/builtins/search_past_conversations.py": 2,
       "tools/goals/primitives.py": 1
@@ -1885,7 +1881,7 @@
       "tests/unit/framework/test_agent_factory_strict_registration.py": 10,
       "tests/unit/framework/test_agent_lab_recommendation_jobs.py": 4,
       "tests/unit/framework/test_approval_manager.py": 21,
-      "tests/unit/framework/test_artifact_discovery.py": 8,
+      "tests/unit/framework/test_artifact_discovery.py": 7,
       "tests/unit/framework/test_artifact_state_updates.py": 13,
       "tests/unit/framework/test_artifact_type_cache.py": 1,
       "tests/unit/framework/test_available_blocks_concurrency.py": 1,

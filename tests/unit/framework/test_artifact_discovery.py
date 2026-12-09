@@ -58,7 +58,7 @@ def isolated_registries():
     saved_summarizers = dict(_SUMMARIZERS)
     saved_strict = set(_STRICT_TYPES)
     saved_defaults = dict(_DEFAULTS)
-    saved_discovered_roots = defaults._DISCOVERED_ROOTS
+    saved_discovered_roots = defaults._discovery.roots
     saved_event_actions = dict(_EVENT_ACTIONS)
     saved_event_follow_up_actions = dict(_EVENT_FOLLOW_UP_ACTIONS)
     saved_event_schemas = {k: dict(v) for k, v in _EVENT_SCHEMAS.items()}
@@ -76,7 +76,7 @@ def isolated_registries():
     _STRICT_TYPES.update(saved_strict)
     _DEFAULTS.clear()
     _DEFAULTS.update(saved_defaults)
-    defaults._DISCOVERED_ROOTS = saved_discovered_roots
+    defaults._discovery.roots = saved_discovered_roots
     _EVENT_ACTIONS.clear()
     _EVENT_ACTIONS.update(saved_event_actions)
     _EVENT_FOLLOW_UP_ACTIONS.clear()
@@ -934,7 +934,7 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
     framework_root = tmp_path / "framework"
     framework_root.mkdir()
     extension_root = tmp_path / "extension"
-    monkeypatch.setattr(defaults, "_DISCOVERED_ROOTS", None)
+    monkeypatch.setattr(defaults._discovery, "roots", None)
     monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [])
     monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: framework_root)
     monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [])

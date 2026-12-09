@@ -117,20 +117,32 @@ CORE_MENTION_DEFINITIONS: tuple[MentionDefinition, ...] = (
 _DEFINITIONS: dict[str, MentionDefinition] = {}
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by mention discovery at startup
 _DEFINITION_SOURCES: dict[str, tuple[str, str]] = {}
-_DISCOVERED = False
-_LAST_DISCOVERY_RESULT = MentionDiscoveryResult()
 
-BUILTIN_MENTION_DEFINITIONS: tuple[MentionDefinition, ...] = ()
-BUILTIN_MENTION_BY_KEY: dict[str, MentionDefinition] = {}
-BUILTIN_MENTION_BY_ID: dict[str, MentionDefinition] = {}
+
+class _MentionDiscovery:
+    """Whether startup discovery ran, its result, and read views over the registered definitions."""
+
+    __slots__ = ("by_id", "by_key", "definitions", "discovered", "result")
+
+    def __init__(self) -> None:
+        self.discovered = False
+        self.result = MentionDiscoveryResult()
+        self.definitions: tuple[MentionDefinition, ...] = ()
+        self.by_key: dict[str, MentionDefinition] = {}
+        self.by_id: dict[str, MentionDefinition] = {}
+
+    def refresh(self, registered: dict[str, MentionDefinition]) -> None:
+        definitions = tuple(registered.values())
+        self.definitions = definitions
+        self.by_key = {definition.key: definition for definition in definitions}
+        self.by_id = {definition.id: definition for definition in definitions}
+
+
+_discovery = _MentionDiscovery()
 
 
 def _refresh_caches() -> None:
-    global BUILTIN_MENTION_DEFINITIONS, BUILTIN_MENTION_BY_KEY, BUILTIN_MENTION_BY_ID
-    definitions = tuple(_DEFINITIONS.values())
-    BUILTIN_MENTION_DEFINITIONS = definitions
-    BUILTIN_MENTION_BY_KEY = {definition.key: definition for definition in definitions}
-    BUILTIN_MENTION_BY_ID = {definition.id: definition for definition in definitions}
+    _discovery.refresh(_DEFINITIONS)
 
 
 def register_mention_definition(
@@ -178,9 +190,8 @@ def register_mention_definitions(
 
 def load_mention_definitions() -> MentionDiscoveryResult:
     """Load mention definitions from base roots, core defaults, bundled content packs, and extensions."""
-    global _DISCOVERED, _LAST_DISCOVERY_RESULT
-    if _DISCOVERED:
-        return _LAST_DISCOVERY_RESULT
+    if _discovery.discovered:
+        return _discovery.result
 
     result = MentionDiscoveryResult()
     for source in content_sources("mentions", framework_root=None):
@@ -191,8 +202,8 @@ def load_mention_definitions() -> MentionDiscoveryResult:
         elif source.root is not None:
             _scan_mention_root(source.root, result, layer=source.layer)
     _validate_registered_provider_references()
-    _DISCOVERED = True
-    _LAST_DISCOVERY_RESULT = result
+    _discovery.discovered = True
+    _discovery.result = result
     _refresh_caches()
     return result
 
@@ -216,17 +227,17 @@ def _validate_registered_provider_references() -> None:
 
 def get_builtin_mention_definitions() -> tuple[MentionDefinition, ...]:
     load_mention_definitions()
-    return BUILTIN_MENTION_DEFINITIONS
+    return _discovery.definitions
 
 
 def get_builtin_mention_by_key() -> dict[str, MentionDefinition]:
     load_mention_definitions()
-    return BUILTIN_MENTION_BY_KEY
+    return _discovery.by_key
 
 
 def get_builtin_mention_by_id() -> dict[str, MentionDefinition]:
     load_mention_definitions()
-    return BUILTIN_MENTION_BY_ID
+    return _discovery.by_id
 
 
 def _scan_mention_root(root: Path, result: MentionDiscoveryResult, *, layer: ContentLayer = "framework") -> None:

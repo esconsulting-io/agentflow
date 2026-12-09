@@ -23,6 +23,7 @@ def _discover_prompt_roots(sources: list[ContentSource]) -> None:
             discover_prompts(source.root, skip_existing=True, raise_on_failure=True, source_layer=source.layer)
 
 
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by prompt discovery at import and extension startup
 _discovered_extension_prompt_roots: set[Path] = set()
 
 

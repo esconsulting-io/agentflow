@@ -230,7 +230,18 @@ class ArtifactDefault:
 # and lookup.
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by @artifact and default discovery at startup
 _DEFAULTS: dict[str, ArtifactDefault] = {}
-_DISCOVERED_ROOTS: tuple[tuple[Path, str], ...] | None = None
+
+
+class _ArtifactDiscovery:
+    """The content roots the last full discovery scanned; a changed root set triggers one rediscovery."""
+
+    __slots__ = ("roots",)
+
+    def __init__(self) -> None:
+        self.roots: tuple[tuple[Path, str], ...] | None = None
+
+
+_discovery = _ArtifactDiscovery()
 
 
 def _default_artifacts_root() -> Path:
@@ -305,8 +316,6 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     a name wins: base content can replace a framework generic artifact, while
     extensions can only add new artifacts. An invalid entry raises.
     """
-    global _DISCOVERED_ROOTS
-
     from framework.extensions.contributions import extension_contribution_registry
 
     if root is not None:
@@ -316,7 +325,7 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     roots = _artifact_discovery_roots()
     for artifact_root, layer in roots:
         _scan_artifact_root(artifact_root, layer=layer)
-    _DISCOVERED_ROOTS = roots
+    _discovery.roots = roots
     return [
         replace(default, default_agents=list(policy.default_agents))
         if (policy := extension_contribution_registry.resource_policy("artifact_type", default.name)) is not None
@@ -327,7 +336,7 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
 
 def get_artifact_defaults() -> tuple[ArtifactDefault, ...]:
     """Read registered runtime metadata, discovering a changed root set once."""
-    if _artifact_discovery_roots() != _DISCOVERED_ROOTS:
+    if _artifact_discovery_roots() != _discovery.roots:
         load_artifact_defaults()
     return tuple(_DEFAULTS.values())
 
@@ -338,7 +347,7 @@ def get_artifact_default(name: str) -> ArtifactDefault | None:
     Explicit discovery still rescans. A changed base/extension root set is
     discovered on the next missing lookup.
     """
-    if name not in _DEFAULTS and _artifact_discovery_roots() != _DISCOVERED_ROOTS:
+    if name not in _DEFAULTS and _artifact_discovery_roots() != _discovery.roots:
         load_artifact_defaults()
     return _DEFAULTS.get(name)
 
