@@ -80,8 +80,9 @@ async def read_active_definition_id(
     session: AsyncSession, kind: Literal["skill", "artifact_type"], definition_id: str
 ) -> UUID | None:
     """The id of the active skill or artifact type, or None when it is missing or inactive."""
+    live = SkillModel.live() if kind == "skill" else ArtifactModel.is_active.is_(True)
     model = SkillModel if kind == "skill" else ArtifactModel
-    return await session.scalar(select(model.id).where(model.id == UUID(definition_id), model.is_active.is_(True)))
+    return await session.scalar(select(model.id).where(model.id == UUID(definition_id), live))
 
 
 async def read_latest_origin_receipt(session: AsyncSession, resource_kind: str, resource_id: str) -> RowMapping | None:

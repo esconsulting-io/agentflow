@@ -64,7 +64,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                     description="Fixture",
                     body="body" * 2000,
                     available=index != 1,
-                    is_active=index != 2,
+                    archived_at=datetime.now(UTC) if index == 2 else None,
                     required_tools=[str(tools[0])],
                 )
                 for index, ident in enumerate(skills)
@@ -281,7 +281,7 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
                         name=f"clone_skill_{index}_{suffix}",
                         description="Clone skill",
                         available=index != 1,
-                        is_active=index != 2,
+                        archived_at=datetime.now(UTC) if index == 2 else None,
                     )
                 )
             for index, ident in enumerate(artifact_ids):

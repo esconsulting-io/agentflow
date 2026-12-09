@@ -8,7 +8,7 @@ from uuid import uuid4
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
-from sqlalchemy import text
+from sqlalchemy import func, text
 
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
 from framework.database.connection import get_database
@@ -59,7 +59,7 @@ async def test_update_plan_requirements_and_selections_move_to_the_artifact_edit
                 frontmatter={"audience": "tenant authored"},
                 required_tools=tools,
                 created_by_user_id=f"user-{suffix}",
-                is_active=active,
+                archived_at=None if active else func.now(),
                 available=active,
                 revision=4,
             )

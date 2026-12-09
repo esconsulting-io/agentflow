@@ -152,7 +152,7 @@ async def _catalog_skill_and_artifact(db, suffix: str) -> tuple[str, str]:
                 name=f"handoff_skill_{suffix}",
                 description="Handoff round-trip skill probe",
                 available=True,
-                is_active=True,
+                archived_at=None,
             )
         )
         session.add(

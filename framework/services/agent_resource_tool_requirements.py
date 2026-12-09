@@ -26,8 +26,8 @@ AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 # One complete statement per catalog kind, so no table or column name is interpolated at runtime.
 _CATALOG_RESOURCES_BY_ID_SQL: dict[Literal["skill", "artifact"], str] = {
     "skill": (
-        "SELECT id::text, name, is_active, required_tools, required_artifacts, required_skills FROM skills "
-        "WHERE id = ANY(CAST(:ids AS uuid[])) AND is_active = true ORDER BY id FOR SHARE"
+        "SELECT id::text, name, archived_at IS NULL AS live, required_tools, required_artifacts, required_skills "
+        "FROM skills WHERE id = ANY(CAST(:ids AS uuid[])) AND archived_at IS NULL ORDER BY id FOR SHARE"
     ),
     "artifact": (
         "SELECT id::text, name, is_active FROM artifacts "
@@ -36,7 +36,7 @@ _CATALOG_RESOURCES_BY_ID_SQL: dict[Literal["skill", "artifact"], str] = {
 }
 _CATALOG_RESOURCES_BY_NAME_SQL: dict[Literal["skill", "artifact"], str] = {
     "skill": (
-        "SELECT name, is_active, required_tools, required_artifacts, required_skills FROM skills "
+        "SELECT name, archived_at IS NULL AS live, required_tools, required_artifacts, required_skills FROM skills "
         "WHERE name = ANY(CAST(:names AS text[])) ORDER BY name FOR SHARE"
     ),
     "artifact": (
@@ -106,7 +106,7 @@ async def lock_catalog_resource_assignments(
         for row in rows:
             ref = (kind, row["name"])
             examined.add(ref)
-            if kind == "skill" and row["is_active"]:
+            if kind == "skill" and row["live"]:
                 graph.setdefault(ref, set()).update(
                     ("tool", name) for name in validate_skill_required_tools(row["required_tools"])
                 )

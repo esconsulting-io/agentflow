@@ -150,6 +150,7 @@ class _FakeSession:
                         "id": key,
                         "name": key,
                         "is_active": True,
+                        "live": True,
                         "required_tools": [],
                         "required_artifacts": [],
                         "required_skills": [],

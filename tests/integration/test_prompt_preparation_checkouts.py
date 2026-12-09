@@ -150,7 +150,7 @@ async def preparation_fixture(monkeypatch, count):
                 name = f"prompt_{suffix}_{index:03}"
                 session.add_all(
                     [
-                        SkillModel(id=ident, name=name, description="Skill fixture", body="Teaching", is_active=True),
+                        SkillModel(id=ident, name=name, description="Skill fixture", body="Teaching", archived_at=None),
                         ArtifactModel(
                             id=ident,
                             name=name,

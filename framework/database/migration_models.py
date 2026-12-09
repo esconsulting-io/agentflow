@@ -2616,15 +2616,22 @@ class SkillModel(Base):
     revision: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("1"))
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
     is_system_skill: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # NULL = live; deleting archives. Migration 0493 keeps the legacy is_active column derived from it until the
+    # contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a skill is live until archived (deleted or retired)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
         sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_skills_owner_scope"),
-        Index("idx_skills_active_name", "name", unique=True, postgresql_where=sa.text("is_active = true")),
-        Index("idx_skills_available_active", "available", "is_active"),
-        Index("idx_skills_system_active", "is_system_skill", "is_active"),
-        Index("idx_skills_is_active", "is_active"),
+        Index("idx_skills_live_name", "name", unique=True, postgresql_where=sa.text("archived_at IS NULL")),
+        Index("idx_skills_available_archived", "available", "archived_at"),
+        Index("idx_skills_system_archived", "is_system_skill", "archived_at"),
         Index("idx_skills_created_at", "created_at"),
         Index("idx_skills_created_by", "created_by_user_id"),
     )

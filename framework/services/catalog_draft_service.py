@@ -119,11 +119,7 @@ async def assign_saved_catalog_draft(
         except ValueError as exc:
             raise CatalogDraftError("The saved draft has an invalid catalog identifier.") from exc
         resource = await session.get(model, resource_uuid)
-        if (
-            resource is None
-            or (kind == "skill" and not cast(bool, resource.is_active))
-            or (kind == "tool" and resource.archived_at is not None)
-        ):
+        if resource is None or resource.archived_at is not None:
             raise CatalogDraftError("The saved draft's catalog resource no longer exists.")
         if kind == "tool":
             await db.lock_active_agents_in_session(session, agent_ids)

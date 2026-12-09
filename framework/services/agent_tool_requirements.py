@@ -77,7 +77,7 @@ async def read_skill_dependency_graph(session: AsyncSession) -> ResourceGraph:
     """
     graph = resource_dependencies()
     rows = await session.execute(
-        text("SELECT name, required_skills FROM skills WHERE is_active = true AND required_skills <> '[]'::jsonb")
+        text("SELECT name, required_skills FROM skills WHERE archived_at IS NULL AND required_skills <> '[]'::jsonb")
     )
     for row in rows:
         graph.setdefault(("skill", row.name), set()).update(
@@ -90,7 +90,7 @@ async def read_resource_graph(session: AsyncSession) -> ResourceGraph:
     """Code edges plus every active skill row's editable tool/artifact/skill edges (one bounded read)."""
     graph = resource_dependencies()
     rows = await session.execute(
-        text("SELECT name, required_tools, required_artifacts, required_skills FROM skills WHERE is_active = true")
+        text("SELECT name, required_tools, required_artifacts, required_skills FROM skills WHERE archived_at IS NULL")
     )
     for row in rows:
         edges = graph.setdefault(("skill", row.name), set())
@@ -117,7 +117,7 @@ async def require_resource_not_included(
                    OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')
             UNION ALL
             SELECT 'skill', s.name FROM agent_skills a JOIN skills s ON s.id = a.skill_id
-            WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND s.is_active = true
+            WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND s.archived_at IS NULL
             UNION ALL
             SELECT 'artifact', r.name FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id
             WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND r.is_active = true
@@ -202,17 +202,17 @@ async def get_agent_tool_requirements(
                 FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(
                     CASE WHEN s.name = :edited_skill THEN CAST(:proposed_tools AS jsonb) ELSE s.required_tools END
                 ) required(name)
-                WHERE s.is_active = true
+                WHERE s.archived_at IS NULL
                 UNION
                 SELECT 'skill', s.name, 'artifact', required.name, 'Skill: ' || s.name
                 FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_artifacts) required(name)
-                WHERE s.is_active = true
+                WHERE s.archived_at IS NULL
                 UNION
                 SELECT 'skill', s.name, 'skill', required.name, 'Skill: ' || s.name
                 FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_skills) required(name)
-                WHERE s.is_active = true
+                WHERE s.archived_at IS NULL
                 UNION
-                SELECT 'skill', name, 'tool', :skill_loader, 'Skills' FROM skills WHERE is_active = true
+                SELECT 'skill', name, 'tool', :skill_loader, 'Skills' FROM skills WHERE archived_at IS NULL
                 UNION
                 SELECT 'artifact', a.name, 'tool', authoring.name, 'Artifacts'
                 FROM artifacts a CROSS JOIN unnest(CAST(:artifact_authoring AS text[])) authoring(name)
@@ -262,7 +262,7 @@ async def get_agent_tool_requirements(
                 UNION ALL
                 SELECT a.id, 'skill', s.name, 'Selected skill', 'skill', s.name
                 FROM targets a JOIN agent_skills r ON r.agent_id = a.id AND r.archived_at IS NULL
-                JOIN skills s ON s.id = r.skill_id AND s.is_active = true AND s.available = true
+                JOIN skills s ON s.id = r.skill_id AND s.archived_at IS NULL AND s.available = true
                 UNION ALL
                 SELECT a.id, 'artifact', artifact.name, 'Selected artifact', 'artifact', artifact.name
                 FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.archived_at IS NULL

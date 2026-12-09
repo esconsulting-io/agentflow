@@ -127,7 +127,7 @@ async def test_lock_catalog_resource_assignments_reads_each_kind_and_its_depende
                 {
                     "id": "skill-1",
                     "name": "writer",
-                    "is_active": True,
+                    "live": True,
                     "required_tools": [],
                     "required_artifacts": ["report"],
                     "required_skills": [],
@@ -143,8 +143,8 @@ async def test_lock_catalog_resource_assignments_reads_each_kind_and_its_depende
 
     assert session.statements == [
         (
-            "SELECT id::text, name, is_active, required_tools, required_artifacts, required_skills FROM skills "
-            "WHERE id = ANY(CAST(:ids AS uuid[])) AND is_active = true ORDER BY id FOR SHARE",
+            "SELECT id::text, name, archived_at IS NULL AS live, required_tools, required_artifacts, required_skills "
+            "FROM skills WHERE id = ANY(CAST(:ids AS uuid[])) AND archived_at IS NULL ORDER BY id FOR SHARE",
             {"ids": ["skill-1"]},
         ),
         (

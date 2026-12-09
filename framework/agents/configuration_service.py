@@ -178,7 +178,7 @@ async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, mod
         rows = await session.execute(
             sa.select(model.id).where(
                 model.id.in_(uuid_ids),
-                model.is_active.is_(True),
+                model.live(),
             )
         )
         existing = {str(resource_id) for resource_id in rows.scalars().all()}

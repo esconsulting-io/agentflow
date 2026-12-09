@@ -66,7 +66,10 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
     async def unrelated_flags(session):
         return (
             await session.execute(
-                select(models[kind].id, models[kind].is_active)
+                select(
+                    models[kind].id,
+                    SkillModel.live() if kind == "skill" else models[kind].is_active,
+                )
                 .where(models[kind].id.not_in(resource_ids))
                 .order_by(models[kind].id)
             )

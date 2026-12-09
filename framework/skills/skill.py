@@ -258,13 +258,13 @@ async def list_skills(
     if agent_id is not None:
         sql = (
             f"SELECT {columns} FROM skills s JOIN agent_skills a ON s.id = a.skill_id "  # noqa: S608  # QRY-5[sql-builder]: `columns` comes from `_SKILL_COLUMNS`; availability/name filters are literals, names bind as :names
-            "WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND s.is_active = true "
+            "WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND s.archived_at IS NULL "
             f"{availability_filter} {name_filter} ORDER BY s.name"
         )
         params["agent_id"] = agent_id
     else:
         sql = (
-            f"SELECT {columns} FROM skills s WHERE s.is_active = true "  # noqa: S608  # QRY-5[sql-builder]: `columns` comes from `_SKILL_COLUMNS`; availability/name filters are literals, names bind as :names
+            f"SELECT {columns} FROM skills s WHERE s.archived_at IS NULL "  # noqa: S608  # QRY-5[sql-builder]: `columns` comes from `_SKILL_COLUMNS`; availability/name filters are literals, names bind as :names
             f"{availability_filter} {name_filter} ORDER BY s.name"
         )
     async with session_scope(db, session) as scoped_session:
@@ -311,5 +311,5 @@ async def get_skill_by_id(
     """The active skill with exactly this id (never a name match), with its frontmatter."""
     availability_filter = "" if include_unavailable else "AND s.available = true"
     columns = _skill_select_list(include_body=include_body, include_frontmatter=True)
-    sql = f"SELECT {columns} FROM skills s WHERE s.id = :id AND s.is_active = true {availability_filter}"  # noqa: S608  # QRY-5[sql-builder]: `columns` comes from `_SKILL_COLUMNS`; the availability filter is a literal
+    sql = f"SELECT {columns} FROM skills s WHERE s.id = :id AND s.archived_at IS NULL {availability_filter}"  # noqa: S608  # QRY-5[sql-builder]: `columns` comes from `_SKILL_COLUMNS`; the availability filter is a literal
     return await _readable_skill(db, sql, {"id": skill_id}, session=session)

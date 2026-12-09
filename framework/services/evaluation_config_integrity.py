@@ -53,7 +53,10 @@ _PROJECTIONS = {
     "'available',t.available,'archived_at',t.archived_at) AS value "
     "FROM tools t WHERE t.id IN (SELECT a.tool_id FROM agent_tools a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.archived_at IS NULL)",
-    "skills": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM skills s "
+    # archived_at is left out so saved fingerprints stay valid through the CQ-093 expand; the trigger-derived
+    # is_active still carries the same liveness until the contract revision.
+    "skills": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id','archived_at'] AS value "
+    "FROM skills s "
     "WHERE s.id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.archived_at IS NULL)",
     "skill_files": "SELECT jsonb_build_array(s.skill_id,s.path,s.content) AS value FROM skill_files s "

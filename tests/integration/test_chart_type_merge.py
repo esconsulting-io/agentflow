@@ -191,7 +191,7 @@ async def test_saved_per_type_charts_become_chart_kinds_with_their_markers_grant
                 body="Draw the pipeline.",
                 frontmatter={},
                 required_artifacts=required,
-                is_active=True,
+                archived_at=None,
                 available=True,
                 revision=2,
             )

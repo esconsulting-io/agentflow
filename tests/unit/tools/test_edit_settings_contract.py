@@ -80,7 +80,7 @@ def _database(agent: AgentConfig | None = None) -> tuple[SimpleNamespace, AsyncM
                     {
                         "id": key,
                         "name": key,
-                        "is_active": True,
+                        "live": True,
                         "required_tools": [],
                         "required_artifacts": [],
                         "required_skills": [],

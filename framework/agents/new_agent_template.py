@@ -120,7 +120,7 @@ async def build_new_agent_template(db: Any, *, session: AsyncSession | None = No
                 await scoped.execute(
                     select(SkillModel.id).where(
                         SkillModel.id.in_(default_skill_ids),
-                        SkillModel.is_active.is_(True),
+                        SkillModel.live(),
                         SkillModel.available.is_(True),
                     )
                 )

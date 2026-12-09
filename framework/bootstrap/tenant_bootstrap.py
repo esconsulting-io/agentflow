@@ -748,10 +748,10 @@ async def _retire_removed_system_skills(
                 """
                 WITH stale AS (
                     UPDATE skills
-                    SET is_active = false,
+                    SET archived_at = CURRENT_TIMESTAMP,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE is_system_skill = true
-                      AND is_active = true
+                      AND archived_at IS NULL
                       AND ((:has_active AND NOT (id = ANY(CAST(:active_skill_ids AS uuid[]))))
                            OR id = ANY(CAST(:unavailable_skill_ids AS uuid[])))
                     RETURNING id

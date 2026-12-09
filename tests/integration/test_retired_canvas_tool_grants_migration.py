@@ -8,7 +8,7 @@ from uuid import uuid4
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
-from sqlalchemy import text
+from sqlalchemy import func, text
 
 from framework.artifacts.runtime import list_runtime_artifacts
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -78,7 +78,7 @@ async def test_saved_skill_canvas_requirements_migrate_without_losing_content_or
                     frontmatter={"audience": "tenant authored", "requires_any_tools": ["historical text"]},
                     required_tools=tools,
                     required_artifacts=artifacts,
-                    is_active=active,
+                    archived_at=None if active else func.now(),
                     available=active,
                     created_by_user_id=str(uuid4()) if name == "inactive" else None,
                     revision=7,

@@ -119,7 +119,7 @@ async def _sync_resource_defaults(
             "frontmatter": default.frontmatter,
             "is_system_skill": True,
             "available": True,
-            "is_active": True,
+            "archived_at": None,
         }
         for default in skills
     ]

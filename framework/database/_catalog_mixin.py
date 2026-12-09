@@ -92,7 +92,7 @@ _CATALOG_UPSERT_COLUMNS: dict[str, frozenset[str]] = {
             "is_system_skill",
             "owner_scope",
             "available",
-            "is_active",
+            "archived_at",
         }
     ),
     "artifacts": frozenset(
@@ -446,7 +446,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                         "is_system_skill": is_system_skill,
                         "owner_scope": json.dumps(owner_path[-1].model_dump()) if owner_path else None,
                         "available": True,
-                        "is_active": True,
+                        "archived_at": None,
                     },
                     jsonb_fields=frozenset(
                         {
@@ -469,7 +469,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                             "required_skills",
                             "frontmatter",
                             "is_system_skill",
-                            "is_active",
+                            "archived_at",
                         }
                     ),
                 )
@@ -552,7 +552,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                             "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
                             "required_skills, available, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
-                            "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + availability_filter
+                            "FROM skills WHERE id = CAST(:id AS uuid) AND archived_at IS NULL" + availability_filter
                         ),
                         {"id": id},
                     )
@@ -562,7 +562,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                             "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
                             "required_skills, available, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
-                            "FROM skills WHERE name = :name AND is_active = true" + availability_filter
+                            "FROM skills WHERE name = :name AND archived_at IS NULL" + availability_filter
                         ),
                         {"name": name},
                     )
@@ -642,7 +642,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         """Apply the given changes in one transaction; ``None`` when the skill is gone or the revision moved."""
         sets: list[str] = []
         params: dict[str, Any] = {"id": skill_id}
-        where_parts = ["id = CAST(:id AS uuid)", "is_active = true"]
+        where_parts = ["id = CAST(:id AS uuid)", "archived_at IS NULL"]
         if expected_revision is not None:
             where_parts.append("revision = :expected_revision")
             params["expected_revision"] = expected_revision
@@ -691,7 +691,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                 lock = await session.execute(
                     text(
                         "SELECT name, revision, is_system_skill FROM skills "
-                        "WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
+                        "WHERE id = CAST(:id AS uuid) AND archived_at IS NULL FOR UPDATE"
                     ),
                     {"id": skill_id},
                 )
@@ -752,8 +752,8 @@ class _ContentCatalogMixin(ContentCatalogHost):
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
                 result = await session.execute(
                     text(
-                        "UPDATE skills SET is_active = false, updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = CAST(:id AS uuid)"
+                        "UPDATE skills SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP), "
+                        "updated_at = CURRENT_TIMESTAMP WHERE id = CAST(:id AS uuid)"
                     ),
                     {"id": skill_id},
                 )

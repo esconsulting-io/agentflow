@@ -12,7 +12,7 @@ _SKILLS_SQL = text("""
     SELECT a.skill_id::text AS assigned_id, s.id::text, s.name, s.description,
            CASE WHEN :include_body THEN s.body ELSE '' END AS body, s.tags, s.required_tools
     FROM agent_skills a LEFT JOIN skills s
-      ON a.skill_id = s.id AND s.is_active = true AND s.available = true
+      ON a.skill_id = s.id AND s.archived_at IS NULL AND s.available = true
     WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
     ORDER BY s.name
 """)
