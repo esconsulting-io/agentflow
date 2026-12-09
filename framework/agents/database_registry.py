@@ -303,7 +303,10 @@ class DatabaseBackedRegistry:
                         operation="bootstrap_tenant",
                     ) from exc
                 except _DATABASE_UNAVAILABLE_ERRORS as exc:
-                    logger.error(f"Tenant bootstrap failed unexpectedly for '{tenant_key}': {exc}")
+                    logger.error(
+                        f"Tenant bootstrap failed unexpectedly for '{tenant_key}': {exc}",
+                        event="agent_registry.tenant_bootstrap.failed",
+                    )
                     raise TenantRegistryUnavailable(
                         "Agent registry tenant initialization failed during tenant bootstrap.",
                         tenant_key=tenant_key,
@@ -331,7 +334,10 @@ class DatabaseBackedRegistry:
                 agent_count = len(names)
                 logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
             except _DATABASE_UNAVAILABLE_ERRORS as exc:
-                logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {exc}")
+                logger.error(
+                    f"Failed to initialize registry for tenant '{tenant_key}': {exc}",
+                    event="agent_registry.tenant_init.failed",
+                )
                 raise TenantRegistryUnavailable(
                     "Agent registry tenant initialization failed while loading agent names.",
                     tenant_key=tenant_key,
@@ -427,7 +433,8 @@ class DatabaseBackedRegistry:
                             batch_authority_invalid = True
                             logger.warning(
                                 "Falling back to per-agent relationship authority validation because the batch "
-                                "snapshot contains malformed metadata"
+                                "snapshot contains malformed metadata",
+                                event="agent_registry.relationship_authority.batch_snapshot_malformed",
                             )
 
                     if exclude_active_sub_agents:
@@ -453,7 +460,8 @@ class DatabaseBackedRegistry:
                             tool_assignments_invalid = True
                             logger.warning(
                                 "Falling back to per-agent tool authority validation because the batch snapshot "
-                                "contains malformed metadata"
+                                "contains malformed metadata",
+                                event="agent_registry.tool_authority.batch_snapshot_malformed",
                             )
             except AgentRegistryUnavailable:
                 raise
@@ -601,7 +609,8 @@ class DatabaseBackedRegistry:
                 else:
                     logger.warning(
                         f"Dropping stale agent cache entry for tenant '{tenant_key}': "
-                        f"key '{agent_id}' held agent id '{_cached_agent_id(cached_agent)}'"
+                        f"key '{agent_id}' held agent id '{_cached_agent_id(cached_agent)}'",
+                        event="agent_registry.agent_cache.stale_dropped",
                     )
                     tenant_cache.pop(agent_id, None)
 
@@ -634,10 +643,10 @@ class DatabaseBackedRegistry:
             return agent
 
         except AgentNotFoundError as e:
-            logger.warning(f"Agent {agent_id} not found: {e}")
+            logger.warning(f"Agent {agent_id} not found: {e}", event="agent_registry.agent.not_found")
             return None
         except ValueError as exc:
-            logger.error(f"Error building agent {agent_id}: {exc}")
+            logger.error(f"Error building agent {agent_id}: {exc}", event="agent_registry.agent.build_failed")
             raise AgentRegistryUnavailable(
                 "Agent registry could not build the requested agent.",
                 tenant_key=tenant_key,
@@ -647,7 +656,7 @@ class DatabaseBackedRegistry:
         except TenantBootstrapDeferred:
             raise
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
-            logger.error(f"Error loading agent {agent_id}: {exc}")
+            logger.error(f"Error loading agent {agent_id}: {exc}", event="agent_registry.agent.load_failed")
             raise AgentRegistryUnavailable(
                 "Agent registry could not load the requested agent.",
                 tenant_key=tenant_key,
@@ -692,7 +701,10 @@ class DatabaseBackedRegistry:
             try:
                 agent_data = await db.get_agent_by_name(name)
             except _DATABASE_UNAVAILABLE_ERRORS as exc:
-                logger.error(f"Error looking up agent by name '{name}': {exc}")
+                logger.error(
+                    f"Error looking up agent by name '{name}': {exc}",
+                    event="agent_registry.agent_by_name.lookup_failed",
+                )
                 raise AgentRegistryUnavailable(
                     "Agent registry could not look up the requested agent name.",
                     tenant_key=tenant_key,
@@ -722,7 +734,8 @@ class DatabaseBackedRegistry:
         if getattr(agent, "name", None) != name:
             logger.warning(
                 f"Dropping stale name cache entry for tenant '{tenant_key}': "
-                f"'{name}' mapped to agent '{agent_id}' named '{getattr(agent, 'name', None)}'"
+                f"'{name}' mapped to agent '{agent_id}' named '{getattr(agent, 'name', None)}'",
+                event="agent_registry.name_cache.stale_dropped",
             )
             tenant_name_cache.pop(name, None)
             return None
@@ -823,7 +836,7 @@ class DatabaseBackedRegistry:
         try:
             return await db.count_agents()
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
-            logger.error(f"Error getting agent count: {exc}")
+            logger.error(f"Error getting agent count: {exc}", event="agent_registry.agent_count.failed")
             raise AgentRegistryUnavailable(
                 "Agent registry could not count agents.",
                 tenant_key=self._tenant_key(),

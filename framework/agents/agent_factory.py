@@ -368,7 +368,10 @@ class AgentFactory:
                 )
                 rows = result.fetchall()
         except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
-            logger.error(f"Failed to load tool catalog approval defaults for agent {agent_id}: {e}")
+            logger.error(
+                f"Failed to load tool catalog approval defaults for agent {agent_id}: {e}",
+                event="agent_factory.tool_catalog_policies.load_failed",
+            )
             raise RuntimeError(f"Could not hydrate tool catalog approval policy for agent '{agent_id}'") from e
 
         return rows
@@ -389,7 +392,9 @@ class AgentFactory:
                 else await db.get_agent_tool_configs(agent_id)
             )
         except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
-            logger.error(f"Failed to load tool configs for agent {agent_id}: {e}")
+            logger.error(
+                f"Failed to load tool configs for agent {agent_id}: {e}", event="agent_factory.tool_configs.load_failed"
+            )
             raise RuntimeError(f"Could not hydrate assigned tool policy for agent '{agent_id}'") from e
 
         agent.tool_manager.apply_assignment_policies(agent_id, tool_configs)
@@ -646,7 +651,10 @@ class AgentFactory:
             if sub_agent.tool_manager.has_tool_id(tool.id):
                 continue
             if tool.name in sub_agent.tool_manager.tools:
-                logger.warning(f"Skipping inherited tool '{tool.name}' for '{sub_agent.name}': name already registered")
+                logger.warning(
+                    f"Skipping inherited tool '{tool.name}' for '{sub_agent.name}': name already registered",
+                    event="agent_factory.inherited_tool.duplicate_skipped",
+                )
                 continue
 
             cls._copy_tool_registration(parent_agent, sub_agent, tool)
