@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 import json
@@ -25,12 +26,14 @@ from framework.observability.metrics import MetricsClient
 from framework.utils.scheduled_job_time import calculate_next_run
 
 logger = get_logger()
-_metrics = MetricsClient.get()
+# Where this worker reports execution and drift metrics; tests install a recorder here.
+metrics_client = MetricsClient.get()
 
 JobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
+# The handler for each job type. Filled through ``register_job_handler`` at startup; tests scope their own.
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by scheduled_job_handlers registration at startup
-_HANDLERS: dict[str, JobHandler] = {}
+job_handlers: dict[str, JobHandler] = {}
 CLAIM_LIMIT = 10
 HANDLER_TIMEOUT_SECONDS = 900
 STALE_EXECUTION_AFTER_SECONDS = HANDLER_TIMEOUT_SECONDS + 300
@@ -78,12 +81,12 @@ _LANE_CLAIM_LIMITS: dict[ScheduledJobLane, int] = {
 
 
 def register_job_handler(job_type: str, handler: JobHandler) -> None:
-    existing = _HANDLERS.get(job_type)
+    existing = job_handlers.get(job_type)
     if existing is handler:
         return
     if existing is not None:
         raise ValueError(f"scheduled job handler {job_type!r} is already registered")
-    _HANDLERS[job_type] = handler
+    job_handlers[job_type] = handler
 
 
 def _build_execution_key(job_id: str, scheduled_run_at: datetime) -> str:
@@ -103,7 +106,7 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
     for that occurrence, and the same fire time is never retried.
     """
     lane_job_types = _LANE_JOB_TYPES[lane]
-    registered_job_types = sorted(name for name in _HANDLERS if lane_job_types.covers(name))
+    registered_job_types = sorted(name for name in job_handlers if lane_job_types.covers(name))
     if not registered_job_types:
         return []
 
@@ -311,6 +314,28 @@ async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None
         await session.commit()
 
 
+@dataclass(frozen=True, slots=True)
+class ScheduledJobExecutionStore:
+    """The worker's reads and writes of due occurrences and their executions.
+
+    ``poll_tenant`` goes through the module's ``execution_store``. Tests install another (often
+    ``dataclasses.replace`` of the default with some operations faked) to drive the loop without a database.
+    """
+
+    claim_due_jobs: Callable[..., Awaitable[list[dict[str, Any]]]]
+    mark_execution_started: Callable[[str], Awaitable[bool]]
+    complete_execution: Callable[..., Awaitable[None]]
+    update_job_after_run: Callable[..., Awaitable[None]]
+
+
+execution_store = ScheduledJobExecutionStore(
+    claim_due_jobs=_claim_due_jobs,
+    mark_execution_started=_mark_execution_started,
+    complete_execution=_complete_execution,
+    update_job_after_run=_update_job_after_run,
+)
+
+
 async def _warn_catalog_drift(tenant_id: str) -> None:
     """Emit one WARN + counter when catalog job types are missing or inactive."""
     from framework.services.scheduled_job_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.scheduled_job_service
@@ -341,7 +366,7 @@ async def _warn_catalog_drift(tenant_id: str) -> None:
             "drift_count": len(drift),
         },
     )
-    _metrics.increment(
+    metrics_client.increment(
         "worker.scheduled.catalog_drift",
         tags=[f"tenant:{tenant_id}"],
     )
@@ -349,6 +374,7 @@ async def _warn_catalog_drift(tenant_id: str) -> None:
 
 async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLane.GENERAL) -> None:
     """Reap stale executions, claim the lane's due occurrences, and run each claimed handler."""
+    store = execution_store
     async with tenant_context(tenant_id):
         await _warn_catalog_drift(tenant_id)
 
@@ -360,7 +386,7 @@ async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLa
                 data={"tenant_id": tenant_id, "reaped": reaped, "lane": lane.value},
             )
 
-        claimed_jobs = await _claim_due_jobs(tenant_id, lane=lane)
+        claimed_jobs = await store.claim_due_jobs(tenant_id, lane=lane)
         if not claimed_jobs:
             return
 
@@ -371,9 +397,9 @@ async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLa
             job_type = job["job_type"]
             exec_id = job["execution_id"]
             execution_key = job["execution_key"]
-            handler = _HANDLERS[job_type]
+            handler = job_handlers[job_type]
 
-            if not await _mark_execution_started(exec_id):
+            if not await store.mark_execution_started(exec_id):
                 continue
 
             raw_config = job["config_json"]
@@ -382,7 +408,7 @@ async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLa
             elif isinstance(raw_config, dict):
                 config = raw_config
             else:
-                await _complete_execution(
+                await store.complete_execution(
                     exec_id,
                     "failed",
                     error=f"Scheduled job config_json must be an object, got {type(raw_config).__name__}",
@@ -432,9 +458,9 @@ async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLa
             duration_ms = (time.monotonic_ns() // 1_000_000) - start_ms
             status = "completed" if error_msg is None else "failed"
 
-            await _complete_execution(exec_id, status, error=error_msg, result_json=result)
-            await _update_job_after_run(job_id, duration_ms, error=error_msg)
+            await store.complete_execution(exec_id, status, error=error_msg, result_json=result)
+            await store.update_job_after_run(job_id, duration_ms, error=error_msg)
 
             tags = [f"tenant:{tenant_id}", f"job_type:{job_type}", f"status:{status}"]
-            _metrics.increment("worker.scheduled.jobs_executed", tags=tags)
-            _metrics.histogram("worker.scheduled.job_duration_ms", duration_ms, tags=tags)
+            metrics_client.increment("worker.scheduled.jobs_executed", tags=tags)
+            metrics_client.histogram("worker.scheduled.job_duration_ms", duration_ms, tags=tags)

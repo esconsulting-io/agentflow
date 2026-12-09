@@ -21,6 +21,6 @@ def test_no_budget_job_is_scheduled_or_registered() -> None:
     seeded = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
     assert seeded & RETIRED_JOB_TYPES == set()
 
-    scheduled_job_worker._HANDLERS.clear()
+    scheduled_job_worker.job_handlers.clear()
     handlers.register_all_handlers()
-    assert set(scheduled_job_worker._HANDLERS) & RETIRED_JOB_TYPES == set()
+    assert set(scheduled_job_worker.job_handlers) & RETIRED_JOB_TYPES == set()

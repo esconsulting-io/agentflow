@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import importlib.util
 from pathlib import Path
+import sys
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +19,8 @@ def _load_scheduled_job_worker():
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    # A dataclass resolves its module through sys.modules while the module executes.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -59,8 +63,8 @@ def test_execution_key_normalizes_timezone_to_utc():
 async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeypatch):
     from framework.workers import scheduled_job_worker
 
-    saved_handlers = dict(scheduled_job_worker._HANDLERS)
-    scheduled_job_worker._HANDLERS.clear()
+    saved_handlers = dict(scheduled_job_worker.job_handlers)
+    scheduled_job_worker.job_handlers.clear()
 
     def fail_session():
         raise AssertionError("stale jobs without code handlers must not reach the database")
@@ -69,8 +73,8 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
         monkeypatch.setattr(scheduled_job_worker, "get_async_session", fail_session)
         assert await scheduled_job_worker._claim_due_jobs("tenant-a") == []
     finally:
-        scheduled_job_worker._HANDLERS.clear()
-        scheduled_job_worker._HANDLERS.update(saved_handlers)
+        scheduled_job_worker.job_handlers.clear()
+        scheduled_job_worker.job_handlers.update(saved_handlers)
 
 
 @pytest.mark.parametrize("lane", ["general", "funder_recovery", "reporting"])
@@ -84,7 +88,7 @@ async def test_worker_lanes_claim_only_their_allowed_jobs(monkeypatch, lane):
     recovery_jobs = {"funder_reservation_recovery", "funder_hourly_reconciliation"}
     general_jobs = {"usage_summary_daily", "account_summary_refresh"}
     names = general_jobs | recovery_jobs
-    monkeypatch.setattr(worker, "_HANDLERS", {name: AsyncMock() for name in names})
+    monkeypatch.setattr(worker, "job_handlers", {name: AsyncMock() for name in names})
     result = MagicMock()
     result.mappings.return_value.all.return_value = []
     session = MagicMock(execute=AsyncMock(return_value=result), commit=AsyncMock(), rollback=AsyncMock())
@@ -185,10 +189,16 @@ async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
     scheduled_job_worker.register_job_handler("demo", _handler)
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
-    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
-    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
-    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
-    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+    monkeypatch.setattr(
+        scheduled_job_worker,
+        "execution_store",
+        replace(
+            scheduled_job_worker.execution_store,
+            claim_due_jobs=_claim_due_jobs,
+            mark_execution_started=_mark_execution_started,
+            complete_execution=_complete_execution,
+        ),
+    )
 
     await scheduled_job_worker.poll_tenant("tenant-a")
 
@@ -237,11 +247,17 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     scheduled_job_worker.register_job_handler("demo", _handler)
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
-    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
-    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
-    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
-    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", _update_job_after_run)
-    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+    monkeypatch.setattr(
+        scheduled_job_worker,
+        "execution_store",
+        replace(
+            scheduled_job_worker.execution_store,
+            claim_due_jobs=_claim_due_jobs,
+            mark_execution_started=_mark_execution_started,
+            complete_execution=_complete_execution,
+            update_job_after_run=_update_job_after_run,
+        ),
+    )
 
     await scheduled_job_worker.poll_tenant("tenant-a")
 
@@ -289,11 +305,17 @@ async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
     monkeypatch.setattr(scheduled_job_worker, "HANDLER_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
-    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
-    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
-    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
-    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", _update_job_after_run)
-    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+    monkeypatch.setattr(
+        scheduled_job_worker,
+        "execution_store",
+        replace(
+            scheduled_job_worker.execution_store,
+            claim_due_jobs=_claim_due_jobs,
+            mark_execution_started=_mark_execution_started,
+            complete_execution=_complete_execution,
+            update_job_after_run=_update_job_after_run,
+        ),
+    )
 
     await scheduled_job_worker.poll_tenant("tenant-a")
 
@@ -431,11 +453,17 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     # DB-routing tenant is actually established — otherwise this can't catch a scope
     # that wrongly drops it.
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
-    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
-    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
-    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
-    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", _update_job_after_run)
-    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+    monkeypatch.setattr(
+        scheduled_job_worker,
+        "execution_store",
+        replace(
+            scheduled_job_worker.execution_store,
+            claim_due_jobs=_claim_due_jobs,
+            mark_execution_started=_mark_execution_started,
+            complete_execution=_complete_execution,
+            update_job_after_run=_update_job_after_run,
+        ),
+    )
 
     await scheduled_job_worker.poll_tenant("tenant-a")
 
@@ -498,11 +526,17 @@ async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_canc
 
     scheduled_job_worker.register_job_handler("isolation-reuse", _handler)
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", AsyncMock(return_value=0))
-    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
-    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", AsyncMock(return_value=True))
-    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", AsyncMock())
-    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", AsyncMock())
-    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+    monkeypatch.setattr(
+        scheduled_job_worker,
+        "execution_store",
+        replace(
+            scheduled_job_worker.execution_store,
+            claim_due_jobs=_claim_due_jobs,
+            mark_execution_started=AsyncMock(return_value=True),
+            complete_execution=AsyncMock(),
+            update_job_after_run=AsyncMock(),
+        ),
+    )
 
     cancelled_context: list[tuple[str | None, str | None, str | None]] = []
 
@@ -575,11 +609,17 @@ async def test_concurrent_tenant_polls_keep_task_local_principals(monkeypatch):
 
     scheduled_job_worker.register_job_handler("isolation-concurrent", _handler)
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", AsyncMock(return_value=0))
-    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
-    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", AsyncMock(return_value=True))
-    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", AsyncMock())
-    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", AsyncMock())
-    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+    monkeypatch.setattr(
+        scheduled_job_worker,
+        "execution_store",
+        replace(
+            scheduled_job_worker.execution_store,
+            claim_due_jobs=_claim_due_jobs,
+            mark_execution_started=AsyncMock(return_value=True),
+            complete_execution=AsyncMock(),
+            update_job_after_run=AsyncMock(),
+        ),
+    )
 
     await asyncio.gather(
         scheduled_job_worker.poll_tenant("tenant-a"),

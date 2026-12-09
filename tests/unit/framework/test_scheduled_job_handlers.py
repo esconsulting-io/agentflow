@@ -151,8 +151,8 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
         return {"processed": 0}
 
     snapshot = extension_contribution_registry.snapshot()
-    handler_snapshot = dict(scheduled_job_worker._HANDLERS)
-    scheduled_job_worker._HANDLERS.clear()
+    handler_snapshot = dict(scheduled_job_worker.job_handlers)
+    scheduled_job_worker.job_handlers.clear()
     try:
         register_scheduled_job("z_customer_refresh", schedule="0 9 * * *", timezone="UTC", handler=z_handler)
         register_scheduled_job("a_customer_refresh", schedule="0 8 * * *", timezone="UTC", handler=a_handler)
@@ -161,12 +161,12 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
         handlers.register_all_handlers()
 
         assert [spec["job_type"] for spec in specs[-2:]] == ["a_customer_refresh", "z_customer_refresh"]
-        assert scheduled_job_worker._HANDLERS["a_customer_refresh"] is a_handler
-        assert scheduled_job_worker._HANDLERS["z_customer_refresh"] is z_handler
-        assert await scheduled_job_worker._HANDLERS["a_customer_refresh"]("tenant-a", {}) == {"processed": 0}
+        assert scheduled_job_worker.job_handlers["a_customer_refresh"] is a_handler
+        assert scheduled_job_worker.job_handlers["z_customer_refresh"] is z_handler
+        assert await scheduled_job_worker.job_handlers["a_customer_refresh"]("tenant-a", {}) == {"processed": 0}
     finally:
-        scheduled_job_worker._HANDLERS.clear()
-        scheduled_job_worker._HANDLERS.update(handler_snapshot)
+        scheduled_job_worker.job_handlers.clear()
+        scheduled_job_worker.job_handlers.update(handler_snapshot)
         extension_contribution_registry.restore(snapshot)
 
 
@@ -181,7 +181,7 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         return {"processed": 0}
 
     snapshot = extension_contribution_registry.snapshot()
-    handler_snapshot = dict(scheduled_job_worker._HANDLERS)
+    handler_snapshot = dict(scheduled_job_worker.job_handlers)
     try:
         register_scheduled_job(job_type, schedule="0 8 * * *", timezone="UTC", handler=replacement)
 
@@ -200,8 +200,8 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             validate_composition({})
     finally:
-        scheduled_job_worker._HANDLERS.clear()
-        scheduled_job_worker._HANDLERS.update(handler_snapshot)
+        scheduled_job_worker.job_handlers.clear()
+        scheduled_job_worker.job_handlers.update(handler_snapshot)
         extension_contribution_registry.restore(snapshot)
 
 
@@ -292,14 +292,14 @@ async def test_provider_reconciliation_refuses_shared_accounts_and_tenant_suppli
 def test_default_scheduled_jobs_cover_all_registered_handlers():
     from framework.workers import scheduled_job_worker
 
-    scheduled_job_worker._HANDLERS.clear()
+    scheduled_job_worker.job_handlers.clear()
     handlers.register_all_handlers()
 
     seeded_types = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
     # Optional topics dispatch is registered, but only its settings may create
     # or enable its job. Generic catalog seeding/repair must leave it alone.
     assert "conversation_topics" not in seeded_types
-    assert seeded_types | handlers.FEATURE_SCHEDULED_JOB_TYPES == set(scheduled_job_worker._HANDLERS.keys())
+    assert seeded_types | handlers.FEATURE_SCHEDULED_JOB_TYPES == set(scheduled_job_worker.job_handlers.keys())
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -162,11 +163,14 @@ async def test_activate_scheduled_job_rejects_noncanonical_type(monkeypatch):
 async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
     import importlib.util
     from pathlib import Path
+    import sys
 
     worker_path = Path(__file__).resolve().parents[3] / "framework" / "workers" / "scheduled_job_worker.py"
     spec = importlib.util.spec_from_file_location("scheduled_job_worker_drift_under_test", worker_path)
     assert spec is not None and spec.loader is not None
     worker = importlib.util.module_from_spec(spec)
+    # A dataclass resolves its module through sys.modules while the module executes.
+    monkeypatch.setitem(sys.modules, spec.name, worker)
     spec.loader.exec_module(worker)
 
     warnings: list[dict] = []
@@ -197,8 +201,8 @@ async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
 
     monkeypatch.setattr(worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(worker, "reap_stale_executions", _reap)
-    monkeypatch.setattr(worker, "_claim_due_jobs", _claim)
-    monkeypatch.setattr(worker, "_metrics", _Metrics())
+    monkeypatch.setattr(worker, "execution_store", replace(worker.execution_store, claim_due_jobs=_claim))
+    monkeypatch.setattr(worker, "metrics_client", _Metrics())
     monkeypatch.setattr(
         worker.logger,
         "warning",
