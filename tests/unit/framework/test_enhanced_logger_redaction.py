@@ -206,3 +206,58 @@ def test_sinks_redact_exception_text_of_enhanced_logger_records() -> None:
 
     assert "sk-secret" not in rendered
     assert "sk-secret" not in json.dumps(entry)
+
+
+def _failure_text(secret: str) -> str:
+    return f"provider rejected api_key={secret} in the innermost frame"
+
+
+def _failure_record(secret: str, *, cause_chars: int) -> logging.LogRecord:
+    """An ERROR record whose traceback is a long cause followed by the frame that raised the logged error."""
+
+    def raise_final() -> None:
+        try:
+            raise ValueError("upstream payload: " + "y" * cause_chars)
+        except ValueError as cause:
+            raise RuntimeError(_failure_text(secret)) from cause
+
+    try:
+        raise_final()
+    except RuntimeError:
+        exc_info = sys.exc_info()
+    return logging.getLogger("test").makeRecord(
+        "test", logging.ERROR, __file__, 10, "call failed", args=(), exc_info=exc_info
+    )
+
+
+def test_long_tracebacks_keep_the_raising_frame_and_stay_bounded() -> None:
+    """CQ-121: a traceback over the bound keeps its head and tail, so the raising frame and exception line survive."""
+    record = _failure_record("sk-tail-secret", cause_chars=30_000)
+    full = logging.Formatter().formatException(record.exc_info)
+    assert len(full) > enhanced_logger._TRACEBACK_MAX_CHARS
+
+    rendered = json.loads(EnhancedJSONFormatter().format(record))["exception"]
+    handler = DatadogHandler(api_key="dd-key")
+    try:
+        stack = handler._format_record(record)["error"]["stack"]
+    finally:
+        handler.close()
+
+    for text in (rendered, stack):
+        assert len(text) <= enhanced_logger._TRACEBACK_MAX_CHARS
+        assert text.startswith("Traceback (most recent call last):")
+        assert "...<truncated " in text
+        assert text.rstrip().endswith("RuntimeError: provider rejected api_key=[REDACTED] in the innermost frame")
+        assert "raise RuntimeError(_failure_text(secret))" in text
+        assert "sk-tail-secret" not in text
+
+
+def test_short_tracebacks_are_redacted_but_not_truncated() -> None:
+    record = _failure_record("sk-short-secret", cause_chars=100)
+    full = logging.Formatter().formatException(record.exc_info)
+
+    rendered = json.loads(EnhancedJSONFormatter().format(record))["exception"]
+
+    assert "...<truncated " not in rendered
+    assert "sk-short-secret" not in rendered
+    assert rendered == full.replace("sk-short-secret", "[REDACTED]")

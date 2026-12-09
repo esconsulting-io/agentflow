@@ -18,7 +18,7 @@ import requests
 
 from config import environment as envvars
 from framework.observability.backend import observability_backend
-from framework.security.redaction import redact_value
+from framework.security.redaction import redact_text, redact_value
 
 
 # Define log event types for filtering
@@ -109,6 +109,24 @@ def _sink_redact(record: logging.LogRecord, value: Any) -> Any:
     return _redact_for_logging(value)
 
 
+# A formatted traceback ends with the frame that raised and the exception line, so a bound that kept only the head
+# (as the 4,096-char string bound does) dropped exactly the part that explains the error. Tracebacks get a larger
+# bound and keep their head and their tail.
+_TRACEBACK_MAX_CHARS = 16_384
+_TRACEBACK_HEAD_CHARS = 2_048
+
+
+def _redact_traceback(text: str) -> str:
+    """Redact a formatted traceback, then bound it to its head and tail (CQ-121)."""
+    redacted = redact_text(text, max_chars=sys.maxsize)
+    if len(redacted) <= _TRACEBACK_MAX_CHARS:
+        return redacted
+    tail_chars = _TRACEBACK_MAX_CHARS - _TRACEBACK_HEAD_CHARS - len(f"\n...<truncated {len(redacted)} chars>...\n")
+    omitted = len(redacted) - _TRACEBACK_HEAD_CHARS - tail_chars
+    head, tail = redacted[:_TRACEBACK_HEAD_CHARS], redacted[len(redacted) - tail_chars :]
+    return f"{head}\n...<truncated {omitted} chars>...\n{tail}"
+
+
 def json_serialize_default(obj):
     """Default serializer for JSON encoding that handles special objects."""
     if isinstance(obj, bytes):
@@ -184,7 +202,7 @@ class EnhancedJSONFormatter(logging.Formatter):
         log_data.update(_trace_correlation_fields())
 
         if _reportable_exc_info(record.exc_info):
-            log_data["exception"] = _redact_for_logging(self.formatException(record.exc_info))
+            log_data["exception"] = _redact_traceback(self.formatException(record.exc_info))
 
         try:
             # ensure_ascii=False keeps non-ASCII characters (em-dashes,
@@ -302,7 +320,7 @@ class DatadogHandler(logging.Handler):
             entry["error"] = {
                 "kind": str(record.exc_info[0]),
                 "message": _redact_for_logging(str(record.exc_info[1])),
-                "stack": _redact_for_logging(
+                "stack": _redact_traceback(
                     self.format(record) if self.formatter else logging.Formatter().formatException(record.exc_info)
                 ),
             }
