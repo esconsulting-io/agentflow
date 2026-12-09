@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
 import inspect
 import re
@@ -144,6 +144,12 @@ class BudgetContributionState:
     scoped_budget_validators: dict[str, ScopedBudgetDefinitionValidator] = field(default_factory=dict)
     scoped_budget_funding_resolvers: dict[str, ScopedBudgetFundingResolver] = field(default_factory=dict)
 
+    def restore(self, snapshot: BudgetContributionState) -> None:
+        """Make this state equal to ``snapshot`` in place, sharing no containers with it."""
+        restored = snapshot.copy()
+        for item in fields(self):
+            setattr(self, item.name, getattr(restored, item.name))
+
     def copy(self) -> BudgetContributionState:
         return replace(
             self,
@@ -163,9 +169,8 @@ def snapshot_budget_contributions() -> BudgetContributionState:
 
 
 def restore_budget_contributions(snapshot: BudgetContributionState) -> None:
-    global _state
     with _lock:
-        _state = snapshot.copy()
+        _state.restore(snapshot)
 
 
 def _register_single_owner(field_name: str, contribution_name: str, provider: object) -> None:

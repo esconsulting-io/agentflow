@@ -47,9 +47,20 @@ LeaseOrigin = tuple[CodeType, int] | None
 _held: ContextVar[tuple[tuple[int, str, LeaseOrigin], ...]] = ContextVar("tenant_session_leases", default=())
 _allowed: ContextVar[str | None] = ContextVar("nested_lease_allowed_reason", default=None)
 
-_policy: NestedLeasePolicy = "warn"
 _MAX_SITES = 256
-_sites: Counter[str] = Counter()
+
+
+class _NestedLeaseMonitor:
+    """The process policy and the call sites seen taking a nested lease (at most ``_MAX_SITES``)."""
+
+    __slots__ = ("policy", "sites")
+
+    def __init__(self) -> None:
+        self.policy: NestedLeasePolicy = "warn"
+        self.sites: Counter[str] = Counter()
+
+
+_monitor = _NestedLeaseMonitor()
 _REPO_ROOT = Path(__file__).resolve().parents[2].as_posix() + "/"
 _IGNORED_FRAME_FILES = (
     "/framework/database/nested_leases.py",
@@ -76,21 +87,20 @@ _POLICIES: tuple[NestedLeasePolicy, ...] = ("warn", "raise", "record")
 
 def set_nested_lease_policy(policy: str) -> NestedLeasePolicy:
     """Set the process policy and return the previous one. Tests use ``raise``; production keeps ``warn``."""
-    global _policy
     if policy not in _POLICIES:
         raise ValueError(f"Unknown nested-lease policy {policy!r}; expected one of {_POLICIES}")
-    previous = _policy
-    _policy = next(item for item in _POLICIES if item == policy)
+    previous = _monitor.policy
+    _monitor.policy = next(item for item in _POLICIES if item == policy)
     return previous
 
 
 def recorded_sites() -> dict[str, int]:
     """Call sites that took a nested lease, with counts, since the last :func:`reset_recorded_sites`."""
-    return dict(_sites)
+    return dict(_monitor.sites)
 
 
 def reset_recorded_sites() -> None:
-    _sites.clear()
+    _monitor.sites.clear()
 
 
 _LINE = re.compile(r":\d+ in ")
@@ -164,17 +174,17 @@ def _report_nested(tenant_name: str, *, inner: LeaseOrigin, outer: LeaseOrigin) 
     if reason:
         return
     site = f"{describe_origin(inner)} <- held by {describe_origin(outer)}"
-    first_time = site not in _sites
-    if first_time and len(_sites) >= _MAX_SITES:
+    first_time = site not in _monitor.sites
+    if first_time and len(_monitor.sites) >= _MAX_SITES:
         site = "<other>"
-    _sites[site] += 1
-    if _policy == "raise":
+    _monitor.sites[site] += 1
+    if _monitor.policy == "raise":
         raise NestedLeaseError(
             f"Nested tenant session at {site}: this task already holds a session on tenant {tenant_name!r}. "
             "Pass the open session down (QRY-2) or, for a reviewed exception, wrap the call in "
             "allow_nested_lease(reason)."
         )
-    if _policy == "warn" and first_time:
+    if _monitor.policy == "warn" and first_time:
         logger.warning(
             "Task opened a second session on a tenant it already holds a session for",
             event="database.admission.nested",
