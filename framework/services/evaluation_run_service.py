@@ -7,14 +7,12 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from sqlalchemy import (
-    DateTime,
     Select,
     and_,
     case,
-    cast as sql_cast,
     func,
     literal,
     null,
@@ -54,9 +52,9 @@ from framework.database.migration_models import (
     EvaluationQuestionSetItem,
     EvaluationRequestReceipt,
     EvaluationRun,
-    ExecutionMetric,
 )
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.execution_metrics import execution_metrics_select
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
@@ -86,7 +84,6 @@ from framework.extensions.eval_environment_registry import eval_environment_regi
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.json_types import JsonObject
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import EvaluationLabRunReference
 from framework.services.evaluation_config_integrity import resolve_run_agent_configuration
 from framework.services.evaluation_dataset_sources import (
@@ -96,6 +93,10 @@ from framework.services.evaluation_dataset_sources import (
 )
 from framework.services.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,7 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
     attempts = attempts.prefix_with("NOT MATERIALIZED")
     conversation_ids = select(attempts.c.conversation_id).where(attempts.c.conversation_id.is_not(None))
     ledger = conversation_spend_select(conversation_ids).cte("evaluation_attempt_ledger")
-    executions = _execution_metrics_select(conversation_ids).cte("evaluation_attempt_executions")
+    executions = execution_metrics_select(conversation_ids).cte("evaluation_attempt_executions")
     unfinished = (
         (attempts.c.status.in_(("pending", "running")), literal("not finished")),
         (attempts.c.status == "unknown", literal("unknown outcome")),
@@ -456,90 +457,6 @@ def _spend(measures: _AttemptMeasures) -> _Contribution:
 def _execution_time(measures: _AttemptMeasures) -> _Contribution:
     return _Contribution(
         measures.duration_gap, Decimal(measures.execution_duration_ms) / 1000, int(measures.conversation_id is not None)
-    )
-
-
-def _execution_metrics_select(conversation_ids: Select[Any]) -> Select[Any]:
-    """Per-conversation agent execution aggregates; root rows are those joined to their conversation run."""
-    successful_root_duration = and_(
-        ConversationRun.id.is_not(None),
-        ConversationRun.status == "completed",
-        ExecutionMetric.success.is_(True),
-        ExecutionMetric.duration_ms.is_not(None),
-    )
-    root_execution_duration = and_(
-        ConversationRun.id.is_not(None),
-        ExecutionMetric.duration_ms.is_not(None),
-    )
-    # Union overlapping gates before subtracting them: parallel approvals are one wall-clock wait.
-    gates = (
-        select(
-            ConversationPart.conversation_id,
-            ConversationPart.root_call_id,
-            func.range_agg(
-                func.tstzrange(
-                    sql_cast(ConversationPart.extra_metadata["approval_requested_at"].astext, DateTime(timezone=True)),
-                    ConversationPart.started_at,
-                    "[)",
-                )
-            ).label("intervals"),
-        )
-        .where(
-            ConversationPart.conversation_id.in_(conversation_ids),
-            ConversationPart.extra_metadata.has_key("approval_wait_ms"),
-        )
-        .group_by(ConversationPart.conversation_id, ConversationPart.root_call_id)
-        .cte("evaluation_approval_gates")
-    )
-    intervals = func.unnest(gates.c.intervals).table_valued("interval").render_derived().lateral()
-    waits = (
-        select(
-            gates.c.conversation_id,
-            gates.c.root_call_id,
-            (
-                func.sum(func.extract("epoch", func.upper(intervals.c.interval) - func.lower(intervals.c.interval)))
-                * 1000
-            ).label("wait_ms"),
-        )
-        .select_from(gates.join(intervals, literal(True)))
-        .group_by(gates.c.conversation_id, gates.c.root_call_id)
-        .cte("evaluation_approval_waits")
-    )
-    wait_ms = func.coalesce(waits.c.wait_ms, 0)
-    active_ms = func.greatest(0, ExecutionMetric.duration_ms - wait_ms)
-    return (
-        select(
-            ExecutionMetric.conversation_id,
-            func.coalesce(func.sum(ExecutionMetric.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(case((successful_root_duration, active_ms), else_=0)), 0).label("root_duration_ms"),
-            func.coalesce(func.sum(case((successful_root_duration, 1), else_=0)), 0).label(
-                "successful_root_duration_rows"
-            ),
-            func.coalesce(func.sum(case((root_execution_duration, active_ms), else_=0)), 0).label(
-                "execution_duration_ms"
-            ),
-            func.coalesce(func.sum(case((root_execution_duration, 1), else_=0)), 0).label("execution_duration_rows"),
-            func.coalesce(func.sum(case((root_execution_duration, wait_ms), else_=0)), 0).label("approval_wait_ms"),
-        )
-        .outerjoin(
-            ConversationRun,
-            and_(
-                ConversationRun.conversation_id == ExecutionMetric.conversation_id,
-                ConversationRun.root_call_id == ExecutionMetric.call_id,
-            ),
-        )
-        .outerjoin(
-            waits,
-            and_(
-                waits.c.conversation_id == ExecutionMetric.conversation_id,
-                waits.c.root_call_id == ExecutionMetric.call_id,
-            ),
-        )
-        .where(
-            ExecutionMetric.conversation_id.in_(conversation_ids),
-            ExecutionMetric.execution_type == ExecutionType.AGENT.value,
-        )
-        .group_by(ExecutionMetric.conversation_id)
     )
 
 
@@ -930,13 +847,13 @@ class EvaluationRunService:
 
     @staticmethod
     async def get_request_receipt(
-        *, caller: AuthenticatedPrincipal, idempotency_key: str
+        *, caller: AuthenticatedPrincipal, idempotency_key: str, session: AsyncSession | None = None
     ) -> EvaluationRequestReceipt | None:
         # The tenant database is the tenant boundary: a caller from another tenant has no receipts in this one.
         if caller.tenant_name != resolved_tenant_name():
             return None
-        async with (await get_database()).async_session_factory() as session:
-            return await session.scalar(
+        async with session_scope(await get_database(), session) as read_session:
+            return await read_session.scalar(
                 select(EvaluationRequestReceipt).where(
                     EvaluationRequestReceipt.owner_user_id == caller.user_id,
                     EvaluationRequestReceipt.idempotency_key == idempotency_key,
@@ -944,11 +861,13 @@ class EvaluationRunService:
             )
 
     @staticmethod
-    async def cancel_request(*, caller: AuthenticatedPrincipal, idempotency_key: str) -> str | None:
+    async def cancel_request(
+        *, caller: AuthenticatedPrincipal, idempotency_key: str, session: AsyncSession | None = None
+    ) -> str | None:
         """Commit cancellation intent before touching the job; late creates cannot publish work."""
         if caller.tenant_name != resolved_tenant_name():  # another tenant's request is not in this database
             return None
-        async with (await get_database()).async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             return await session.scalar(
                 pg_insert(EvaluationRequestReceipt)
                 .values(owner_user_id=caller.user_id, idempotency_key=idempotency_key, cancel_requested=True)
@@ -1196,7 +1115,7 @@ class EvaluationRunService:
         run.updated_at = utc_now_aware()
 
     @staticmethod
-    async def count_questions(*, question_set_ids: Sequence[str]) -> int:
+    async def count_questions(*, question_set_ids: Sequence[str], session: AsyncSession | None = None) -> int:
         """Count the questions a run over these sets would snapshot, without creating it."""
         count = 0
         database_question_set_ids = []
@@ -1216,9 +1135,9 @@ class EvaluationRunService:
                 database_question_set_ids.append(question_set_id)
         if not database_question_set_ids:
             return count
-        async with (await get_database()).async_session_factory() as session:
+        async with session_scope(await get_database(), session) as read_session:
             rows = (
-                await session.execute(
+                await read_session.execute(
                     select(
                         EvaluationQuestionSet.id,
                         func.count(EvaluationQuestionSetItem.id),
@@ -1260,6 +1179,7 @@ class EvaluationRunService:
         record_agent_configuration: bool = False,
         agent_configuration: JsonObject | None = None,
         repeat_questions: int = 1,
+        session: AsyncSession | None = None,
     ) -> str:
         """Create one run and its complete question-model attempt matrix.
 
@@ -1326,10 +1246,10 @@ class EvaluationRunService:
         )
 
         try:
-            async with (await get_database()).async_session_factory() as session, session.begin():
+            async with write_scope(await get_database(), session) as write_session:
                 if skill_preview is not None:
-                    await accept_preview(session, run_id=run_id, plan=skill_preview)
-                question_sets_by_id = await lock_question_sets(session, database_question_set_ids)
+                    await accept_preview(write_session, run_id=run_id, plan=skill_preview)
+                question_sets_by_id = await lock_question_sets(write_session, database_question_set_ids)
                 missing_id = missing_question_set_id(
                     question_set_ids,
                     snapshot_questions=snapshot_questions,
@@ -1351,7 +1271,7 @@ class EvaluationRunService:
                     judge=judge,
                     now=now,
                 )
-                session.add(run)
+                write_session.add(run)
 
                 question_rows = build_question_rows(
                     run_id=run_id,
@@ -1364,13 +1284,13 @@ class EvaluationRunService:
                     new_id=EvaluationRunService._new_id,
                 )
                 await reject_reused_validation_questions(
-                    session,
+                    write_session,
                     question_rows,
                     agent_configuration=agent_configuration,
                     source_evaluation=source_evaluation,
                 )
-                session.add_all(question_rows)
-                await session.flush()
+                write_session.add_all(question_rows)
+                await write_session.flush()
 
                 candidate_rows = build_candidate_attempts(
                     question_rows,
@@ -1379,8 +1299,8 @@ class EvaluationRunService:
                     now=now,
                     new_id=EvaluationRunService._new_id,
                 )
-                session.add_all(candidate_rows)
-                await session.flush()
+                write_session.add_all(candidate_rows)
+                await write_session.flush()
                 judge_rows = build_judge_attempts(
                     candidate_rows,
                     judge_agent_id=judge_agent_id,
@@ -1388,9 +1308,9 @@ class EvaluationRunService:
                     now=now,
                     new_id=EvaluationRunService._new_id,
                 )
-                session.add_all(judge_rows)
+                write_session.add_all(judge_rows)
                 await EvaluationRunService._enqueue_work(
-                    session,
+                    write_session,
                     job_id=job_id,
                     run_id=run_id,
                     execution_principal=execution_principal,
@@ -1408,7 +1328,7 @@ class EvaluationRunService:
                 fingerprint=fingerprint,
                 cause=exc,
             )
-            if replayed_run_id is None:
+            if replayed_run_id is None or session is not None:
                 raise
             return replayed_run_id
 
@@ -1445,10 +1365,11 @@ class EvaluationRunService:
         return existing_run_id
 
     @staticmethod
-    async def get_question_set(*, question_set_id: str) -> EvaluationQuestionSet | None:
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            return await session.scalar(
+    async def get_question_set(
+        *, question_set_id: str, session: AsyncSession | None = None
+    ) -> EvaluationQuestionSet | None:
+        async with session_scope(await get_database(), session) as read_session:
+            return await read_session.scalar(
                 select(EvaluationQuestionSet)
                 .where(EvaluationQuestionSet.id == question_set_id)
                 .options(selectinload(EvaluationQuestionSet.questions))
@@ -1456,43 +1377,44 @@ class EvaluationRunService:
 
     @staticmethod
     async def list_question_sets(
-        *, limit: int, after: tuple[datetime, str] | None = None
+        *, limit: int, after: tuple[datetime, str] | None = None, session: AsyncSession | None = None
     ) -> tuple[list[EvaluationQuestionSet], int]:
-        database = await get_database()
         statement = select(EvaluationQuestionSet).options(selectinload(EvaluationQuestionSet.questions))
         if after is not None:
             statement = statement.where(tuple_(EvaluationQuestionSet.updated_at, EvaluationQuestionSet.id) < after)
         statement = statement.order_by(EvaluationQuestionSet.updated_at.desc(), EvaluationQuestionSet.id.desc()).limit(
             limit
         )
-        async with database.async_session_factory() as session:
-            total = int(await session.scalar(select(func.count()).select_from(EvaluationQuestionSet)) or 0)
-            return list(await session.scalars(statement)), total
+        async with session_scope(await get_database(), session) as read_session:
+            total = int(await read_session.scalar(select(func.count()).select_from(EvaluationQuestionSet)) or 0)
+            return list(await read_session.scalars(statement)), total
 
     @staticmethod
     async def page_question_sets(
-        *, limit: int, after: tuple[datetime, str] | None = None
+        *, limit: int, after: tuple[datetime, str] | None = None, session: AsyncSession | None = None
     ) -> list[EvaluationQuestionSet]:
-        database = await get_database()
         statement = select(EvaluationQuestionSet).options(selectinload(EvaluationQuestionSet.questions))
         if after is not None:
             statement = statement.where(tuple_(EvaluationQuestionSet.created_at, EvaluationQuestionSet.id) < after)
         statement = statement.order_by(EvaluationQuestionSet.created_at.desc(), EvaluationQuestionSet.id.desc()).limit(
             limit
         )
-        async with database.async_session_factory() as session:
-            return list(await session.scalars(statement))
+        async with session_scope(await get_database(), session) as read_session:
+            return list(await read_session.scalars(statement))
 
     @staticmethod
     async def replace_question_set(
-        *, question_set_id: str, question_set: EvaluationQuestionSetInput, expected_updated_at: datetime | None = None
+        *,
+        question_set_id: str,
+        question_set: EvaluationQuestionSetInput,
+        expected_updated_at: datetime | None = None,
+        session: AsyncSession | None = None,
     ) -> EvaluationQuestionSet | None:
         """Replace a set's editable content without changing existing run snapshots."""
         if not question_set.name or not question_set.questions:
             raise ValueError("Evaluation question set must contain a name and at least one question")
 
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             existing = await session.scalar(
                 select(EvaluationQuestionSet)
                 .where(EvaluationQuestionSet.id == question_set_id)
@@ -1575,10 +1497,10 @@ class EvaluationRunService:
         create: bool,
         source: DatasetQuestionSource | None = None,
         source_user_id: str | None = None,
+        session: AsyncSession | None = None,
     ) -> EvaluationQuestionSet | None:
         """Write one item under the same parent lock used by whole-set replacement."""
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             requested_mode = question.tool_effects_mode
             if source is not None:
                 if source_user_id is None:
@@ -1648,10 +1570,9 @@ class EvaluationRunService:
             return existing
 
     @staticmethod
-    async def delete_question_set(*, question_set_id: str) -> bool:
+    async def delete_question_set(*, question_set_id: str, session: AsyncSession | None = None) -> bool:
         """Delete a question set while preserving any run snapshots."""
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             existing = await session.scalar(
                 select(EvaluationQuestionSet).where(EvaluationQuestionSet.id == question_set_id).with_for_update()
             )
@@ -1661,10 +1582,11 @@ class EvaluationRunService:
         return True
 
     @staticmethod
-    async def start_candidate_attempt(*, run_id: str, ownership: BatchJobOwnership, attempt_id: str) -> bool:
+    async def start_candidate_attempt(
+        *, run_id: str, ownership: BatchJobOwnership, attempt_id: str, session: AsyncSession | None = None
+    ) -> bool:
         now = utc_now_aware()
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if run.active_job_id != ownership.job_id or run.status in {"cancelled", "failed", "completed"}:
@@ -1702,11 +1624,14 @@ class EvaluationRunService:
 
     @staticmethod
     async def record_candidate_attempt(
-        *, run_id: str, ownership: BatchJobOwnership, outcome: EvaluationCandidateAttemptUpdate
+        *,
+        run_id: str,
+        ownership: BatchJobOwnership,
+        outcome: EvaluationCandidateAttemptUpdate,
+        session: AsyncSession | None = None,
     ) -> None:
         now = utc_now_aware()
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if run.active_job_id != ownership.job_id:
@@ -1754,10 +1679,10 @@ class EvaluationRunService:
         ownership: BatchJobOwnership,
         judge_attempt_id: str,
         judge_contract: EvaluationJudgeContract | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         now = utc_now_aware()
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if run.active_job_id != ownership.job_id or run.status in {"cancelled", "failed", "completed"}:
@@ -1794,7 +1719,11 @@ class EvaluationRunService:
 
     @staticmethod
     async def record_judge_attempt(
-        *, run_id: str, ownership: BatchJobOwnership, outcome: EvaluationJudgeAttemptUpdate
+        *,
+        run_id: str,
+        ownership: BatchJobOwnership,
+        outcome: EvaluationJudgeAttemptUpdate,
+        session: AsyncSession | None = None,
     ) -> None:
         deterministic = outcome.verdict is not None and outcome.verdict.get("method") == "tool_requirements"
         if outcome.status == "completed":
@@ -1812,8 +1741,7 @@ class EvaluationRunService:
         if outcome.status != "completed" and (outcome.verdict is not None or outcome.turn_verdicts is not None):
             raise ValueError("Non-completed judge attempts cannot have a verdict")
         now = utc_now_aware()
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
             if run.active_job_id != ownership.job_id:
@@ -1845,6 +1773,7 @@ class EvaluationRunService:
         error: str,
         ownership: BatchJobOwnership | None = None,
         failed_claim_generation: int | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         if (ownership is None) == (failed_claim_generation is None):
             raise ValueError("Evaluation run failure requires one exact batch-job claim")
@@ -1855,8 +1784,7 @@ class EvaluationRunService:
         ):
             raise ValueError("Failed evaluation claim generation must be a non-negative integer")
         now = utc_now_aware()
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             if ownership is not None:
                 if not await mark_failed_in_session(session, ownership, error):
                     raise BatchJobClaimLost(f"Evaluation worker no longer owns batch job {job_id!r}")
@@ -1907,7 +1835,7 @@ class EvaluationRunService:
             return True
 
     @staticmethod
-    async def cancel_run(*, run_id: str) -> list[str]:
+    async def cancel_run(*, run_id: str, session: AsyncSession | None = None) -> list[str]:
         """Stop a queued or running run; return the conversations of its attempts still in flight.
 
         Every attempt not yet started becomes ``not_run`` and the run is ``cancelled`` at once. A job a worker
@@ -1918,8 +1846,7 @@ class EvaluationRunService:
         re-delivers their cancellation. A completed or failed run cannot be cancelled.
         """
         now = utc_now_aware()
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             job_id = await session.scalar(select(EvaluationRun.active_job_id).where(EvaluationRun.id == run_id))
             # Lock the job before the run: the order every worker transition takes.
             job_status = (
@@ -1974,15 +1901,16 @@ class EvaluationRunService:
             return conversation_ids
 
     @staticmethod
-    async def close_cancelled_run(*, run_id: str, ownership: BatchJobOwnership) -> bool:
+    async def close_cancelled_run(
+        *, run_id: str, ownership: BatchJobOwnership, session: AsyncSession | None = None
+    ) -> bool:
         """Close the worker's job when its run was cancelled; return whether it was.
 
         The worker calls this once it has stopped claiming work and none of its own attempts is in flight, so an
         attempt still ``running`` was left by an earlier worker whose provider call may have been sent.
         """
         now = utc_now_aware()
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             await EvaluationRunService._require_processing_claim(session, ownership)
             run = await EvaluationRunService._locked_run(session, run_id=run_id)
             # A run that completed has already released its job.
@@ -2014,6 +1942,7 @@ class EvaluationRunService:
         source_attempt_id: str,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
+        session: AsyncSession | None = None,
     ) -> str:
         job_key = f"evaluation:candidate-rerun:{run_id}:{source_attempt_id}:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint({"run_id": run_id, "source_attempt_id": source_attempt_id})
@@ -2029,19 +1958,18 @@ class EvaluationRunService:
         now = utc_now_aware()
         new_attempt_id = EvaluationRunService._new_id("attempt")
         job_id = EvaluationRunService._new_id("evaljob")
-        database = await get_database()
         try:
-            async with database.async_session_factory() as session, session.begin():
-                run = await EvaluationRunService._locked_run(session, run_id=run_id)
+            async with write_scope(await get_database(), session) as write_session:
+                run = await EvaluationRunService._locked_run(write_session, run_id=run_id)
                 EvaluationRunService._require_rerunnable(run)
                 source = await EvaluationRunService._owned_candidate(
-                    session,
+                    write_session,
                     run_id=run_id,
                     attempt_id=source_attempt_id,
                 )
                 if source.status in {"pending", "running"}:
                     raise ValueError("A candidate can only be rerun after its current attempt is terminal")
-                judge_template = await session.scalar(
+                judge_template = await write_session.scalar(
                     select(EvaluationJudgeAttempt)
                     .where(EvaluationJudgeAttempt.candidate_attempt_id == source.id)
                     .order_by(EvaluationJudgeAttempt.attempt_number.desc())
@@ -2051,7 +1979,7 @@ class EvaluationRunService:
                     raise ValueError("Evaluation candidate has no judge configuration")
                 if judge_template.status in {"pending", "running"}:
                     raise ValueError("A candidate can only be rerun after its judge attempt is terminal")
-                next_number = await session.scalar(
+                next_number = await write_session.scalar(
                     select(func.max(EvaluationCandidateAttempt.attempt_number)).where(
                         EvaluationCandidateAttempt.question_id == source.question_id,
                         EvaluationCandidateAttempt.candidate_position == source.candidate_position,
@@ -2071,9 +1999,9 @@ class EvaluationRunService:
                     created_at=now,
                     updated_at=now,
                 )
-                session.add(attempt)
-                await session.flush()
-                session.add(
+                write_session.add(attempt)
+                await write_session.flush()
+                write_session.add(
                     EvaluationJudgeAttempt(
                         id=EvaluationRunService._new_id("judge"),
                         candidate_attempt_id=attempt.id,
@@ -2090,7 +2018,7 @@ class EvaluationRunService:
                 run.active_job_id = job_id
                 run.updated_at = now
                 await EvaluationRunService._enqueue_work(
-                    session,
+                    write_session,
                     job_id=job_id,
                     run_id=run_id,
                     execution_principal=execution_principal,
@@ -2105,7 +2033,7 @@ class EvaluationRunService:
                 request_fingerprint=fingerprint,
                 item_key="candidate_attempt_id",
             )
-            if existing_id is not None:
+            if existing_id is not None and session is None:
                 return existing_id
             raise
         return new_attempt_id
@@ -2117,6 +2045,7 @@ class EvaluationRunService:
         question_id: str,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
+        session: AsyncSession | None = None,
     ) -> None:
         job_key = f"evaluation:question-rerun:{run_id}:{question_id}:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint({"run_id": run_id, "question_id": question_id})
@@ -2130,12 +2059,11 @@ class EvaluationRunService:
 
         now = utc_now_aware()
         job_id = EvaluationRunService._new_id("evaljob")
-        database = await get_database()
         try:
-            async with database.async_session_factory() as session, session.begin():
-                run = await EvaluationRunService._locked_run(session, run_id=run_id)
+            async with write_scope(await get_database(), session) as write_session:
+                run = await EvaluationRunService._locked_run(write_session, run_id=run_id)
                 EvaluationRunService._require_rerunnable(run)
-                question = await session.scalar(
+                question = await write_session.scalar(
                     select(EvaluationQuestion)
                     .where(EvaluationQuestion.id == question_id, EvaluationQuestion.run_id == run_id)
                     .with_for_update()
@@ -2144,7 +2072,7 @@ class EvaluationRunService:
                     raise ValueError(f"Evaluation question '{question_id}' was not found in run '{run_id}'")
 
                 sources = list(
-                    await session.scalars(
+                    await write_session.scalars(
                         select(EvaluationCandidateAttempt)
                         .options(selectinload(EvaluationCandidateAttempt.judge_attempts))
                         .where(
@@ -2167,7 +2095,7 @@ class EvaluationRunService:
 
                 max_attempt_numbers = dict(
                     (
-                        await session.execute(
+                        await write_session.execute(
                             select(
                                 EvaluationCandidateAttempt.candidate_position,
                                 func.max(EvaluationCandidateAttempt.attempt_number),
@@ -2199,8 +2127,8 @@ class EvaluationRunService:
                         created_at=now,
                         updated_at=now,
                     )
-                    session.add(attempt)
-                    session.add(
+                    write_session.add(attempt)
+                    write_session.add(
                         EvaluationJudgeAttempt(
                             id=EvaluationRunService._new_id("judge"),
                             candidate_attempt_id=attempt.id,
@@ -2219,7 +2147,7 @@ class EvaluationRunService:
                 run.active_job_id = job_id
                 run.updated_at = now
                 await EvaluationRunService._enqueue_work(
-                    session,
+                    write_session,
                     job_id=job_id,
                     run_id=run_id,
                     execution_principal=execution_principal,
@@ -2233,7 +2161,7 @@ class EvaluationRunService:
                 idempotency_key=job_key,
                 request_fingerprint=fingerprint,
             )
-            if existing is not None:
+            if existing is not None and session is None:
                 return
             raise
 
@@ -2244,6 +2172,7 @@ class EvaluationRunService:
         source_judge_attempt_id: str,
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
+        session: AsyncSession | None = None,
     ) -> str:
         job_key = f"evaluation:judge-rerun:{run_id}:{source_judge_attempt_id}:{idempotency_key}"
         fingerprint = EvaluationRunService._fingerprint(
@@ -2261,27 +2190,26 @@ class EvaluationRunService:
         now = utc_now_aware()
         new_judge_id = EvaluationRunService._new_id("judge")
         job_id = EvaluationRunService._new_id("evaljob")
-        database = await get_database()
         try:
-            async with database.async_session_factory() as session, session.begin():
-                run = await EvaluationRunService._locked_run(session, run_id=run_id)
+            async with write_scope(await get_database(), session) as write_session:
+                run = await EvaluationRunService._locked_run(write_session, run_id=run_id)
                 EvaluationRunService._require_rerunnable(run)
                 source = await EvaluationRunService._owned_judge(
-                    session,
+                    write_session,
                     run_id=run_id,
                     judge_attempt_id=source_judge_attempt_id,
                 )
                 if source.status in {"pending", "running"}:
                     raise ValueError("A judge can only be rerun after its current attempt is terminal")
                 candidate = await EvaluationRunService._owned_candidate(
-                    session,
+                    write_session,
                     run_id=run_id,
                     attempt_id=source.candidate_attempt_id,
                 )
                 if candidate.status != "completed" or not candidate.conversation_id:
                     raise ValueError("Judge reruns require a completed candidate conversation")
                 # Numbered across every judge of the candidate, whatever its model, so the newest sorts last.
-                next_number = await session.scalar(
+                next_number = await write_session.scalar(
                     select(func.max(EvaluationJudgeAttempt.attempt_number)).where(
                         EvaluationJudgeAttempt.candidate_attempt_id == candidate.id
                     )
@@ -2297,12 +2225,12 @@ class EvaluationRunService:
                     created_at=now,
                     updated_at=now,
                 )
-                session.add(judge)
+                write_session.add(judge)
                 run.status = "queued"
                 run.active_job_id = job_id
                 run.updated_at = now
                 await EvaluationRunService._enqueue_work(
-                    session,
+                    write_session,
                     job_id=job_id,
                     run_id=run_id,
                     execution_principal=execution_principal,
@@ -2317,7 +2245,7 @@ class EvaluationRunService:
                 request_fingerprint=fingerprint,
                 item_key="judge_attempt_id",
             )
-            if existing_id is not None:
+            if existing_id is not None and session is None:
                 return existing_id
             raise
         return new_judge_id
@@ -2355,6 +2283,7 @@ class EvaluationRunService:
         select_targets: Callable[[list[EvaluationQuestion]], list[EvaluationCandidateAttempt]],
         admit: Callable[[list[EvaluationCandidateAttempt]], Awaitable[None]],
         plan: Callable[[EvaluationRun, list[EvaluationCandidateAttempt], datetime], list[EvaluationJudgeAttempt]],
+        session: AsyncSession | None = None,
     ) -> list[str]:
         """Queue one job holding a work item for every target of the run; return the new attempt IDs.
 
@@ -2371,8 +2300,8 @@ class EvaluationRunService:
             return existing["result_ids"]
 
         database = await get_database()
-        async with database.async_session_factory() as session:
-            targets = select_targets(await EvaluationRunService._run_questions(session, run_id=run_id))
+        async with session_scope(database, session) as read_session:
+            targets = select_targets(await EvaluationRunService._run_questions(read_session, run_id=run_id))
         if not targets:
             raise ValueError(f"Evaluation run '{run_id}' has no {_BULK_TARGETS[kind]}")
         await admit(targets)
@@ -2380,25 +2309,25 @@ class EvaluationRunService:
         now = utc_now_aware()
         job_id = EvaluationRunService._new_id("evaljob")
         try:
-            async with database.async_session_factory() as session, session.begin():
-                run = await EvaluationRunService._locked_run(session, run_id=run_id)
+            async with write_scope(database, session) as write_session:
+                run = await EvaluationRunService._locked_run(write_session, run_id=run_id)
                 EvaluationRunService._require_rerunnable(run)
-                targets = select_targets(await EvaluationRunService._run_questions(session, run_id=run_id))
+                targets = select_targets(await EvaluationRunService._run_questions(write_session, run_id=run_id))
                 if not targets:
                     raise ValueError(f"Evaluation run '{run_id}' has no {_BULK_TARGETS[kind]}")
                 new_judges = plan(run, targets, now)
-                session.add_all(new_judges)
+                write_session.add_all(new_judges)
                 run.status = "queued"
                 run.active_job_id = job_id
                 run.updated_at = now
-                await session.flush()
+                await write_session.flush()
                 work_items = (
                     [{"candidate_attempt_id": cast(str, judge.candidate_attempt.id)} for judge in new_judges]
                     if kind == "rerun_failed"
                     else [{"judge_attempt_id": judge.id} for judge in new_judges]
                 )
                 await EvaluationRunService._enqueue_work(
-                    session,
+                    write_session,
                     job_id=job_id,
                     run_id=run_id,
                     execution_principal=execution_principal,
@@ -2411,7 +2340,7 @@ class EvaluationRunService:
             existing = await EvaluationRunService._existing_job_config(
                 caller=execution_principal, idempotency_key=job_key, request_fingerprint=fingerprint
             )
-            if existing is not None:
+            if existing is not None and session is None:
                 return existing["result_ids"]
             raise
         return [next(iter(item.values())) for item in work_items]
@@ -2552,14 +2481,15 @@ class EvaluationRunService:
         return sum(samples, Decimal(0)) / len(samples) * count
 
     @staticmethod
-    async def get_bulk_activity(run: EvaluationRun) -> EvaluationBulkActivity | None:
+    async def get_bulk_activity(
+        run: EvaluationRun, *, session: AsyncSession | None = None
+    ) -> EvaluationBulkActivity | None:
         """The progress of the bulk job the run is processing; ``None`` when its active job, if any, is not bulk."""
         if run.active_job_id is None:
             return None
-        database = await get_database()
-        async with database.async_session_factory() as session:
+        async with session_scope(await get_database(), session) as read_session:
             job = (
-                await session.execute(
+                await read_session.execute(
                     text(
                         "SELECT total_items, processed_items, metadata->'config'->>'bulk_kind' AS bulk_kind "
                         "FROM batch_jobs WHERE id = :job_id"
@@ -2572,10 +2502,9 @@ class EvaluationRunService:
         return EvaluationBulkActivity(kind=job.bulk_kind, enqueued=job.total_items, done=job.processed_items)
 
     @staticmethod
-    async def get_run(*, run_id: str) -> EvaluationRun | None:
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            return await session.scalar(
+    async def get_run(*, run_id: str, session: AsyncSession | None = None) -> EvaluationRun | None:
+        async with session_scope(await get_database(), session) as read_session:
+            return await read_session.scalar(
                 select(EvaluationRun)
                 .where(EvaluationRun.id == run_id)
                 .options(
@@ -2586,31 +2515,33 @@ class EvaluationRunService:
             )
 
     @staticmethod
-    async def run_cancelled(*, run_id: str) -> bool:
+    async def run_cancelled(*, run_id: str, session: AsyncSession | None = None) -> bool:
         """Whether the run was cancelled, so its worker must stop claiming work."""
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            status = await session.scalar(select(EvaluationRun.status).where(EvaluationRun.id == run_id))
+        async with session_scope(await get_database(), session) as read_session:
+            status = await read_session.scalar(select(EvaluationRun.status).where(EvaluationRun.id == run_id))
         return status == "cancelled"
 
     @staticmethod
-    async def get_run_budget(*, run_id: str) -> RunBudget | None:
+    async def get_run_budget(*, run_id: str, session: AsyncSession | None = None) -> RunBudget | None:
         """The cap every provider call of this run is admitted against, if the run has one."""
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            row = (await session.execute(select(EvaluationRun.max_cost_usd).where(EvaluationRun.id == run_id))).one()
+        async with session_scope(await get_database(), session) as read_session:
+            row = (
+                await read_session.execute(select(EvaluationRun.max_cost_usd).where(EvaluationRun.id == run_id))
+            ).one()
         return RunBudget(run_id=run_id, cap_usd=row.max_cost_usd) if row.max_cost_usd is not None else None
 
     @staticmethod
-    async def list_lab_evaluations(*, session_id: str) -> list[EvaluationLabRunReference]:
+    async def list_lab_evaluations(
+        *, session_id: str, session: AsyncSession | None = None
+    ) -> list[EvaluationLabRunReference]:
         """Latest run per scope, draft group and validation question-set selection."""
         context = EvaluationRun.source_evaluation
         scope = context["scope"].astext
         candidate_ids = context["candidate_ids"]
         validation_ids = context["validation_question_set_ids"]
-        async with (await get_database()).async_session_factory() as session:
+        async with session_scope(await get_database(), session) as read_session:
             rows = (
-                await session.execute(
+                await read_session.execute(
                     select(EvaluationRun.id, context, EvaluationRun.created_at)
                     .where(context["session_id"].astext == session_id)
                     .distinct(scope, candidate_ids, validation_ids)
@@ -2631,17 +2562,21 @@ class EvaluationRunService:
         ]
 
     @staticmethod
-    async def get_agent_configuration(*, run_id: str) -> JsonObject | None:
+    async def get_agent_configuration(*, run_id: str, session: AsyncSession | None = None) -> JsonObject | None:
         """Read a server-owned configuration snapshot without exposing its definition to clients."""
-        async with (await get_database()).async_session_factory() as session:
-            return await session.scalar(select(EvaluationRun.agent_configuration).where(EvaluationRun.id == run_id))
+        async with session_scope(await get_database(), session) as read_session:
+            return await read_session.scalar(
+                select(EvaluationRun.agent_configuration).where(EvaluationRun.id == run_id)
+            )
 
     @staticmethod
-    async def get_dispatch_configuration(*, run_id: str) -> tuple[JsonObject | None, JsonObject | None]:
+    async def get_dispatch_configuration(
+        *, run_id: str, session: AsyncSession | None = None
+    ) -> tuple[JsonObject | None, JsonObject | None]:
         """Read both execution guards in one round trip, without loading the attempt matrix."""
-        async with (await get_database()).async_session_factory() as session:
+        async with session_scope(await get_database(), session) as read_session:
             row = (
-                await session.execute(
+                await read_session.execute(
                     select(
                         EvaluationRun.source_evaluation,
                         EvaluationRun.agent_configuration,
@@ -2651,10 +2586,10 @@ class EvaluationRunService:
             return row.source_evaluation, row.agent_configuration
 
     @staticmethod
-    async def get_judge_request_overrides(*, run_id: str) -> JsonObject | None:
+    async def get_judge_request_overrides(*, run_id: str, session: AsyncSession | None = None) -> JsonObject | None:
         """Load the frozen judge settings once per claimed work batch."""
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(await get_database(), session) as read_session:
+            result = await read_session.execute(
                 select(EvaluationRun.judge_request_overrides).where(EvaluationRun.id == run_id)
             )
             return result.scalar_one()
@@ -2665,6 +2600,7 @@ class EvaluationRunService:
         run_id: str,
         candidate_attempt_ids: Sequence[str],
         judge_attempt_ids: Sequence[str],
+        session: AsyncSession | None = None,
     ) -> tuple[
         dict[str, tuple[Any, Any, list[Any]]],
         dict[str, tuple[Any, Any, Any]],
@@ -2678,9 +2614,8 @@ class EvaluationRunService:
         if not conditions:
             return {}, {}
 
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(await get_database(), session) as read_session:
+            result = await read_session.execute(
                 select(EvaluationQuestion, EvaluationCandidateAttempt, EvaluationJudgeAttempt)
                 .join(EvaluationCandidateAttempt, EvaluationCandidateAttempt.question_id == EvaluationQuestion.id)
                 .join(EvaluationRun, EvaluationRun.id == EvaluationQuestion.run_id)
@@ -2717,6 +2652,7 @@ class EvaluationRunService:
         attempt_id: str,
         attempt_type: Literal["candidate", "judge"],
         conversation_id: str,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Persist chat identity as soon as execution creates a conversation.
 
@@ -2724,8 +2660,7 @@ class EvaluationRunService:
         """
         if not conversation_id:
             raise ValueError("Evaluation conversation ID is required")
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), session) as session:
             await EvaluationRunService._require_processing_claim(session, ownership)
             run: Any = await EvaluationRunService._locked_run(session, run_id=run_id)
             if run.active_job_id != ownership.job_id:
@@ -2742,27 +2677,31 @@ class EvaluationRunService:
             return run.status != "cancelled"
 
     @staticmethod
-    async def get_reports(runs: Sequence[EvaluationRun]) -> dict[str, EvaluationRunReport]:
+    async def get_reports(
+        runs: Sequence[EvaluationRun], *, session: AsyncSession | None = None
+    ) -> dict[str, EvaluationRunReport]:
         """Build reports for loaded runs with one measurement query for the whole page."""
         if not runs:
             return {}
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            rows = await session.execute(_attempt_measures_select([run.id for run in runs]))
+        async with session_scope(await get_database(), session) as read_session:
+            rows = await read_session.execute(_attempt_measures_select([run.id for run in runs]))
         measures = {row.attempt_id: _attempt_measures(row) for row in rows}
         return {run.id: build_evaluation_run_report(run, measures) for run in runs}
 
     @staticmethod
-    async def get_attempt_metrics(run_id: str) -> dict[str, EvaluationAttemptMetrics]:
+    async def get_attempt_metrics(
+        run_id: str, *, session: AsyncSession | None = None
+    ) -> dict[str, EvaluationAttemptMetrics]:
         """Metrics for every candidate and judge attempt of one run, keyed by attempt id, in one query."""
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            rows = await session.execute(_attempt_metrics_select(run_id))
+        async with session_scope(await get_database(), session) as read_session:
+            rows = await read_session.execute(_attempt_metrics_select(run_id))
         return {row.attempt_id: _attempt_metrics(row) for row in rows}
 
     @staticmethod
     async def _run_list_totals(
         run_ids: Sequence[str],
+        *,
+        session: AsyncSession | None = None,
     ) -> dict[str, tuple[EvaluationReportMetric, EvaluationReportMetric]]:
         """Aggregate run-table totals in SQL, grouped by measurement gap, without loading every attempt row."""
         if not run_ids:
@@ -2777,9 +2716,8 @@ class EvaluationRunService:
             func.count(measures.c.conversation_id).label("executions"),
             func.count().label("attempts"),
         ).group_by(measures.c.run_id, measures.c.spend_gap, measures.c.duration_gap)
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            rows = list(await session.execute(groups))
+        async with session_scope(await get_database(), session) as read_session:
+            rows = list(await read_session.execute(groups))
 
         spend: dict[str, list[_Contribution]] = {run_id: [] for run_id in run_ids}
         execution_time: dict[str, list[_Contribution]] = {run_id: [] for run_id in run_ids}
@@ -2800,13 +2738,16 @@ class EvaluationRunService:
 
     @staticmethod
     async def list_runs(
-        *, limit: int, after: tuple[datetime, str] | None = None, include_total: bool = True
+        *,
+        limit: int,
+        after: tuple[datetime, str] | None = None,
+        include_total: bool = True,
+        session: AsyncSession | None = None,
     ) -> tuple[list[EvaluationRunListItem], int]:
-        database = await get_database()
-        async with database.async_session_factory() as session:
+        async with session_scope(await get_database(), session) as read_session:
             public_runs = text("(evaluation_runs.agent_configuration ->> 'skill_preview') IS NULL")
             total = (
-                int(await session.scalar(select(func.count()).select_from(EvaluationRun).where(public_runs)) or 0)
+                int(await read_session.scalar(select(func.count()).select_from(EvaluationRun).where(public_runs)) or 0)
                 if include_total
                 else 0
             )
@@ -2881,7 +2822,7 @@ class EvaluationRunService:
                 .group_by(current_attempts.c.run_id)
                 .subquery()
             )
-            result = await session.execute(
+            result = await read_session.execute(
                 select(
                     run_page.c.id,
                     run_page.c.name,
@@ -2909,7 +2850,7 @@ class EvaluationRunService:
             )
             page = list(result)
 
-        totals = await EvaluationRunService._run_list_totals([row.id for row in page])
+        totals = await EvaluationRunService._run_list_totals([row.id for row in page], session=session)
         return [
             EvaluationRunListItem(
                 id=row.id,

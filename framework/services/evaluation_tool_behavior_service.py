@@ -4,8 +4,9 @@ from collections.abc import Mapping, Sequence
 
 from jsonschema.exceptions import ValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import ToolModel
 from framework.evals.tool_behavior import EvaluationToolMock, validate_tool_mock
 from framework.security.redaction import redact_text
@@ -13,9 +14,9 @@ from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 
 
-async def available_mock_tools() -> list[Tool]:
+async def available_mock_tools(*, session: AsyncSession | None = None) -> list[Tool]:
     tools = await tool_registry.list_tenant_tools()
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as session:
         active_ids = {
             str(value)
             for value in await session.scalars(

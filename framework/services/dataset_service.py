@@ -15,14 +15,14 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, resolved_tenant_name
+from framework.database.connection import resolved_tenant_name, tenant_session_scope
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.streaming.conversation_stream_notifications import (
@@ -37,6 +37,9 @@ from framework.tools.result_serialization import (
     unique_active_result_source,
 )
 from framework.tools.result_summarizers import DatasetDeclaration, dataset_declaration
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -179,8 +182,10 @@ def _public_source(
     return PublicCachedSource(part, value, tool_name, call_id, legacy_cached_at)
 
 
-async def _execution_sources(conversation_id: str, call_ids: Sequence[str]) -> dict[str, list[ConversationPartData]]:
-    async with get_async_session() as session:
+async def _execution_sources(
+    conversation_id: str, call_ids: Sequence[str], *, session: AsyncSession | None = None
+) -> dict[str, list[ConversationPartData]]:
+    async with tenant_session_scope(session) as session:
         rows = (
             (
                 await session.execute(
@@ -199,7 +204,7 @@ async def _execution_sources(conversation_id: str, call_ids: Sequence[str]) -> d
 
 
 async def resolve_public_cached_sources(
-    conversation_id: str, cache_ids: Sequence[str]
+    conversation_id: str, cache_ids: Sequence[str], *, session: AsyncSession | None = None
 ) -> dict[str, PublicCachedSource | DatasetUnavailableError]:
     """Select public completed sources with cardinality-independent database round trips.
 
@@ -213,10 +218,10 @@ async def resolve_public_cached_sources(
         raise ValueError("ref must be an exact cr_ dataset identifier")
     if not unique_ids or get_tenant_id() != resolved_tenant_name():
         return {}
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as read_session:
         rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     _BULK_DURABLE_SOURCE_SQL, {"conversation_id": conversation_id, "cache_ids": list(unique_ids)}
                 )
             )
@@ -244,7 +249,9 @@ async def resolve_public_cached_sources(
         cursor = await capture_conversation_stream_wake_cursor(conversation_id)
         deadline = asyncio.get_running_loop().time() + OUTBOX_READY_WAIT_SECONDS
         while pending:
-            recorded = await _execution_sources(conversation_id, [source.tool_call_id for source in pending.values()])
+            recorded = await _execution_sources(
+                conversation_id, [source.tool_call_id for source in pending.values()], session=session
+            )
             waiting = {}
             for cache_id, source in pending.items():
                 try:
