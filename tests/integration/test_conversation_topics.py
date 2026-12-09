@@ -47,7 +47,7 @@ async def conversation(processing_tenant):
                (:id || '-agent',:id,'agent_text',1,'Use the reset link.')""",
         id=identity,
     )
-    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=True))
     try:
         yield identity
     finally:
@@ -82,7 +82,7 @@ async def test_historical_claim_concurrency_and_success_never_replays(conversati
     )
     # An unchanged settings save must not discard a paid result or postpone the schedule.
     schedule = await sql("SELECT next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'")
-    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=True))
     assert await sql("SELECT next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'") == schedule
     await store.apply_result(identity, token, result, rows, revision)
     await store.apply_result(identity, token, result, rows, revision)
@@ -224,10 +224,10 @@ async def test_oversized_input_is_terminal_without_provider_call(conversation, m
 
 async def test_disable_stops_scheduler_and_preserves_completion_gate(conversation, processing_tenant):
     assert await store.begin_run()
-    await store.save_settings(TopicSettings(enabled=False), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=False))
     assert not await store.begin_run()
     assert not (await sql("SELECT active FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0]["active"]
-    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=True))
     assert not await store.begin_run()
     assert (await sql("SELECT schedule FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0][
         "schedule"
@@ -478,7 +478,7 @@ async def test_topic_schedule_is_owned_by_settings(conversation, processing_tena
         find_catalog_drift,
     )
 
-    await store.save_settings(TopicSettings(enabled=enabled), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=enabled))
     assert all(item["job_type"] != "conversation_topics" for item in await find_catalog_drift(processing_tenant))
     before = await sql("SELECT schedule,active,next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'")
     with pytest.raises(UnknownScheduledJobTypeError):
@@ -622,6 +622,6 @@ async def test_forward_migration_preserves_assignments_and_disables_unsafe_rollb
     assert state.activity_start_at >= before
     assert state.status_counts == {"succeeded": 1}
     assert [topic.name for topic in (await store.assignments([conversation]))[conversation]] == ["Login"]
-    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=True))
     assert (await store.processing_status()).activity_start_at == state.activity_start_at
     assert await store.candidates(10) == []

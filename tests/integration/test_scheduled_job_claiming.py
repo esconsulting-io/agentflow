@@ -1,8 +1,8 @@
 """PostgreSQL-backed scheduled-job claiming regressions.
 
-Claiming is a tenant-scoped transaction: it persists one execution for a due
+Claiming runs in the tenant's own database: it persists one execution for a due
 occurrence and advances that occurrence. These tests exercise the persisted
-happy path, foreign-tenant filtering, concurrent duplicate suppression, and
+happy path, concurrent duplicate suppression, and
 the existing-execution idempotency path against migrated PostgreSQL. SQL
 substring fakes cannot observe those database semantics.
 """
@@ -46,7 +46,6 @@ async def _insert_job(
     db,
     *,
     job_id: UUID,
-    tenant_id: str,
     job_type: str,
     scheduled_run_at: datetime,
 ) -> None:
@@ -55,14 +54,13 @@ async def _insert_job(
             sa.text(
                 """
                 INSERT INTO scheduled_jobs
-                    (id, tenant_id, job_type, schedule, timezone, config_json, active, next_run_at)
+                    (id, job_type, schedule, timezone, config_json, active, next_run_at)
                 VALUES
-                    (:id, :tenant_id, :job_type, '* * * * *', 'UTC', CAST(:config_json AS jsonb), true, :next_run_at)
+                    (:id, :job_type, '* * * * *', 'UTC', CAST(:config_json AS jsonb), true, :next_run_at)
                 """
             ),
             {
                 "id": job_id,
-                "tenant_id": tenant_id,
                 "job_type": job_type,
                 "config_json": json.dumps({"source": "integration"}),
                 "next_run_at": scheduled_run_at,
@@ -112,7 +110,7 @@ async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_ot
     due = datetime.now(timezone.utc) - timedelta(minutes=1)
     try:
         for name, job_id in ids.items():
-            await _insert_job(db, job_id=job_id, tenant_id=processing_tenant, job_type=name, scheduled_run_at=due)
+            await _insert_job(db, job_id=job_id, job_type=name, scheduled_run_at=due)
         async with db.async_session_factory() as session:
             for name, job_id in ids.items():
                 await session.execute(
@@ -182,13 +180,12 @@ async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_ot
 
 
 @pytest.mark.asyncio
-async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
+async def test_claim_due_job_is_duplicate_safe(
     processing_tenant: str,
     registered_job_type: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     own_job_id = uuid4()
-    foreign_job_id = uuid4()
     scheduled_run_at = datetime.now(timezone.utc) - timedelta(minutes=1)
     next_run = scheduled_run_at + timedelta(minutes=5)
     db = await get_database()
@@ -197,14 +194,6 @@ async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
         await _insert_job(
             db,
             job_id=own_job_id,
-            tenant_id=processing_tenant,
-            job_type=registered_job_type,
-            scheduled_run_at=scheduled_run_at,
-        )
-        await _insert_job(
-            db,
-            job_id=foreign_job_id,
-            tenant_id="another-tenant",
             job_type=registered_job_type,
             scheduled_run_at=scheduled_run_at,
         )
@@ -224,10 +213,8 @@ async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
             rows = (
                 (
                     await session.execute(
-                        sa.text(
-                            "SELECT id, tenant_id, next_run_at FROM scheduled_jobs WHERE id IN (:own_id, :foreign_id)"
-                        ),
-                        {"own_id": own_job_id, "foreign_id": foreign_job_id},
+                        sa.text("SELECT id, next_run_at FROM scheduled_jobs WHERE id = :own_id"),
+                        {"own_id": own_job_id},
                     )
                 )
                 .mappings()
@@ -245,10 +232,7 @@ async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
             )
 
         rows_by_id = {row["id"]: dict(row) for row in rows}
-        assert rows_by_id == {
-            foreign_job_id: {"id": foreign_job_id, "tenant_id": "another-tenant", "next_run_at": scheduled_run_at},
-            own_job_id: {"id": own_job_id, "tenant_id": processing_tenant, "next_run_at": next_run},
-        }
+        assert rows_by_id == {own_job_id: {"id": own_job_id, "next_run_at": next_run}}
         assert [dict(row) for row in executions] == [
             {
                 "execution_key": f"{own_job_id}:{scheduled_run_at.isoformat(timespec='seconds')}",
@@ -256,7 +240,7 @@ async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
             }
         ]
     finally:
-        await _delete_jobs(db, own_job_id, foreign_job_id)
+        await _delete_jobs(db, own_job_id)
 
 
 @pytest.mark.asyncio
@@ -276,7 +260,6 @@ async def test_claim_due_job_does_not_duplicate_an_existing_execution(
         await _insert_job(
             db,
             job_id=job_id,
-            tenant_id=processing_tenant,
             job_type=registered_job_type,
             scheduled_run_at=scheduled_run_at,
         )
@@ -332,7 +315,7 @@ async def test_each_lane_reaps_only_its_own_stale_executions(processing_tenant: 
     keys = {name: f"stale-lane:{uuid4()}:{name}" for name in job_types}
     try:
         for name, job_id in ids.items():
-            await _insert_job(db, job_id=job_id, tenant_id=processing_tenant, job_type=name, scheduled_run_at=due)
+            await _insert_job(db, job_id=job_id, job_type=name, scheduled_run_at=due)
         async with db.async_session_factory() as session:
             for name, job_id in ids.items():
                 await session.execute(
@@ -355,14 +338,10 @@ async def test_each_lane_reaps_only_its_own_stale_executions(processing_tenant: 
                 )
                 return {key.rsplit(":", 1)[1]: status for key, status in rows.all()}
 
-        await scheduled_job_worker.reap_stale_executions(
-            processing_tenant, lane=scheduled_job_worker.ScheduledJobLane.FUNDER_RECOVERY
-        )
+        await scheduled_job_worker.reap_stale_executions(lane=scheduled_job_worker.ScheduledJobLane.FUNDER_RECOVERY)
         assert await statuses() == {"sleep_time_memory_recovery": "running", "funder_reservation_recovery": "failed"}
 
-        await scheduled_job_worker.reap_stale_executions(
-            processing_tenant, lane=scheduled_job_worker.ScheduledJobLane.GENERAL
-        )
+        await scheduled_job_worker.reap_stale_executions(lane=scheduled_job_worker.ScheduledJobLane.GENERAL)
         assert await statuses() == {"sleep_time_memory_recovery": "failed", "funder_reservation_recovery": "failed"}
     finally:
         await _delete_jobs(db, *ids.values())
@@ -396,9 +375,9 @@ async def test_goal_reconciliation_is_seeded_claimed_once_and_records_failures(p
                 await session.execute(
                     sa.text(
                         "UPDATE scheduled_jobs SET next_run_at = :due "
-                        "WHERE tenant_id = :tenant AND job_type = 'goal_reconciliation' RETURNING id"
+                        "WHERE job_type = 'goal_reconciliation' RETURNING id"
                     ),
-                    {"due": datetime.now(timezone.utc) - timedelta(minutes=2), "tenant": processing_tenant},
+                    {"due": datetime.now(timezone.utc) - timedelta(minutes=2)},
                 )
             ).scalar_one()
             await session.commit()

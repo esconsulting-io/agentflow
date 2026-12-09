@@ -365,7 +365,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         clock="completed_at",
         window="SCHEDULED_JOB_EXECUTION_RETENTION_DAYS (default 7 days); each job's latest failure is kept",
     ),
-    "scheduled_jobs": Bounded(by="one row per (tenant, job_type)"),  # framework/workers/scheduled_job_handlers.py:69
+    "scheduled_jobs": Bounded(by="one row per job_type"),  # framework/workers/scheduled_job_handlers.py:69
     "scoped_config_overrides": Bounded(by="one row per configured scope"),
     "scoped_resource_bindings": Bounded(by="one row per scope/resource binding"),
     "skill_definition_versions": Cascade(parent="skills"),

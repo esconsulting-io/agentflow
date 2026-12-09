@@ -946,17 +946,14 @@ class EvaluationRunService:
     @staticmethod
     async def cancel_request(*, caller: AuthenticatedPrincipal, idempotency_key: str) -> str | None:
         """Commit cancellation intent before touching the job; late creates cannot publish work."""
+        if caller.tenant_name != resolved_tenant_name():  # another tenant's request is not in this database
+            return None
         async with (await get_database()).async_session_factory() as session, session.begin():
             return await session.scalar(
                 pg_insert(EvaluationRequestReceipt)
-                .values(
-                    tenant_id=caller.tenant_name,
-                    owner_user_id=caller.user_id,
-                    idempotency_key=idempotency_key,
-                    cancel_requested=True,
-                )
+                .values(owner_user_id=caller.user_id, idempotency_key=idempotency_key, cancel_requested=True)
                 .on_conflict_do_update(
-                    index_elements=["tenant_id", "owner_user_id", "idempotency_key"],
+                    index_elements=["owner_user_id", "idempotency_key"],
                     set_={"cancel_requested": True},
                 )
                 .returning(EvaluationRequestReceipt.run_id)

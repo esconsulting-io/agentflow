@@ -163,7 +163,7 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `sandbox_credential_workflow_proofs` | cascade | Deleted with its `tools` row. |
 | `sandbox_legacy_credential_grants` | cascade | Deleted with its `tools` row. |
 | `scheduled_job_executions` | retention | The `scheduled_job_execution_reaper` job deletes rows by `completed_at` after SCHEDULED_JOB_EXECUTION_RETENTION_DAYS (default 7 days); each job's latest failure is kept. |
-| `scheduled_jobs` | bounded | one row per (tenant, job_type) |
+| `scheduled_jobs` | bounded | one row per job_type |
 | `scoped_config_overrides` | bounded | one row per configured scope |
 | `scoped_resource_bindings` | bounded | one row per scope/resource binding |
 | `skill_definition_versions` | cascade | Deleted with its `skills` row. |

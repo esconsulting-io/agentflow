@@ -140,19 +140,6 @@
       "tools/youtube/client_singleton.py": 1
     },
     "CONN-3/http-client-waived": {},
-    "DATA-4/tenant-column": {
-      "client_request_cancellation_fences.tenant_id": 1,
-      "conversation_runs.retained_stop_tenant_id": 1,
-      "evaluation_request_receipts.tenant_id": 1,
-      "principal_display_profiles.tenant_name": 1,
-      "scheduled_jobs.tenant_id": 1
-    },
-    "DATA-4/tenant-column-waived": {},
-    "DATA-4/tenant-filter": {
-      "framework/services/scheduled_job_service.py": 2,
-      "framework/workers/scheduled_job_worker.py": 3
-    },
-    "DATA-4/tenant-filter-waived": {},
     "DATA-5/lifecycle-flag": {
       "agent_artifacts.is_active": 1,
       "agent_guardrails.is_active": 1,
@@ -1116,7 +1103,7 @@
       "framework/llm/litellm_service.py": 6158,
       "framework/mcp/service.py": 2445,
       "framework/services/conversation_service.py": 2487,
-      "framework/services/evaluation_run_service.py": 2938,
+      "framework/services/evaluation_run_service.py": 2935,
       "framework/services/goal_service.py": 3578,
       "framework/services/response_write_fences.py": 2383,
       "framework/services/tenant_llm_service.py": 3519,

@@ -76,10 +76,10 @@ async def record_profiles(session: AsyncSession, observations: Sequence[ProfileO
     """One ordered upsert per batch, including replayed historical observations."""
     if not observations:
         return
-    rows: dict[tuple[str, str, str], ProfileObservation] = {}
+    rows: dict[tuple[str, str], ProfileObservation] = {}
     for item in observations:
         _require_tenant(item.tenant_name)
-        key = (item.tenant_name, item.principal_id, item.scope_partition_key)
+        key = (item.principal_id, item.scope_partition_key)
         if key not in rows or (item.source == "verified_auth", item.observed_at) > (
             rows[key].source == "verified_auth",
             rows[key].observed_at,
@@ -88,13 +88,12 @@ async def record_profiles(session: AsyncSession, observations: Sequence[ProfileO
     await session.execute(
         sa.text("""
             INSERT INTO principal_display_profiles
-                (tenant_name, principal_id, scope_partition_key, display_name, source, observed_at)
-            SELECT tenant_name, principal_id, scope_partition_key, display_name, source, observed_at
+                (principal_id, scope_partition_key, display_name, source, observed_at)
+            SELECT principal_id, scope_partition_key, display_name, source, observed_at
             FROM jsonb_to_recordset(CAST(:profiles AS jsonb)) AS p(
-                tenant_name text, principal_id text, scope_partition_key text,
-                display_name text, source text, observed_at timestamptz)
-            ORDER BY tenant_name, principal_id, scope_partition_key
-            ON CONFLICT (tenant_name, principal_id, scope_partition_key) DO UPDATE
+                principal_id text, scope_partition_key text, display_name text, source text, observed_at timestamptz)
+            ORDER BY principal_id, scope_partition_key
+            ON CONFLICT (principal_id, scope_partition_key) DO UPDATE
             SET display_name = EXCLUDED.display_name, source = EXCLUDED.source, observed_at = EXCLUDED.observed_at
             WHERE (EXCLUDED.source = 'verified_auth' AND principal_display_profiles.source = 'historical_snapshot')
                OR (EXCLUDED.source = principal_display_profiles.source

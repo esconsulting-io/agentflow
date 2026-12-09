@@ -315,7 +315,7 @@ RULES = [
         id=_COLUMN_ID,
         title="tenant identity column in the tenant schema outside the provenance allowlist",
         detector=Script(check_columns),
-        mode="ratchet",
+        mode="block",
         fix=(
             "Drop the column: the tenant database is the tenant. If the row really is provenance (ledger, evidence, "
             "audit) that leaves this database, add it to PROVENANCE in rules/data_4_tenant_identity.py with one of "
@@ -328,7 +328,7 @@ RULES = [
         id=_FILTER_ID,
         title="SQL filter on a tenant identity column inside a tenant database",
         detector=Visitor(check_filters),
-        mode="ratchet",
+        mode="block",
         scope=PRODUCTION.but(exclude=list(MODEL_FILES)),
         fix=(
             "Delete the predicate: the session is already bound to the tenant's database. Keep a tenant check only "

@@ -236,7 +236,7 @@ async def test_seed_scheduled_jobs_bulk_inserts_composed_specs(monkeypatch: pyte
     assert "jsonb_to_recordset" in sql
     assert "RETURNING id" in sql
     assert isinstance(params, dict)
-    assert params["tenant_id"] == "tenant-a"
+    assert "tenant_id" not in params and "tenant_id" not in sql
     assert json.loads(params["job_specs"]) == [
         {
             "job_type": "core_job",

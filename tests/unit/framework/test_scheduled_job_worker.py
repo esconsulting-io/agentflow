@@ -168,7 +168,7 @@ async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
         started.append(exec_id)
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, lane):
+    async def _reap_stale_executions(*, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):
@@ -220,7 +220,7 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, lane):
+    async def _reap_stale_executions(*, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):
@@ -271,7 +271,7 @@ async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, lane):
+    async def _reap_stale_executions(*, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):
@@ -332,7 +332,6 @@ async def test_reap_stale_executions_marks_orphaned_running_rows_failed(monkeypa
     assert stale_after_seconds != scheduled_job_worker.HANDLER_TIMEOUT_SECONDS
 
     reaped = await scheduled_job_worker.reap_stale_executions(
-        "tenant-a",
         lane=scheduled_job_worker.ScheduledJobLane.GENERAL,
         stale_after_seconds=stale_after_seconds,
         stale_queued_after_seconds=stale_queued_after_seconds,
@@ -345,7 +344,7 @@ async def test_reap_stale_executions_marks_orphaned_running_rows_failed(monkeypa
     assert "status = 'queued'" in session.statements[0]
     assert "started_at < :running_cutoff" in session.statements[0]
     assert "started_at < :queued_cutoff" in session.statements[0]
-    assert session.params[0]["tenant_id"] == "tenant-a"
+    assert "tenant_id" not in session.params[0] and "tenant_id" not in session.statements[0]
     assert f"running={stale_after_seconds}s" in session.params[0]["error"]
     assert f"queued={stale_queued_after_seconds}s" in session.params[0]["error"]
 
@@ -410,7 +409,7 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, lane):
+    async def _reap_stale_executions(*, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):

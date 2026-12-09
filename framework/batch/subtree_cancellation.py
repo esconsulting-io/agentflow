@@ -824,7 +824,6 @@ async def _fence_subtree(
                       OR (
                           run.id = :retained_run_id
                           AND run.retained_stop_job_id = :retained_stop_job_id
-                          AND run.retained_stop_tenant_id = :tenant_id
                           AND run.retained_stop_authority IN ('owner', 'tenant_admin')
                           AND run.retained_stop_requested_by <> ''
                           AND (run.retained_stop_authority = 'tenant_admin'
@@ -1223,7 +1222,6 @@ async def _run_stop_started_at(
     conversation_id: str,
     parent_call_id: str,
     root_scope: RootCancellationScope,
-    tenant_id: str,
     user_id: str,
 ) -> Any:
     """Prove a retained run Stop against its terminal run and return the original Stop start."""
@@ -1241,7 +1239,6 @@ async def _run_stop_started_at(
                       AND run.status IN ('completed', 'failed', 'cancelled')
                       AND conversation.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
                       AND run.retained_stop_job_id = :stop_job_id
-                      AND run.retained_stop_tenant_id = :tenant_id
                       AND run.retained_stop_authority IN ('owner', 'tenant_admin')
                       AND run.retained_stop_requested_by <> ''
                       AND (run.retained_stop_authority = 'tenant_admin'
@@ -1256,7 +1253,6 @@ async def _run_stop_started_at(
                 "parent_call_id": parent_call_id,
                 "agent_id": root_scope.agent_id,
                 "user_id": user_id,
-                "tenant_id": tenant_id,
                 "scope_partition_key": root_scope.scope_partition_key,
                 "stop_job_id": stop_job_id,
             },
@@ -1401,7 +1397,6 @@ async def _retained_scope_started_at(
                 conversation_id=conversation_id,
                 parent_call_id=parent_call_id,
                 root_scope=root_scope,
-                tenant_id=tenant_id,
                 user_id=user_id,
             )
         if isinstance(source, AdmissionCancellationSource | ConversationRunCancellationSource):

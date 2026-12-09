@@ -29,11 +29,10 @@ async def get_topics() -> TopicOverview:
 
 @router.put("/settings", status_code=204, response_model=None)
 async def update_settings(value: TopicSettings) -> None:
-    tenant = get_current_tenant()
-    if tenant is None:
+    if get_current_tenant() is None:
         raise RuntimeError("Conversation topic settings require tenant context.")
     try:
-        await store.save_settings(value, tenant)
+        await store.save_settings(value)
     except ValueError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 

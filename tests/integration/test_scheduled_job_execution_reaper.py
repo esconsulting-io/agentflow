@@ -29,10 +29,7 @@ async def test_execution_reaper_deletes_only_finished_rows_past_the_window() -> 
     now = datetime.now(timezone.utc)
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
-            sa.text(
-                "INSERT INTO scheduled_jobs (id, tenant_id, job_type, schedule) "
-                "VALUES (:id, current_database(), :job_type, '0 * * * *')"
-            ),
+            sa.text("INSERT INTO scheduled_jobs (id, job_type, schedule) VALUES (:id, :job_type, '0 * * * *')"),
             {"id": job_id, "job_type": f"reaper-{job_id}"},
         )
         await session.execute(

@@ -573,7 +573,6 @@ class EvaluationRun(Base):
 class EvaluationRequestReceipt(Base):
     __tablename__ = "evaluation_request_receipts"
 
-    tenant_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     owner_user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), primary_key=True)
     request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -586,7 +585,6 @@ class EvaluationRequestReceipt(Base):
         CheckConstraint(
             "length(idempotency_key)>0 AND idempotency_key=btrim(idempotency_key)", name="ck_eval_request_key"
         ),
-        CheckConstraint("length(tenant_id)>0", name="ck_eval_request_tenant"),
         CheckConstraint(
             "(request_fingerprint IS NOT NULL AND request_fingerprint ~ '^[0-9a-f]{64}$') "
             "OR (request_fingerprint IS NULL AND cancel_requested AND run_id IS NULL)",
@@ -1950,12 +1948,11 @@ class NonblockingQuestion(Base):
 
 
 class ClientRequestCancellationFence(Base):
-    """Durable Stop for explicit actor/tenant/partition client-correlation scope."""
+    """Durable Stop for explicit actor/partition client-correlation scope; the tenant is the database."""
 
     __tablename__ = "client_request_cancellation_fences"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     scope_partition_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     client_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -1968,8 +1965,7 @@ class ClientRequestCancellationFence(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "tenant_id <> '' AND tenant_id = btrim(tenant_id) "
-            "AND user_id <> '' AND user_id = btrim(user_id) "
+            "user_id <> '' AND user_id = btrim(user_id) "
             "AND client_call_id <> '' AND client_call_id = btrim(client_call_id) "
             "AND (scope_partition_key IS NULL "
             "OR (scope_partition_key <> '' AND scope_partition_key = btrim(scope_partition_key)))",
@@ -1989,7 +1985,6 @@ class ClientRequestCancellationFence(Base):
         ),
         Index(
             "uq_client_request_cancellation_scope",
-            "tenant_id",
             "user_id",
             sa.text("COALESCE(scope_partition_key, '')"),
             "authorization_scope_key",
@@ -2092,9 +2087,6 @@ class ConversationRun(Base):
     )
     retained_stop_job_id: Mapped[str | None] = mapped_column(
         Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'job_id'", persisted=True)
-    )
-    retained_stop_tenant_id: Mapped[str | None] = mapped_column(
-        Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'tenant_id'", persisted=True)
     )
     retained_stop_authority: Mapped[str | None] = mapped_column(
         Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'authority'", persisted=True)
@@ -4847,10 +4839,9 @@ class LLMRequestBlob(Base):
 
 
 class PrincipalDisplayProfile(Base):
-    """Display-only observations, isolated by tenant and verified scope partition."""
+    """Display-only observations, isolated by verified scope partition; the tenant is the database."""
 
     __tablename__ = "principal_display_profiles"
-    tenant_name: Mapped[str] = mapped_column(Text, primary_key=True)
     principal_id: Mapped[str] = mapped_column(Text, primary_key=True)
     scope_partition_key: Mapped[str] = mapped_column(Text, primary_key=True)
     display_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -5669,7 +5660,7 @@ class BudgetWarningDelivery(Base):
 
 
 class ScheduledJob(Base):
-    """Canonical recurring job configuration for one tenant."""
+    """Canonical recurring job configuration; the tenant is the database."""
 
     __tablename__ = "scheduled_jobs"
 
@@ -5678,7 +5669,6 @@ class ScheduledJob(Base):
         primary_key=True,
         server_default=sa.text("gen_random_uuid()"),
     )
-    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
     job_type: Mapped[str] = mapped_column(String(255), nullable=False, info={"open_vocabulary": True})
     schedule: Mapped[str] = mapped_column(String(255), nullable=False)
     timezone: Mapped[str] = mapped_column(String(100), nullable=False, server_default=sa.text("'UTC'"))
@@ -5692,8 +5682,7 @@ class ScheduledJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
-        UniqueConstraint("tenant_id", "job_type", name="uq_scheduled_jobs_tenant_id_job_type"),
-        Index("idx_scheduled_jobs_tenant_id", "tenant_id"),
+        UniqueConstraint("job_type", name="uq_scheduled_jobs_job_type"),
         Index("idx_scheduled_jobs_active_next", "active", "next_run_at"),
     )
 

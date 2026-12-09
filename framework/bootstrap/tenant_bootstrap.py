@@ -547,7 +547,7 @@ async def _seed_scheduled_jobs(db: PostgreSQLDatabase, tenant: str) -> int:
     """Seed the canonical per-tenant scheduled jobs when they do not yet exist.
 
     Inserts one row per composed code-defined job type,
-    relying on the ``(tenant_id, job_type)`` unique constraint with
+    relying on the ``job_type`` unique constraint with
     ``ON CONFLICT DO NOTHING`` for race-safe idempotency under concurrent
     bootstraps. Existing rows — including operator edits to schedule/active/config
     — are owned by tenant admin flows and left untouched. ``next_run_at`` is
@@ -568,15 +568,15 @@ async def _seed_scheduled_jobs(db: PostgreSQLDatabase, tenant: str) -> int:
         result = await session.execute(
             text(
                 "INSERT INTO scheduled_jobs "
-                "(id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at) "
-                "SELECT gen_random_uuid(), :tenant_id, spec.job_type, spec.schedule, spec.timezone, true, "
+                "(id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at) "
+                "SELECT gen_random_uuid(), spec.job_type, spec.schedule, spec.timezone, true, "
                 "spec.next_run_at, now(), now() "
                 "FROM jsonb_to_recordset(CAST(:job_specs AS jsonb)) AS spec("
                 "job_type text, schedule text, timezone text, next_run_at timestamptz) "
-                "ON CONFLICT (tenant_id, job_type) DO NOTHING "
+                "ON CONFLICT (job_type) DO NOTHING "
                 "RETURNING id"
             ),
-            {"tenant_id": tenant, "job_specs": json.dumps(rows, separators=(",", ":"))},
+            {"job_specs": json.dumps(rows, separators=(",", ":"))},
         )
         seeded = len(result.all())
         await session.commit()

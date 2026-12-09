@@ -110,10 +110,11 @@ async def test_readiness_inventories_legacy_and_future_scope_work_without_replay
             )
         await session.execute(
             text(
-                "INSERT INTO scheduled_jobs (tenant_id,job_type,schedule,next_run_at) "
-                "VALUES (:tenant,'wiki_page_version_reaper','0 0 * * *',:future)"
+                "INSERT INTO scheduled_jobs (job_type,schedule,next_run_at) "
+                "VALUES ('wiki_page_version_reaper','0 0 * * *',:future) "
+                "ON CONFLICT (job_type) DO UPDATE SET next_run_at = EXCLUDED.next_run_at"
             ),
-            {"tenant": processing_tenant, "future": future},
+            {"future": future},
         )
         await session.commit()
     event.listen(Engine, "engine_connect", observe_connection)

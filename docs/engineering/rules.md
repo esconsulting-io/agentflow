@@ -31,8 +31,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | block | visitor |
 | [DATA-3/promoted-jsonb-key](#data_3_promoted_jsonb_key) | SQL reads a JSONB key promoted to a column | block | visitor |
-| [DATA-4/tenant-column](#data_4_tenant_column) | tenant identity column in the tenant schema outside the provenance allowlist | ratchet | script |
-| [DATA-4/tenant-filter](#data_4_tenant_filter) | SQL filter on a tenant identity column inside a tenant database | ratchet | visitor |
+| [DATA-4/tenant-column](#data_4_tenant_column) | tenant identity column in the tenant schema outside the provenance allowlist | block | script |
+| [DATA-4/tenant-filter](#data_4_tenant_filter) | SQL filter on a tenant identity column inside a tenant database | block | visitor |
 | [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-6/unreferenced-table](#data_6_unreferenced_table) | declared table that no code reads or writes | block | script |
@@ -1545,10 +1545,10 @@ def by_agent(agent_id: str, config: dict):
 
 ## DATA-4/tenant-column: tenant identity column in the tenant schema outside the provenance allowlist
 
-- Mode: ratchet
+- Mode: block
 - Detector: script in `rules/data_4_tenant_identity.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[DATA-4/tenant-column:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[DATA-4/tenant-column:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
 - Fix: Drop the column: the tenant database is the tenant. If the row really is provenance (ledger, evidence, audit) that leaves this database, add it to PROVENANCE in rules/data_4_tenant_identity.py with one of its cases, and never filter on it.
 - Good example in the tree: `framework/database/migration_models.py:5492`
@@ -1557,10 +1557,10 @@ def by_agent(agent_id: str, config: dict):
 
 ## DATA-4/tenant-filter: SQL filter on a tenant identity column inside a tenant database
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/data_4_tenant_identity.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
-- Waiver: `# allow[DATA-4/tenant-filter:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[DATA-4/tenant-filter:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
 - Fix: Delete the predicate: the session is already bound to the tenant's database. Keep a tenant check only where a value from outside the database (a token, a job payload) must match, and compare it with current_database() or get_current_tenant(), not with a stored column.
 - Good example in the tree: `framework/tools/sandbox/credential_policy.py:174`

@@ -16,15 +16,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 async def test_label_inventory_reports_wrong_owner_without_mutating_rows(processing_tenant):
     db = await get_database()
-    key = str(uuid4())
+    # Core tables no longer carry a tenant label (CQ-036), so a probe table stands in for one restored elsewhere.
+    table = f"label_probe_{uuid4().hex[:12]}"
     async with db.async_session_factory() as session, session.begin():
-        await session.execute(
-            sa.text(
-                "INSERT INTO scheduled_jobs (id,tenant_id,job_type,schedule) "
-                "VALUES (CAST(:id AS uuid),'foreign-secret-tenant',:job_type,'0 * * * *')"
-            ),
-            {"id": key, "job_type": f"audit-{key}"},
-        )
+        await session.execute(sa.text(f"CREATE TABLE {table} (id int PRIMARY KEY, tenant_id text)"))
+        await session.execute(sa.text(f"INSERT INTO {table} VALUES (1, 'foreign-secret-tenant')"))
 
     @contextmanager
     def connect(tenant, env):
@@ -36,15 +32,11 @@ async def test_label_inventory_reports_wrong_owner_without_mutating_rows(process
     report = await asyncio.to_thread(audit_tenant_labels, [processing_tenant], connector=connect)
     assert not report["ok"]
     assert report["tenants"][0]["state"] == "mismatch"
-    (jobs,) = [row for row in report["tenants"][0]["tables"] if row["table"] == "scheduled_jobs"]
+    (jobs,) = [row for row in report["tenants"][0]["tables"] if row["table"] == table]
     assert jobs["mismatched"] == 1
     assert "foreign-secret-tenant" not in str(report)
     async with db.async_session_factory() as session, session.begin():
-        assert (
-            await session.scalar(
-                sa.text("SELECT tenant_id FROM scheduled_jobs WHERE id=CAST(:id AS uuid)"), {"id": key}
-            )
-            == "foreign-secret-tenant"
-        )
-        await session.execute(sa.text("DELETE FROM scheduled_jobs WHERE id=CAST(:id AS uuid)"), {"id": key})
+        probe = sa.text(f"SELECT tenant_id FROM {table} WHERE id = 1")  # noqa: S608  # QRY-5[literal-fragment]: generated probe table name
+        assert await session.scalar(probe) == "foreign-secret-tenant"
+        await session.execute(sa.text(f"DROP TABLE {table}"))
     assert not audit_tenant_labels([], connector=connect)["ok"]

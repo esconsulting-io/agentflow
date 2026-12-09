@@ -116,8 +116,7 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
                 """
                 SELECT id, job_type, schedule, timezone, config_json, next_run_at AS scheduled_run_at
                 FROM scheduled_jobs
-                WHERE tenant_id = :tenant_id
-                  AND active = true
+                WHERE active = true
                   AND next_run_at <= :now
                   AND job_type = ANY(CAST(:registered_job_types AS text[]))
                 ORDER BY next_run_at ASC
@@ -126,7 +125,6 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
                 """
             ),
             {
-                "tenant_id": tenant_id,
                 "now": now,
                 "limit": _LANE_CLAIM_LIMITS[lane],
                 "registered_job_types": registered_job_types,
@@ -166,14 +164,12 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
                     SET next_run_at = :next_run,
                         updated_at = now()
                     WHERE id = :id
-                      AND tenant_id = :tenant_id
                       AND active = true
                       AND next_run_at = :scheduled_run_at
                     """
                 ),
                 {
                     "id": job_id,
-                    "tenant_id": tenant_id,
                     "next_run": next_run,
                     "scheduled_run_at": scheduled_run_at,
                 },
@@ -204,7 +200,6 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
 
 
 async def reap_stale_executions(
-    tenant_id: str,
     *,
     lane: ScheduledJobLane,
     stale_after_seconds: int = STALE_EXECUTION_AFTER_SECONDS,
@@ -228,8 +223,7 @@ async def reap_stale_executions(
                     error = :error
                 WHERE job_id IN (
                     SELECT id FROM scheduled_jobs
-                    WHERE tenant_id = :tenant_id
-                      AND (job_type = ANY(CAST(:lane_job_types AS text[]))) = :lane_job_types_member
+                    WHERE (job_type = ANY(CAST(:lane_job_types AS text[]))) = :lane_job_types_member
                   )
                   AND (
                     (status = 'running' AND started_at < :running_cutoff)
@@ -238,7 +232,6 @@ async def reap_stale_executions(
                 """
             ),
             {
-                "tenant_id": tenant_id,
                 "lane_job_types": sorted(_LANE_JOB_TYPES[lane].job_types),
                 "lane_job_types_member": _LANE_JOB_TYPES[lane].member,
                 "running_cutoff": running_cutoff,
@@ -359,7 +352,7 @@ async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLa
     async with tenant_context(tenant_id):
         await _warn_catalog_drift(tenant_id)
 
-        reaped = await reap_stale_executions(tenant_id, lane=lane)
+        reaped = await reap_stale_executions(lane=lane)
         if reaped:
             logger.warning(
                 f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}",

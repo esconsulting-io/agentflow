@@ -36,9 +36,9 @@ async def test_extension_scheduled_job_seed_is_set_based_idempotent_and_exact(
                 result = await session.execute(
                     text(
                         "SELECT job_type, schedule, timezone, active, next_run_at "
-                        "FROM scheduled_jobs WHERE tenant_id = :tenant_id AND job_type = :job_type"
+                        "FROM scheduled_jobs WHERE job_type = :job_type"
                     ),
-                    {"tenant_id": processing_tenant, "job_type": _JOB_TYPE},
+                    {"job_type": _JOB_TYPE},
                 )
                 row = result.mappings().one()
 
@@ -52,7 +52,7 @@ async def test_extension_scheduled_job_seed_is_set_based_idempotent_and_exact(
         finally:
             async with database.async_session_factory() as session:
                 await session.execute(
-                    text("DELETE FROM scheduled_jobs WHERE tenant_id = :tenant_id AND job_type = :job_type"),
-                    {"tenant_id": processing_tenant, "job_type": _JOB_TYPE},
+                    text("DELETE FROM scheduled_jobs WHERE job_type = :job_type"),
+                    {"job_type": _JOB_TYPE},
                 )
                 await session.commit()

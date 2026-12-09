@@ -97,7 +97,7 @@ async def processing_status() -> TopicProcessingStatus:
     return TopicProcessingStatus.model_validate(values)
 
 
-async def save_settings(value: TopicSettings, tenant_id: str) -> None:
+async def save_settings(value: TopicSettings) -> None:
     async with get_async_session() as session:
         current = (await session.execute(text("SELECT * FROM conversation_topic_settings FOR UPDATE"))).mappings().one()
         if all(current[key] == expected for key, expected in value.model_dump().items()):
@@ -113,13 +113,12 @@ async def save_settings(value: TopicSettings, tenant_id: str) -> None:
         schedule = SCHEDULE
         await session.execute(
             text("""INSERT INTO scheduled_jobs
-            (id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at)
-            VALUES (gen_random_uuid(), :tenant, :job, :schedule, 'UTC', :enabled, :next, now(), now())
-            ON CONFLICT (tenant_id, job_type) DO UPDATE SET schedule=:schedule, next_run_at=:next,
+            (id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at)
+            VALUES (gen_random_uuid(), :job, :schedule, 'UTC', :enabled, :next, now(), now())
+            ON CONFLICT (job_type) DO UPDATE SET schedule=:schedule, next_run_at=:next,
                 active=EXCLUDED.active, updated_at=now()
         """),
             {
-                "tenant": tenant_id,
                 "job": SCHEDULED_JOB_TYPE,
                 "schedule": schedule,
                 "next": calculate_next_run(schedule, "UTC"),

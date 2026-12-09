@@ -161,7 +161,6 @@ async def test_retired_budget_jobs_are_deactivated_not_deleted() -> None:
 
     engine = create_async_engine(_database_url())
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    tenant_id = f"revert-jobs-{uuid.uuid4().hex}"
     try:
         async with sessions() as session, session.begin():
             # Simulate a tenant that 0195 had already seeded with the jobs.
@@ -169,14 +168,13 @@ async def test_retired_budget_jobs_are_deactivated_not_deleted() -> None:
                 sa.text(
                     """
                     INSERT INTO scheduled_jobs
-                        (id, tenant_id, job_type, schedule, timezone, active, next_run_at,
-                         created_at, updated_at)
-                    SELECT gen_random_uuid(), :tenant_id, job_type, '* * * * *', 'UTC',
-                           true, now(), now(), now()
+                        (id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at)
+                    SELECT gen_random_uuid(), job_type, '* * * * *', 'UTC', true, now(), now(), now()
                     FROM unnest(CAST(:job_types AS text[])) AS job_type
+                    ON CONFLICT (job_type) DO UPDATE SET active = true, next_run_at = now()
                     """
                 ),
-                {"tenant_id": tenant_id, "job_types": list(RETIRED_JOB_TYPES)},
+                {"job_types": list(RETIRED_JOB_TYPES)},
             )
 
         # Re-running the migration's statement must be idempotent.
@@ -201,10 +199,10 @@ async def test_retired_budget_jobs_are_deactivated_not_deleted() -> None:
                         sa.text(
                             """
                             SELECT active, next_run_at FROM scheduled_jobs
-                            WHERE tenant_id = :tenant_id
+                            WHERE job_type = ANY(CAST(:job_types AS text[]))
                             """
                         ),
-                        {"tenant_id": tenant_id},
+                        {"job_types": list(RETIRED_JOB_TYPES)},
                     )
                 )
                 .mappings()
@@ -217,8 +215,8 @@ async def test_retired_budget_jobs_are_deactivated_not_deleted() -> None:
         try:
             async with sessions() as session, session.begin():
                 await session.execute(
-                    sa.text("DELETE FROM scheduled_jobs WHERE tenant_id = :tenant_id"),
-                    {"tenant_id": tenant_id},
+                    sa.text("DELETE FROM scheduled_jobs WHERE job_type = ANY(CAST(:job_types AS text[]))"),
+                    {"job_types": list(RETIRED_JOB_TYPES)},
                 )
         finally:
             await engine.dispose()

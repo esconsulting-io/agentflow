@@ -63,7 +63,7 @@ async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT)
     if execution_limit < 1 or execution_limit > MAX_EXECUTION_LIMIT:
         raise ValueError(f"execution_limit must be between 1 and {MAX_EXECUTION_LIMIT}")
 
-    tenant_id = _require_tenant()
+    _require_tenant()
     async with get_async_session() as session:
         jobs_result = await session.execute(
             text(
@@ -71,11 +71,9 @@ async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT)
                 SELECT id, job_type, schedule, timezone, active, next_run_at, last_run_at, last_error,
                        last_duration_ms, created_at, updated_at
                 FROM scheduled_jobs
-                WHERE tenant_id = :tenant_id
                 ORDER BY job_type ASC
                 """
-            ),
-            {"tenant_id": tenant_id},
+            )
         )
         jobs = [dict(row) for row in jobs_result.mappings().all()]
         if not jobs:
@@ -152,12 +150,12 @@ async def activate_scheduled_job(job_type: str) -> ScheduledJobState:
             text(
                 """
                 INSERT INTO scheduled_jobs
-                    (id, tenant_id, job_type, schedule, timezone, active, next_run_at,
+                    (id, job_type, schedule, timezone, active, next_run_at,
                      last_error, created_at, updated_at)
                 VALUES
-                    (gen_random_uuid(), :tenant_id, :job_type, :schedule, :timezone, true, :next_run_at,
+                    (gen_random_uuid(), :job_type, :schedule, :timezone, true, :next_run_at,
                      NULL, now(), now())
-                ON CONFLICT (tenant_id, job_type) DO UPDATE SET
+                ON CONFLICT (job_type) DO UPDATE SET
                     schedule = EXCLUDED.schedule,
                     timezone = EXCLUDED.timezone,
                     active = true,
@@ -169,7 +167,6 @@ async def activate_scheduled_job(job_type: str) -> ScheduledJobState:
                 """
             ),
             {
-                "tenant_id": tenant_id,
                 "job_type": job_type,
                 "schedule": spec["schedule"],
                 "timezone": spec["timezone"],
@@ -206,11 +203,10 @@ async def find_catalog_drift(tenant_id: str) -> list[dict[str, str]]:
                 """
                 SELECT job_type, active
                 FROM scheduled_jobs
-                WHERE tenant_id = :tenant_id
-                  AND job_type = ANY(CAST(:job_types AS text[]))
+                WHERE job_type = ANY(CAST(:job_types AS text[]))
                 """
             ),
-            {"tenant_id": tenant_id, "job_types": list(expected)},
+            {"job_types": list(expected)},
         )
         present = {str(row["job_type"]): bool(row["active"]) for row in result.mappings().all()}
 

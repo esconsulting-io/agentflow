@@ -129,7 +129,6 @@ async def _lock_fence(session: AsyncSession, scope: ClientRequestScope) -> Clien
         insert(ClientRequestCancellationFence)
         .values(
             id=scope.fence_id,
-            tenant_id=scope.tenant_id,
             user_id=scope.user_id,
             scope_partition_key=scope.scope_partition_key,
             client_call_id=scope.client_call_id,
@@ -317,8 +316,9 @@ async def _record_client_request_stop(
             raise PermissionError("Prepared client-request scope was not found in the authorized namespace")
         if not isinstance(fence.authorization_scope_path, list):
             raise ValueError("Prepared client-request scope has no verified path")
+        # The fence lives in the caller's tenant database, and its id hashes that tenant.
         scope = ClientRequestScope(
-            fence.tenant_id,
+            current_scope.tenant_id,
             fence.user_id,
             fence.scope_partition_key,
             fence.client_call_id,

@@ -109,9 +109,9 @@ async def test_activate_scheduled_job_upserts_catalog_defaults(monkeypatch):
     assert result["job_type"] == _INACTIVE_JOB["job_type"]
     assert session.committed is True
     sql, params = session.executed[0]
-    assert "ON CONFLICT (tenant_id, job_type) DO UPDATE SET" in sql
+    assert "ON CONFLICT (job_type) DO UPDATE SET" in sql
     assert "active = true" in sql
-    assert params["tenant_id"] == "tenant-a"
+    assert "tenant_id" not in params
     assert params["job_type"] == _INACTIVE_JOB["job_type"]
     assert params["next_run_at"] == next_run
 
@@ -189,7 +189,7 @@ async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
     async def _find_catalog_drift(_tenant_id):
         return [{"job_type": "recommendation_generation", "reason": "inactive"}]
 
-    async def _reap(_tenant_id, *, lane):
+    async def _reap(*, lane):
         return 0
 
     async def _claim(_tenant_id, *, lane):

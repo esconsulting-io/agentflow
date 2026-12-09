@@ -1087,8 +1087,8 @@ async def test_daily_reconciliation_reports_adjusted_provider_drift(provider, mo
         await _seed_scheduled_jobs(db, TENANT)
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
-                sa.text("UPDATE scheduled_jobs SET next_run_at=now() WHERE tenant_id=:tenant AND job_type=:job"),
-                {"tenant": TENANT, "job": billing_job.JOB_TYPE},
+                sa.text("UPDATE scheduled_jobs SET next_run_at=now() WHERE job_type=:job"),
+                {"job": billing_job.JOB_TYPE},
             )
         await poll_tenant(TENANT, lane=ScheduledJobLane.REPORTING)
         async with db.async_session_factory() as session:
@@ -1096,9 +1096,9 @@ async def test_daily_reconciliation_reports_adjusted_provider_drift(provider, mo
                 await session.execute(
                     sa.text(
                         "SELECT e.status, e.error, e.result_json FROM scheduled_job_executions e "
-                        "JOIN scheduled_jobs j ON j.id = e.job_id WHERE j.tenant_id = :tenant AND j.job_type = :job"
+                        "JOIN scheduled_jobs j ON j.id = e.job_id WHERE j.job_type = :job"
                     ),
-                    {"tenant": TENANT, "job": billing_job.JOB_TYPE},
+                    {"job": billing_job.JOB_TYPE},
                 )
             ).one()
     assert saved.status == "completed", saved.error
