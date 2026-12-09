@@ -54,7 +54,7 @@ async def admin_budget_api(monkeypatch):
             )
             await session.commit()
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         principal = authenticated_principal_fixture(
             user_id="qa-admin",
             tenant_name="budget-disposable",
@@ -125,7 +125,7 @@ async def test_unprovisioned_policy_reports_unavailable_without_silent_initializ
                 await conn.run_sync(lambda sync, table=table: table.create(sync, checkfirst=True))
             await conn.execute(sa.text("DELETE FROM budget_policy_active"))
             await conn.execute(sa.text("DELETE FROM budget_policy_versions"))
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         principal = authenticated_principal_fixture(
             user_id="qa-admin",
             tenant_name="budget-disposable",

@@ -363,7 +363,7 @@ async def test_redis_initialization_failure_blocks_unbound_chat(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         original_eval = authority.redis.eval
 
         async def fail_open(script, *args):
@@ -385,7 +385,7 @@ async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, database, _, _, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         contexts = [scope(uuid.uuid4().hex) for _ in range(4)]
         subject = canonical_budget_subject_key(contexts[0])
         statements = []
@@ -454,7 +454,7 @@ async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with enrollment_stack(monkeypatch, opening_amounts=("0.25",)) as (sessions, _, context, _, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         with pytest.raises(llm.BudgetEnforcementUnavailable, match="Existing accounting requires recovery"):
             await dispatch(context)
         async with sessions() as session:
@@ -476,7 +476,7 @@ async def test_explicit_worker_tenant_scopes_admission_and_rejects_conflicting_c
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         previous = connection.get_current_tenant()
         try:
             connection.set_current_tenant("another-tenant")

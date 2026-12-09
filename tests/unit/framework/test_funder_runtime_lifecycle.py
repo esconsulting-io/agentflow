@@ -10,8 +10,8 @@ from framework.budget.funder_authority import AuthorityUnavailable
 
 @pytest.fixture
 def isolated_runtime(monkeypatch):
-    monkeypatch.setattr(runtime, "_authority", None)
-    monkeypatch.setattr(runtime, "_pool_owner", None)
+    monkeypatch.setattr(runtime.funder_runtime, "authority", None)
+    monkeypatch.setattr(runtime.funder_runtime, "pool_owner", None)
     monkeypatch.setattr(runtime.config, "REDIS_URL", "redis://unused:6379")
     authority = object()
     owner = MagicMock(__aenter__=AsyncMock(return_value=authority), __aexit__=AsyncMock())
@@ -66,7 +66,7 @@ async def test_failed_connect_can_retry_without_publishing_authority(isolated_ru
     owner.__aenter__.side_effect = AuthorityUnavailable("Redis unavailable")
     with pytest.raises(AuthorityUnavailable, match="Redis unavailable"):
         await runtime.start_funder_runtime()
-    assert runtime._pool_owner is None
+    assert runtime.funder_runtime.pool_owner is None
     with pytest.raises(AuthorityUnavailable, match="not ready"):
         runtime.runtime_authority()
     owner.__aenter__.side_effect = None
@@ -81,6 +81,6 @@ async def test_shutdown_failure_still_unpublishes_authority(isolated_runtime):
     owner.__aexit__.side_effect = RuntimeError("close failed")
     with pytest.raises(RuntimeError, match="close failed"):
         await runtime.close_funder_runtime()
-    assert runtime._pool_owner is None
+    assert runtime.funder_runtime.pool_owner is None
     with pytest.raises(AuthorityUnavailable, match="not ready"):
         runtime.runtime_authority()

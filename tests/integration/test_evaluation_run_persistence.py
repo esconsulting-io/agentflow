@@ -1540,14 +1540,14 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     async def budget_denial(conversation_id: str, *, authority_available: bool) -> Exception:
         async with budget_admission:
             if not authority_available:
-                monkeypatch.setattr(funder_runtime, "_authority", None)
+                monkeypatch.setattr(funder_runtime.funder_runtime, "authority", None)
             try:
                 # The expensive route reserves at least $10 against a $3 cap.
                 await admit(conversation_id, max_tokens=10_000, expensive=True)
             except (llm.BudgetLimitReached, llm.BudgetEnforcementUnavailable) as exc:
                 return exc
             finally:
-                monkeypatch.setattr(funder_runtime, "_authority", authority)
+                monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         raise AssertionError("budget admission unexpectedly allowed the dispatch")
 
     async def dispatch_without_outcome(conversation_id: str) -> None:
@@ -2823,7 +2823,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             monkeypatch.setattr(litellm_transport, "shared_request_client", lambda **_: handler)
             monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: handler.client)
             if step == "refused":
-                monkeypatch.setattr(funder_runtime, "_authority", None)
+                monkeypatch.setattr(funder_runtime.funder_runtime, "authority", None)
             try:
                 if step == "broken_stream":
                     async for _chunk in await service.create_chat_completion(**request, stream=True):
@@ -2844,7 +2844,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
                     ],
                 )
             finally:
-                monkeypatch.setattr(funder_runtime, "_authority", authority)
+                monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
                 await handler.client.aclose()
 
     async def chat(*, request, current_user, evaluation: EvalChatContext, **_kwargs):

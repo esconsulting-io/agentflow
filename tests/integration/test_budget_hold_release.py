@@ -116,7 +116,7 @@ async def test_settled_call_replaces_its_hold_before_returning_and_worker_replay
     """Defect: a settled call kept its full hold until the next delivery poll (~60 s), so a
     stalled delivery worker exhausted caps with holds for calls that had already settled."""
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         attempts = [await admitted(sessions, authority, fence, context) for _ in range(5)]
         assert await exposure(authority, fence) == (0, 5, 5, 0, 5)
 
@@ -249,7 +249,7 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
         recovery_stack(monkeypatch) as (sessions, _, context, fence, authority),
         provider_server() as (script, base_url),
     ):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         outcomes = []
         for model, stream, response, _expected in PROVIDER_RESPONSES:
             script["response"] = response
@@ -309,7 +309,7 @@ async def test_recovery_fences_a_paused_admission_after_redis_reservation(monkey
 async def test_unknown_charge_is_estimated_once_then_corrected_by_the_late_receipt(monkeypatch):
     """Concurrent expiry, rebuild, and a late receipt preserve the single effective budget charge."""
     async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         old = await admitted(sessions, authority, fence, context, age=timedelta(hours=25))
         recent = await admitted(sessions, authority, fence, context)
         incomplete = {
@@ -427,7 +427,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
     monkeypatch.setattr(unknown_holds, "resolve_tenant_litellm_credentials", credentials)
     try:
         async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-            monkeypatch.setattr(funder_runtime, "_authority", authority)
+            monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
             model = "openrouter/deepseek/deepseek-v4-flash"
             found = await admitted(sessions, authority, fence, context, model=model, age=timedelta(hours=25))
             missing = await admitted(sessions, authority, fence, context, model=model)
@@ -528,7 +528,7 @@ async def test_native_encoding_failure_releases_hold_without_sending_http(monkey
         recovery_stack(monkeypatch) as (sessions, _, context, fence, authority),
         httpx.AsyncClient(transport=httpx.MockTransport(unexpected_send)) as client,
     ):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         model = "anthropic/claude-sonnet-4-6"
         attempt = await admitted(sessions, authority, fence, context, model=model)
         assert (await authority.read(fence)).reserved_usd == 1

@@ -30,7 +30,7 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
         dispatch_logger = MagicMock()
         monkeypatch.setattr(funder_admission, "logger", logger)
         monkeypatch.setattr(dispatch_admission, "logger", dispatch_logger)
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         from framework.budget import funder_first_use
 
@@ -79,7 +79,7 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         free = captured_chat_price_snapshot()
         free = replace(free, rates=tuple(replace(rate, unit_price=Decimal(0)) for rate in free.rates))
@@ -128,7 +128,7 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
     model = "xai/grok-4-1-fast-non-reasoning"
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         async with sessions() as session:
             baseline = (

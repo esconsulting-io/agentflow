@@ -50,7 +50,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     try:
         async with recovery_stack(monkeypatch) as (sessions, database, _, _, authority):
-            monkeypatch.setattr(funder_runtime, "_authority", authority)
+            monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
             async with database.begin() as conn:
                 await conn.run_sync(lambda sync: ScopedConfigOverrideModel.__table__.create(sync))
 
@@ -231,7 +231,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
 async def test_admin_preparation_never_zeroes_an_unhealthy_existing_authority(monkeypatch, failure):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         principal = authenticated_principal_fixture(
             user_id="qa-admin",
             tenant_name="budget-disposable",

@@ -103,7 +103,7 @@ async def test_provider_batch_holds_the_sum_of_its_items_and_settles_against_the
 
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         charge_plan, attempt = await _admit(monkeypatch, context)
 
         row = await _attempt_row(sessions, attempt)
@@ -187,7 +187,7 @@ async def test_provider_batch_over_its_funders_cap_is_refused_before_any_hold(mo
 
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         fence = await _policy_cap(sessions, authority, fence, "0")
 
         with pytest.raises(llm.BudgetLimitReached):
@@ -204,7 +204,7 @@ async def test_provider_rejected_batch_releases_its_admitted_hold(monkeypatch):
 
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         charge_plan, attempt = await _admit(monkeypatch, context)
         assert (await authority.read(fence)).reserved_usd > 0
 
@@ -235,7 +235,7 @@ async def test_unknown_provider_batch_keeps_its_hold_until_the_completion_window
     batch_hold = timedelta(hours=PROVIDER_BATCH_COMPLETION_WINDOW_HOURS + 48)
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         worker._authority.set(authority)
         _charge_plan, batch = await _admit(monkeypatch, context)
         chat = await admitted(sessions, authority, fence, context, age=timedelta(hours=25))

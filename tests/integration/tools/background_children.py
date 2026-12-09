@@ -587,7 +587,7 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     try:
         with monkeypatch.context() as fixture_patch:
             async with FunderRedisAuthority.connect(admission_url) as admission_authority:
-                fixture_patch.setattr(funder_runtime, "_authority", admission_authority)
+                fixture_patch.setattr(funder_runtime.funder_runtime, "authority", admission_authority)
                 async with _background_children_tenant(fixture_patch, tenant, runners, worker_tasks, workers) as start:
                     yield start
     finally:

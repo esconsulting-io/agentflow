@@ -21,8 +21,18 @@ from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 
-_authority: FunderRedisAuthority | None = None
-_pool_owner: Any = None
+
+class FunderRuntime:
+    """The admission pool the lifespan opens with ``start_funder_runtime`` and closes with ``close_funder_runtime``."""
+
+    __slots__ = ("authority", "pool_owner")
+
+    def __init__(self) -> None:
+        self.authority: FunderRedisAuthority | None = None
+        self.pool_owner: Any = None
+
+
+funder_runtime = FunderRuntime()
 
 
 class AuthorityNotEnrolled(AuthorityUnavailable):
@@ -77,9 +87,10 @@ async def claim_funding_provider(session: Any, *, tenant: str, context: BudgetCo
 
 
 def runtime_authority() -> FunderRedisAuthority:
-    if _authority is None:
+    authority = funder_runtime.authority
+    if authority is None:
         raise AuthorityUnavailable("Redis admission pool is not ready; provider dispatch is disabled")
-    return _authority
+    return authority
 
 
 async def deliver_committed_outcome(sessions: SessionFactory, *, tenant_id: str, attempt_id: uuid.UUID) -> None:
@@ -89,10 +100,11 @@ async def deliver_committed_outcome(sessions: SessionFactory, *, tenant_id: str,
     early through the same idempotent claim/ack protocol the scheduled lane
     uses. Any failure leaves the event unacknowledged for that lane to apply.
     """
-    if _authority is None:
+    authority = funder_runtime.authority
+    if authority is None:
         return
     try:
-        await deliver_funder_events(sessions, _authority, tenant_id=tenant_id, attempt_id=attempt_id)
+        await deliver_funder_events(sessions, authority, tenant_id=tenant_id, attempt_id=attempt_id)
     except Exception:  # noqa: BLE001 - the outcome is durable; the scheduled lane owns recovery
         get_logger().warning(
             "Immediate budget outcome delivery unavailable; the scheduled delivery lane will apply it",
@@ -103,8 +115,8 @@ async def deliver_committed_outcome(sessions: SessionFactory, *, tenant_id: str,
 
 
 async def start_funder_runtime() -> None:
-    global _authority, _pool_owner
-    if _authority is not None or _pool_owner is not None:
+    runtime = funder_runtime
+    if runtime.authority is not None or runtime.pool_owner is not None:
         raise RuntimeError("Funder admission pool already has a lifecycle owner")
     try:
         if not config.REDIS_URL:
@@ -112,8 +124,8 @@ async def start_funder_runtime() -> None:
         owner = FunderRedisAuthority.connect(
             config.REDIS_URL, max_connections=config.AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS
         )
-        _authority = await owner.__aenter__()
-        _pool_owner = owner
+        runtime.authority = await owner.__aenter__()
+        runtime.pool_owner = owner
         get_logger().info(
             "Budget Redis connection ready; tenant enrollment is checked separately",
             event="chat_budget_runtime_ready",
@@ -129,10 +141,10 @@ async def start_funder_runtime() -> None:
 
 
 async def close_funder_runtime() -> None:
-    global _authority, _pool_owner
-    owner = _pool_owner
-    _authority = None
-    _pool_owner = None
+    runtime = funder_runtime
+    owner = runtime.pool_owner
+    runtime.authority = None
+    runtime.pool_owner = None
     if owner is not None:
         await owner.__aexit__(None, None, None)
 

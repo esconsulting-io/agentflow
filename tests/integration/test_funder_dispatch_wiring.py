@@ -76,7 +76,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(
             llm,
             "resolve_tenant_model",
@@ -235,7 +235,7 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
     model = "anthropic/claude-opus-4-8"
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(
             llm,
             "resolve_tenant_model",
@@ -290,7 +290,7 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
 
         def count(**_):
             if isinstance(token_result, Exception):
@@ -319,7 +319,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         async with sessions() as session:
             change = await prepare_funder_policy_change_in_session(
                 session, previous=fence, cap_usd=Decimal("0.30"), actor="qa", reason="near-limit fixture"
@@ -365,7 +365,7 @@ async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_mis
     from framework.budget import funder_runtime
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, _):
-        monkeypatch.setattr(funder_runtime, "_authority", None)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", None)
         with pytest.raises(llm.BudgetEnforcementUnavailable):
             await llm.arm_provider_dispatch_accounting(
                 tenant_id="budget-disposable",
@@ -422,7 +422,7 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
         )
         try:
             monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-            monkeypatch.setattr(funder_runtime, "_authority", authority)
+            monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
 
             async def dispatch(context):
                 try:

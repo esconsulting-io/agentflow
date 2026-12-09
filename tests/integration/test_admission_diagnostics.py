@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 def api(monkeypatch, context, authority, *, admin=True):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(funder_runtime, "_authority", authority)
+    monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
     principal = authenticated_principal_fixture(
         user_id="qa-admin",
         tenant_name="budget-disposable",

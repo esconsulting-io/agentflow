@@ -152,7 +152,7 @@ async def enrolled_budget(_isolated_budget_database, _tenant_context, monkeypatc
         fence = await enroll_funder(
             db.async_session_factory, authority, fence, context=context, actor="test-admin", reason="isolated API test"
         )
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         try:
             yield context, fence, authority
         finally:

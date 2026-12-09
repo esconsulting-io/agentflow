@@ -87,7 +87,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
     )
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, authority):
         monkeypatch.setattr(settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         key = "image:" + uuid.uuid4().hex
         result = await images.generate_image(
             model=model,

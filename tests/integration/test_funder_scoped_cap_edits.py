@@ -71,7 +71,7 @@ async def test_scoped_create_raise_and_remove_cap_preserve_an_existing_reservati
                 "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
                 revoke,
             )
-            monkeypatch.setattr(funder_runtime, "_authority", authority)
+            monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
 
             async def get_database():
                 return SimpleNamespace(async_session_factory=sessions)

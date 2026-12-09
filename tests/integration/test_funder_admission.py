@@ -383,7 +383,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     async with recovery_stack(monkeypatch, user_cap=Decimal("0.60")) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         user_id = canonical_test_user_id(f"run-cap-{uuid.uuid4().hex}")
         async with sessions() as session:
             await session.execute(

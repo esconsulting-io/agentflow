@@ -97,7 +97,7 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
             period_start=fence.period_start,
         )
         assert await reconcile_runs(db.async_session_factory, authority, tenant_id=processing_tenant, shard=fence.shard)
-        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         try:
             yield context, fence, authority
         finally:

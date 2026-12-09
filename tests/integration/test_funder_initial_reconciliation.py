@@ -385,7 +385,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
         )
         async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):
             try:
-                monkeypatch.setattr(funder_runtime, "_authority", authority)
+                monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
                 async with sessions() as session:
                     assert (
                         await session.scalar(
