@@ -43,6 +43,15 @@ knowledge bases and files, tools, MCP with OAuth, agent config, settings and mem
 Model output is scripted, so a failure is a Core regression, not model noise. It does **not** prove that a real model
 behaves well, or that the packaged wheel works.
 
+**Why PR results show up on main's commits.** GitHub pins a workflow run, and every job check in it, to the commit
+the run started on. Bugspray starts these runs on `main`, so each one adds a `stack-e2e` check (and a skipped
+`registered suites collect`) to main's latest commit, even though it tested a PR. A busy tip collects dozens, and a
+red one means that PR failed its suites, not that main is broken. This is deliberate: the workflow file, harness and
+result writer must come from reviewed `main`, and Bugspray only trusts a run that was a `workflow_dispatch` on
+`main` at the commit it expects. Moving the runs elsewhere would weaken that. Read the PR's verdict from its
+`Bugspray / registered suites` check. To judge main, use `uv run python scripts/main_status.py`: it leaves out runs
+titled `Bugspray request <id>` and exits 0 green, 1 red or 2 still running.
+
 `registered suites collect` runs `scripts/run_registered_suite.sh --check` in every PR. It fails if a suite in
 `.bugspray/suites.json` has no file selection, if a file no longer collects, or if a module under `tests/e2e` or
 `tests/stack_e2e` belongs to no suite. The one module outside Bugspray is `test_live.py`: it needs the `dev` OpenAI
