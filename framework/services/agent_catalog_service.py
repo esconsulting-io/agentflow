@@ -212,7 +212,7 @@ _AGENT_CATALOG_SQL = """
                     SELECT sk.agent_id, count(*) AS skill_count FROM agent_skills sk
                     JOIN skills s ON s.id = sk.skill_id AND s.is_active = true AND s.available = true
                     JOIN agents visible ON visible.id = sk.agent_id AND visible.is_active = true
-                    WHERE sk.is_active = true GROUP BY sk.agent_id
+                    WHERE sk.archived_at IS NULL GROUP BY sk.agent_id
                 ) s ON s.agent_id = a.id
                 LEFT JOIN (
                     SELECT rel.parent_id, array_agg(child.name ORDER BY rel.child_id) AS child_names

@@ -84,9 +84,9 @@ _SOURCE_STATE = text("""
         'knowledge_base_ids', COALESCE((SELECT jsonb_agg(knowledge_base_id::text ORDER BY knowledge_base_id)
             FROM agent_knowledge_bases WHERE agent_id=:id AND is_active), '[]'::jsonb),
         'skill_ids', COALESCE((SELECT jsonb_agg(skill_id::text ORDER BY skill_id)
-            FROM agent_skills WHERE agent_id=:id AND is_active), '[]'::jsonb),
+            FROM agent_skills WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb),
         'artifact_ids', COALESCE((SELECT jsonb_agg(artifact_id::text ORDER BY artifact_id)
-            FROM agent_artifacts WHERE agent_id=:id AND is_active), '[]'::jsonb),
+            FROM agent_artifacts WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb),
         'block_ids', (SELECT to_jsonb(block_ids) FROM prompt_configs WHERE agent_id=:id AND user_id IS NULL),
         'prompt_configuration_source', (SELECT configuration_source
             FROM prompt_configs WHERE agent_id=:id AND user_id IS NULL),

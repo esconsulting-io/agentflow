@@ -162,9 +162,9 @@ SELECT jsonb_build_object(
   'tool_ids', (SELECT COALESCE(jsonb_agg(tool_id::text ORDER BY tool_id), '[]')
                FROM agent_tools WHERE agent_id=:id AND is_active),
   'skill_ids', (SELECT COALESCE(jsonb_agg(skill_id::text ORDER BY skill_id), '[]')
-               FROM agent_skills WHERE agent_id=:id AND is_active),
+               FROM agent_skills WHERE agent_id=:id AND archived_at IS NULL),
   'artifact_type_ids', (SELECT COALESCE(jsonb_agg(artifact_id::text ORDER BY artifact_id), '[]')
-               FROM agent_artifacts WHERE agent_id=:id AND is_active),
+               FROM agent_artifacts WHERE agent_id=:id AND archived_at IS NULL),
   'knowledge_base_ids', (SELECT COALESCE(jsonb_agg(knowledge_base_id::text ORDER BY knowledge_base_id), '[]')
                FROM agent_knowledge_bases WHERE agent_id=:id AND is_active),
   'parent_ids', (SELECT COALESCE(jsonb_agg(parent_id ORDER BY parent_id), '[]')
@@ -188,9 +188,9 @@ FROM (
     THEN 'required_tool_ids' ELSE 'tool_ids' END AS kind, t.id::text AS id, t.name
     FROM agent_tools a JOIN tools t ON t.id=a.tool_id WHERE a.agent_id=:id AND a.is_active
   UNION ALL SELECT 'skill_ids', s.id::text, s.name FROM agent_skills a JOIN skills s ON s.id=a.skill_id
-    WHERE a.agent_id=:id AND a.is_active
+    WHERE a.agent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'artifact_type_ids', s.id::text, s.name FROM agent_artifacts a JOIN artifacts s ON s.id=a.artifact_id
-    WHERE a.agent_id=:id AND a.is_active
+    WHERE a.agent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'knowledge_base_ids', s.id::text, s.name FROM agent_knowledge_bases a
     JOIN knowledge_bases s ON s.id=a.knowledge_base_id WHERE a.agent_id=:id AND a.is_active
   UNION ALL SELECT 'parent_ids', s.id, s.name FROM agent_subagents a JOIN agents s ON s.id=a.parent_id

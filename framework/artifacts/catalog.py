@@ -168,7 +168,7 @@ async def list_artifacts(
                 f"SELECT {_projection(prefix='a.', include_body=include_body)} "  # noqa: S608  # QRY-5[sql-builder]: _COLUMNS projection; filters are literal clauses
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "
-                "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
+                "WHERE j.agent_id = :agent_id AND j.archived_at IS NULL AND a.is_active = true "
                 f"{availability_filter} {name_filter} "
                 "ORDER BY a.name"
             )

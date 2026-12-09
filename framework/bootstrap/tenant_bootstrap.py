@@ -758,11 +758,11 @@ async def _retire_removed_system_skills(
                 ),
                 retired_grants AS (
                     UPDATE agent_skills
-                    SET is_active = false,
+                    SET archived_at = CURRENT_TIMESTAMP,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE skill_id IN (SELECT id FROM stale)
                       AND NOT (skill_id = ANY(CAST(:unavailable_skill_ids AS uuid[])))
-                      AND is_active = true
+                      AND archived_at IS NULL
                 )
                 SELECT count(*) FROM stale
                 """

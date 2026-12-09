@@ -1,6 +1,6 @@
 """Protect exact assignment/availability scope without reading tenant-wide payloads."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -43,6 +43,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
     agent_id, other_agent = uuid4().hex, uuid4().hex
     skills, artifacts, tools = [[uuid4() for _ in range(catalog_size + 4)] for _ in range(3)]
     now = datetime(2026, 1, 1)
+    archived = datetime(2026, 1, 1, tzinfo=UTC)
     async with db.async_session_factory() as session:
         session.add_all(
             [
@@ -104,11 +105,11 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         session.add_all(
             [
                 *[
-                    AgentSkills(agent_id=agent_id, skill_id=ident, is_active=index != 3)
+                    AgentSkills(agent_id=agent_id, skill_id=ident, archived_at=archived if index == 3 else None)
                     for index, ident in enumerate(skills[:4])
                 ],
                 *[
-                    AgentArtifacts(agent_id=agent_id, artifact_id=ident, is_active=index != 3)
+                    AgentArtifacts(agent_id=agent_id, artifact_id=ident, archived_at=archived if index == 3 else None)
                     for index, ident in enumerate(artifacts[:4])
                 ],
                 AgentSkills(agent_id=other_agent, skill_id=skills[4]),

@@ -173,8 +173,8 @@ async def preparation_fixture(monkeypatch, count):
                 await session.flush()
                 session.add_all(
                     [
-                        AgentSkills(agent_id=agent_id, skill_id=ident, is_active=True),
-                        AgentArtifacts(agent_id=agent_id, artifact_id=ident, is_active=True),
+                        AgentSkills(agent_id=agent_id, skill_id=ident),
+                        AgentArtifacts(agent_id=agent_id, artifact_id=ident),
                         AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=ident, is_active=True),
                     ]
                 )

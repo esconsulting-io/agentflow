@@ -246,7 +246,7 @@ async def validate_artifact_ids(
                             SELECT 1 FROM agent_artifacts existing
                             WHERE existing.agent_id = :agent_id
                               AND existing.artifact_id = a.id
-                              AND existing.is_active = true
+                              AND existing.archived_at IS NULL
                         ) AS actively_assigned
                     FROM artifacts a
                     WHERE a.is_active = true
@@ -256,7 +256,7 @@ async def validate_artifact_ids(
                               SELECT 1 FROM agent_artifacts hidden_existing
                               WHERE hidden_existing.agent_id = :agent_id
                                 AND hidden_existing.artifact_id = a.id
-                                AND hidden_existing.is_active = true
+                                AND hidden_existing.archived_at IS NULL
                           )
                       )
                 """),

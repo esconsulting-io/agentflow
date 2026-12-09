@@ -117,10 +117,10 @@ async def require_resource_not_included(
                    OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')
             UNION ALL
             SELECT 'skill', s.name FROM agent_skills a JOIN skills s ON s.id = a.skill_id
-            WHERE a.agent_id = :agent_id AND a.is_active = true AND s.is_active = true
+            WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND s.is_active = true
             UNION ALL
             SELECT 'artifact', r.name FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id
-            WHERE a.agent_id = :agent_id AND a.is_active = true AND r.is_active = true
+            WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND r.is_active = true
         """),
         {"agent_id": agent_id},
     )
@@ -154,9 +154,9 @@ async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind,
                     "SELECT a.agent_id FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
                     "JOIN owners o ON o.kind = 'tool' AND o.name = t.name WHERE a.is_active = true "
                     "UNION SELECT a.agent_id FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id "
-                    "JOIN owners o ON o.kind = 'artifact' AND o.name = r.name WHERE a.is_active = true "
+                    "JOIN owners o ON o.kind = 'artifact' AND o.name = r.name WHERE a.archived_at IS NULL "
                     "UNION SELECT a.agent_id FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
-                    "JOIN owners o ON o.kind = 'skill' AND o.name = s.name WHERE a.is_active = true) "
+                    "JOIN owners o ON o.kind = 'skill' AND o.name = s.name WHERE a.archived_at IS NULL) "
                     "SELECT c.agent_id FROM consumers c JOIN agents a ON a.id = c.agent_id "
                     "ORDER BY c.agent_id"
                 ),
@@ -261,11 +261,11 @@ async def get_agent_tool_requirements(
                    OR r.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                 UNION ALL
                 SELECT a.id, 'skill', s.name, 'Selected skill', 'skill', s.name
-                FROM targets a JOIN agent_skills r ON r.agent_id = a.id AND r.is_active = true
+                FROM targets a JOIN agent_skills r ON r.agent_id = a.id AND r.archived_at IS NULL
                 JOIN skills s ON s.id = r.skill_id AND s.is_active = true AND s.available = true
                 UNION ALL
                 SELECT a.id, 'artifact', artifact.name, 'Selected artifact', 'artifact', artifact.name
-                FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.is_active = true
+                FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.archived_at IS NULL
                 JOIN artifacts artifact ON artifact.id = r.artifact_id
                     AND artifact.is_active = true AND artifact.available = true
             ), expanded AS (

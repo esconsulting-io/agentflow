@@ -91,7 +91,7 @@ async def test_keys_every_input_id_even_when_unbound() -> None:
 
 async def test_emits_join_against_active_agents_with_uuid_array_binding() -> None:
     """Pin the SQL shape — joins junction → agents on agent_id = id, filters both
-    sides on is_active, ANY-matches the resource id column, and orders for stable
+    sides on liveness, ANY-matches the resource id column, and orders for stable
     output. Refactors that drop any of these guarantees would corrupt the
     Agents chip column the SPA renders from this payload."""
     captured: dict[str, object] = {}
@@ -106,7 +106,7 @@ async def test_emits_join_against_active_agents_with_uuid_array_binding() -> Non
 
     sql = str(captured["stmt"])
     assert "FROM agent_skills j JOIN agents a ON a.id = j.agent_id" in sql
-    assert "j.is_active = true" in sql
+    assert "j.archived_at IS NULL" in sql
     assert "a.is_active = true" in sql
     assert "j.skill_id = ANY(:ids)" in sql
     assert "ORDER BY j.skill_id, a.name" in sql

@@ -4054,16 +4054,24 @@ class AgentSkills(Base):
     skill_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0484 keeps the legacy
+    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a skill link is live until archived (removed)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         CheckConstraint("assignment_source IN ('system_default', 'user')", name="check_agent_skills_assignment_source"),
         Index("idx_agent_skills_agent", "agent_id"),
         Index("idx_agent_skills_skill", "skill_id"),
-        Index("idx_agent_skills_active", "is_active"),
+        Index("idx_agent_skills_live", "agent_id", postgresql_where=sa.text("archived_at IS NULL")),
     )
 
 
@@ -4076,10 +4084,18 @@ class AgentArtifacts(Base):
     artifact_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0484 keeps the legacy
+    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: an artifact link is live until archived (removed)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         CheckConstraint(
@@ -4088,7 +4104,7 @@ class AgentArtifacts(Base):
         ),
         Index("idx_agent_artifacts_agent", "agent_id"),
         Index("idx_agent_artifacts_artifact", "artifact_id"),
-        Index("idx_agent_artifacts_active", "is_active"),
+        Index("idx_agent_artifacts_live", "agent_id", postgresql_where=sa.text("archived_at IS NULL")),
     )
 
 

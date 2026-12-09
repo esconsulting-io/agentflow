@@ -18,6 +18,7 @@ management config route:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -643,7 +644,9 @@ async def test_clone_rejects_hidden_resources_without_an_active_available_source
                     AgentTools(agent_id=agent_id, tool_id=resource_id, is_active=invalid_state != "inactive_assignment")
                     if resource_kind == "tool"
                     else AgentArtifacts(
-                        agent_id=agent_id, artifact_id=resource_id, is_active=invalid_state != "inactive_assignment"
+                        agent_id=agent_id,
+                        artifact_id=resource_id,
+                        archived_at=datetime.now(UTC) if invalid_state == "inactive_assignment" else None,
                     )
                 )
                 session.add(assignment)

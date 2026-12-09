@@ -28,11 +28,38 @@ async def test_exclusions_and_restoration_are_targeted_and_idempotent(monkeypatc
             await connection.execute(
                 text("CREATE TEMP TABLE agents (id text PRIMARY KEY, name text, is_system_agent boolean)")
             )
+            # The link tables as of the archived_at expand: this release writes archived_at, the 0268 restore (an
+            # older writer) writes is_active, and the expand's sync trigger keeps the two in step.
+            await connection.execute(
+                text("""
+                    CREATE FUNCTION pg_temp.link_sync_archived_at() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF TG_OP = 'INSERT' THEN
+                            IF NEW.archived_at IS NULL AND NOT NEW.is_active THEN
+                                NEW.archived_at := now();
+                            END IF;
+                        ELSIF NEW.archived_at IS NOT DISTINCT FROM OLD.archived_at
+                              AND NEW.is_active IS DISTINCT FROM OLD.is_active THEN
+                            NEW.archived_at := CASE WHEN NEW.is_active THEN NULL ELSE now() END;
+                        END IF;
+                        NEW.is_active := NEW.archived_at IS NULL;
+                        RETURN NEW;
+                    END;
+                    $$
+                """)
+            )
             for table, column in (("agent_skills", "skill_id"), ("agent_artifacts", "artifact_id")):
                 await connection.execute(
                     text(
                         f"CREATE TEMP TABLE {table} (agent_id text, {column} uuid, is_active boolean DEFAULT true, "
-                        "assignment_source text DEFAULT 'user', PRIMARY KEY (agent_id, " + column + "))"
+                        "archived_at timestamptz, assignment_source text DEFAULT 'user', "
+                        "PRIMARY KEY (agent_id, " + column + "))"
+                    )
+                )
+                await connection.execute(
+                    text(
+                        f"CREATE TRIGGER {table}_sync BEFORE INSERT OR UPDATE ON {table} "
+                        "FOR EACH ROW EXECUTE FUNCTION pg_temp.link_sync_archived_at()"
                     )
                 )
             await connection.execute(

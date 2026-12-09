@@ -13,7 +13,7 @@ _SKILLS_SQL = text("""
            CASE WHEN :include_body THEN s.body ELSE '' END AS body, s.tags, s.required_tools
     FROM agent_skills a LEFT JOIN skills s
       ON a.skill_id = s.id AND s.is_active = true AND s.available = true
-    WHERE a.agent_id = :agent_id AND a.is_active = true
+    WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
     ORDER BY s.name
 """)
 _ARTIFACTS_SQL = text("""
@@ -21,7 +21,7 @@ _ARTIFACTS_SQL = text("""
            CASE WHEN :include_body THEN r.body ELSE '' END AS body, r.label
     FROM agent_artifacts a LEFT JOIN artifacts r
       ON a.artifact_id = r.id AND r.is_active = true AND r.available = true
-    WHERE a.agent_id = :agent_id AND a.is_active = true
+    WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
     ORDER BY r.name
 """)
 

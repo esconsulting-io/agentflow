@@ -13,6 +13,8 @@ PAIRED_LIFECYCLE_COLUMNS: dict[str, frozenset[str]] = {
     "SlackInstallation": frozenset({"archived_at", "is_enabled", "disabled_at"}),
     "AgentMcpServer": frozenset({"archived_at", "is_active"}),
     "MentionTypeModel": frozenset({"archived_at", "is_active"}),
+    "AgentSkills": frozenset({"archived_at", "is_active"}),
+    "AgentArtifacts": frozenset({"archived_at", "is_active"}),
 }
 
 

@@ -258,7 +258,7 @@ async def list_skills(
     if agent_id is not None:
         sql = (
             f"SELECT {columns} FROM skills s JOIN agent_skills a ON s.id = a.skill_id "  # noqa: S608  # QRY-5[sql-builder]: `columns` comes from `_SKILL_COLUMNS`; availability/name filters are literals, names bind as :names
-            "WHERE a.agent_id = :agent_id AND a.is_active = true AND s.is_active = true "
+            "WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND s.is_active = true "
             f"{availability_filter} {name_filter} ORDER BY s.name"
         )
         params["agent_id"] = agent_id

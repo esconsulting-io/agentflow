@@ -67,7 +67,7 @@ async def test_batch_resource_ids_group_rows_and_key_unassigned_agents() -> None
     sql = str(captured["statement"])
     assert "FROM agent_skills" in sql
     assert "agent_id = ANY(CAST(:agent_ids AS text[]))" in sql
-    assert "is_active = true" in sql
+    assert "archived_at IS NULL" in sql
     assert "ORDER BY agent_id, skill_id" in sql
 
 

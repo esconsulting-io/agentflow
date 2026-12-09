@@ -50,11 +50,14 @@ _PROJECTIONS = {
     "FROM tools t WHERE t.id IN (SELECT a.tool_id FROM agent_tools a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.is_active)",
     "skills": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM skills s "
-    "WHERE s.id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    "WHERE s.id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id "
+    "WHERE a.archived_at IS NULL)",
     "skill_files": "SELECT jsonb_build_array(s.skill_id,s.path,s.content) AS value FROM skill_files s "
-    "WHERE s.skill_id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    "WHERE s.skill_id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id "
+    "WHERE a.archived_at IS NULL)",
     "artifacts": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM artifacts s "
-    "WHERE s.id IN (SELECT a.artifact_id FROM agent_artifacts a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    "WHERE s.id IN (SELECT a.artifact_id FROM agent_artifacts a JOIN reachable r ON r.id=a.agent_id "
+    "WHERE a.archived_at IS NULL)",
     "knowledge_bases": "SELECT jsonb_build_object('id',k.id,'name',k.name,'description',k.description,"
     "'config',k.config,'is_public',k.is_public,'available',k.available,'is_active',k.is_active,"
     "'owner_provider',k.owner_provider,'owner_scope_type',k.owner_scope_type,'owner_scope_id',"
@@ -77,9 +80,9 @@ _PROJECTIONS = {
     "OR (p.owner_agent_id IS NULL AND (p.agents='[]'::jsonb OR EXISTS "
     "(SELECT 1 FROM agents a JOIN reachable r ON r.id=a.id WHERE p.agents ? a.name))))",
     "agent_skills": "SELECT jsonb_build_array(a.agent_id,a.skill_id) AS value FROM agent_skills a "
-    "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
+    "JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL",
     "agent_artifacts": "SELECT jsonb_build_array(a.agent_id,a.artifact_id) AS value FROM agent_artifacts a "
-    "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
+    "JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL",
     "agent_knowledge_bases": "SELECT jsonb_build_array(a.agent_id,a.knowledge_base_id) AS value "
     "FROM agent_knowledge_bases a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
 }

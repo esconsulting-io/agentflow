@@ -224,3 +224,79 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         await agents.get_agent(ids[0], user)
     assert (detail_error.value.status_code, detail_error.value.code) == (404, "agent_not_found")
     assert engine.pool.checkedout() == 0
+
+
+@pytest.mark.parametrize("size", [1])
+async def test_archived_skill_and_artifact_links_are_hidden_and_reassigning_restores_the_row(
+    settings_rows, processing_tool_catalog, size
+):
+    """Fails when a skill or artifact link archived through ``archived_at`` still reaches a reader, when assigning
+    the resource again does not restore the same row, or when the legacy ``is_active`` stops following
+    ``archived_at`` (CQ-093)."""
+    from framework.services.agent_lab_resource_reads import get_agent_lab_resource_options
+
+    db, [agent_id], [resource_id] = settings_rows
+    user = authenticated_principal_fixture(
+        user_id="settings-reader", tenant_name=get_current_tenant(), token_scopes=("agentflow:admin",)
+    )
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=f"ArchivedLinks{agent_id[:8]}", is_system_agent=False))
+        session.add(SkillModel(id=resource_id, name=f"archived-link-{agent_id[:8]}", description="Linked"))
+        session.add(
+            ArtifactModel(id=resource_id, name=f"archived_link_{agent_id[:8]}", label="Fixture", description="Linked")
+        )
+        await session.flush()
+        session.add_all(
+            [
+                AgentSkills(agent_id=agent_id, skill_id=resource_id),
+                AgentArtifacts(agent_id=agent_id, artifact_id=resource_id),
+            ]
+        )
+        await session.commit()
+    resource = str(resource_id)
+
+    async def readers() -> list[object]:
+        lab = await get_agent_lab_resource_options(db, agent_id, include_body=False)
+        skill_refs = await db.get_agent_refs_by_skill([resource])
+        artifact_refs = await db.get_agent_refs_by_artifact([resource])
+        return [
+            [item.id for item in await _agent_skills(agent_id, user)],
+            [item.id for item in await _agent_artifact_types(agent_id, user)],
+            await db.get_skills(agent_id),
+            await db.get_artifacts(agent_id),
+            (await db.get_skills_by_agent_ids([agent_id]))[agent_id],
+            (await db.get_artifacts_by_agent_ids([agent_id]))[agent_id],
+            [ref.id for ref in skill_refs[resource]],
+            [ref.id for ref in artifact_refs[resource]],
+            sorted(lab.skill_ids),
+            sorted(lab.artifact_ids),
+        ]
+
+    async def stored() -> list[tuple[str, bool, bool]]:
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                text(
+                    "SELECT 'skill', archived_at IS NULL, is_active FROM agent_skills WHERE agent_id=:id "
+                    "UNION ALL SELECT 'artifact', archived_at IS NULL, is_active FROM agent_artifacts "
+                    "WHERE agent_id=:id ORDER BY 1"
+                ),
+                {"id": agent_id},
+            )
+            return [tuple(row) for row in rows]
+
+    live = [[resource]] * 2 + [[resource]] * 4 + [[agent_id]] * 2 + [[resource]] * 2
+    assert await readers() == live
+
+    async with db.async_session_factory() as session, session.begin():
+        for table in ("agent_skills", "agent_artifacts"):
+            await session.execute(
+                text(f"UPDATE {table} SET archived_at=now() WHERE agent_id=:id"),  # noqa: S608  # QRY-5[fixed-identifier]: table is one of two literals
+                {"id": agent_id},
+            )
+    assert await readers() == [[]] * 10
+    assert await stored() == [("artifact", False, False), ("skill", False, False)]
+
+    assert await db.assign_skill(agent_id, resource)
+    assert await db.assign_artifact(agent_id, resource)
+    assert await readers() == live
+    assert await stored() == [("artifact", True, True), ("skill", True, True)]

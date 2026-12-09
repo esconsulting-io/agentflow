@@ -190,7 +190,7 @@ class TestListArtifacts:
         assert [artifact.id for artifact in artifacts] == ["id-report"]
         assert session.executed[0].params == {"agent_id": "agent-123"}
         assert "JOIN agent_artifacts" in session.executed[0].statement
-        assert "j.is_active = true" in session.executed[0].statement
+        assert "j.archived_at IS NULL" in session.executed[0].statement
         assert "a.available = true" in session.executed[0].statement
 
     async def test_without_agent_id_queries_active_catalog(self) -> None:
