@@ -1527,7 +1527,6 @@
       "tests/unit/app/test_evaluation_configurations.py": 4,
       "tests/unit/app/test_lifespan_config.py": 7,
       "tests/unit/app/test_rate_limit_auth_verify_once.py": 4,
-      "tests/unit/app/test_slack_http_dispatcher.py": 12,
       "tests/unit/artifacts/test_podcast_episode_audio.py": 2,
       "tests/unit/endpoints/test_artifact_goal_progress.py": 6,
       "tests/unit/endpoints/test_attachment_delegated_reads.py": 1,

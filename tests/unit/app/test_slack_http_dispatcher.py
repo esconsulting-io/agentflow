@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+import contextlib
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
+import uuid
 
 import pytest
 
@@ -85,7 +88,43 @@ def _capture_warning_to(warnings: list[tuple[str, dict[str, Any]]]):
     return capture_warning
 
 
-async def test_dispatch_event_callback_routes_to_installed_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+UseTurnHandlerFactory = Callable[[Callable[..., Any]], None]
+
+
+@pytest.fixture
+def use_turn_handler_factory() -> Iterator[UseTurnHandlerFactory]:
+    """Route turns and actions to a fake turn-handler factory through the dispatcher's public test seam."""
+    with contextlib.ExitStack() as stack:
+
+        def use(factory: Callable[..., Any]) -> None:
+            stack.enter_context(http_dispatcher.slack_turn_handler_factory_for_testing(factory))
+
+        yield use
+
+
+def _handler_factory(handler_cls):
+    """Wrap a fake turn handler class in the registered turn-handler-factory shape."""
+
+    def factory(*, tenant_id, **_):
+        return handler_cls(tenant_id=tenant_id, slack_client=None, slack_client_factory=None)
+
+    return factory
+
+
+def _outbox_capture(record):
+    """Fake the durable outbox boundary, unpacking each stored row back into its callback fields."""
+
+    async def enqueue_outbox(handler_name: str, data: dict) -> None:
+        await record(
+            handler_name, tenant_id=data["tenant_id"], bot_id=uuid.UUID(data["bot_id"]), payload=data["payload"]
+        )
+
+    return enqueue_outbox
+
+
+async def test_dispatch_event_callback_routes_to_installed_tenant(
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
+) -> None:
     service = FakeSlackIntegrationService()
     handled: list[tuple[str, str]] = []
 
@@ -97,13 +136,7 @@ async def test_dispatch_event_callback_routes_to_installed_tenant(monkeypatch: p
             handled.append((self.tenant_id, turn.message_id))
 
     monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_a,tenant_b")
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FakeTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
+    use_turn_handler_factory(_handler_factory(FakeTurnHandler))
 
     await SlackHttpDispatcher(integration_service=service).dispatch_event_callback(_event_payload())
 
@@ -121,7 +154,7 @@ async def test_enqueue_event_callback_resolves_tenant_before_durable_handoff(mon
         enqueued.append((handler_name, tenant_id, payload))
 
     monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_a,tenant_b")
-    monkeypatch.setattr(http_dispatcher, "_enqueue_slack_callback", fake_enqueue)
+    monkeypatch.setattr(http_dispatcher, "enqueue_outbox", _outbox_capture(fake_enqueue))
 
     payload = _event_payload()
     await SlackHttpDispatcher(integration_service=service).enqueue_event_callback(payload)
@@ -178,38 +211,8 @@ async def test_event_callback_validation_warnings_match_for_enqueue_and_dispatch
         assert warnings == expected_warnings
 
 
-async def test_dispatch_event_callback_reuses_verified_team_tenant_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    service = FakeSlackIntegrationService()
-    handled: list[str] = []
-
-    class FakeTurnHandler:
-        def __init__(self, *, tenant_id: str, slack_client, slack_client_factory):
-            self.tenant_id = tenant_id
-
-        async def handle_turn(self, turn) -> None:
-            handled.append(self.tenant_id)
-
-    monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_a,tenant_b")
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FakeTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
-    dispatcher = SlackHttpDispatcher(integration_service=service)
-
-    await dispatcher.dispatch_event_callback(_event_payload())
-    second_payload = _event_payload()
-    second_payload["event_id"] = "Ev456"
-    await dispatcher.dispatch_event_callback(second_payload)
-
-    assert service.install_queries == [("tenant_a", "T123"), ("tenant_b", "T123"), ("tenant_b", "T123")]
-    assert handled == ["tenant_b", "tenant_b"]
-
-
-async def test_dispatch_event_callback_uses_explicit_tenant_without_scanning(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_dispatch_event_callback_reuses_verified_team_tenant_cache(
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
 ) -> None:
     service = FakeSlackIntegrationService()
     handled: list[str] = []
@@ -222,13 +225,33 @@ async def test_dispatch_event_callback_uses_explicit_tenant_without_scanning(
             handled.append(self.tenant_id)
 
     monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_a,tenant_b")
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FakeTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
+    use_turn_handler_factory(_handler_factory(FakeTurnHandler))
+    dispatcher = SlackHttpDispatcher(integration_service=service)
+
+    await dispatcher.dispatch_event_callback(_event_payload())
+    second_payload = _event_payload()
+    second_payload["event_id"] = "Ev456"
+    await dispatcher.dispatch_event_callback(second_payload)
+
+    assert service.install_queries == [("tenant_a", "T123"), ("tenant_b", "T123"), ("tenant_b", "T123")]
+    assert handled == ["tenant_b", "tenant_b"]
+
+
+async def test_dispatch_event_callback_uses_explicit_tenant_without_scanning(
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
+) -> None:
+    service = FakeSlackIntegrationService()
+    handled: list[str] = []
+
+    class FakeTurnHandler:
+        def __init__(self, *, tenant_id: str, slack_client, slack_client_factory):
+            self.tenant_id = tenant_id
+
+        async def handle_turn(self, turn) -> None:
+            handled.append(self.tenant_id)
+
+    monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_a,tenant_b")
+    use_turn_handler_factory(_handler_factory(FakeTurnHandler))
 
     await SlackHttpDispatcher(integration_service=service).dispatch_event_callback(
         _event_payload(),
@@ -240,7 +263,9 @@ async def test_dispatch_event_callback_uses_explicit_tenant_without_scanning(
     assert handled == ["tenant_b"]
 
 
-async def test_dispatch_turn_restores_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_dispatch_turn_restores_tenant_context(
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
+) -> None:
     service = FakeSlackIntegrationService()
     captured_contexts: list[str | None] = []
     turn = http_dispatcher.normalize_slack_event(_event_payload())
@@ -253,13 +278,7 @@ async def test_dispatch_turn_restores_tenant_context(monkeypatch: pytest.MonkeyP
         async def handle_turn(self, turn) -> None:
             captured_contexts.append(get_current_tenant())
 
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FakeTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
+    use_turn_handler_factory(_handler_factory(FakeTurnHandler))
 
     await SlackHttpDispatcher(integration_service=service).dispatch_turn(
         tenant_id="tenant_b",
@@ -273,7 +292,7 @@ async def test_dispatch_turn_restores_tenant_context(monkeypatch: pytest.MonkeyP
 
 
 async def test_dispatch_turn_rejects_uninstalled_socket_team_before_receipt(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
 ) -> None:
     service = FakeSlackIntegrationService()
     handled: list[str] = []
@@ -290,13 +309,7 @@ async def test_dispatch_turn_rejects_uninstalled_socket_team_before_receipt(
         async def handle_turn(self, turn) -> None:
             handled.append(turn.team_id)
 
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FakeTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
+    use_turn_handler_factory(_handler_factory(FakeTurnHandler))
 
     await SlackHttpDispatcher(integration_service=service).dispatch_turn(
         tenant_id="tenant_b",
@@ -310,7 +323,9 @@ async def test_dispatch_turn_rejects_uninstalled_socket_team_before_receipt(
     assert handled == []
 
 
-async def test_dispatch_event_callback_dedupes_before_turn_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_dispatch_event_callback_dedupes_before_turn_handler(
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
+) -> None:
     service = FakeSlackIntegrationService(dedupe_allows_processing=False)
     handled: list[str] = []
 
@@ -322,13 +337,7 @@ async def test_dispatch_event_callback_dedupes_before_turn_handler(monkeypatch: 
             handled.append(turn.message_id)
 
     monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_b")
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FakeTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
+    use_turn_handler_factory(_handler_factory(FakeTurnHandler))
 
     await SlackHttpDispatcher(integration_service=service).dispatch_event_callback(_event_payload())
 
@@ -338,7 +347,7 @@ async def test_dispatch_event_callback_dedupes_before_turn_handler(monkeypatch: 
 
 
 async def test_dispatch_event_callback_marks_receipt_failed_when_turn_handler_raises(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
 ) -> None:
     service = FakeSlackIntegrationService()
 
@@ -350,13 +359,7 @@ async def test_dispatch_event_callback_marks_receipt_failed_when_turn_handler_ra
             raise RuntimeError("boom")
 
     monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_b")
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FailingTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
+    use_turn_handler_factory(_handler_factory(FailingTurnHandler))
 
     with pytest.raises(RuntimeError, match="boom"):
         await SlackHttpDispatcher(integration_service=service).dispatch_event_callback(_event_payload())
@@ -388,7 +391,9 @@ async def test_event_callback_outbox_hands_off_to_leased_worker_and_restores_ten
     assert get_current_tenant() is None
 
 
-async def test_dispatch_interactivity_routes_regenerate_action(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_dispatch_interactivity_routes_regenerate_action(
+    monkeypatch: pytest.MonkeyPatch, use_turn_handler_factory: UseTurnHandlerFactory
+) -> None:
     service = FakeSlackIntegrationService()
     handled: list[tuple[str, str]] = []
     target = SlackRegenerateRequest(
@@ -406,13 +411,7 @@ async def test_dispatch_interactivity_routes_regenerate_action(monkeypatch: pyte
             handled.append((self.tenant_id, action.target.user_part_id))
 
     monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_b")
-    monkeypatch.setattr(
-        http_dispatcher,
-        "_build_turn_handler",
-        lambda tenant_id, _integration_service: FakeTurnHandler(
-            tenant_id=tenant_id, slack_client=None, slack_client_factory=None
-        ),
-    )
+    use_turn_handler_factory(_handler_factory(FakeTurnHandler))
 
     await SlackHttpDispatcher(integration_service=service).dispatch_interactivity(
         {
@@ -434,7 +433,9 @@ async def test_configured_slack_event_tenants_prefers_explicit_setting(monkeypat
     assert configured_slack_event_tenants()[:2] == ["tenant_a", "tenant_b"]
 
 
-async def test_mention_preference_blocks_ingress_and_rechecks_queued_delivery(monkeypatch):
+async def test_mention_preference_blocks_ingress_and_rechecks_queued_delivery(
+    monkeypatch, use_turn_handler_factory: UseTurnHandlerFactory
+):
     service = FakeSlackIntegrationService()
     queued, handled = [], []
     payload = _event_payload()
@@ -449,8 +450,9 @@ async def test_mention_preference_blocks_ingress_and_rechecks_queued_delivery(mo
             assert get_current_tenant() == "tenant_b"
             handled.append((turn.route, turn.event_id))
 
-    monkeypatch.setattr(http_dispatcher, "_enqueue_slack_callback", capture_queue)
-    monkeypatch.setattr(http_dispatcher, "_build_turn_handler", lambda *_: Handler())
+    monkeypatch.setattr(http_dispatcher, "enqueue_outbox", _outbox_capture(capture_queue))
+
+    use_turn_handler_factory(lambda **_: Handler())
     dispatcher = SlackHttpDispatcher(integration_service=service)
     await dispatcher.enqueue_event_callback(payload, "tenant_b")
     assert queued == []
@@ -480,7 +482,7 @@ async def test_only_bound_channel_threads_enter_the_durable_queue(monkeypatch, b
     service = FakeSlackIntegrationService()
     service.get_thread_binding = AsyncMock(return_value=SimpleNamespace(conversation_id="conv1") if bound else None)
     queue = AsyncMock()
-    monkeypatch.setattr(http_dispatcher, "_enqueue_slack_callback", queue)
+    monkeypatch.setattr(http_dispatcher, "enqueue_outbox", _outbox_capture(queue))
     payload = _event_payload()
     payload["event"].update(type="message", channel_type="channel", channel="C123", thread_ts="1700000000.1")
     await SlackHttpDispatcher(integration_service=service).enqueue_event_callback(payload, "tenant_b")
