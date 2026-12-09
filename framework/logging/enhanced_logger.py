@@ -619,13 +619,22 @@ class EnhancedLogger:
         )
 
 
-_enhanced_logger_singleton = None
+class _LoggerSlot:
+    """The process-wide EnhancedLogger, created by the first ``get_logger`` call."""
+
+    __slots__ = ("logger",)
+
+    def __init__(self) -> None:
+        self.logger: EnhancedLogger | None = None
+
+
+_logger_slot = _LoggerSlot()
 
 
 def get_logger() -> EnhancedLogger:
     """Returns the singleton EnhancedLogger instance."""
-    global _enhanced_logger_singleton
-    if _enhanced_logger_singleton is None:
-        _enhanced_logger_singleton = EnhancedLogger("agent_framework", level=logging.INFO)
+    logger = _logger_slot.logger
+    if logger is None:
+        logger = _logger_slot.logger = EnhancedLogger("agent_framework", level=logging.INFO)
         logging.info("EnhancedLogger singleton created.")  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
-    return _enhanced_logger_singleton
+    return logger

@@ -399,8 +399,16 @@ class Application:
         return self._initialized
 
 
-# Global application instance
-_app_instance: Application | None = None
+class _ApplicationSlot:
+    """The process-wide application, created by the first ``get_application`` call."""
+
+    __slots__ = ("instance",)
+
+    def __init__(self) -> None:
+        self.instance: Application | None = None
+
+
+_application = _ApplicationSlot()
 
 
 async def get_application() -> Application:
@@ -412,12 +420,11 @@ async def get_application() -> Application:
     Raises:
         RuntimeError: If startup or configured tenant pre-warming fails
     """
-    global _app_instance
+    application = _application.instance
+    if application is None:
+        application = _application.instance = Application()
 
-    if _app_instance is None:
-        _app_instance = Application()
+    if not application.is_initialized():
+        await application.startup()
 
-    if not _app_instance.is_initialized():
-        await _app_instance.startup()
-
-    return _app_instance
+    return application
