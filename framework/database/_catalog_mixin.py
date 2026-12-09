@@ -221,7 +221,7 @@ _UPSERT_GUARDRAILS_SQL = """
                             updated_at = CURRENT_TIMESTAMP
                         FROM previous JOIN upserted ON upserted.id = previous.id
                         WHERE instance.guardrail_id = previous.id
-                          AND instance.is_active
+                          AND instance.archived_at IS NULL
                           AND (instance.policy, instance.model, instance.config, instance.replacement_message,
                                instance.cadence, instance.check_every_n_messages, instance.on_violation)
                               IS NOT DISTINCT FROM
@@ -1069,7 +1069,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         return dict(row._mapping) if row else None
 
     async def archive_db_guardrail_in_session(self, session: AsyncSession, slug: str, *, archived_by: str) -> int:
-        """Archive one active catalog row and deactivate every agent instance of it; return the instances deactivated.
+        """Archive one active catalog row and archive every live agent instance of it; return the instances archived.
 
         Saved run metadata keeps the slug, so past reviews still render the guardrail by id.
         """
@@ -1083,9 +1083,9 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     RETURNING id
                 )
                 UPDATE agent_guardrails AS instance
-                SET is_active = false, updated_by_user_id = :archived_by, updated_at = CURRENT_TIMESTAMP
+                SET archived_at = CURRENT_TIMESTAMP, updated_by_user_id = :archived_by, updated_at = CURRENT_TIMESTAMP
                 FROM archived
-                WHERE instance.guardrail_id = archived.id AND instance.is_active = true
+                WHERE instance.guardrail_id = archived.id AND instance.archived_at IS NULL
                 """
             ),
             {"slug": slug, "archived_by": archived_by},

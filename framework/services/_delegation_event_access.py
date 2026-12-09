@@ -165,7 +165,7 @@ def _active_child_target(job_config: Any, executing_agent_id: Any) -> sa.Exists:
         .where(
             dispatcher.id == job_config["agent_id"].astext,
             dispatcher.is_active.is_(True),
-            assignment.is_active.is_(True),
+            assignment.archived_at.is_(None),
             target.is_active.is_(True),
             target.name == job_config["tool_name"].astext,
             target.id == executing_agent_id,

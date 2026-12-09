@@ -469,3 +469,58 @@ async def test_unavailable_guardrail_stops_running_for_agents_that_hold_it() -> 
         assert held is not None and held["is_active"] is True
         unavailable_plan = await resolve_guardrail_execution_plan(agent.id)
         assert PII_GUARDRAIL_ID not in {item.slug for item in unavailable_plan.prompt_background}
+
+
+@pytest.mark.asyncio
+async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_the_row() -> None:
+    """Fails when a guardrail instance removed from an agent (which sets ``archived_at``) still reaches a reader,
+    including the runtime instance list the execution plan is built from, when assigning the guardrail again does not
+    restore the same row and instance, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
+    from framework.services.evaluation_config_integrity import configuration_fingerprint
+
+    async with disposable_guardrail_tenant("instance-archive") as (_tenant, db):
+        agent_id = (await db.upsert_agent({"name": f"Guardrail Archive {uuid.uuid4().hex}"})).id
+
+        async def readers() -> list[object]:
+            plan = await resolve_guardrail_execution_plan(agent_id)
+            refs = await db.get_agent_refs_by_guardrail([PII_GUARDRAIL_ID])
+            instance = await db.get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)
+            return [
+                [row["slug"] for row in await db.list_active_agent_guardrails(agent_id)],
+                [row["slug"] for row in await db.list_agent_guardrail_instances(agent_id)],
+                None if instance is None else instance["instance_id"],
+                [ref.id for ref in refs[PII_GUARDRAIL_ID]],
+                PII_GUARDRAIL_ID in {item.slug for item in plan.prompt_background},
+            ]
+
+        async def stored() -> tuple[bool, bool, object, object]:
+            async with db.async_session_factory() as session:
+                row = (
+                    await session.execute(
+                        text(
+                            "SELECT a.archived_at IS NULL AS live, a.is_active, a.instance_id, a.created_at "
+                            "FROM agent_guardrails a JOIN guardrails g ON g.id = a.guardrail_id "
+                            "WHERE a.agent_id = :agent_id AND g.slug = :slug"
+                        ),
+                        {"agent_id": agent_id, "slug": PII_GUARDRAIL_ID},
+                    )
+                ).one()
+            return row.live, row.is_active, row.instance_id, row.created_at
+
+        await assign_agent_guardrail(agent_id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
+        live_flag, legacy, instance_id, created_at = await stored()
+        assert (live_flag, legacy) == (True, True)
+        live = [[PII_GUARDRAIL_ID], [PII_GUARDRAIL_ID], instance_id, [agent_id], True]
+        assert await readers() == live
+        fingerprint = await configuration_fingerprint(agent_id, "guardrail-link-reader")
+
+        assert await db.unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is True
+        assert await readers() == [[], [], None, [], False]
+        assert await stored() == (False, False, instance_id, created_at)
+        assert await configuration_fingerprint(agent_id, "guardrail-link-reader") != fingerprint
+        assert await db.unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is False
+
+        await assign_agent_guardrail(agent_id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
+        assert await readers() == live
+        assert await stored() == (True, True, instance_id, created_at)
+        assert await configuration_fingerprint(agent_id, "guardrail-link-reader") == fingerprint

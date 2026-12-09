@@ -17,6 +17,8 @@ PAIRED_LIFECYCLE_COLUMNS: dict[str, frozenset[str]] = {
     "AgentArtifacts": frozenset({"archived_at", "is_active"}),
     "AgentTools": frozenset({"archived_at", "is_active"}),
     "AgentKnowledgeBases": frozenset({"archived_at", "is_active"}),
+    "AgentGuardrails": frozenset({"archived_at", "is_active"}),
+    "AgentSubagents": frozenset({"archived_at", "is_active"}),
 }
 
 

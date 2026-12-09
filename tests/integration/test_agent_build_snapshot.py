@@ -1,7 +1,7 @@
 """Execution graph reads stay bounded and release leases before remote work."""
 
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -147,7 +147,7 @@ async def test_snapshot_preserves_shared_edges_and_excludes_inactive_nodes_and_e
         await session.flush()
         session.add_all(
             [
-                AgentSubagents(parent_id=parent, child_id=child, is_active=active)
+                AgentSubagents(parent_id=parent, child_id=child, archived_at=None if active else datetime.now(UTC))
                 for parent, child, active in [
                     (root, left, True),
                     (root, right, True),
@@ -656,4 +656,78 @@ async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_b
     finally:
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [root, child]})
+            await session.commit()
+
+
+async def test_archived_sub_agent_link_is_hidden_and_reassigning_restores_the_row(processing_tool_catalog):
+    """Fails when a sub-agent link removed through the configuration service (which sets ``archived_at``) still
+    reaches a reader, including the handoff authority and the parent's build snapshot (composition), when assigning
+    the sub-agent again does not restore the same row, or when the legacy ``is_active`` stops following
+    ``archived_at`` (CQ-093)."""
+    from framework.agents.configuration_service import AgentConfigurationService
+    from framework.services.agent_build_snapshot import load_agent_build_snapshot
+    from framework.services.agent_relationship_authority_service import get_active_sub_agent_child_ids
+    from framework.services.evaluation_config_integrity import configuration_fingerprint
+
+    db = await get_database()
+    parent, child = str(uuid4()), str(uuid4())
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [
+                Agent(id=parent, name=f"LinkParent{uuid4().hex[:6]}", is_system_agent=False),
+                Agent(id=child, name=f"LinkChild{uuid4().hex[:6]}", is_system_agent=False),
+            ]
+        )
+        await session.commit()
+
+    async def readers() -> list[object]:
+        snapshot = await load_agent_build_snapshot(db, parent)
+        async with db.async_session_factory() as session:
+            count = (
+                await session.execute(text("SELECT sub_agent_count FROM agents WHERE id = :id"), {"id": parent})
+            ).scalar_one()
+        return [
+            [link.child_id for link in (await get_active_sub_agent_relationships(db, [parent]))[parent]],
+            [link.child_id for link in snapshot.relationships.get(parent, ())],
+            sorted(snapshot.configs) == sorted([parent, child]),
+            (await AgentConfigurationService.list_active_parent_ids_by_child([child])).get(child, []),
+            child in await get_active_sub_agent_child_ids(db),
+            count,
+        ]
+
+    async def stored() -> tuple[bool, bool, object]:
+        async with db.async_session_factory() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT archived_at IS NULL AS live, is_active, created_at FROM agent_subagents "
+                        "WHERE parent_id = :parent AND child_id = :child"
+                    ),
+                    {"parent": parent, "child": child},
+                )
+            ).one()
+        return row.live, row.is_active, row.created_at
+
+    live = [[child], [child], True, [parent], True, 1]
+    try:
+        await AgentConfigurationService.assign_sub_agent(parent, child)
+        assert await readers() == live
+        live_flag, legacy, created_at = await stored()
+        assert (live_flag, legacy) == (True, True)
+        fingerprint = await configuration_fingerprint(parent, "sub-agent-link-reader")
+
+        await AgentConfigurationService.unassign_sub_agent(parent, child)
+        assert await readers() == [[], [], False, [], False, 0]
+        assert await stored() == (False, False, created_at)
+        assert await configuration_fingerprint(parent, "sub-agent-link-reader") != fingerprint
+        with pytest.raises(InactiveSubAgentRelationshipError):
+            await require_active_sub_agent_relationships(db, parent, [child])
+
+        await AgentConfigurationService.assign_sub_agent(parent, child)
+        assert await readers() == live
+        assert await stored() == (True, True, created_at)
+        assert await configuration_fingerprint(parent, "sub-agent-link-reader") == fingerprint
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [parent, child]})
             await session.commit()

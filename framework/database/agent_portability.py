@@ -16,7 +16,7 @@ from framework.database.migration_models import Agent
 _RESOURCE_QUERY = text("""
 SELECT jsonb_build_object(
   'tool_ids', (SELECT COALESCE(jsonb_agg(tool_id::text ORDER BY tool_id), '[]')
-               FROM agent_tools WHERE agent_id=:id AND is_active),
+               FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL),
   'skill_ids', (SELECT COALESCE(jsonb_agg(skill_id::text ORDER BY skill_id), '[]')
                FROM agent_skills WHERE agent_id=:id AND archived_at IS NULL),
   'artifact_type_ids', (SELECT COALESCE(jsonb_agg(artifact_id::text ORDER BY artifact_id), '[]')
@@ -24,16 +24,16 @@ SELECT jsonb_build_object(
   'knowledge_base_ids', (SELECT COALESCE(jsonb_agg(knowledge_base_id::text ORDER BY knowledge_base_id), '[]')
                FROM agent_knowledge_bases WHERE agent_id=:id AND archived_at IS NULL),
   'parent_ids', (SELECT COALESCE(jsonb_agg(parent_id ORDER BY parent_id), '[]')
-               FROM agent_subagents WHERE child_id=:id AND is_active),
+               FROM agent_subagents WHERE child_id=:id AND archived_at IS NULL),
   'sub_agent_ids', (SELECT COALESCE(jsonb_agg(child_id ORDER BY child_id), '[]')
-               FROM agent_subagents WHERE parent_id=:id AND is_active),
-  'guardrails', EXISTS(SELECT 1 FROM agent_guardrails WHERE agent_id=:id AND is_active),
+               FROM agent_subagents WHERE parent_id=:id AND archived_at IS NULL),
+  'guardrails', EXISTS(SELECT 1 FROM agent_guardrails WHERE agent_id=:id AND archived_at IS NULL),
   'prompt_block_ids', (SELECT block_ids FROM prompt_configs WHERE agent_id=:id AND user_id IS NULL),
   'required_tool_ids', (SELECT COALESCE(jsonb_agg(tool_id::text ORDER BY tool_id), '[]')
-               FROM agent_tools WHERE agent_id=:id AND is_active AND assignment_source='system_default'
+               FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL AND assignment_source='system_default'
                 AND (config->>'_managed_by_tool_requirement'='true' OR config->>'_managed_by_kb_capability'='true')),
   'tool_configs', (SELECT COALESCE(jsonb_object_agg(tool_id::text, config), '{}')
-               FROM agent_tools WHERE agent_id=:id AND is_active))
+               FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL))
 """)
 
 _REFERENCE_QUERY = text("""
@@ -42,7 +42,7 @@ FROM (
   SELECT CASE WHEN a.assignment_source='system_default' AND
     (a.config->>'_managed_by_tool_requirement'='true' OR a.config->>'_managed_by_kb_capability'='true')
     THEN 'required_tool_ids' ELSE 'tool_ids' END AS kind, t.id::text AS id, t.name
-    FROM agent_tools a JOIN tools t ON t.id=a.tool_id WHERE a.agent_id=:id AND a.is_active
+    FROM agent_tools a JOIN tools t ON t.id=a.tool_id WHERE a.agent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'skill_ids', s.id::text, s.name FROM agent_skills a JOIN skills s ON s.id=a.skill_id
     WHERE a.agent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'artifact_type_ids', s.id::text, s.name FROM agent_artifacts a JOIN artifacts s ON s.id=a.artifact_id
@@ -50,9 +50,9 @@ FROM (
   UNION ALL SELECT 'knowledge_base_ids', s.id::text, s.name FROM agent_knowledge_bases a
     JOIN knowledge_bases s ON s.id=a.knowledge_base_id WHERE a.agent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'parent_ids', s.id, s.name FROM agent_subagents a JOIN agents s ON s.id=a.parent_id
-    WHERE a.child_id=:id AND a.is_active
+    WHERE a.child_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'sub_agent_ids', s.id, s.name FROM agent_subagents a JOIN agents s ON s.id=a.child_id
-    WHERE a.parent_id=:id AND a.is_active
+    WHERE a.parent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'prompt_block_ids', b.value, b.value FROM prompt_configs c,
     LATERAL jsonb_array_elements_text(c.block_ids) b(value) WHERE c.agent_id=:id AND c.user_id IS NULL
 ) reference_rows

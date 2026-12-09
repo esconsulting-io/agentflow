@@ -359,8 +359,8 @@ async def _sync_relationships(db: PostgreSQLDatabase) -> int:
         await acquire_locks(session, [agent_lock_key(str(agent_id)) for agent_id in name_to_id.values()])
         inserted = await session.execute(
             text(
-                "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-                "SELECT edge.parent_id, edge.child_id, true "
+                "INSERT INTO agent_subagents (parent_id, child_id) "
+                "SELECT edge.parent_id, edge.child_id "
                 "FROM unnest(CAST(:parent_ids AS text[]), CAST(:child_ids AS text[])) AS edge(parent_id, child_id) "
                 "ON CONFLICT (parent_id, child_id) DO NOTHING"
             ),
@@ -392,7 +392,7 @@ async def _sync_sub_agent_counts(db: PostgreSQLDatabase) -> int:
             text(
                 "UPDATE agents SET sub_agent_count = active.count FROM ("
                 "SELECT agents.id, (SELECT COUNT(*) FROM agent_subagents"
-                " WHERE agent_subagents.parent_id = agents.id AND agent_subagents.is_active = true) AS count"
+                " WHERE agent_subagents.parent_id = agents.id AND agent_subagents.archived_at IS NULL) AS count"
                 " FROM agents WHERE agents.id = ANY(:agent_ids)) AS active "
                 "WHERE agents.id = active.id AND agents.sub_agent_count IS DISTINCT FROM active.count"
             ),

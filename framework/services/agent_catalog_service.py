@@ -219,13 +219,13 @@ _AGENT_CATALOG_SQL = """
                     FROM agent_subagents rel
                     JOIN agents child ON child.id = rel.child_id AND child.is_active = true
                     JOIN agents visible ON visible.id = rel.parent_id AND visible.is_active = true
-                    WHERE rel.is_active = true GROUP BY rel.parent_id
+                    WHERE rel.archived_at IS NULL GROUP BY rel.parent_id
                 ) c ON c.parent_id = a.id
                 LEFT JOIN (
                     SELECT rel.child_id, array_agg(rel.parent_id ORDER BY rel.parent_id) AS parent_ids
                     FROM agent_subagents rel
                     JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
-                    WHERE rel.is_active = true GROUP BY rel.child_id
+                    WHERE rel.archived_at IS NULL GROUP BY rel.child_id
                 ) p ON p.child_id = a.id
                 WHERE a.is_active = true ORDER BY a.updated_at DESC, a.id DESC
             """

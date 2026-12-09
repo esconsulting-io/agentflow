@@ -81,7 +81,7 @@ async def get_active_sub_agent_relationships(
                 JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
                 JOIN agents child ON child.id = rel.child_id AND child.is_active = true
                 WHERE rel.parent_id = ANY(CAST(:parent_ids AS text[]))
-                  AND rel.is_active = true
+                  AND rel.archived_at IS NULL
                 ORDER BY rel.parent_id, rel.child_id
             """),
             {"parent_ids": requested_ids},
@@ -125,7 +125,7 @@ async def get_active_sub_agent_child_ids(
             text("""
                 SELECT DISTINCT rel.child_id
                 FROM agent_subagents rel
-                WHERE rel.is_active = true
+                WHERE rel.archived_at IS NULL
             """),
             {},
         )

@@ -40,8 +40,10 @@ _PROJECTIONS = {
     "'icon','icon_type','prompt_chips','sub_agent_count'] || jsonb_build_object("
     "'behavior_metadata',jsonb_build_object('require_approval',a.extra_metadata->'require_approval')) AS value "
     "FROM agents a JOIN reachable r ON r.id=a.id",
-    "relationships": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at'] AS value "
-    "FROM agent_subagents a JOIN reachable r ON r.id=a.parent_id WHERE a.is_active",
+    # archived_at is the link's lifecycle (always NULL here), not authored state; leaving it out keeps fingerprints
+    # captured before CQ-093's expand comparable.
+    "relationships": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at','archived_at'] AS value "
+    "FROM agent_subagents a JOIN reachable r ON r.id=a.parent_id WHERE a.archived_at IS NULL",
     # archived_at is the link's lifecycle (always NULL here), not authored state; leaving it out keeps fingerprints
     # captured before CQ-093's expand comparable.
     "tool_assignments": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at','assignment_source','archived_at'] "
@@ -68,10 +70,11 @@ _PROJECTIONS = {
     "JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL)",
     # A guardrail instance holds its authored settings; the catalog row contributes its slug and whether it is
     # available, which decides whether the instance runs. Code-owned fields (stage, mode, evaluator) are deployed code.
+    # archived_at is the instance's lifecycle (always NULL here); leaving it out keeps earlier fingerprints comparable.
     "guardrails": "SELECT to_jsonb(g) - ARRAY['created_at','updated_at','created_by_user_id','updated_by_user_id',"
-    "'assignment_source'] || jsonb_build_object('slug',c.slug,'available',c.available) AS value "
+    "'assignment_source','archived_at'] || jsonb_build_object('slug',c.slug,'available',c.available) AS value "
     "FROM agent_guardrails g JOIN reachable r ON r.id=g.agent_id "
-    "JOIN guardrails c ON c.id=g.guardrail_id AND c.is_active WHERE g.is_active",
+    "JOIN guardrails c ON c.id=g.guardrail_id AND c.is_active WHERE g.archived_at IS NULL",
     "prompt_configs": "SELECT to_jsonb(p) - ARRAY['created_at','updated_at','created_by_user_id','id',"
     "'configuration_source'] AS value FROM (SELECT DISTINCT ON (c.agent_id) c.* FROM prompt_configs c "
     "JOIN reachable r ON r.id=c.agent_id WHERE c.user_id IS NULL OR c.user_id=:user_id "
@@ -91,7 +94,7 @@ _PROJECTIONS = {
 _CONFIGURATION_QUERY = text(
     "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "  # noqa: S608  # QRY-5[module-constant]: joins only the literal _PROJECTIONS entries above
     "SELECT s.child_id FROM agent_subagents s JOIN reachable r ON r.id=s.parent_id "
-    "JOIN agents a ON a.id=s.child_id AND a.is_active WHERE s.is_active) SELECT jsonb_build_object("
+    "JOIN agents a ON a.id=s.child_id AND a.is_active WHERE s.archived_at IS NULL) SELECT jsonb_build_object("
     + ",".join(
         f"'{name}',(SELECT jsonb_agg(value ORDER BY value::text) FROM ({query}) rows)"  # noqa: S608  # QRY-5[module-constant]: name/query are the literal _PROJECTIONS entries
         for name, query in _PROJECTIONS.items()

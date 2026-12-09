@@ -32,7 +32,7 @@ _REACHABLE_AGENT_IDS = (
         SELECT id FROM agents WHERE id = :root_id AND is_active = true
         UNION
         SELECT child.id FROM reachable parent
-        JOIN agent_subagents rel ON rel.parent_id = parent.id AND rel.is_active = true
+        JOIN agent_subagents rel ON rel.parent_id = parent.id AND rel.archived_at IS NULL
         JOIN agents child ON child.id = rel.child_id AND child.is_active = true
     ) SELECT id FROM reachable
 """)
@@ -47,7 +47,7 @@ _ACTIVE_CHILD_IDS = (
     )
     .join(_CHILD_AGENT, _CHILD_AGENT.id == AgentSubagents.child_id)
     .where(
-        AgentSubagents.is_active,
+        AgentSubagents.live(),
         _CHILD_AGENT.is_active,
         AgentSubagents.parent_id.in_(select(_REACHABLE_AGENT_IDS.c.id)),
     )

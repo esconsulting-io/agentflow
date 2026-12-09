@@ -60,7 +60,7 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
         await db.create_agent(AgentConfig(id=target, name=target, is_system_agent=False))
     async with get_async_session() as session, session.begin():
         session.add_all(
-            AgentSubagents(parent_id=parent, child_id=child, is_active=True)
+            AgentSubagents(parent_id=parent, child_id=child)
             for parent, child in (
                 (agent_id, research),
                 (research, analyst),
@@ -353,7 +353,7 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
                     AgentSubagents.parent_id == research,
                     AgentSubagents.child_id == analyst,
                 )
-                .values(is_active=False)
+                .values(archived_at=sa.func.now())
             )
         revoked = await get_agent_progress(task_id, runtime=runtime)
         assert revoked["recorded_activity"] == large["recorded_activity"]
@@ -365,7 +365,7 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
                     AgentSubagents.parent_id == research,
                     AgentSubagents.child_id == analyst,
                 )
-                .values(is_active=True)
+                .values(archived_at=None)
             )
         restored = await get_agent_progress(task_id, runtime=runtime)
         assert restored["completed_descendant_tool_executions"] == large["completed_descendant_tool_executions"]

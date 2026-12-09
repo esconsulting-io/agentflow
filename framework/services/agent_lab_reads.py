@@ -32,7 +32,7 @@ async def list_available_agent_lab_agent_ids(internal_system_names: set[str]) ->
     active_parent = (
         select(AgentSubagents.child_id)
         .join(parent, parent.id == AgentSubagents.parent_id)
-        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.is_active.is_(True), parent.is_active.is_(True))
+        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.live(), parent.is_active.is_(True))
         .exists()
     )
     db = await get_database()
@@ -156,7 +156,7 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
     anchor_parent = (
         select(func.min(AgentSubagents.parent_id))
         .join(parent, parent.id == AgentSubagents.parent_id)
-        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.is_active.is_(True), parent.is_active.is_(True))
+        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.live(), parent.is_active.is_(True))
         .correlate(Agent)
         .scalar_subquery()
     )

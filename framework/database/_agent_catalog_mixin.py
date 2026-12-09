@@ -61,7 +61,8 @@ logger = get_logger()
 # editable settings plus identity and audit columns.
 _AGENT_GUARDRAIL_INSTANCE_COLUMNS = """
 a.instance_id, a.guardrail_id::text AS guardrail_id, g.slug, a.policy, a.model,
-a.config, a.replacement_message, a.cadence, a.check_every_n_messages, a.on_violation, a.is_active,
+a.config, a.replacement_message, a.cadence, a.check_every_n_messages, a.on_violation,
+(a.archived_at IS NULL) AS is_active,
 a.assignment_source, a.created_by_user_id, a.updated_by_user_id, a.created_at, a.updated_at
 """
 
@@ -1176,7 +1177,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                            FROM agent_guardrails existing
                            WHERE existing.agent_id = :agent_id
                              AND existing.guardrail_id = g.id
-                             AND existing.is_active = true
+                             AND existing.archived_at IS NULL
                        ) AS already_assigned
                 FROM guardrails g
                 WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[]))
@@ -1221,12 +1222,12 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 INSERT INTO agent_guardrails (
                     agent_id, guardrail_id, instance_id, policy, model,
                     config, replacement_message, cadence, check_every_n_messages, on_violation,
-                    is_active, assignment_source, created_by_user_id, updated_by_user_id
+                    assignment_source, created_by_user_id, updated_by_user_id
                 )
                 SELECT
                     CAST(:agent_id AS varchar(255)), g.id, gen_random_uuid(), g.policy, g.model,
                     g.config, g.replacement_message, g.cadence, g.check_every_n_messages, g.on_violation,
-                    true, :assignment_source, :assigned_by, :assigned_by
+                    :assignment_source, :assigned_by, :assigned_by
                 FROM guardrails g
                 WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.is_active = true
                 FOR SHARE OF g
@@ -1262,12 +1263,12 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 INSERT INTO agent_guardrails (
                     agent_id, guardrail_id, instance_id, policy, model,
                     config, replacement_message, cadence, check_every_n_messages, on_violation,
-                    is_active, assignment_source, created_by_user_id, updated_by_user_id
+                    assignment_source, created_by_user_id, updated_by_user_id
                 )
                 SELECT
                     CAST(:agent_id AS varchar(255)), g.id, gen_random_uuid(), g.policy, g.model,
                     g.config, g.replacement_message, g.cadence, g.check_every_n_messages, g.on_violation,
-                    true, CAST(:assignment_source AS varchar(32)),
+                    CAST(:assignment_source AS varchar(32)),
                     CAST(:assigned_by AS varchar(255)), CAST(:assigned_by AS varchar(255))
                 FROM guardrails g
                 WHERE g.id = CAST(:guardrail_id AS uuid)
@@ -1279,27 +1280,27 @@ class _AgentCatalogMixin(AgentCatalogHost):
                           FROM agent_guardrails existing
                           WHERE existing.agent_id = CAST(:agent_id AS varchar(255))
                             AND existing.guardrail_id = g.id
-                            AND existing.is_active = true
+                            AND existing.archived_at IS NULL
                       )
                   )
                 FOR SHARE OF g
                 ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET
-                    policy = CASE WHEN agent_guardrails.is_active
+                    policy = CASE WHEN agent_guardrails.archived_at IS NULL
                         THEN agent_guardrails.policy ELSE EXCLUDED.policy END,
-                    model = CASE WHEN agent_guardrails.is_active
+                    model = CASE WHEN agent_guardrails.archived_at IS NULL
                         THEN agent_guardrails.model ELSE EXCLUDED.model END,
-                    config = CASE WHEN agent_guardrails.is_active
+                    config = CASE WHEN agent_guardrails.archived_at IS NULL
                         THEN agent_guardrails.config ELSE EXCLUDED.config END,
-                    replacement_message = CASE WHEN agent_guardrails.is_active
+                    replacement_message = CASE WHEN agent_guardrails.archived_at IS NULL
                         THEN agent_guardrails.replacement_message ELSE EXCLUDED.replacement_message END,
-                    cadence = CASE WHEN agent_guardrails.is_active
+                    cadence = CASE WHEN agent_guardrails.archived_at IS NULL
                         THEN agent_guardrails.cadence ELSE EXCLUDED.cadence END,
-                    check_every_n_messages = CASE WHEN agent_guardrails.is_active
+                    check_every_n_messages = CASE WHEN agent_guardrails.archived_at IS NULL
                         THEN agent_guardrails.check_every_n_messages ELSE EXCLUDED.check_every_n_messages END,
-                    on_violation = CASE WHEN agent_guardrails.is_active
+                    on_violation = CASE WHEN agent_guardrails.archived_at IS NULL
                         THEN agent_guardrails.on_violation
                         ELSE EXCLUDED.on_violation END,
-                    is_active = true,
+                    archived_at = NULL,
                     assignment_source = EXCLUDED.assignment_source,
                     updated_by_user_id = EXCLUDED.updated_by_user_id,
                     updated_at = CURRENT_TIMESTAMP
@@ -1317,10 +1318,10 @@ class _AgentCatalogMixin(AgentCatalogHost):
     async def unassign_guardrail(
         self, agent_id: str, guardrail_slug: str, *, session: AsyncSession | None = None
     ) -> bool:
-        """Deactivate an ACTIVE guardrail instance; return whether one was deactivated.
+        """Archive (remove) a live guardrail instance; return whether one was archived.
 
-        Requires ``is_active = true`` so detaching an already-inactive or never-assigned guardrail returns ``False``
-        and leaves the row untouched.
+        Requires a live instance (``archived_at IS NULL``) so detaching an already-removed or never-assigned guardrail
+        returns ``False`` and leaves the row untouched; removal archives the row, so re-assigning restores it.
         """
         try:
             async with write_scope(self, session) as session:
@@ -1328,11 +1329,11 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     text(
                         """
                         UPDATE agent_guardrails AS a
-                        SET is_active = false, assignment_source = :assignment_source,
+                        SET archived_at = CURRENT_TIMESTAMP, assignment_source = :assignment_source,
                             updated_at = CURRENT_TIMESTAMP
                         FROM guardrails AS g
                         WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.is_active = true
-                          AND a.agent_id = :agent_id AND a.is_active = true
+                          AND a.agent_id = :agent_id AND a.archived_at IS NULL
                         """
                     ),
                     {
@@ -1361,7 +1362,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                                a.check_every_n_messages, a.on_violation
                         FROM agent_guardrails a
                         JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
-                        WHERE a.agent_id = :agent_id AND a.is_active = true
+                        WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
                         ORDER BY g.slug
                         """
                     ),
@@ -1384,7 +1385,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
                         FROM agent_guardrails a
                         JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
-                        WHERE a.agent_id = :agent_id AND a.is_active = true
+                        WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
                         ORDER BY g.slug
                         """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
                     ),
@@ -1407,7 +1408,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
                         FROM agent_guardrails a
                         JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
-                        WHERE a.agent_id = :agent_id AND g.slug = :guardrail_slug AND a.is_active = true
+                        WHERE a.agent_id = :agent_id AND g.slug = :guardrail_slug AND a.archived_at IS NULL
                         """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
                     ),
                     {"agent_id": agent_id, "guardrail_slug": guardrail_slug},
@@ -1449,7 +1450,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     updated_at = CURRENT_TIMESTAMP
                 FROM guardrails AS g
                 WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.is_active = true
-                  AND a.agent_id = :agent_id AND a.is_active = true
+                  AND a.agent_id = :agent_id AND a.archived_at IS NULL
                 RETURNING {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
                 """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
             ),
@@ -1631,7 +1632,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         "SELECT g.slug, a.id::text, a.name "
                         "FROM agent_guardrails j JOIN agents a ON a.id = j.agent_id "
                         "JOIN guardrails g ON g.id = j.guardrail_id AND g.is_active = true "
-                        "WHERE j.is_active = true AND a.is_active = true "
+                        "WHERE j.archived_at IS NULL AND a.is_active = true "
                         "AND g.slug = ANY(:slugs) "
                         "ORDER BY g.slug, a.name"
                     ),

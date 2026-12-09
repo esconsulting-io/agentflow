@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 import hashlib
 import json
 import os
@@ -183,7 +184,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
                     "configuration",
                     {"credentials": "first", "endpoint": endpoint.replace("/original", "/changed")},
                 ),
-                (relation, "is_active", False),
+                (relation, "archived_at", datetime.now(UTC)),
             ]:
                 previous = getattr(row, field)
                 setattr(row, field, changed)

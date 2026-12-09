@@ -1,5 +1,6 @@
 """Sub-agent links and agent reads obey the same code-owned agent policy as direct reads."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -77,7 +78,7 @@ async def relationship_catalog(processing_tenant, monkeypatch):
                     AgentSubagents(parent_id=ids["inactive_parent"], child_id=public[0]),
                     AgentSubagents(parent_id=public[0], child_id=ids["grandchild"]),
                     AgentSubagents(parent_id=public[0], child_id=ids["hidden_grandchild"]),
-                    AgentSubagents(parent_id=ids["parent"], child_id=ids["disabled"], is_active=False),
+                    AgentSubagents(parent_id=ids["parent"], child_id=ids["disabled"], archived_at=datetime.now(UTC)),
                 ]
             )
         yield db, ids, public, private, names
@@ -226,7 +227,7 @@ async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relat
         async with db.async_session_factory() as session:
             assert (
                 await session.scalar(
-                    select(AgentSubagents.is_active).where(
+                    select(AgentSubagents.live()).where(
                         AgentSubagents.parent_id == ids["other"], AgentSubagents.child_id == ids["orphan"]
                     )
                 )
@@ -237,7 +238,7 @@ async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relat
             await session.execute(
                 update(AgentSubagents)
                 .where(AgentSubagents.parent_id == ids["other"], AgentSubagents.child_id == ids["orphan"])
-                .values(is_active=True)
+                .values(archived_at=None)
             )
         cleaned = await client.delete(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
         assert cleaned.status_code == 204, cleaned.text

@@ -175,7 +175,7 @@ async def test_child_id_reader_preserves_relationship_only_filter_contract() -> 
     assert len(db.session.calls) == 1
     sql, params = db.session.calls[0]
     assert "SELECT DISTINCT rel.child_id" in sql
-    assert "rel.is_active = true" in sql
+    assert "rel.archived_at IS NULL" in sql
     assert "JOIN agents" not in sql
     assert params == {}
 

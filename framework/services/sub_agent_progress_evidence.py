@@ -117,7 +117,7 @@ def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, user_id: str
             sa.and_(
                 assignment.parent_id == dispatcher.id,
                 assignment.child_id == target.id,
-                assignment.is_active.is_(True),
+                assignment.archived_at.is_(None),
             ),
         )
         .where(

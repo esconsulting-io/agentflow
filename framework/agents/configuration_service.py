@@ -428,18 +428,20 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
             "created_at",
             "updated_at",
             "assignment_source",
+            # The link lifecycle: the clone's instance is a new live row, whatever the source's lifecycle columns.
+            "archived_at",
             "is_active",
         }
     ]
     # Identifiers come exclusively from the schema, never user input.
     await session.execute(
         text(f"""
-        INSERT INTO agent_guardrails (agent_id, instance_id, is_active, assignment_source, {", ".join(fields)})
-        SELECT CAST(:agent_id AS varchar(255)), gen_random_uuid(), true, :assignment_source,
+        INSERT INTO agent_guardrails (agent_id, instance_id, assignment_source, {", ".join(fields)})
+        SELECT CAST(:agent_id AS varchar(255)), gen_random_uuid(), :assignment_source,
                {", ".join(f"source.{field}" for field in fields)}
         FROM agent_guardrails AS source
         JOIN guardrails AS catalog ON catalog.id = source.guardrail_id AND catalog.is_active = true
-        WHERE source.agent_id = :source_agent_id AND source.is_active = true
+        WHERE source.agent_id = :source_agent_id AND source.archived_at IS NULL
         FOR SHARE OF catalog
         ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET
             {", ".join(f"{field} = EXCLUDED.{field}" for field in fields if field != "guardrail_id")}
@@ -448,9 +450,9 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
     )
     result = await session.execute(
         text("""
-        INSERT INTO agent_subagents (parent_id, child_id, is_active)
-        SELECT CAST(:agent_id AS varchar(255)), child_id, true FROM agent_subagents
-        WHERE parent_id = :source_agent_id AND is_active = true AND child_id <> :agent_id
+        INSERT INTO agent_subagents (parent_id, child_id)
+        SELECT CAST(:agent_id AS varchar(255)), child_id FROM agent_subagents
+        WHERE parent_id = :source_agent_id AND archived_at IS NULL AND child_id <> :agent_id
         RETURNING child_id
     """),
         {"agent_id": agent_id, "source_agent_id": source_agent_id},
@@ -1015,7 +1017,7 @@ class AgentConfigurationService:
                 raise PermissionError("Cannot delete code-defined agents")
             parent_result = await session.execute(
                 select(AgentSubagents.parent_id)
-                .where(AgentSubagents.child_id == agent_id, AgentSubagents.is_active.is_(True))
+                .where(AgentSubagents.child_id == agent_id, AgentSubagents.live())
                 .order_by(AgentSubagents.parent_id)
             )
             parent_ids = [str(parent_id) for parent_id in parent_result.scalars().all()]
@@ -1084,7 +1086,7 @@ class AgentConfigurationService:
         async with session_scope(db, session) as scoped_session:
             stmt = (
                 select(AgentSubagents.child_id, AgentSubagents.parent_id)
-                .where(AgentSubagents.is_active.is_(True))
+                .where(AgentSubagents.live())
                 .order_by(AgentSubagents.child_id, AgentSubagents.parent_id)
             )
             if child_ids is not None:
@@ -1144,8 +1146,8 @@ class AgentConfigurationService:
             raise AgentConfigurationConflict("Sub-agent assignments would create a relationship cycle")
         await session.execute(
             text("""
-            INSERT INTO agent_subagents (parent_id, child_id, is_active)
-            SELECT :parent_id, child_id, true FROM unnest(CAST(:child_ids AS text[])) AS child_id
+            INSERT INTO agent_subagents (parent_id, child_id)
+            SELECT :parent_id, child_id FROM unnest(CAST(:child_ids AS text[])) AS child_id
         """),
             {"parent_id": parent_id, "child_ids": child_ids},
         )
@@ -1154,7 +1156,9 @@ class AgentConfigurationService:
 
     @staticmethod
     async def _active_children_by_parent(session: AsyncSession) -> dict[str, set[str]]:
-        result = await session.execute(text("SELECT parent_id, child_id FROM agent_subagents WHERE is_active = true"))
+        result = await session.execute(
+            text("SELECT parent_id, child_id FROM agent_subagents WHERE archived_at IS NULL")
+        )
         children_by_parent: dict[str, set[str]] = {}
         for row in result.fetchall():
             row_parent = str(row[0])
@@ -1200,7 +1204,7 @@ class AgentConfigurationService:
                 raise AgentConfigurationConflict(f"Parent agent '{parent_id}' would create a relationship cycle")
 
         current_result = await session.execute(
-            text("SELECT parent_id FROM agent_subagents WHERE child_id = :child_id AND is_active = true"),
+            text("SELECT parent_id FROM agent_subagents WHERE child_id = :child_id AND archived_at IS NULL"),
             {"child_id": child_id},
         )
         current_parent_ids = {str(row[0]) for row in current_result.fetchall()}
@@ -1228,10 +1232,10 @@ class AgentConfigurationService:
         if added:
             await session.execute(
                 text(
-                    "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-                    "SELECT parent_id, :child_id, true FROM unnest(CAST(:parent_ids AS text[])) AS parent_id "
+                    "INSERT INTO agent_subagents (parent_id, child_id) "
+                    "SELECT parent_id, :child_id FROM unnest(CAST(:parent_ids AS text[])) AS parent_id "
                     "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
-                    "is_active = true, updated_at = CURRENT_TIMESTAMP"
+                    "archived_at = NULL, updated_at = CURRENT_TIMESTAMP"
                 ),
                 {"parent_ids": added, "child_id": child_id},
             )
@@ -1239,8 +1243,9 @@ class AgentConfigurationService:
         if removed:
             await session.execute(
                 text(
-                    "UPDATE agent_subagents SET is_active = false, updated_at = CURRENT_TIMESTAMP "
-                    "WHERE parent_id = ANY(CAST(:parent_ids AS text[])) AND child_id = :child_id"
+                    "UPDATE agent_subagents SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE parent_id = ANY(CAST(:parent_ids AS text[])) AND child_id = :child_id "
+                    "AND archived_at IS NULL"
                 ),
                 {"parent_ids": removed, "child_id": child_id},
             )
@@ -1268,7 +1273,7 @@ class AgentConfigurationService:
             text(
                 "UPDATE agents AS parent SET sub_agent_count = ("
                 "SELECT COUNT(*) FROM agent_subagents "
-                "WHERE parent_id = parent.id AND is_active = true"
+                "WHERE parent_id = parent.id AND archived_at IS NULL"
                 ") WHERE parent.id = ANY(CAST(:parent_ids AS text[]))"
             ),
             {"parent_ids": parent_ids},

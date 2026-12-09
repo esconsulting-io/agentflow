@@ -3971,17 +3971,25 @@ class AgentSubagents(Base):
 
     parent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     child_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0491 keeps the legacy
+    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a sub-agent link is live until archived (removed)."""
+        return cls.archived_at.is_(None)
+
     __table_args__ = (
         CheckConstraint("parent_id != child_id", name="no_self_reference"),
         Index("idx_agent_subagents_parent", "parent_id"),
         Index("idx_agent_subagents_child", "child_id"),
-        Index("idx_agent_subagents_active", "parent_id", "is_active"),
+        Index("idx_agent_subagents_live", "parent_id", postgresql_where=sa.text("archived_at IS NULL")),
     )
 
 
@@ -4138,12 +4146,21 @@ class AgentGuardrails(Base):
     cadence: Mapped[str] = mapped_column(String(32), nullable=False)
     check_every_n_messages: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     on_violation: Mapped[str] = mapped_column(String(16), nullable=False, server_default="correct")
-    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    # NULL = assigned; set = removed (the row stays, so a removal and the instance settings are remembered). Migration
+    # 0491 keeps the legacy is_active column derived from it until the contract revision drops it; nothing reads or
+    # writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a guardrail instance is live until archived (removed)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         Index(
@@ -4169,7 +4186,7 @@ class AgentGuardrails(Base):
         ),
         Index("idx_agent_guardrails_agent", "agent_id"),
         Index("idx_agent_guardrails_guardrail", "guardrail_id"),
-        Index("idx_agent_guardrails_active", "is_active"),
+        Index("idx_agent_guardrails_live", "agent_id", postgresql_where=sa.text("archived_at IS NULL")),
     )
 
 

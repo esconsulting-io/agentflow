@@ -263,7 +263,7 @@ async def test_parent_reconciliation_cost_counts_and_cycle_rollback(processing_t
                 (
                     await session.scalars(
                         sa.select(AgentSubagents.parent_id).where(
-                            AgentSubagents.child_id == child, AgentSubagents.is_active.is_(True)
+                            AgentSubagents.child_id == child, AgentSubagents.live()
                         )
                     )
                 ).all()
