@@ -118,6 +118,8 @@ jobs:
         run: uv run python scripts/check_import_contracts.py
       - name: Extension API matches its snapshot; examples and docs import public roots (LAYER-3)
         run: uv run python scripts/check_extension_api.py
+      - name: The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)
+        run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension
       - name: Configuration reference is generated from config/ (CFG-1, C28)
         run: uv run python scripts/gen_settings_docs.py --check
       - name: Dead-code candidates only shrink (ORG-3, vulture)

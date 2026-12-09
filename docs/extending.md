@@ -28,6 +28,13 @@ Folder name = canonical identifier. Template folders (`prompts/static/_template/
 
 Use `framework.extensions` for installation descriptors and registrations. The authoring API groups the contracts used in extension code by capability.
 
+Check that a package uses only these imports with the default-deny checker Core ships (CI runs it on
+`examples/hello_extension`). Record any reviewed private host dependency in an exceptions file; stale entries fail:
+
+```bash
+python -m framework.extensions.check_imports my_extension --exceptions core-import-boundary.json
+```
+
 | Import path | Contracts |
 | --- | --- |
 | `framework.extensions.api.agents` | Agent classes, decorators, and implementation registration |

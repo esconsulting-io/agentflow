@@ -27,7 +27,6 @@ import importlib.util
 import inspect
 import json
 from pathlib import Path
-import pkgutil
 import re
 import sys
 from typing import Any
@@ -36,8 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from framework.extensions.check_imports import PUBLIC_ROOTS, public_modules  # noqa: E402 - after the sys.path insert
+
 SNAPSHOT_PATH = ROOT / "verification" / "extension_api_v1.json"
-PUBLIC_ROOTS = ("framework.extensions", "app.extension_api", "app.extension_artifacts")
 FIRST_PARTY = frozenset(
     {
         "agents",
@@ -71,12 +71,6 @@ _PY_BLOCK = re.compile(r"^```(?:python|py)[^\n]*\n(.*?)^```", re.DOTALL | re.MUL
 
 
 # --- snapshot ---------------------------------------------------------------------------------------------------
-
-
-def public_modules() -> list[str]:
-    api = importlib.import_module("framework.extensions.api")
-    capability = sorted(f"framework.extensions.api.{info.name}" for info in pkgutil.iter_modules(api.__path__))
-    return [*PUBLIC_ROOTS, *capability]
 
 
 def _params(obj: Any) -> list[str] | None:
