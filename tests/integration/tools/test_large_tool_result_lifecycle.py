@@ -164,8 +164,8 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
         from mcp_types import BlobResourceContents, ListResourcesResult, ReadResourceResult
 
         from framework.mcp.server_assignment import assign_integration_to_agent
-        from framework.registry import TenantToolState
         from framework.tools.discovery import import_tool_modules
+        from framework.tools.registry import TenantToolState
         from tools.mcp.resource_tools import read_mcp_resource
 
         uri = "resource://fixture/document"

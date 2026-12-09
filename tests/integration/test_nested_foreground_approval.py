@@ -64,12 +64,12 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     from framework.llm.litellm_service import LiteLLMService
     from framework.models.agent_models import AgentConfig
     from framework.models.approval_models import ApprovalConfig
-    from framework.registry import tool_registry
     from framework.services.approval_manager import get_approval_manager
     from framework.services.artifact_service import ArtifactService
     from framework.services.conversation_service import ConversationService
     from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.services.service_registry import ServiceRegistry
+    from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
     from framework.workers.batch_worker import BatchJobWorker

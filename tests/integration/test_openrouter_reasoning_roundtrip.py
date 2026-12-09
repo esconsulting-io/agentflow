@@ -7,8 +7,8 @@ import httpx
 import pytest
 
 from framework.database.connection import get_database
-from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401

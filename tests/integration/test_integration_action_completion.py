@@ -210,7 +210,7 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
 
     monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolve_model)
     llm = MockLLMService(responses=["The account is connected; I can finish the export."])
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
     from scripts.sync_system_catalog import register_runtime_catalog_modules
 
     register_runtime_catalog_modules()
@@ -657,7 +657,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
                 flow_id="owned-notion-flow",
                 principal=card.principal,
             )
-            from framework.registry import tool_registry
+            from framework.tools.registry import tool_registry
             from scripts.sync_system_catalog import register_runtime_catalog_modules
 
             register_runtime_catalog_modules()

@@ -46,10 +46,10 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import plugin_registry
-from framework.registry import tool_registry
 from framework.security.redaction import redact_value
 from framework.services.delegation_events import inspect_delegation_event_target
 from framework.services.tool_service import ToolService
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture

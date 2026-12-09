@@ -16,7 +16,6 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.models.agent_models import AgentConfig
-from framework.registry import tool_registry
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
@@ -27,6 +26,7 @@ from framework.services.agent_tool_requirements import (
     USER_DISABLED_CONFIG_KEY,
     sync_agent_tool_requirements,
 )
+from framework.tools.registry import tool_registry
 from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [

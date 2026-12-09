@@ -54,8 +54,8 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     from framework.batch.processor import process_artifact_goal_follow_up_job
     from framework.mcp import client as mcp_client, oauth_flow
     from framework.oauth import protocol as oauth_protocol
-    from framework.registry import tool_registry
     from framework.services.integration_connected_follow_up import integration_follow_up_call_id
+    from framework.tools.registry import tool_registry
     from framework.utils.encryption import get_encryption_service
     from framework.workers.batch_worker import _request_payload_from_job
     from scripts.sync_system_catalog import register_runtime_catalog_modules

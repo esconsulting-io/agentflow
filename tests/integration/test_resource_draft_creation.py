@@ -85,8 +85,8 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
     db = await get_database()
     from framework.agents import shared_registry
     from framework.agents.database_registry import DatabaseBackedRegistry
-    from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
+    from framework.tools.registry import tool_registry
 
     import_tool_modules()
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))

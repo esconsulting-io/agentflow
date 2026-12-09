@@ -64,9 +64,9 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     from framework.database.migration_models import ToolModel
     from framework.llm.litellm_service import LiteLLMService
     from framework.models.approval_models import ApprovalConfig
-    from framework.registry import tool_registry
     from framework.services.conversation_service import ConversationService
     from framework.services.service_registry import ServiceRegistry
+    from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
     from framework.workers.batch_worker import BatchJobWorker

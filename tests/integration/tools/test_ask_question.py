@@ -17,7 +17,7 @@ import pytest_asyncio
 
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.integration.tools.background_children import BackgroundChildren, background_children
 

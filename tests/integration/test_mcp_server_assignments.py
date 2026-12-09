@@ -21,9 +21,9 @@ from framework.mcp.server_assignment import (
     load_assigned_mcp_server,
 )
 from framework.mcp.service import McpService
-from framework.registry import TenantToolState
 from framework.services.tool_service import ToolService
 from framework.tools.discovery import import_tool_modules
+from framework.tools.registry import TenantToolState
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

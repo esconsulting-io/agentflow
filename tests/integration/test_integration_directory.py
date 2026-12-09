@@ -29,8 +29,8 @@ from framework.integrations.states import resolve_integration_states
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
-from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import TenantToolState, tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory

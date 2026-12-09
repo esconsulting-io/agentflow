@@ -175,9 +175,9 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
     funded_agent_runtime,
     monkeypatch,
 ):
-    from framework.registry import TenantToolState
     from framework.services.artifact_service import ArtifactService
     from framework.services.conversation_service import ConversationService
+    from framework.tools.registry import TenantToolState
     from framework.utils.async_tasks import drain_background_tasks
 
     state = funded_agent_runtime

@@ -51,13 +51,13 @@ from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
-from framework.registry import tool_registry
 from framework.security.redaction import redact_value
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds

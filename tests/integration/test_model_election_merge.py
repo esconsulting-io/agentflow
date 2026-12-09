@@ -30,9 +30,9 @@ from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
-from framework.registry import tool_registry
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

@@ -25,7 +25,7 @@ async def test_first_projection_recovers_only_current_bound_card_after_flow_clea
     get_encryption_service.cache_clear()
     server_id = card.entry_id.removeprefix("mcp:")
     try:
-        from framework.registry import tool_registry
+        from framework.tools.registry import tool_registry
         from scripts.sync_system_catalog import register_runtime_catalog_modules
 
         register_runtime_catalog_modules()

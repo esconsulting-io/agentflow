@@ -22,10 +22,10 @@ from framework.agents import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ToolModel
-from framework.registry import tool_registry
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.conversation_service import ConversationService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from framework.tools.registry import tool_registry
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.shared_cache import SharedCache
 from tests.fixtures.conversation_history import insert_historical_conversation_parts

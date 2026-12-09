@@ -557,8 +557,8 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
     from framework.agents.agent_factory import AgentFactory
     from framework.database.connection import get_database
     from framework.database.migration_models import Agent
-    from framework.registry import TenantToolState
     from framework.tools.discovery import import_tool_modules
+    from framework.tools.registry import TenantToolState
 
     import_tool_modules()
     db = await get_database()

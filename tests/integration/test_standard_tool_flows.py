@@ -22,13 +22,13 @@ from framework.database.migration_models import Agent, ArtifactModel, Attachment
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-from framework.registry import TenantToolState
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.discovery import import_tool_modules
+from framework.tools.registry import TenantToolState
 from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 

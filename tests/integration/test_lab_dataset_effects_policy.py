@@ -20,9 +20,9 @@ from framework.database.connection import get_current_tenant, get_database, tena
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
 from framework.models.agent_models import AgentConfig
-from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from framework.workers.batch_worker import _request_payload_from_job

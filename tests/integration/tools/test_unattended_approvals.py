@@ -335,7 +335,7 @@ def _registered_update_tool(name: str, executed: list[str], approval: ApprovalCo
         executed.append(record_id)
         return {"updated": record_id}
 
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     tool = Tool(name=name, description="Updates a CRM field.", func=update_field_probe, approval_config=approval)
     tool_registry.register_tool(tool)
