@@ -1457,12 +1457,12 @@ class _ContentCatalogMixin(ContentCatalogHost):
             async with session_scope(self, session) as scoped:
                 if id:
                     result = await scoped.execute(
-                        text(f"SELECT {cols} FROM mention_types WHERE id = CAST(:id AS uuid) AND is_active = true"),  # noqa: S608  # QRY-5[literal-fragment]: cols is the fixed mention_types column string above
+                        text(f"SELECT {cols} FROM mention_types WHERE id = CAST(:id AS uuid) AND archived_at IS NULL"),  # noqa: S608  # QRY-5[literal-fragment]: cols is the fixed mention_types column string above
                         {"id": id},
                     )
                 else:
                     result = await scoped.execute(
-                        text(f"SELECT {cols} FROM mention_types WHERE key = :key AND is_active = true"),  # noqa: S608  # QRY-5[literal-fragment]: cols is the fixed mention_types column string above
+                        text(f"SELECT {cols} FROM mention_types WHERE key = :key AND archived_at IS NULL"),  # noqa: S608  # QRY-5[literal-fragment]: cols is the fixed mention_types column string above
                         {"key": key},
                     )
                 row = result.fetchone()
@@ -1480,7 +1480,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
-                    text(f"SELECT {cols} FROM mention_types WHERE is_active = true ORDER BY key")  # noqa: S608  # QRY-5[literal-fragment]: cols is the fixed mention_types column string above
+                    text(f"SELECT {cols} FROM mention_types WHERE archived_at IS NULL ORDER BY key")  # noqa: S608  # QRY-5[literal-fragment]: cols is the fixed mention_types column string above
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -1535,7 +1535,8 @@ class _ContentCatalogMixin(ContentCatalogHost):
             async with write_scope(self, session) as scoped_session:
                 await scoped_session.execute(
                     text(
-                        f"UPDATE mention_types SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"  # noqa: S608  # QRY-5[literal-fragment]: SET columns come from literal tuples; values are bind params
+                        f"UPDATE mention_types SET {', '.join(sets)} "  # noqa: S608  # QRY-5[literal-fragment]: SET columns come from literal tuples; values are bind params
+                        "WHERE id = CAST(:id AS uuid) AND archived_at IS NULL"
                     ),
                     params,
                 )
@@ -1626,10 +1627,10 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     text(
                         """
                         UPDATE mention_types
-                        SET is_active = false,
+                        SET archived_at = CURRENT_TIMESTAMP,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = CAST(:id AS uuid)
-                          AND is_active = true
+                          AND archived_at IS NULL
                         RETURNING key
                         """
                     ),

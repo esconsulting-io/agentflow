@@ -37,8 +37,8 @@ async def test_malformed_catalog_row_propagates(processing_tenant):
     async with get_async_session() as session:
         await session.execute(
             sa.text(
-                "INSERT INTO mention_types (id, key, label, provider_key, source_config, created_at, updated_at, "
-                "is_active) VALUES (:id, 'broken_type', 'Broken', 'broken', '[]'::jsonb, now(), now(), true)"
+                "INSERT INTO mention_types (id, key, label, provider_key, source_config, created_at, updated_at) "
+                "VALUES (:id, 'broken_type', 'Broken', 'broken', '[]'::jsonb, now(), now())"
             ),
             {"id": uuid4()},
         )

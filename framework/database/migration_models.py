@@ -2945,15 +2945,22 @@ class MentionTypeModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # NULL = live; deleting archives. Migration 0482 keeps the legacy is_active column derived from it until the
+    # contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a mention type is live until archived (deleted)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         CheckConstraint("key ~ '^[a-z0-9_]+$'", name="check_mention_types_key"),
         CheckConstraint("provider_key ~ '^[a-z0-9_]+$'", name="check_mention_types_provider_key"),
         CheckConstraint("length(btrim(trigger)) > 0", name="check_mention_types_trigger_nonempty"),
         CheckConstraint("trigger IN ('@', '#', '/')", name="check_mention_types_trigger_allowed"),
-        Index("idx_mention_types_key", "key", unique=True, postgresql_where=sa.text("is_active = true")),
-        Index("idx_mention_types_is_active", "is_active"),
+        Index("idx_mention_types_live_key", "key", unique=True, postgresql_where=sa.text("archived_at IS NULL")),
         Index("idx_mention_types_trigger", "trigger"),
         Index("idx_mention_types_provider", "provider_key"),
     )

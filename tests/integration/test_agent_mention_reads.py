@@ -94,7 +94,10 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
         for count in (1, 10, 50):
             async with db.async_session_factory() as session:
                 await session.execute(
-                    text("UPDATE mention_types SET is_active=(id=ANY(:active)) WHERE id=ANY(:ids)"),
+                    text(
+                        "UPDATE mention_types SET archived_at=CASE WHEN id=ANY(:active) THEN NULL ELSE now() END "
+                        "WHERE id=ANY(:ids)"
+                    ),
                     {"active": ids[:count], "ids": ids},
                 )
                 await session.execute(
@@ -245,3 +248,42 @@ async def test_unknown_mention_type_is_not_found_despite_an_unrelated_malformed_
     finally:
         event.remove(engine, "before_cursor_execute", query)
         event.remove(engine, "checkout", checkout)
+
+
+async def test_deleted_mention_type_is_hidden_from_readers_and_its_key_can_be_created_again(processing_tenant):
+    """Fails when a mention type archived by delete still reaches a reader, when its key cannot be created again,
+    or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
+    db = await get_database()
+    key = f"archived_{uuid4().hex[:12]}"
+
+    async def readers() -> tuple[bool, bool, bool]:
+        return (
+            await db.get_db_mention_type(key=key) is not None,
+            key in {row["key"] for row in await db.list_db_mention_types()},
+            key in {item.key for item in await catalog.list_mention_types(db, include_unavailable=True)},
+        )
+
+    async def stored() -> list[tuple[bool, bool]]:
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                text("SELECT archived_at IS NULL, is_active FROM mention_types WHERE key=:key ORDER BY created_at"),
+                {"key": key},
+            )
+            return [tuple(row) for row in rows]
+
+    first = await db.create_db_mention_type(key=key, label="First", created_by_user_id=None, agent_ids=[])
+    assert await readers() == (True, True, True)
+    assert await db.update_db_mention_type(first["id"], label="Renamed") is not None
+
+    assert await db.delete_db_mention_type(first["id"]) is True
+    assert await readers() == (False, False, False)
+    assert await db.get_db_mention_type(id=first["id"]) is None
+    assert await db.update_db_mention_type(first["id"], label="Ghost") is None
+    assert await db.delete_db_mention_type(first["id"]) is False
+    assert await stored() == [(False, False)]
+
+    second = await db.create_db_mention_type(key=key, label="Second", created_by_user_id=None, agent_ids=[])
+    assert second["id"] != first["id"]
+    assert await readers() == (True, True, True)
+    assert (await db.get_db_mention_type(key=key) or {})["label"] == "Second"
+    assert await stored() == [(False, False), (True, True)]
