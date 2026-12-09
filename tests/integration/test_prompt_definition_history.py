@@ -20,7 +20,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
-async def history_api(processing_tenant):
+async def prompt_history_api(processing_tenant):
     db = await get_database()
     await bootstrap_tenant(db)
     owner = authenticated_principal_fixture(
@@ -48,8 +48,8 @@ async def create(client):
     return response.json()
 
 
-async def test_prompt_restore_retains_current_targets_and_audits_exact_source_without_text(history_api):
-    client, owner, actor = history_api
+async def test_prompt_restore_retains_current_targets_and_audits_exact_source_without_text(prompt_history_api):
+    client, owner, actor = prompt_history_api
     created = await create(client)
     path = "/api/v1/prompt-blocks/" + created["id"]
     changed = await client.patch(
@@ -107,8 +107,8 @@ async def test_prompt_restore_retains_current_targets_and_audits_exact_source_wi
     assert (await client.get(path + "/versions/1")).status_code == 403
 
 
-async def test_prompt_edit_and_restore_roll_back_on_audit_failure_and_fence_concurrent_retries(history_api):
-    client, _owner, _actor = history_api
+async def test_prompt_edit_and_restore_roll_back_on_audit_failure_and_fence_concurrent_retries(prompt_history_api):
+    client, _owner, _actor = prompt_history_api
     created = await create(client)
     path = "/api/v1/prompt-blocks/" + created["id"]
     db = await get_database()
@@ -142,8 +142,10 @@ async def test_prompt_edit_and_restore_roll_back_on_audit_failure_and_fence_conc
     assert (await db.get_prompt_block(created["id"])).revision == 3
 
 
-async def test_prompt_first_history_write_retains_real_previous_revision_without_inventing_older_source(history_api):
-    client, _owner, _actor = history_api
+async def test_prompt_first_history_write_retains_real_previous_revision_without_inventing_older_source(
+    prompt_history_api,
+):
+    client, _owner, _actor = prompt_history_api
     created = await create(client)
     path = "/api/v1/prompt-blocks/" + created["id"]
     db = await get_database()
@@ -185,10 +187,10 @@ async def test_prompt_first_history_write_retains_real_previous_revision_without
     assert [v["revision"] for v in (await client.get(path + "/versions")).json()] == [6, 5, 4]
 
 
-async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_composition(history_api):
+async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_composition(prompt_history_api):
     from framework.models.agent_models import AgentConfig
 
-    client, owner, _actor = history_api
+    client, owner, _actor = prompt_history_api
     db = await get_database()
     counts = {}
     for size in (1, 8):
@@ -291,12 +293,12 @@ async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_co
     assert counts[1] == counts[8], counts
 
 
-async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on_failure(history_api):
+async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on_failure(prompt_history_api):
     import hashlib
 
     from framework.database.migration_models import PromptBlock
 
-    client, owner, _actor = history_api
+    client, owner, _actor = prompt_history_api
     db = await get_database()
     name = "audit_" + uuid4().hex[:12]
     private_body = "Private authored instruction " + uuid4().hex

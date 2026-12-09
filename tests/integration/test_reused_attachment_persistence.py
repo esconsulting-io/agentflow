@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import os
 import uuid
 
 import pytest
 
 from app.endpoints.chat_preparation import _persist_user_message
 from framework.database.base import AttachmentData
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_aware
@@ -17,17 +16,9 @@ from framework.utils.datetime_utils import utc_now_aware
 _SENT_AT = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database"),
     pytest.mark.integration,
 ]
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(os.environ["TENANT"])
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
 
 
 async def _create_attachment(*, file_id: str, conversation_id: str, filename: str) -> None:

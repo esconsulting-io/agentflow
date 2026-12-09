@@ -54,7 +54,7 @@ async def conversation(processing_tenant):
 
 
 @pytest.fixture
-async def shared_redis(monkeypatch):
+async def budget_redis(monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
@@ -88,7 +88,7 @@ async def _expire(conversation_id: str) -> None:
 
 
 async def test_takeover_reaps_dead_owner_run_through_service_settlement(
-    conversation, processing_tenant, shared_redis, monkeypatch
+    conversation, processing_tenant, budget_redis, monkeypatch
 ):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
@@ -665,7 +665,7 @@ async def test_follow_up_that_cannot_acquire_still_settles_its_run(conversation,
     assert run.error_info["error_type"] == "RootTurnBusy"
 
 
-async def test_rolling_deploy_turns_exclude_redis_only_holders(conversation, processing_tenant, shared_redis):
+async def test_rolling_deploy_turns_exclude_redis_only_holders(conversation, processing_tenant, budget_redis):
     redis = await redis_pool.get_shared_redis()
     key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
     # A pod on the Redis-only protocol is running this conversation's turn.
@@ -752,7 +752,7 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
 
 
 async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
-    conversation, processing_tenant, shared_redis, monkeypatch
+    conversation, processing_tenant, budget_redis, monkeypatch
 ):
     _fast_renewal(monkeypatch, lease_seconds=0.3)
     redis = await redis_pool.get_shared_redis()
@@ -768,7 +768,7 @@ async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
 
 
 async def test_lost_bridge_token_stops_the_turn_without_deleting_the_successor(
-    conversation, processing_tenant, shared_redis, monkeypatch
+    conversation, processing_tenant, budget_redis, monkeypatch
 ):
     _fast_renewal(monkeypatch)
     redis = await redis_pool.get_shared_redis()

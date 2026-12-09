@@ -87,13 +87,13 @@ async def test_lab_session_whose_history_names_a_retired_model_lists_and_opens(p
 
 
 @pytest.fixture
-async def harness(funded_processing_tenant, monkeypatch):
+async def retired_model_harness(funded_processing_tenant, monkeypatch):
     async for bulk, database in evaluation_harness(funded_processing_tenant, monkeypatch, _ScriptedProvider(("Q1",))):
         yield bulk, database, funded_processing_tenant[0]
 
 
-async def test_adopting_a_configuration_recorded_on_a_retired_model_is_refused(harness) -> None:
-    bulk, database, budget_context = harness
+async def test_adopting_a_configuration_recorded_on_a_retired_model_is_refused(retired_model_harness) -> None:
+    bulk, database, budget_context = retired_model_harness
     created = await bulk.run(["Q1: six times seven?"])
     run_id = created["id"]
     finished = await bulk.process(run_id)

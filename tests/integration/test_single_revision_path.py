@@ -31,7 +31,7 @@ _DRAFT = {"to": "priya@example.com", "subject": "Renewal", "body": "Confirming T
 
 
 @pytest.fixture
-async def world(bootstrapped_tenant: str):  # noqa: ARG001 - binds the tenant
+async def revision_world(bootstrapped_tenant: str):  # noqa: ARG001 - binds the tenant
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
@@ -65,8 +65,8 @@ async def world(bootstrapped_tenant: str):  # noqa: ARG001 - binds the tenant
             await session.execute(text("DELETE FROM conversations WHERE id = :id"), {"id": conversation_id})
 
 
-async def _update(world: tuple[str, str, str], **arguments: Any) -> dict[str, Any]:
-    conversation_id, user_id, agent_id = world
+async def _update(revision_world: tuple[str, str, str], **arguments: Any) -> dict[str, Any]:
+    conversation_id, user_id, agent_id = revision_world
     runtime = build_tool_runtime_context(
         call_id=f"call_{uuid4().hex}",
         conversation_id=conversation_id,
@@ -86,10 +86,10 @@ async def _update(world: tuple[str, str, str], **arguments: Any) -> dict[str, An
     )
 
 
-async def test_update_artifact_revises_in_place_and_refuses_stale_and_sent_drafts(world) -> None:
+async def test_update_artifact_revises_in_place_and_refuses_stale_and_sent_drafts(revision_world) -> None:
     """Fails when a hash-guarded revision does not land on the same artifact, a stale hash still writes, or a sent
     draft's content can still change through update_artifact or the user edit path."""
-    conversation_id, user_id, _agent_id = world
+    conversation_id, user_id, _agent_id = revision_world
     draft = await ArtifactService.create_artifact_with_context(
         conversation_id=conversation_id,
         artifact_type="draft_email",
@@ -99,7 +99,7 @@ async def test_update_artifact_revises_in_place_and_refuses_stale_and_sent_draft
     first_hash = canonical_json_hash(draft.content)
 
     saved = await _update(
-        world,
+        revision_world,
         artifact_id=draft.id,
         expected_content_hash=first_hash,
         patch={"format": "text", "operations": [{"path": "/body", "old_text": "Thursday", "new_text": "Friday"}]},
@@ -115,14 +115,14 @@ async def test_update_artifact_revises_in_place_and_refuses_stale_and_sent_draft
         draft.id
     ]
 
-    stale = await _update(world, artifact_id=draft.id, expected_content_hash=first_hash, content=_DRAFT)
+    stale = await _update(revision_world, artifact_id=draft.id, expected_content_hash=first_hash, content=_DRAFT)
     assert stale["error_type"] == "ArtifactContentChanged"
 
     await ArtifactService.update_artifact_state(draft.id, {"sent": True, "sent_at": "2026-11-24T10:00:00Z"})
     sent = await ArtifactService.get_artifact(draft.id)
     assert sent is not None
     locked = await _update(
-        world,
+        revision_world,
         artifact_id=draft.id,
         expected_content_hash=canonical_json_hash(sent.content),
         content={**_DRAFT, "body": "Rewritten after sending."},

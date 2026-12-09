@@ -66,7 +66,7 @@ async def _sql(statement: str, **params: Any) -> list[Any]:
 
 
 @pytest.fixture
-async def chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):
+async def question_chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):
     """An owned agent row, conversation, and asking user bound to the request context."""
 
     async def _resolve_model(_tenant_id, model, **_kwargs):
@@ -151,13 +151,13 @@ def _agent(llm: MockLLMService) -> Agent:
     return agent
 
 
-async def _run_root_turn(chat: SimpleNamespace, agent: Agent, *, prompt: str) -> list[Any]:
+async def _run_root_turn(question_chat: SimpleNamespace, agent: Agent, *, prompt: str) -> list[Any]:
     """Run one root turn exactly as a chat request does: persisted user part, then ``Agent.run``."""
-    seq = await ConversationService.reserve_conversation_part_seq_block(chat.id, block_size=2)
+    seq = await ConversationService.reserve_conversation_part_seq_block(question_chat.id, block_size=2)
     message_id = f"msg_{uuid4().hex[:10]}"
     root_call_id = f"agent_{uuid4().hex[:10]}"
     await ConversationService.add_user_message_part(
-        conversation_id=chat.id,
+        conversation_id=question_chat.id,
         content=prompt,
         seq=seq,
         part_id=message_id,
@@ -170,12 +170,12 @@ async def _run_root_turn(chat: SimpleNamespace, agent: Agent, *, prompt: str) ->
             stream=False,
             verbose=False,
             call_id=root_call_id,
-            conversation_id=chat.id,
+            conversation_id=question_chat.id,
             message_id=message_id,
             conversation_history=[],
             initial_seq=seq + 1,
             history_preloaded=True,
-            user_id=chat.user_id,
+            user_id=question_chat.user_id,
             request_context=RuntimeContext(
                 memory_enabled=True,
                 agent_invocation_mode=AgentInvocationMode.DIRECT,
@@ -197,12 +197,12 @@ def _messages_text(llm_call: dict[str, Any]) -> str:
     return json.dumps(llm_call["messages"], default=str)
 
 
-async def _process_follow_up_job(chat: SimpleNamespace, request_id: str) -> None:
+async def _process_follow_up_job(question_chat: SimpleNamespace, request_id: str) -> None:
     """Drain the committed outbox row and run the batch job it created, as the workers do."""
     from framework.batch.processor import process_artifact_goal_follow_up_job
     from framework.workers.batch_worker import _request_payload_from_job
 
-    async with tenant_context(chat.tenant):
+    async with tenant_context(question_chat.tenant):
         await drain_outbox()
     job_id = question_answer_follow_up_job_id(request_id)
     rows = await _sql("SELECT created_by_user_id, metadata FROM batch_jobs WHERE id = :job_id", job_id=job_id)
@@ -210,23 +210,23 @@ async def _process_follow_up_job(chat: SimpleNamespace, request_id: str) -> None
     metadata = rows[0]["metadata"]
     payload = _request_payload_from_job({}, metadata)
     payload["operation"] = metadata["operation"]
-    async with tenant_context(chat.tenant):
+    async with tenant_context(question_chat.tenant):
         await process_artifact_goal_follow_up_job(
             job_id,
             request_payload=payload,
-            tenant_id=chat.tenant,
+            tenant_id=question_chat.tenant,
             user_id=rows[0]["created_by_user_id"],
         )
     (job,) = await _sql("SELECT status, error FROM batch_jobs WHERE id = :job_id", job_id=job_id)
     assert (job["status"], job["error"]) == ("completed", None)
 
 
-async def test_nonblocking_ask_returns_pending_and_the_turn_completes(chat):
+async def test_nonblocking_ask_returns_pending_and_the_turn_completes(question_chat):
     llm = MockLLMService(
         responses=[None, _ASSUMPTION_REPLY],
         tool_calls_responses=[[_ask_call()], []],
     )
-    events = await _run_root_turn(chat, _agent(llm), prompt="Export my report")
+    events = await _run_root_turn(question_chat, _agent(llm), prompt="Export my report")
 
     required = [event for event in events if event.type is EventType.QUESTION_REQUIRED]
     assert len(required) == 1
@@ -243,16 +243,16 @@ async def test_nonblocking_ask_returns_pending_and_the_turn_completes(chat):
         "message": "The answer will arrive in this conversation.",
     }
     assert len(llm.calls_made) == 2
-    assert [row["status"] for row in await _question_rows(chat.id)] == ["pending"]
+    assert [row["status"] for row in await _question_rows(question_chat.id)] == ["pending"]
     runs_waiting = await _sql(
         "SELECT count(*) AS n FROM conversation_markers WHERE conversation_id = :id AND source_id = :rid",
-        id=chat.id,
+        id=question_chat.id,
         rid=request_id,
     )
     assert runs_waiting[0]["n"] == 0
 
     # After reload the timeline still offers the card as answerable.
-    parts = await ConversationService.get_conversation_parts(chat.id, limit=None)
+    parts = await ConversationService.get_conversation_parts(question_chat.id, limit=None)
     timeline_questions = _timeline_question_events(parts)
     assert [(e["content"]["id"], e["content"]["status"], e["content"]["answers"]) for e in timeline_questions] == [
         (request_id, "pending", None)
@@ -270,13 +270,13 @@ def _timeline_question_events(parts: list[Any]) -> list[dict[str, Any]]:
     ]
 
 
-async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(chat, monkeypatch: pytest.MonkeyPatch):
+async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(question_chat, monkeypatch: pytest.MonkeyPatch):
     llm = MockLLMService(
         responses=[None, _ASSUMPTION_REPLY, _RECONCILED_REPLY],
         tool_calls_responses=[[_ask_call()], [], []],
     )
     agent = _agent(llm)
-    events = await _run_root_turn(chat, agent, prompt="Export my report")
+    events = await _run_root_turn(question_chat, agent, prompt="Export my report")
     request_id = next(e for e in events if e.type is EventType.QUESTION_REQUIRED).content["id"]
 
     async def _create_from_db(_agent_id: str, **_kwargs: Any) -> Agent:
@@ -284,16 +284,16 @@ async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(chat, monke
 
     monkeypatch.setattr(AgentFactory, "create_from_db", _create_from_db)
 
-    response = await _respond(chat.user_id, request_id, {"format": "pdf"})
+    response = await _respond(question_chat.user_id, request_id, {"format": "pdf"})
     assert response.status_code == 200
     assert response.json() == {
         "success": True,
         "question_id": request_id,
-        "responder": chat.user_id,
+        "responder": question_chat.user_id,
         "status": "answered",
     }
 
-    await _process_follow_up_job(chat, request_id)
+    await _process_follow_up_job(question_chat, request_id)
 
     assert len(llm.calls_made) == 3
     follow_up_messages = _messages_text(llm.calls_made[2])
@@ -303,10 +303,10 @@ async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(chat, monke
     assert await ConversationService.get_conversation_part(seed_id) is not None
 
     # A retried or duplicated job must not wake the agent a second time.
-    await trigger_question_answer_follow_up(conversation_id=chat.id, request_id=request_id)
+    await trigger_question_answer_follow_up(conversation_id=question_chat.id, request_id=request_id)
     assert len(llm.calls_made) == 3
 
-    parts = await ConversationService.get_conversation_parts(chat.id, limit=None)
+    parts = await ConversationService.get_conversation_parts(question_chat.id, limit=None)
     assert [(e["content"]["status"], e["content"]["answers"]) for e in _timeline_question_events(parts)] == [
         ("answered", {"format": "pdf"})
     ]
@@ -317,13 +317,13 @@ async def test_answer_after_turn_triggers_exactly_one_follow_up_turn(chat, monke
     assert answered_events[0].extra_metadata["question_request_id"] == request_id
 
 
-async def test_answer_during_active_run_is_delivered_mid_turn_without_follow_up(chat):
+async def test_answer_during_active_run_is_delivered_mid_turn_without_follow_up(question_chat):
     class _AnswersWhileFinalTurnStreams(MockLLMService):
         async def create_chat_completion(self, *args: Any, **kwargs: Any) -> Any:
             if self.call_count == 1:
                 # The user answers while the agent is producing what it thinks is its final reply.
-                (row,) = await _question_rows(chat.id)
-                response = await _respond(chat.user_id, row["id"], {"format": "pdf"})
+                (row,) = await _question_rows(question_chat.id)
+                response = await _respond(question_chat.user_id, row["id"], {"format": "pdf"})
                 assert response.status_code == 200
             return await super().create_chat_completion(*args, **kwargs)
 
@@ -331,7 +331,7 @@ async def test_answer_during_active_run_is_delivered_mid_turn_without_follow_up(
         responses=[None, _ASSUMPTION_REPLY, _RECONCILED_REPLY],
         tool_calls_responses=[[_ask_call()], [], []],
     )
-    events = await _run_root_turn(chat, _agent(llm), prompt="Export my report")
+    events = await _run_root_turn(question_chat, _agent(llm), prompt="Export my report")
     root_call_id = events[0].root_call_id
     request_id = next(e for e in events if e.type is EventType.QUESTION_REQUIRED).content["id"]
 
@@ -340,36 +340,36 @@ async def test_answer_during_active_run_is_delivered_mid_turn_without_follow_up(
     assert len(llm.calls_made) == 3
     assert "<question_answered" not in _messages_text(llm.calls_made[1])
     assert "Answer: PDF" in _messages_text(llm.calls_made[2])
-    (row,) = await _question_rows(chat.id)
+    (row,) = await _question_rows(question_chat.id)
     assert (row["status"], row["delivered_root_call_id"]) == ("answered", root_call_id)
 
-    await _process_follow_up_job(chat, request_id)
+    await _process_follow_up_job(question_chat, request_id)
     assert len(llm.calls_made) == 3
     assert await ConversationService.get_conversation_part(question_answer_follow_up_seed_part_id(request_id)) is None
 
 
-async def test_second_answer_and_wrong_user_are_rejected(chat):
-    request_id = await _ask_directly(chat)
+async def test_second_answer_and_wrong_user_are_rejected(question_chat):
+    request_id = await _ask_directly(question_chat)
     intruder = canonical_test_user_id(f"nbq-intruder-{uuid4().hex[:8]}")
 
     forbidden = await _respond(intruder, request_id, {"format": "csv"})
     assert forbidden.status_code == 403
-    assert [row["status"] for row in await _question_rows(chat.id)] == ["pending"]
+    assert [row["status"] for row in await _question_rows(question_chat.id)] == ["pending"]
 
-    invalid = await _respond(chat.user_id, request_id, {"format": "docx"})
+    invalid = await _respond(question_chat.user_id, request_id, {"format": "docx"})
     assert invalid.status_code == 400
-    assert [row["status"] for row in await _question_rows(chat.id)] == ["pending"]
+    assert [row["status"] for row in await _question_rows(question_chat.id)] == ["pending"]
 
-    assert (await _respond(chat.user_id, request_id, {"format": "csv"})).status_code == 200
-    again = await _respond(chat.user_id, request_id, {"format": "pdf"})
+    assert (await _respond(question_chat.user_id, request_id, {"format": "csv"})).status_code == 200
+    again = await _respond(question_chat.user_id, request_id, {"format": "pdf"})
     assert again.status_code == 404
     assert again.json() == {"detail": "Question request not found, expired, or already processed"}
-    (row,) = await _question_rows(chat.id)
+    (row,) = await _question_rows(question_chat.id)
     assert (row["status"], row["answers"]) == ("answered", {"format": "csv"})
     answered = await _sql(
         "SELECT count(*) AS n FROM conversation_parts WHERE conversation_id = :id "
         "AND extra_metadata->>'trigger_type' = 'question_answered'",
-        id=chat.id,
+        id=question_chat.id,
     )
     assert answered[0]["n"] == 1
     outbox = await _sql(
@@ -380,24 +380,24 @@ async def test_second_answer_and_wrong_user_are_rejected(chat):
     assert outbox[0]["n"] == 1
 
 
-async def test_invalid_payload_for_an_answered_question_is_already_processed(chat):
-    request_id = await _ask_directly(chat)
-    assert (await _respond(chat.user_id, request_id, {"format": "csv"})).status_code == 200
+async def test_invalid_payload_for_an_answered_question_is_already_processed(question_chat):
+    request_id = await _ask_directly(question_chat)
+    assert (await _respond(question_chat.user_id, request_id, {"format": "csv"})).status_code == 200
 
-    late = await _respond(chat.user_id, request_id, {"format": "docx"})
+    late = await _respond(question_chat.user_id, request_id, {"format": "docx"})
     assert late.status_code == 404
     assert late.json() == {"detail": "Question request not found, expired, or already processed"}
-    (row,) = await _question_rows(chat.id)
+    (row,) = await _question_rows(question_chat.id)
     assert (row["status"], row["answers"]) == ("answered", {"format": "csv"})
 
 
-async def _ask_directly(chat: SimpleNamespace, *, interactive: bool = True) -> str:
+async def _ask_directly(question_chat: SimpleNamespace, *, interactive: bool = True) -> str:
     runtime = build_tool_runtime_context(
         call_id=f"call_{uuid4().hex[:8]}",
         parent_call_id="root_call",
         root_call_id="root_call",
-        conversation_id=chat.id,
-        user_id=chat.user_id,
+        conversation_id=question_chat.id,
+        user_id=question_chat.user_id,
         request_context=RuntimeContext(memory_enabled=True, interactive_client=interactive),
     )
     with tool_runtime_scope(runtime):
@@ -405,15 +405,15 @@ async def _ask_directly(chat: SimpleNamespace, *, interactive: bool = True) -> s
     return items[0].content["id"]
 
 
-async def test_question_is_durable_without_a_live_client(chat):
-    request_id = await _ask_directly(chat, interactive=False)
-    rows = await _question_rows(chat.id)
+async def test_question_is_durable_without_a_live_client(question_chat):
+    request_id = await _ask_directly(question_chat, interactive=False)
+    rows = await _question_rows(question_chat.id)
     assert len(rows) == 1
     assert rows[0]["id"] == request_id
     assert rows[0]["status"] == "pending"
 
 
-async def test_rail_query_returns_only_root_deliverable_events_past_the_turn(chat):
+async def test_rail_query_returns_only_root_deliverable_events_past_the_turn(question_chat):
     """The one per-turn query: deliverable kinds, root scope, past the run's user message, nothing else."""
 
     async def _event(part_id: str, seq: int, trigger_type: str, parent_call_id: str | None = None) -> None:
@@ -421,7 +421,7 @@ async def test_rail_query_returns_only_root_deliverable_events_past_the_turn(cha
             "INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content, parent_call_id, "
             "extra_metadata) VALUES (:id, :cid, 'system_event', :seq, 'x', :parent, CAST(:meta AS jsonb))",
             id=part_id,
-            cid=chat.id,
+            cid=question_chat.id,
             seq=seq,
             parent=parent_call_id,
             meta=json.dumps({"trigger_type": trigger_type}),
@@ -434,7 +434,7 @@ async def test_rail_query_returns_only_root_deliverable_events_past_the_turn(cha
     await _event("nested", 6, "question_answered", parent_call_id="sub_call")
 
     parts = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
-        conversation_id=chat.id,
+        conversation_id=question_chat.id,
         after_seq=2,
         trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
     )

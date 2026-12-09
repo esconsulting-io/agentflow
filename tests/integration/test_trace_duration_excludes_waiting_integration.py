@@ -76,7 +76,7 @@ WORK_MS = 250
 
 
 @pytest.fixture(autouse=True)
-async def _principal_context(processing_tenant: str):
+async def _bind_duration_tester(processing_tenant: str):
     """Bind the principal after the disposable tenant database is live."""
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_TEST_USER_ID)

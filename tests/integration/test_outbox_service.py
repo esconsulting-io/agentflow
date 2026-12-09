@@ -50,7 +50,7 @@ pytestmark = [
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context(owned_tenant):
+def _owned_tenant_context(owned_tenant):
     set_current_tenant(owned_tenant)
     try:
         yield
@@ -59,7 +59,7 @@ def _tenant_context(owned_tenant):
 
 
 @pytest.fixture(autouse=True)
-async def _cleanup_table(_tenant_context):
+async def _cleanup_table(_owned_tenant_context):
     """Truncate the outbox before and after each test for isolation."""
     db = await get_database()
     async with db.async_session_factory() as session:

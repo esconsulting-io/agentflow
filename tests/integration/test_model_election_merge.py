@@ -146,7 +146,7 @@ class _World:
 
 
 def _seed_then_migrate(
-    connection: sa.Connection, world: _World, council_rows: str, monkeypatch: pytest.MonkeyPatch
+    connection: sa.Connection, election_world: _World, council_rows: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Give the bootstrapped tenant its pre-merge election rows, then run migration 0372 on the same connection.
 
@@ -198,17 +198,17 @@ def _seed_then_migrate(
 
     connection.execute(
         sa.text("DELETE FROM agent_tools WHERE tool_id = :tool_id AND agent_id IN (:enabled, :disabled)"),
-        {"tool_id": council_tool_id, "enabled": world.enabled, "disabled": world.disabled},
+        {"tool_id": council_tool_id, "enabled": election_world.enabled, "disabled": election_world.disabled},
     )
-    assign(world.main, election_tool_id, "system_default")
-    assign(world.enabled, election_tool_id, "user", config={"require_approval": True})
-    assign(world.disabled, election_tool_id, "user")
-    assign(world.disabled, council_tool_id, "user", active=False)
+    assign(election_world.main, election_tool_id, "system_default")
+    assign(election_world.enabled, election_tool_id, "user", config={"require_approval": True})
+    assign(election_world.disabled, election_tool_id, "user")
+    assign(election_world.disabled, council_tool_id, "user", active=False)
     connection.execute(
         sa.text("DELETE FROM agent_artifacts WHERE artifact_id = :artifact_id AND agent_id IN (:enabled, :disabled)"),
-        {"artifact_id": council_artifact_id, "enabled": world.enabled, "disabled": world.disabled},
+        {"artifact_id": council_artifact_id, "enabled": election_world.enabled, "disabled": election_world.disabled},
     )
-    for agent_id, source in ((world.main, "system_default"), (world.enabled, "user")):
+    for agent_id, source in ((election_world.main, "system_default"), (election_world.enabled, "user")):
         connection.execute(
             sa.text(
                 "INSERT INTO agent_artifacts (agent_id, artifact_id, is_active, assignment_source) "
@@ -226,9 +226,9 @@ def _seed_then_migrate(
             ),
             {
                 "id": artifact_id,
-                "conversation_id": world.conversation_id,
+                "conversation_id": election_world.conversation_id,
                 "content": json.dumps(content),
-                "part_id": f"{world.conversation_id}-user",
+                "part_id": f"{election_world.conversation_id}-user",
             },
         )
     if council_rows == "inactive":
@@ -246,7 +246,7 @@ def _seed_then_migrate(
 
 
 @pytest_asyncio.fixture
-async def world(request, processing_tenant, monkeypatch) -> AsyncIterator[_World]:
+async def election_world(request, processing_tenant, monkeypatch) -> AsyncIterator[_World]:
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     db = await get_database()
     await bootstrap_tenant(db)
@@ -325,7 +325,7 @@ async def _rows(statement: str) -> list[Any]:
 
 
 async def test_a_stored_election_reads_as_a_council_vote_and_its_assignments_move_to_the_council(
-    world: _World,
+    election_world: _World,
 ) -> None:
     """Fails when a stored election artifact no longer reads or summarizes as a council vote, when a true/false
     election keeps a ballot type the council does not have or loses its options, votes or tally, keeps a marker of
@@ -333,7 +333,8 @@ async def test_a_stored_election_reads_as_a_council_vote_and_its_assignments_mov
     carried to the council with its source, state and config, when an explicit council decision is overwritten,
     or when the next boot leaves the election tool active or assignable."""
     artifacts = {
-        artifact.id: artifact for artifact in await ArtifactService.get_artifacts_by_conversation(world.conversation_id)
+        artifact.id: artifact
+        for artifact in await ArtifactService.get_artifacts_by_conversation(election_world.conversation_id)
     }
     assert {artifact.artifact_type for artifact in artifacts.values()} == {"model_council"}
     artifact = artifacts[_ARTIFACT_ID]
@@ -353,8 +354,8 @@ async def test_a_stored_election_reads_as_a_council_vote_and_its_assignments_mov
     }
 
     parts = {
-        part.id.removeprefix(f"{world.conversation_id}-"): part
-        for part in await ConversationService.get_conversation_parts(world.conversation_id, limit=None)
+        part.id.removeprefix(f"{election_world.conversation_id}-"): part
+        for part in await ConversationService.get_conversation_parts(election_world.conversation_id, limit=None)
     }
     assert parts["text"].content == (
         f'Pilot wins. <artifact-marker type="model_council" id="{_ARTIFACT_ID}" stream_status="complete" '
@@ -372,13 +373,13 @@ async def test_a_stored_election_reads_as_a_council_vote_and_its_assignments_mov
         )
     }
     assert tool_assignments == {
-        (world.main, "model_council"): ("system_default", True, {"_required_by": ["Artifact: model_council"]}),
-        (world.enabled, "model_council"): (
+        (election_world.main, "model_council"): ("system_default", True, {"_required_by": ["Artifact: model_council"]}),
+        (election_world.enabled, "model_council"): (
             "user",
             True,
             {"require_approval": True, "_required_by": ["Artifact: model_council"]},
         ),
-        (world.disabled, "model_council"): ("user", False, {}),
+        (election_world.disabled, "model_council"): ("user", False, {}),
     }
     artifact_grants = {
         (row.agent_id, row.name): (row.assignment_source, row.is_active)
@@ -388,34 +389,38 @@ async def test_a_stored_election_reads_as_a_council_vote_and_its_assignments_mov
         )
     }
     assert artifact_grants == {
-        (world.main, "model_council"): ("system_default", True),
-        (world.enabled, "model_council"): ("user", True),
+        (election_world.main, "model_council"): ("system_default", True),
+        (election_world.enabled, "model_council"): ("user", True),
     }
     assert await _rows("SELECT name FROM artifacts WHERE name = 'model_election' AND is_active") == []
     ((archived,),) = await _rows("SELECT archived_at IS NOT NULL FROM tools WHERE name = 'model_election'")
     assert archived is True
 
     offered = {}
-    for agent_id in (world.main, world.enabled, world.disabled):
+    for agent_id in (election_world.main, election_world.enabled, election_world.disabled):
         agent = await AgentFactory.create_from_db(agent_id)
         names = {definition["function"]["name"] for definition in agent.tool_manager.get_openai_tools()}
         offered[agent_id] = sorted(names & {"model_council", "model_election"})
-    assert offered == {world.main: ["model_council"], world.enabled: ["model_council"], world.disabled: []}
+    assert offered == {
+        election_world.main: ["model_council"],
+        election_world.enabled: ["model_council"],
+        election_world.disabled: [],
+    }
 
 
-@pytest.mark.parametrize("world", ["inactive", "missing"], indirect=True)
+@pytest.mark.parametrize("election_world", ["inactive", "missing"], indirect=True)
 async def test_no_election_assignment_is_lost_when_the_council_rows_are_inactive_or_missing(
-    request, world: _World
+    request, election_world: _World
 ) -> None:
     """Fails when the migration deletes an agent's election tool assignment or artifact grant without that agent
     holding the council counterpart, or when an assignment carried onto an archived, deactivated or seeded council
     row is not active on the row the next boot restores."""
-    council_rows = request.node.callspec.params["world"]
+    council_rows = request.node.callspec.params["election_world"]
     tools = {
         row.name: (row.assignment_source, row.is_active, row.config["require_approval"])
         for row in await _rows(
             "SELECT t.name, a.assignment_source, a.is_active, a.config FROM agent_tools a "
-            f"JOIN tools t ON t.id = a.tool_id WHERE a.agent_id = '{world.enabled}' "
+            f"JOIN tools t ON t.id = a.tool_id WHERE a.agent_id = '{election_world.enabled}' "
             "AND t.name IN ('model_council', 'model_election')"
         )
     }
@@ -429,7 +434,7 @@ async def test_no_election_assignment_is_lost_when_the_council_rows_are_inactive
         row.name: (row.assignment_source, row.is_active, row.catalog_active)
         for row in await _rows(
             "SELECT r.name, g.assignment_source, g.is_active, r.is_active AS catalog_active FROM agent_artifacts g "
-            f"JOIN artifacts r ON r.id = g.artifact_id WHERE g.agent_id = '{world.enabled}' "
+            f"JOIN artifacts r ON r.id = g.artifact_id WHERE g.agent_id = '{election_world.enabled}' "
             "AND r.name IN ('model_council', 'model_election')"
         )
     }
@@ -440,17 +445,17 @@ async def test_no_election_assignment_is_lost_when_the_council_rows_are_inactive
         else {"model_election": ("user", True, False)}
     )
 
-    agent = await AgentFactory.create_from_db(world.enabled)
+    agent = await AgentFactory.create_from_db(election_world.enabled)
     names = {definition["function"]["name"] for definition in agent.tool_manager.get_openai_tools()}
     assert names & {"model_council", "model_election"} == {"model_council"}
 
 
 async def test_a_stored_election_call_replays_as_it_ran_and_a_reissued_one_names_the_council_vote(
-    world: _World,
+    election_world: _World,
 ) -> None:
     """Fails when a conversation holding a ``model_election`` call no longer rebuilds into history with the call
     and result it stored, or when the model reissuing that call runs something or is not told the replacement."""
-    history = await rebuild(world.conversation_id)
+    history = await rebuild(election_world.conversation_id)
 
     replayed = {call["id"]: call for message in history for call in message.get("tool_calls") or []}[_CALL_ID]
     assert (replayed["function"]["name"], json.loads(replayed["function"]["arguments"])) == (
@@ -460,13 +465,13 @@ async def test_a_stored_election_call_replays_as_it_ran_and_a_reissued_one_names
     (stored_result,) = [m for m in history if m.get("role") == "tool" and m.get("tool_call_id") == _CALL_ID]
     assert json.loads(stored_result["content"]) == _STORED_RESULT
 
-    agent = await AgentFactory.create_from_db(world.main)
+    agent = await AgentFactory.create_from_db(election_world.main)
     assert tool_registry.get_tool("model_election") is None
     executor = ToolExecutor(
         tool_manager=agent.tool_manager,
         memory_manager=agent.memory_manager,
         agent_name=agent.name,
-        agent_id=world.main,
+        agent_id=election_world.main,
         allowed_tool_names=agent._tool_names_from_definitions(agent.tool_manager.list_tools()),
     )
     context = ExecutionContext(call_id="root-call", root_call_id="root-call")
@@ -481,5 +486,5 @@ async def test_a_stored_election_call_replays_as_it_ran_and_a_reissued_one_names
         "tallied vote; add ballot_type='multi_choice' to let each member select several options, and pass "
         "options=['True', 'False'] for a true/false ballot.",
     )
-    assert len(await ArtifactService.get_artifacts_by_conversation(world.conversation_id)) == 2
+    assert len(await ArtifactService.get_artifacts_by_conversation(election_world.conversation_id)) == 2
     assert tool_registry.is_evictable("model_election") is False

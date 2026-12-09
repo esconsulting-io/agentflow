@@ -58,7 +58,7 @@ def _current_agent_registry() -> Any:
 
 
 @pytest_asyncio.fixture
-async def admin_client(bootstrapped_tenant: str, monkeypatch) -> AsyncIterator[tuple[httpx.AsyncClient, Any]]:
+async def reasoning_admin_client(bootstrapped_tenant: str, monkeypatch) -> AsyncIterator[tuple[httpx.AsyncClient, Any]]:
     db = await get_database()
     await bootstrap_tenant(db)
     registry = DatabaseBackedRegistry()
@@ -98,8 +98,8 @@ async def _create_agent(client: httpx.AsyncClient, llm_config: dict[str, Any]) -
     return response.json()
 
 
-async def test_agent_and_chat_requests_reject_reasoning_effort(admin_client):
-    client, _principal = admin_client
+async def test_agent_and_chat_requests_reject_reasoning_effort(reasoning_admin_client):
+    client, _principal = reasoning_admin_client
     agent = await _create_agent(client, {"model": "openai/gpt-5.4", "reasoning": EFFORT_HIGH})
     expected = {"model": "openai/gpt-5.4", "reasoning": EFFORT_HIGH}
 
@@ -142,8 +142,8 @@ async def _session_metadata(session_id: str) -> dict[str, Any]:
     return conversation.metadata["agent_lab"]
 
 
-async def test_agent_lab_reasoning_recommendation_applies_as_reasoning(admin_client):
-    client, principal = admin_client
+async def test_agent_lab_reasoning_recommendation_applies_as_reasoning(reasoning_admin_client):
+    client, principal = reasoning_admin_client
     agent_id = await _lab_agent({"model": "openai/gpt-5.4", "reasoning": EFFORT_HIGH})
 
     created = await client.post("/agent-lab/sessions", json={"candidate_ids": [agent_id]})

@@ -8,27 +8,19 @@ import sqlalchemy as sa
 from sqlalchemy import event
 
 from app.endpoints import mcp_servers as mcp_endpoint
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.mcp.service import McpService
 from framework.services.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database"),
     pytest.mark.integration,
     pytest.mark.database,
 ]
 
 TENANT = os.getenv("TENANT", "contoso")
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
 
 
 async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persistence_contracts(

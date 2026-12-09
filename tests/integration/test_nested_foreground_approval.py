@@ -20,12 +20,6 @@ from tests.integration.test_durable_approval_dispatch import restartable_redis  
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("block_external_provider_http")]
 
 
-@pytest.fixture
-async def bootstrapped_tenant(processing_tenant):
-    # Every case destroys Redis; its durable funding ledger must be independently owned too.
-    yield processing_tenant
-
-
 @pytest.mark.protected_behavior("foreground-approval-frame-authority")
 @pytest.mark.parametrize(
     "scenario",
@@ -47,7 +41,7 @@ async def bootstrapped_tenant(processing_tenant):
 async def test_nested_approval_restores_child_then_parent_after_worker_and_redis_loss(
     chat,  # noqa: F811
     restartable_redis,  # noqa: F811
-    bootstrapped_tenant,
+    processing_tenant,
     monkeypatch,
     tmp_path,  # noqa: F811
     scenario,
@@ -81,7 +75,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
     await bootstrap_tenant(db)
-    principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=bootstrapped_tenant)
+    principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=processing_tenant)
     configure_test_internal_proxy(monkeypatch)
     for flag in (
         "AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED",
@@ -374,7 +368,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
                 else:
                     await AgentConfigurationService.unassign_sub_agent(agent_id, child.id)
                 register_app_job_runtimes()
-                worker = BatchJobWorker(tenant=bootstrapped_tenant)
+                worker = BatchJobWorker(tenant=processing_tenant)
                 try:
                     await worker.poll()
                     await asyncio.wait_for(asyncio.gather(*worker._async_job_tasks.values()), 30)
@@ -390,14 +384,14 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
                 "-m",
                 "tests.fixtures.foreground_step_process",
                 card.dispatch_wait_job_id,
-                bootstrapped_tenant,
+                processing_tenant,
                 OWNER,
                 tool.name,
                 str(sink),
                 "prepared",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env={**os.environ, "TENANT": bootstrapped_tenant},
+                env={**os.environ, "TENANT": processing_tenant},
             )
             try:
                 output, _ = await asyncio.wait_for(process.communicate(), 60)
@@ -449,14 +443,14 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
             assert await reconcile_users(
                 get_async_session,
                 authority,
-                tenant_id=bootstrapped_tenant,
+                tenant_id=processing_tenant,
                 shard=fence.shard,
                 period_start=fence.period_start,
             )
             get_approval_manager.cache_clear()
-            assert await recover_stale_async_jobs(bootstrapped_tenant) == 1
+            assert await recover_stale_async_jobs(processing_tenant) == 1
             register_app_job_runtimes()
-            worker = BatchJobWorker(tenant=bootstrapped_tenant)
+            worker = BatchJobWorker(tenant=processing_tenant)
             try:
                 await worker.poll()
                 await asyncio.wait_for(asyncio.gather(*worker._async_job_tasks.values()), 30)
@@ -470,7 +464,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
                 assert len(requests) == 3 and len(sink.read_text().splitlines()) == 1
                 decision = await client.post(f"/api/v1/approvals/{second.id}/respond", json={"status": "approved"})
                 assert decision.status_code == 200, decision.text
-                successor = BatchJobWorker(tenant=bootstrapped_tenant)
+                successor = BatchJobWorker(tenant=processing_tenant)
                 try:
                     await successor.poll()
                     await asyncio.wait_for(asyncio.gather(*successor._async_job_tasks.values()), 30)

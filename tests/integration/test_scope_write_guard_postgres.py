@@ -315,7 +315,7 @@ class _Store:
 
 
 @pytest.fixture
-async def store(monkeypatch: pytest.MonkeyPatch):
+async def guard_store(monkeypatch: pytest.MonkeyPatch):
     url = require_env("BUDGET_TEST_DATABASE_URL", "scope storage runs against PostgreSQL")
     engine = create_async_engine(url.replace("postgresql://", "postgresql+asyncpg://", 1))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -374,34 +374,36 @@ async def store(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.protected_behavior("security-0066")
 @pytest.mark.parametrize("kind", _REFERENCE_WRITERS)
-async def test_archived_scope_rejects_each_reference_writer(store: _Store, kind: str) -> None:
-    async with store.sessions.begin() as session:
+async def test_archived_scope_rejects_each_reference_writer(guard_store: _Store, kind: str) -> None:
+    async with guard_store.sessions.begin() as session:
         await session.execute(
-            store.state.update().where(store.state.c.scope_id == store.scope.scope_id).values(archived=True)
+            guard_store.state.update()
+            .where(guard_store.state.c.scope_id == guard_store.scope.scope_id)
+            .values(archived=True)
         )
     with pytest.raises(ValueError, match="Scope is unavailable"):
-        await store.write(kind)
-    async with store.sessions() as session:
-        assert await store.try_archive_lock(session)
-        assert not await store.has_reference(session)
+        await guard_store.write(kind)
+    async with guard_store.sessions() as session:
+        assert await guard_store.try_archive_lock(session)
+        assert not await guard_store.has_reference(session)
 
 
 @pytest.mark.protected_behavior("security-0089")
 @pytest.mark.parametrize("kind", ["override", "patch", "binding", "mapping"])
-async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str) -> None:
-    store.guard.release.clear()
-    writer = asyncio.create_task(store.write(kind))
+async def test_writer_lock_lasts_until_reference_commit(guard_store: _Store, kind: str) -> None:
+    guard_store.guard.release.clear()
+    writer = asyncio.create_task(guard_store.write(kind))
     try:
-        await asyncio.wait_for(store.guard.entered.wait(), timeout=5)
-        async with store.sessions.begin() as archive:
-            assert not await store.try_archive_lock(archive)
-        store.guard.release.set()
+        await asyncio.wait_for(guard_store.guard.entered.wait(), timeout=5)
+        async with guard_store.sessions.begin() as archive:
+            assert not await guard_store.try_archive_lock(archive)
+        guard_store.guard.release.set()
         await writer
-        async with store.sessions.begin() as archive:
-            assert await store.try_archive_lock(archive)
-            assert await store.has_reference(archive)
+        async with guard_store.sessions.begin() as archive:
+            assert await guard_store.try_archive_lock(archive)
+            assert await guard_store.has_reference(archive)
     finally:
-        store.guard.release.set()
+        guard_store.guard.release.set()
         if not writer.done():
             writer.cancel()
         await asyncio.gather(writer, return_exceptions=True)
@@ -420,13 +422,13 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
     ],
 )
 async def test_guard_remains_until_the_owning_write_commits(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
+    guard_store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     committing, commit_allowed = asyncio.Event(), asyncio.Event()
 
     async def hold_commit(session: AsyncSession) -> None:
         await session.flush()
-        if await store.has_reference(session):
+        if await guard_store.has_reference(session):
             committing.set()
             await commit_allowed.wait()
 
@@ -445,23 +447,23 @@ async def test_guard_remains_until_the_owning_write_commits(
         def begin(self) -> AsyncSessionTransaction:
             return PendingWriteTransaction(self)
 
-    observer_sessions = store.sessions
+    observer_sessions = guard_store.sessions
     monkeypatch.setattr(
-        store,
+        guard_store,
         "sessions",
         async_sessionmaker(observer_sessions.kw["bind"], class_=PendingWriteSession, expire_on_commit=False),
     )
-    writer = asyncio.create_task(store.write(kind))
+    writer = asyncio.create_task(guard_store.write(kind))
     try:
         await asyncio.wait_for(committing.wait(), timeout=5)
         async with observer_sessions.begin() as archive:
-            assert not await store.try_archive_lock(archive)
-            assert not await store.has_reference(archive)
+            assert not await guard_store.try_archive_lock(archive)
+            assert not await guard_store.has_reference(archive)
         commit_allowed.set()
         await writer
         async with observer_sessions.begin() as archive:
-            assert await store.try_archive_lock(archive)
-            assert await store.has_reference(archive)
+            assert await guard_store.try_archive_lock(archive)
+            assert await guard_store.has_reference(archive)
     finally:
         commit_allowed.set()
         if not writer.done():
@@ -471,18 +473,20 @@ async def test_guard_remains_until_the_owning_write_commits(
 
 @pytest.mark.protected_behavior("security-0064")
 @pytest.mark.parametrize("kind", _REFERENCE_WRITERS)
-async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str) -> None:
-    async with store.sessions.begin() as archive:
-        assert await store.try_archive_lock(archive)
+async def test_archive_commit_rejects_a_waiting_writer(guard_store: _Store, kind: str) -> None:
+    async with guard_store.sessions.begin() as archive:
+        assert await guard_store.try_archive_lock(archive)
         await archive.execute(
-            store.state.update().where(store.state.c.scope_id == store.scope.scope_id).values(archived=True)
+            guard_store.state.update()
+            .where(guard_store.state.c.scope_id == guard_store.scope.scope_id)
+            .values(archived=True)
         )
-        writer = asyncio.create_task(store.write(kind))
-        await asyncio.wait_for(store.guard.attempted.wait(), timeout=5)
+        writer = asyncio.create_task(guard_store.write(kind))
+        await asyncio.wait_for(guard_store.guard.attempted.wait(), timeout=5)
     with pytest.raises(ValueError, match="Scope is unavailable"):
         await writer
-    async with store.sessions() as session:
-        assert not await store.has_reference(session)
+    async with guard_store.sessions() as session:
+        assert not await guard_store.has_reference(session)
 
 
 @pytest.mark.protected_behavior("security-0073")
@@ -498,56 +502,56 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
         "catalog-receipt",
     ],
 )
-async def test_cancelled_writer_rolls_back_and_releases_guard(store: _Store, kind: str) -> None:
-    store.guard.release.clear()
-    writer = asyncio.create_task(store.write(kind))
-    await asyncio.wait_for(store.guard.entered.wait(), timeout=5)
+async def test_cancelled_writer_rolls_back_and_releases_guard(guard_store: _Store, kind: str) -> None:
+    guard_store.guard.release.clear()
+    writer = asyncio.create_task(guard_store.write(kind))
+    await asyncio.wait_for(guard_store.guard.entered.wait(), timeout=5)
     writer.cancel()
     with pytest.raises(asyncio.CancelledError):
         await writer
-    async with store.sessions.begin() as archive:
-        assert await store.try_archive_lock(archive)
-        assert not await store.has_reference(archive)
+    async with guard_store.sessions.begin() as archive:
+        assert await guard_store.try_archive_lock(archive)
+        assert not await guard_store.has_reference(archive)
 
 
 @pytest.mark.protected_behavior("security-0071")
-async def test_caller_owned_binding_does_not_commit_or_release_guard(store: _Store) -> None:
-    async with store.sessions() as caller:
+async def test_caller_owned_binding_does_not_commit_or_release_guard(guard_store: _Store) -> None:
+    async with guard_store.sessions() as caller:
         await upsert_scoped_resource_binding_in_session(
             caller,
-            provider=store.provider,
-            scope_type=store.scope.scope_type,
-            scope_id=store.scope.scope_id,
+            provider=guard_store.provider,
+            scope_type=guard_store.scope.scope_type,
+            scope_id=guard_store.scope.scope_id,
             resource_type="agent",
             resource_id=str(uuid.uuid4()),
         )
-        async with store.sessions.begin() as archive:
-            assert not await store.try_archive_lock(archive)
-            assert not await store.has_reference(archive)
+        async with guard_store.sessions.begin() as archive:
+            assert not await guard_store.try_archive_lock(archive)
+            assert not await guard_store.has_reference(archive)
         await caller.rollback()
-    async with store.sessions.begin() as archive:
-        assert await store.try_archive_lock(archive)
-        assert not await store.has_reference(archive)
+    async with guard_store.sessions.begin() as archive:
+        assert await guard_store.try_archive_lock(archive)
+        assert not await guard_store.has_reference(archive)
 
 
 @pytest.mark.protected_behavior("security-0070")
 @pytest.mark.parametrize("relation", ["included", "excluded"])
-async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: str) -> None:
+async def test_binding_guard_checks_related_scope_ids(guard_store: _Store, relation: str) -> None:
     other = str(uuid.uuid4())
-    async with store.sessions.begin() as session:
-        await session.execute(store.state.insert().values(scope_id=other, archived=True))
+    async with guard_store.sessions.begin() as session:
+        await session.execute(guard_store.state.insert().values(scope_id=other, archived=True))
     with pytest.raises(ValueError, match="Scope is unavailable"):
-        await ScopedResourceBindingService(store.database).upsert_binding(
-            provider=store.provider,
-            scope_type=store.scope.scope_type,
-            scope_id=store.scope.scope_id,
+        await ScopedResourceBindingService(guard_store.database).upsert_binding(
+            provider=guard_store.provider,
+            scope_type=guard_store.scope.scope_type,
+            scope_id=guard_store.scope.scope_id,
             resource_type="agent",
             resource_id=str(uuid.uuid4()),
             included_external_scope_ids=[other] if relation == "included" else [],
             excluded_external_scope_ids=[other] if relation == "excluded" else [],
         )
-    async with store.sessions() as session:
-        assert not await store.has_reference(session)
+    async with guard_store.sessions() as session:
+        assert not await guard_store.has_reference(session)
 
 
 @pytest.mark.protected_behavior("security-0087")
@@ -564,49 +568,49 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
     ],
 )
 async def test_unavailable_guard_cannot_allow_a_reference(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
+    guard_store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(
-        store.guard,
+        guard_store.guard,
         "validate_scope_writes_in_session",
         AsyncMock(side_effect=PluginProviderUnavailableError("provider offline")),
     )
     with pytest.raises(PluginProviderUnavailableError):
-        await store.write(kind)
-    async with store.sessions() as session:
-        assert not await store.has_reference(session)
+        await guard_store.write(kind)
+    async with guard_store.sessions() as session:
+        assert not await guard_store.has_reference(session)
 
 
 @pytest.mark.protected_behavior("security-0067")
 @pytest.mark.parametrize("legacy_owner", [False, True])
 async def test_artifact_creation_preserves_unscoped_and_optional_guard_providers(
-    store: _Store, legacy_owner: bool
+    guard_store: _Store, legacy_owner: bool
 ) -> None:
     owner = None
     if legacy_owner:
         provider = f"legacy-{uuid.uuid4().hex}"
         plugin_registry.register_provider(
-            "scope_resolver", provider, SimpleNamespace(resolve_scope_path=store.guard.resolve_scope_path)
+            "scope_resolver", provider, SimpleNamespace(resolve_scope_path=guard_store.guard.resolve_scope_path)
         )
-        owner = ScopeRef(provider=provider, scope_type="node", scope_id=store.scope.scope_id)
-    artifact = await store.artifact(owner)
-    async with store.sessions() as session:
+        owner = ScopeRef(provider=provider, scope_type="node", scope_id=guard_store.scope.scope_id)
+    artifact = await guard_store.artifact(owner)
+    async with guard_store.sessions() as session:
         row = await session.get(ArtifactModel, artifact["id"])
         assert row is not None
         assert row.owner_scope == (owner.model_dump() if owner is not None else None)
-    assert store.guard.calls == 0
+    assert guard_store.guard.calls == 0
 
 
 @pytest.mark.protected_behavior("security-0077")
 @pytest.mark.parametrize("kind", ["skill", "artifact_type"])
-async def test_catalog_receipt_guards_both_binding_and_definition_owner(store: _Store, kind: str) -> None:
-    await store.receipt(kind)
-    assert store.guard.calls == 1
-    assert {request.scope for request in store.guard.batches[0]} == {
-        ScopeRef(provider=store.provider, scope_type="workspace", scope_id="root"),
-        store.scope,
+async def test_catalog_receipt_guards_both_binding_and_definition_owner(guard_store: _Store, kind: str) -> None:
+    await guard_store.receipt(kind)
+    assert guard_store.guard.calls == 1
+    assert {request.scope for request in guard_store.guard.batches[0]} == {
+        ScopeRef(provider=guard_store.provider, scope_type="workspace", scope_id="root"),
+        guard_store.scope,
     }
 
 
@@ -615,65 +619,69 @@ async def test_catalog_receipt_guards_both_binding_and_definition_owner(store: _
     "changes",
     [{"scoped_creation_scope_type": None}, {"scoped_creation_scope_id": 17}, {"scoped_creation_scope_id": ""}],
 )
-async def test_malformed_catalog_receipt_cannot_persist_ownership(store: _Store, changes: dict) -> None:
+async def test_malformed_catalog_receipt_cannot_persist_ownership(guard_store: _Store, changes: dict) -> None:
     with pytest.raises(ValueError):
-        await store.receipt("artifact_type", **changes)
-    async with store.sessions() as session:
-        assert not await store.has_reference(session)
+        await guard_store.receipt("artifact_type", **changes)
+    async with guard_store.sessions() as session:
+        assert not await guard_store.has_reference(session)
 
 
 @pytest.mark.protected_behavior("security-0088")
-async def test_unrecognized_catalog_document_does_not_invent_an_owner(store: _Store) -> None:
-    async with store.sessions.begin() as session:
+async def test_unrecognized_catalog_document_does_not_invent_an_owner(guard_store: _Store) -> None:
+    async with guard_store.sessions.begin() as session:
         await session.execute(
-            store.state.update().where(store.state.c.scope_id == store.scope.scope_id).values(archived=True)
+            guard_store.state.update()
+            .where(guard_store.state.c.scope_id == guard_store.scope.scope_id)
+            .values(archived=True)
         )
-    await store.receipt("artifact_type", scoped_creation=False)
-    assert {request.scope.scope_id for request in store.guard.batches[0]} == {"root"}
+    await guard_store.receipt("artifact_type", scoped_creation=False)
+    assert {request.scope.scope_id for request in guard_store.guard.batches[0]} == {"root"}
 
 
 @pytest.fixture
-async def legacy_catalogs(store: _Store):
-    other = ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
-    async with store.sessions.begin() as session:
-        await session.execute(store.state.insert().values(scope_id=other.scope_id, archived=False))
-    skill = await store.receipt("skill")
-    artifact = await store.receipt("artifact_type", scoped_creation_scope_id=other.scope_id)
-    store.guard.calls = 0
-    store.guard.batches.clear()
-    store.guard.attempted.clear()
-    store.guard.entered.clear()
-    return [(SkillModel, skill["id"], store.scope), (ArtifactModel, artifact["id"], other)]
+async def legacy_catalogs(guard_store: _Store):
+    other = ScopeRef(provider=guard_store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
+    async with guard_store.sessions.begin() as session:
+        await session.execute(guard_store.state.insert().values(scope_id=other.scope_id, archived=False))
+    skill = await guard_store.receipt("skill")
+    artifact = await guard_store.receipt("artifact_type", scoped_creation_scope_id=other.scope_id)
+    guard_store.guard.calls = 0
+    guard_store.guard.batches.clear()
+    guard_store.guard.attempted.clear()
+    guard_store.guard.entered.clear()
+    return [(SkillModel, skill["id"], guard_store.scope), (ArtifactModel, artifact["id"], other)]
 
 
 @pytest.mark.protected_behavior("security-0075")
 @pytest.mark.parametrize("failure", ["archived", "unavailable"])
 async def test_catalog_activation_rejection_preserves_every_owner_and_activation_state(
-    store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, failure: str
+    guard_store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     from unittest.mock import AsyncMock
 
     expected_error = ValueError
     if failure == "archived":
-        async with store.sessions.begin() as session:
+        async with guard_store.sessions.begin() as session:
             await session.execute(
-                store.state.update()
-                .where(store.state.c.scope_id == legacy_catalogs[1][2].scope_id)
+                guard_store.state.update()
+                .where(guard_store.state.c.scope_id == legacy_catalogs[1][2].scope_id)
                 .values(archived=True)
             )
     else:
         expected_error = PluginProviderUnavailableError
         monkeypatch.setattr(
-            store.guard, "validate_scope_writes_in_session", AsyncMock(side_effect=expected_error("provider offline"))
+            guard_store.guard,
+            "validate_scope_writes_in_session",
+            AsyncMock(side_effect=expected_error("provider offline")),
         )
-    async with store.sessions.begin() as session:
+    async with guard_store.sessions.begin() as session:
         before = dict(
             (await session.execute(sa.text("SELECT * FROM catalog_ownership_activation WHERE id=1"))).mappings().one()
         )
         with pytest.raises(expected_error):
-            await store.activate_catalog(session)
+            await guard_store.activate_catalog(session)
         # Commit after catching rejection: a late guard must not hide partial writes behind an outer rollback.
-    async with store.sessions() as observer:
+    async with guard_store.sessions() as observer:
         after = dict(
             (await observer.execute(sa.text("SELECT * FROM catalog_ownership_activation WHERE id=1"))).mappings().one()
         )
@@ -684,7 +692,7 @@ async def test_catalog_activation_rejection_preserves_every_owner_and_activation
 
 @pytest.mark.protected_behavior("security-0074")
 async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
-    store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch
+    guard_store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     committing, commit_allowed = asyncio.Event(), asyncio.Event()
     model, catalog_id, _owner = legacy_catalogs[1]
@@ -696,16 +704,16 @@ async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
                 await commit_allowed.wait()
             await super().commit()
 
-    observer_sessions = store.sessions
+    observer_sessions = guard_store.sessions
     monkeypatch.setattr(
-        store,
+        guard_store,
         "sessions",
         async_sessionmaker(observer_sessions.kw["bind"], class_=PendingClassificationSession, expire_on_commit=False),
     )
 
     async def classify():
-        async with store.sessions() as session:
-            await store.activate_catalog(session)
+        async with guard_store.sessions() as session:
+            await guard_store.activate_catalog(session)
             await session.commit()
 
     async def archive_locks(session):
@@ -715,7 +723,7 @@ async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
                     "SELECT pg_try_advisory_xact_lock(hashtextextended(key, 0)) "
                     "FROM unnest(CAST(:keys AS text[])) AS locks(key) ORDER BY key"
                 ),
-                {"keys": [f"{store.provider}:{owner.scope_id}" for _, _, owner in legacy_catalogs]},
+                {"keys": [f"{guard_store.provider}:{owner.scope_id}" for _, _, owner in legacy_catalogs]},
             )
         ).all()
 
@@ -726,8 +734,8 @@ async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
             assert await archive_locks(archive) == [False, False]
             for row_model, row_id, _ in legacy_catalogs:
                 assert await archive.scalar(sa.select(row_model.owner_scope).where(row_model.id == row_id)) is None
-        assert store.guard.calls == 1
-        assert {request.scope for request in store.guard.batches[0]} == {owner for _, _, owner in legacy_catalogs}
+        assert guard_store.guard.calls == 1
+        assert {request.scope for request in guard_store.guard.batches[0]} == {owner for _, _, owner in legacy_catalogs}
         commit_allowed.set()
         await writer
         async with observer_sessions.begin() as archive:
@@ -745,21 +753,23 @@ async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
 
 
 @pytest.mark.protected_behavior("security-0072")
-async def test_cancelled_catalog_activation_releases_guard_without_backfill(store: _Store, legacy_catalogs) -> None:
-    store.guard.release.clear()
+async def test_cancelled_catalog_activation_releases_guard_without_backfill(
+    guard_store: _Store, legacy_catalogs
+) -> None:
+    guard_store.guard.release.clear()
 
     async def classify():
-        async with store.sessions.begin() as session:
-            await store.activate_catalog(session)
+        async with guard_store.sessions.begin() as session:
+            await guard_store.activate_catalog(session)
 
     writer = asyncio.create_task(classify())
     try:
-        await asyncio.wait_for(store.guard.entered.wait(), timeout=5)
+        await asyncio.wait_for(guard_store.guard.entered.wait(), timeout=5)
         writer.cancel()
         with pytest.raises(asyncio.CancelledError):
             await writer
-        async with store.sessions.begin() as observer:
-            assert await store.try_archive_lock(observer)
+        async with guard_store.sessions.begin() as observer:
+            assert await guard_store.try_archive_lock(observer)
             for model, catalog_id, _ in legacy_catalogs:
                 assert await observer.scalar(sa.select(model.owner_scope).where(model.id == catalog_id)) is None
     finally:
@@ -771,15 +781,15 @@ async def test_cancelled_catalog_activation_releases_guard_without_backfill(stor
 @pytest.mark.protected_behavior("security-0076")
 @pytest.mark.parametrize("action", ["dry-run", "deactivate"])
 async def test_catalog_inspection_and_deactivation_do_not_require_owner_admission(
-    store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, action: str
+    guard_store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     from unittest.mock import AsyncMock
 
     guard = AsyncMock(side_effect=AssertionError("Read-only inspection and release must not validate new ownership"))
-    monkeypatch.setattr(store.guard, "validate_scope_writes_in_session", guard)
-    async with store.sessions.begin() as session:
+    monkeypatch.setattr(guard_store.guard, "validate_scope_writes_in_session", guard)
+    async with guard_store.sessions.begin() as session:
         if action == "dry-run":
-            report = await store.activate_catalog(session, apply=False)
+            report = await guard_store.activate_catalog(session, apply=False)
             assert report["applied"] is False
         else:
             revision = await session.scalar(sa.text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
@@ -806,7 +816,13 @@ async def test_catalog_inspection_and_deactivation_do_not_require_owner_admissio
     ],
 )
 async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog, failure, expected_status, expected_code, expected_message
+    guard_store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog,
+    failure,
+    expected_status,
+    expected_code,
+    expected_message,
 ) -> None:
     from unittest.mock import AsyncMock, Mock
 
@@ -819,10 +835,10 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
     from framework.plugins.contracts import ScopeOption
     from tests.fixtures.principals import authenticated_principal_fixture
 
-    await store.prepare_catalog()
+    await guard_store.prepare_catalog()
     guard = AsyncMock(side_effect=failure("private-provider-token"))
-    monkeypatch.setattr(store.guard, "validate_scope_writes_in_session", guard)
-    monkeypatch.setattr(artifact_types, "get_database", AsyncMock(return_value=store.prompt_database()))
+    monkeypatch.setattr(guard_store.guard, "validate_scope_writes_in_session", guard)
+    monkeypatch.setattr(artifact_types, "get_database", AsyncMock(return_value=guard_store.prompt_database()))
     invalidate = Mock()
     monkeypatch.setattr(artifact_types, "_invalidate_artifact_catalog_caches", invalidate)
     principal = authenticated_principal_fixture(
@@ -833,13 +849,14 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
     selection = ScopePath(
         segments=(
             ScopeOption(
-                ref=ScopeRef(provider=store.provider, scope_type="workspace", scope_id="root"), display_name="Root"
+                ref=ScopeRef(provider=guard_store.provider, scope_type="workspace", scope_id="root"),
+                display_name="Root",
             ),
-            ScopeOption(ref=store.scope, display_name="Owner"),
+            ScopeOption(ref=guard_store.scope, display_name="Owner"),
         )
     )
     monkeypatch.setattr(
-        catalog_scope, "resolve_verified_scope_selection", AsyncMock(return_value=(store.provider, selection))
+        catalog_scope, "resolve_verified_scope_selection", AsyncMock(return_value=(guard_store.provider, selection))
     )
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -851,7 +868,7 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
         response = await client.post(
             "/artifact-types",
             json={
-                "name": f"guard_{store.scope.scope_id.replace('-', '')}",
+                "name": f"guard_{guard_store.scope.scope_id.replace('-', '')}",
                 "description": "Owned artifact",
                 "label": "Guard",
                 "body": "Use facts.",
@@ -869,23 +886,23 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
     }
     assert "private-provider-token" not in caplog.text
     invalidate.assert_not_called()
-    async with store.sessions() as session:
-        assert not await store.has_reference(session)
+    async with guard_store.sessions() as session:
+        assert not await guard_store.has_reference(session)
 
 
 @pytest.mark.protected_behavior("security-0065")
-async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:
-    await store.write("kb-save")
-    async with store.sessions.begin() as session:
+async def test_archived_owner_cannot_update_a_saved_kb(guard_store: _Store) -> None:
+    await guard_store.write("kb-save")
+    async with guard_store.sessions.begin() as session:
         kb_id = await session.scalar(
-            sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.owner_provider == store.provider)
+            sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.owner_provider == guard_store.provider)
         )
-        await session.execute(store.state.update().values(archived=True))
+        await session.execute(guard_store.state.update().values(archived=True))
     kb = make_knowledge_base(
-        name=f"guard-{store.scope.scope_id}",
+        name=f"guard-{guard_store.scope.scope_id}",
         description="Forbidden replacement",
         tenant="scope_guard",
-        owner_scope=store.scope,
+        owner_scope=guard_store.scope,
     )
     kb._id = str(kb_id)
     try:
@@ -893,7 +910,7 @@ async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:
             await kb.save_to_database(is_active=False)
     finally:
         await kb.close()
-    async with store.sessions() as session:
+    async with guard_store.sessions() as session:
         assert (
             await session.scalar(sa.select(KnowledgeBaseModel.description).where(KnowledgeBaseModel.id == kb_id))
             == "Owned KB"
@@ -901,7 +918,7 @@ async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:
 
 
 @pytest.mark.protected_behavior("security-0080")
-async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(store: _Store) -> None:
+async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(guard_store: _Store) -> None:
     import psycopg
     from psycopg.rows import dict_row
 
@@ -911,7 +928,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
     try:
         for index in range(2):
             kb = make_knowledge_base(
-                name=f"legacy-{store.scope.scope_id}-{index}", description="Legacy KB", tenant="scope_guard"
+                name=f"legacy-{guard_store.scope.scope_id}-{index}", description="Legacy KB", tenant="scope_guard"
             )
             try:
                 ids.append(uuid.UUID(await kb.save_to_database(is_active=False)))
@@ -962,7 +979,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
                 declared_system_kb_ids_by_tenant={"scope_guard": frozenset({str(ids[0])})},
             )
 
-        async with store.sessions.begin() as session:
+        async with guard_store.sessions.begin() as session:
             await session.execute(
                 sa.update(KnowledgeBaseModel)
                 .where(KnowledgeBaseModel.id == ids[0])
@@ -970,7 +987,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
             )
         with pytest.raises(ManifestApplyError, match="KB changed after inventory"):
             await asyncio.to_thread(apply, batch_size=2)
-        async with store.sessions() as session:
+        async with guard_store.sessions() as session:
             unchanged = await session.execute(
                 sa.select(KnowledgeBaseModel.owner_provider, KnowledgeBaseModel.owner_quarantine_receipt).where(
                     KnowledgeBaseModel.id.in_(ids)
@@ -983,7 +1000,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
         manifest, digest = _canonical_manifest(manifest)
         assert await asyncio.to_thread(apply) == [{"tenant": "scope_guard", "applied": 2, "already_applied": 0}]
         assert await asyncio.to_thread(apply) == [{"tenant": "scope_guard", "applied": 0, "already_applied": 2}]
-        async with store.sessions() as session:
+        async with guard_store.sessions() as session:
             assigned, quarantined = [await session.get(KnowledgeBaseModel, kb_id) for kb_id in ids]
             assert (assigned.owner_provider, assigned.owner_scope_type, assigned.owner_scope_id) == (
                 "legacy",
@@ -994,24 +1011,29 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
             assert quarantined.owner_provider is None
             assert quarantined.owner_quarantine_receipt["manifest_digest"] == digest
     finally:
-        async with store.sessions.begin() as session:
+        async with guard_store.sessions.begin() as session:
             await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id.in_(ids)))
 
 
 @pytest.mark.protected_behavior("security-0081")
 @pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
-async def test_prompt_batch_checks_every_owner_before_any_mutation(store: _Store, kind: str) -> None:
-    other = ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
-    async with store.sessions.begin() as session:
-        await session.execute(store.state.insert().values(scope_id=other.scope_id, archived=True))
-    await store.prepare_prompt(kind)
+async def test_prompt_batch_checks_every_owner_before_any_mutation(guard_store: _Store, kind: str) -> None:
+    other = ScopeRef(provider=guard_store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
+    async with guard_store.sessions.begin() as session:
+        await session.execute(guard_store.state.insert().values(scope_id=other.scope_id, archived=True))
+    await guard_store.prepare_prompt(kind)
     with pytest.raises(ValueError, match="Scope is unavailable"):
-        await store.prompt_batch(kind, [store.scope.model_dump(), other.model_dump()])
-    assert store.guard.calls == 1
-    assert {request.scope.scope_id for request in store.guard.batches[0]} == {store.scope.scope_id, other.scope_id}
-    async with store.sessions() as session:
-        assert not await store.has_reference(session)
-        config = await session.scalar(sa.select(PromptConfig).where(PromptConfig.agent_id == store.scope.scope_id))
+        await guard_store.prompt_batch(kind, [guard_store.scope.model_dump(), other.model_dump()])
+    assert guard_store.guard.calls == 1
+    assert {request.scope.scope_id for request in guard_store.guard.batches[0]} == {
+        guard_store.scope.scope_id,
+        other.scope_id,
+    }
+    async with guard_store.sessions() as session:
+        assert not await guard_store.has_reference(session)
+        config = await session.scalar(
+            sa.select(PromptConfig).where(PromptConfig.agent_id == guard_store.scope.scope_id)
+        )
         if kind == "prompt-seed":
             assert config is None
         else:
@@ -1020,11 +1042,11 @@ async def test_prompt_batch_checks_every_owner_before_any_mutation(store: _Store
 
 @pytest.mark.protected_behavior("security-0083")
 @pytest.mark.parametrize("kind", ["prompt-create", "prompt-publish"])
-async def test_prompt_legacy_none_owner_remains_usable(store: _Store, kind: str) -> None:
+async def test_prompt_legacy_none_owner_remains_usable(guard_store: _Store, kind: str) -> None:
     name = f"legacy_{uuid.uuid4().hex}"
     try:
         if kind == "prompt-create":
-            await store.prompt_database().create_prompt_block(
+            await guard_store.prompt_database().create_prompt_block(
                 name=name,
                 owner_scope=None,
                 description="Legacy prompt",
@@ -1041,69 +1063,73 @@ async def test_prompt_legacy_none_owner_remains_usable(store: _Store, kind: str)
                 created_by_user_id="writer",
             )
         else:
-            await store.prepare_prompt(kind)
-            await store.prompt_batch(kind, [None])
-        assert store.guard.calls == 0
-        async with store.sessions() as session:
+            await guard_store.prepare_prompt(kind)
+            await guard_store.prompt_batch(kind, [None])
+        assert guard_store.guard.calls == 0
+        async with guard_store.sessions() as session:
             query = sa.select(PromptBlock).where(
                 PromptBlock.name == name
                 if kind == "prompt-create"
-                else PromptBlock.owner_agent_id == store.scope.scope_id
+                else PromptBlock.owner_agent_id == guard_store.scope.scope_id
             )
             block = await session.scalar(query)
             assert block is not None
             assert block.owner_scope is None
             assert block.is_active is True
     finally:
-        async with store.sessions.begin() as session:
+        async with guard_store.sessions.begin() as session:
             await session.execute(sa.delete(PromptBlock).where(PromptBlock.name == name))
 
 
 @pytest.mark.protected_behavior("security-0085")
-async def test_prompt_seed_returns_with_guard_and_rows_owned_by_caller_transaction(store: _Store) -> None:
-    await store.prepare_prompt("prompt-seed")
-    snapshots = store.prompt_snapshots([store.scope.model_dump()])
-    async with store.sessions() as caller:
-        await store.prompt_database().seed_agent_prompt_snapshot_in_session(
+async def test_prompt_seed_returns_with_guard_and_rows_owned_by_caller_transaction(guard_store: _Store) -> None:
+    await guard_store.prepare_prompt("prompt-seed")
+    snapshots = guard_store.prompt_snapshots([guard_store.scope.model_dump()])
+    async with guard_store.sessions() as caller:
+        await guard_store.prompt_database().seed_agent_prompt_snapshot_in_session(
             caller,
-            agent_id=store.scope.scope_id,
+            agent_id=guard_store.scope.scope_id,
             block_ids=["guard_0"],
             snapshot_blocks=snapshots,
             actor_user_id="writer",
         )
-        async with store.sessions.begin() as archive:
-            assert not await store.try_archive_lock(archive)
-            assert not await store.has_reference(archive)
+        async with guard_store.sessions.begin() as archive:
+            assert not await guard_store.try_archive_lock(archive)
+            assert not await guard_store.has_reference(archive)
         await caller.rollback()
-    async with store.sessions.begin() as archive:
-        assert await store.try_archive_lock(archive)
-        assert not await store.has_reference(archive)
-        assert not await archive.scalar(sa.select(sa.exists().where(PromptConfig.agent_id == store.scope.scope_id)))
+    async with guard_store.sessions.begin() as archive:
+        assert await guard_store.try_archive_lock(archive)
+        assert not await guard_store.has_reference(archive)
+        assert not await archive.scalar(
+            sa.select(sa.exists().where(PromptConfig.agent_id == guard_store.scope.scope_id))
+        )
 
 
 @pytest.mark.protected_behavior("security-0086")
 @pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
-async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_none(store: _Store, kind: str) -> None:
-    await store.prepare_prompt("prompt-seed")
-    await store.prompt_batch("prompt-seed", [store.scope.model_dump()])
-    async with store.sessions.begin() as session:
-        await session.execute(store.state.update().values(archived=True))
-    snapshots = store.prompt_snapshots([None])
+async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_none(
+    guard_store: _Store, kind: str
+) -> None:
+    await guard_store.prepare_prompt("prompt-seed")
+    await guard_store.prompt_batch("prompt-seed", [guard_store.scope.model_dump()])
+    async with guard_store.sessions.begin() as session:
+        await session.execute(guard_store.state.update().values(archived=True))
+    snapshots = guard_store.prompt_snapshots([None])
     snapshots[0]["body"] = "Forbidden replacement"
     with pytest.raises(ValueError, match="Scope is unavailable"):
         if kind == "prompt-seed":
-            async with store.sessions() as session:
-                await store.prompt_database().seed_agent_prompt_snapshot_in_session(
+            async with guard_store.sessions() as session:
+                await guard_store.prompt_database().seed_agent_prompt_snapshot_in_session(
                     session,
-                    agent_id=store.scope.scope_id,
+                    agent_id=guard_store.scope.scope_id,
                     block_ids=["guard_0"],
                     snapshot_blocks=snapshots,
                     actor_user_id="writer",
                 )
                 await session.commit()
         else:
-            await store.prompt_database().publish_tenant_prompt_config(
-                agent_id=store.scope.scope_id,
+            await guard_store.prompt_database().publish_tenant_prompt_config(
+                agent_id=guard_store.scope.scope_id,
                 agent_name="Guard",
                 block_ids=["guard_0"],
                 actor_user_id="writer",
@@ -1111,29 +1137,31 @@ async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_n
                 block_mutations=[{**snapshots[0], "action": "upsert", "expected_revision": 1, "available": False}],
                 db_backed_block_ids=[],
             )
-    async with store.sessions() as session:
-        block = await session.scalar(sa.select(PromptBlock).where(PromptBlock.owner_agent_id == store.scope.scope_id))
+    async with guard_store.sessions() as session:
+        block = await session.scalar(
+            sa.select(PromptBlock).where(PromptBlock.owner_agent_id == guard_store.scope.scope_id)
+        )
         assert (block.body, block.revision, block.available, block.owner_scope) == (
             "Instructions",
             1,
             True,
-            store.scope.model_dump(),
+            guard_store.scope.model_dump(),
         )
 
 
 @pytest.mark.protected_behavior("security-0082")
 @pytest.mark.parametrize("kind", ["reset", "delete"])
-async def test_prompt_history_release_does_not_require_an_active_owner(store: _Store, kind: str) -> None:
+async def test_prompt_history_release_does_not_require_an_active_owner(guard_store: _Store, kind: str) -> None:
     if kind == "reset":
-        await store.write("prompt-seed")
+        await guard_store.write("prompt-seed")
     else:
-        await store.write("prompt-create")
-    store.guard.calls = 0
-    async with store.sessions.begin() as session:
-        await session.execute(store.state.update().values(archived=True))
+        await guard_store.write("prompt-create")
+    guard_store.guard.calls = 0
+    async with guard_store.sessions.begin() as session:
+        await session.execute(guard_store.state.update().values(archived=True))
     if kind == "reset":
-        await store.prompt_database().publish_tenant_prompt_config(
-            agent_id=store.scope.scope_id,
+        await guard_store.prompt_database().publish_tenant_prompt_config(
+            agent_id=guard_store.scope.scope_id,
             agent_name="Guard",
             block_ids=[],
             actor_user_id="writer",
@@ -1142,15 +1170,15 @@ async def test_prompt_history_release_does_not_require_an_active_owner(store: _S
             db_backed_block_ids=[],
         )
     else:
-        assert await store.prompt_database().delete_prompt_block(
-            f"guard_{store.scope.scope_id.replace('-', '')}", expected_revision=1
+        assert await guard_store.prompt_database().delete_prompt_block(
+            f"guard_{guard_store.scope.scope_id.replace('-', '')}", expected_revision=1
         )
-    assert store.guard.calls == 0
-    async with store.sessions() as session:
+    assert guard_store.guard.calls == 0
+    async with guard_store.sessions() as session:
         assert not await session.scalar(
             sa.select(
                 sa.exists().where(
-                    PromptBlock.owner_scope["provider"].astext == store.provider, PromptBlock.is_active.is_(True)
+                    PromptBlock.owner_scope["provider"].astext == guard_store.provider, PromptBlock.is_active.is_(True)
                 )
             )
         )
@@ -1160,51 +1188,51 @@ async def test_prompt_history_release_does_not_require_an_active_owner(store: _S
 @pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
 @pytest.mark.parametrize("size", [1, 64])
 async def test_prompt_owner_validation_has_bounded_queries_and_one_complete_provider_batch(
-    store: _Store, kind: str, size: int
+    guard_store: _Store, kind: str, size: int
 ) -> None:
-    scopes = [store.scope] + [
-        ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4())) for _ in range(size - 1)
+    scopes = [guard_store.scope] + [
+        ScopeRef(provider=guard_store.provider, scope_type="node", scope_id=str(uuid.uuid4())) for _ in range(size - 1)
     ]
     if size > 1:
-        async with store.sessions.begin() as session:
+        async with guard_store.sessions.begin() as session:
             await session.execute(
-                store.state.insert(), [{"scope_id": scope.scope_id, "archived": False} for scope in scopes[1:]]
+                guard_store.state.insert(), [{"scope_id": scope.scope_id, "archived": False} for scope in scopes[1:]]
             )
-    await store.prepare_prompt(kind)
+    await guard_store.prepare_prompt(kind)
     selects = []
 
     def capture(_connection, _cursor, statement, *_args):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
 
-    engine = store.sessions.kw["bind"].sync_engine
+    engine = guard_store.sessions.kw["bind"].sync_engine
     sa.event.listen(engine, "before_cursor_execute", capture)
     try:
-        await store.prompt_batch(kind, [scope.model_dump() for scope in scopes])
+        await guard_store.prompt_batch(kind, [scope.model_dump() for scope in scopes])
     finally:
         sa.event.remove(engine, "before_cursor_execute", capture)
     assert len(selects) <= 5
-    assert store.guard.calls == 1
-    assert {request.scope.scope_id for request in store.guard.batches[0]} == {scope.scope_id for scope in scopes}
-    async with store.sessions() as session:
+    assert guard_store.guard.calls == 1
+    assert {request.scope.scope_id for request in guard_store.guard.batches[0]} == {scope.scope_id for scope in scopes}
+    async with guard_store.sessions() as session:
         assert (
             await session.scalar(
                 sa.select(sa.func.count())
                 .select_from(PromptBlock)
-                .where(PromptBlock.owner_agent_id == store.scope.scope_id)
+                .where(PromptBlock.owner_agent_id == guard_store.scope.scope_id)
             )
             == size
         )
 
 
 @pytest.mark.protected_behavior("security-0069")
-async def test_batch_guard_receives_all_references_once(store: _Store) -> None:
-    archived = ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
-    async with store.sessions.begin() as session:
-        await session.execute(store.state.insert().values(scope_id=archived.scope_id, archived=True))
-    async with store.sessions() as session:
+async def test_batch_guard_receives_all_references_once(guard_store: _Store) -> None:
+    archived = ScopeRef(provider=guard_store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
+    async with guard_store.sessions.begin() as session:
+        await session.execute(guard_store.state.insert().values(scope_id=archived.scope_id, archived=True))
+    async with guard_store.sessions() as session:
         with pytest.raises(ValueError, match="Scope is unavailable"):
             await validate_scope_writes_in_session(
-                session, (ScopeWriteRequest(scope=store.scope), ScopeWriteRequest(scope=archived)) * 32
+                session, (ScopeWriteRequest(scope=guard_store.scope), ScopeWriteRequest(scope=archived)) * 32
             )
-    assert store.guard.calls == 1
+    assert guard_store.guard.calls == 1

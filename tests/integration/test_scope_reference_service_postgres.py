@@ -107,7 +107,7 @@ class _Store:
 
 
 @pytest.fixture
-async def store():
+async def reference_store():
     url = require_env("BUDGET_TEST_DATABASE_URL", "scope storage runs against PostgreSQL")
     engine = create_async_engine(url.replace("postgresql://", "postgresql+asyncpg://", 1))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -131,97 +131,106 @@ async def store():
 
 
 @pytest.mark.parametrize("source", _SOURCES)
-async def test_each_formal_owner_blocks_archive_and_preserves_exact_namespace(store: _Store, source: str) -> None:
-    await store.seed(source)
-    assert await has_scope_references_in_session(store.session, scopes=[store.scope])
+async def test_each_formal_owner_blocks_archive_and_preserves_exact_namespace(
+    reference_store: _Store, source: str
+) -> None:
+    await reference_store.seed(source)
+    assert await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope])
     unrelated = []
     for key in ("provider", "scope_type", "scope_id"):
-        different = ScopeRef(**(store.scope.model_dump() | {key: f"other-{uuid.uuid4().hex}"}))
+        different = ScopeRef(**(reference_store.scope.model_dump() | {key: f"other-{uuid.uuid4().hex}"}))
         unrelated.append(different)
-        assert not await has_scope_references_in_session(store.session, scopes=[different])
-    assert not await has_scope_references_in_session(store.session, scopes=unrelated)
+        assert not await has_scope_references_in_session(reference_store.session, scopes=[different])
+    assert not await has_scope_references_in_session(reference_store.session, scopes=unrelated)
 
 
 @pytest.mark.parametrize("kind", ["skill", "artifact_type"])
-async def test_root_only_catalog_receipt_retains_its_exact_owner(store: _Store, kind: str) -> None:
-    await store.seed_catalog_receipt(kind)
-    assert await has_scope_references_in_session(store.session, scopes=[store.scope])
+async def test_root_only_catalog_receipt_retains_its_exact_owner(reference_store: _Store, kind: str) -> None:
+    await reference_store.seed_catalog_receipt(kind)
+    assert await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope])
     for key in ("provider", "scope_type", "scope_id"):
-        other = ScopeRef(**(store.scope.model_dump() | {key: f"other-{uuid.uuid4().hex}"}))
-        assert not await has_scope_references_in_session(store.session, scopes=[other])
-    async with store.sessions() as observer:
-        assert not await has_scope_references_in_session(observer, scopes=[store.scope])
+        other = ScopeRef(**(reference_store.scope.model_dump() | {key: f"other-{uuid.uuid4().hex}"}))
+        assert not await has_scope_references_in_session(reference_store.session, scopes=[other])
+    async with reference_store.sessions() as observer:
+        assert not await has_scope_references_in_session(observer, scopes=[reference_store.scope])
 
 
 @pytest.mark.parametrize("kind", ["skill", "artifact_type"])
 @pytest.mark.parametrize(
     "case", ["missing-definition", "ordinary-document", "wrong-type", "wrong-id", "non-text-type", "non-text-id"]
 )
-async def test_unrelated_receipt_metadata_does_not_claim_a_catalog_owner(store: _Store, kind: str, case: str) -> None:
+async def test_unrelated_receipt_metadata_does_not_claim_a_catalog_owner(
+    reference_store: _Store, kind: str, case: str
+) -> None:
     changes = {
         "ordinary-document": {"scoped_creation": False},
         "wrong-type": {"scoped_creation_scope_type": "other-type"},
         "wrong-id": {"scoped_creation_scope_id": "other-id"},
     }.get(case, {})
     if case == "non-text-type":
-        store.scope = ScopeRef(**(store.scope.model_dump() | {"scope_type": "17"}))
+        reference_store.scope = ScopeRef(**(reference_store.scope.model_dump() | {"scope_type": "17"}))
         changes = {"scoped_creation_scope_type": 17}
     elif case == "non-text-id":
-        store.scope = ScopeRef(**(store.scope.model_dump() | {"scope_id": "17"}))
+        reference_store.scope = ScopeRef(**(reference_store.scope.model_dump() | {"scope_id": "17"}))
         changes = {"scoped_creation_scope_id": 17}
-    await store.seed_catalog_receipt(kind, definition_exists=case != "missing-definition", **changes)
-    assert not await has_scope_references_in_session(store.session, scopes=[store.scope])
+    await reference_store.seed_catalog_receipt(kind, definition_exists=case != "missing-definition", **changes)
+    assert not await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope])
 
 
 @pytest.mark.parametrize("relation", ["included_external_scope_ids", "excluded_external_scope_ids"])
 async def test_related_binding_ids_match_their_provider_independently_of_owner_type(
-    store: _Store, relation: str
+    reference_store: _Store, relation: str
 ) -> None:
-    await store.seed("binding", scope_id="different-owner", **{relation: [store.scope.scope_id]})
-    assert await has_scope_references_in_session(store.session, scopes=[store.scope])
-    other_type = ScopeRef(**(store.scope.model_dump() | {"scope_type": "product"}))
-    assert await has_scope_references_in_session(store.session, scopes=[other_type])
-    other_provider = ScopeRef(**(store.scope.model_dump() | {"provider": "different-provider"}))
-    assert not await has_scope_references_in_session(store.session, scopes=[other_provider])
+    await reference_store.seed("binding", scope_id="different-owner", **{relation: [reference_store.scope.scope_id]})
+    assert await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope])
+    other_type = ScopeRef(**(reference_store.scope.model_dump() | {"scope_type": "product"}))
+    assert await has_scope_references_in_session(reference_store.session, scopes=[other_type])
+    other_provider = ScopeRef(**(reference_store.scope.model_dump() | {"provider": "different-provider"}))
+    assert not await has_scope_references_in_session(reference_store.session, scopes=[other_provider])
 
 
 @pytest.mark.parametrize("is_active", [True, False])
 async def test_prompt_tombstone_releases_ownership_but_unavailable_active_block_retains_it(
-    store: _Store, is_active: bool
+    reference_store: _Store, is_active: bool
 ) -> None:
-    await store.seed("prompt", is_active=is_active, available=False)
-    assert await has_scope_references_in_session(store.session, scopes=[store.scope]) is is_active
+    await reference_store.seed("prompt", is_active=is_active, available=False)
+    assert await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope]) is is_active
 
 
-async def test_query_sees_caller_uncommitted_ownership_without_committing_it(store: _Store) -> None:
-    await store.seed("override")
-    assert await has_scope_references_in_session(store.session, scopes=[store.scope])
-    async with store.sessions() as observer:
-        assert not await has_scope_references_in_session(observer, scopes=[store.scope])
-    await store.session.rollback()
-    assert not await has_scope_references_in_session(store.session, scopes=[store.scope])
+async def test_query_sees_caller_uncommitted_ownership_without_committing_it(reference_store: _Store) -> None:
+    await reference_store.seed("override")
+    assert await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope])
+    async with reference_store.sessions() as observer:
+        assert not await has_scope_references_in_session(observer, scopes=[reference_store.scope])
+    await reference_store.session.rollback()
+    assert not await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope])
 
 
-async def test_statement_count_stays_bounded_for_empty_single_duplicate_and_large_batches(store: _Store) -> None:
-    await store.seed_catalog_receipt("artifact_type")
+async def test_statement_count_stays_bounded_for_empty_single_duplicate_and_large_batches(
+    reference_store: _Store,
+) -> None:
+    await reference_store.seed_catalog_receipt("artifact_type")
     statements = []
 
     def record_statement(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
 
-    engine = store.session.bind.sync_engine
+    engine = reference_store.session.bind.sync_engine
     sa.event.listen(engine, "before_cursor_execute", record_statement)
     try:
-        assert not await has_scope_references_in_session(store.session, scopes=[])
+        assert not await has_scope_references_in_session(reference_store.session, scopes=[])
         assert statements == []
         for scopes in (
-            [store.scope],
-            [store.scope] * 64,
-            [ScopeRef(provider=store.scope.provider, scope_type="node", scope_id=str(uuid.uuid4())) for _ in range(63)]
-            + [store.scope],
+            [reference_store.scope],
+            [reference_store.scope] * 64,
+            [
+                ScopeRef(provider=reference_store.scope.provider, scope_type="node", scope_id=str(uuid.uuid4()))
+                for _ in range(63)
+            ]
+            + [reference_store.scope],
         ):
             statements.clear()
-            assert await has_scope_references_in_session(store.session, scopes=scopes)
+            assert await has_scope_references_in_session(reference_store.session, scopes=scopes)
             assert len(statements) == 1
     finally:
         sa.event.remove(engine, "before_cursor_execute", record_statement)

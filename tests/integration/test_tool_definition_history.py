@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
-async def history_api(processing_tenant):
+async def tool_history_api(processing_tenant):
     db = await get_database()
     await bootstrap_tenant(db)
     owner = authenticated_principal_fixture(
@@ -76,9 +76,9 @@ async def create(client, *, agent_id=None):
 
 
 async def test_tool_history_restores_source_without_rewinding_policy_credentials_or_assignments(
-    history_api, monkeypatch
+    tool_history_api, monkeypatch
 ):
-    client, owner, actor = history_api
+    client, owner, actor = tool_history_api
     db = await get_database()
     monkeypatch.setenv("ENCRYPTION_KEY", "ab" * 32)
     agent_id = str(uuid4())
@@ -190,8 +190,8 @@ async def test_tool_history_restores_source_without_rewinding_policy_credentials
         ).scalar_one() is True
 
 
-async def test_failed_audit_rolls_back_source_and_history_and_concurrent_restores_have_one_winner(history_api):
-    client, owner, _actor = history_api
+async def test_failed_audit_rolls_back_source_and_history_and_concurrent_restores_have_one_winner(tool_history_api):
+    client, owner, _actor = tool_history_api
     tool = await create(client)
     endpoint = f"/api/v1/tools/{tool['id']}"
     changed = await client.patch(endpoint, json={"expected_revision": 1, "function_code": code(tool["name"], 2)})
@@ -233,9 +233,9 @@ async def test_failed_audit_rolls_back_source_and_history_and_concurrent_restore
 
 
 async def test_history_migration_preserves_populated_definitions_and_legacy_grants_and_refuses_loss(
-    history_api, monkeypatch
+    tool_history_api, monkeypatch
 ):
-    client, _owner, _actor = history_api
+    client, _owner, _actor = tool_history_api
     created = await create(client)
     tool = await ToolService.get_tool(created["id"])
     assert tool is not None
@@ -295,9 +295,9 @@ async def test_history_migration_preserves_populated_definitions_and_legacy_gran
 
 
 async def test_archived_registration_retains_source_but_not_legacy_authority_or_foreign_ownership(
-    history_api, monkeypatch
+    tool_history_api, monkeypatch
 ):
-    client, owner, _actor = history_api
+    client, owner, _actor = tool_history_api
     db = await get_database()
     original = await create(client)
     async with db.async_session_factory() as session, session.begin():
@@ -385,8 +385,10 @@ async def test_archived_registration_retains_source_but_not_legacy_authority_or_
         assert unchanged is not None and unchanged.source == source and unchanged.archived_at is not None
 
 
-async def test_definition_audit_uses_locked_state_after_another_admin_changes_live_policy(history_api, monkeypatch):
-    client, owner, actor = history_api
+async def test_definition_audit_uses_locked_state_after_another_admin_changes_live_policy(
+    tool_history_api, monkeypatch
+):
+    client, owner, actor = tool_history_api
     created = await create(client)
     endpoint = f"/api/v1/tools/{created['id']}"
     prepared, release = threading.Event(), threading.Event()

@@ -32,7 +32,7 @@ _TENANT_MODEL = "openai/gpt-4o-mini"
 
 
 @pytest.fixture
-async def conversation():
+async def reconciliation_conversation():
     db = await get_database()
     identity = uuid4().hex
     user = canonical_test_user_id(f"reconcile-{identity}")
@@ -230,7 +230,7 @@ async def _record_terminal_attempt(db, *, tenant: str, phase: str, payload: dict
     return attempt_id
 
 
-async def test_claim_interrupted_before_its_freeze_is_released_and_backed_off(conversation):
+async def test_claim_interrupted_before_its_freeze_is_released_and_backed_off(reconciliation_conversation):
     """A killed worker between claiming and freezing leaves work retryable, not stranded.
 
     The fixture never calls ``abandon_maintenance``, which is what makes this
@@ -239,7 +239,7 @@ async def test_claim_interrupted_before_its_freeze_is_released_and_backed_off(co
     reach the reconciler in this state, and without this release nothing frees
     it, because the design refuses lease expiry.
     """
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
 
@@ -254,9 +254,9 @@ async def test_claim_interrupted_before_its_freeze_is_released_and_backed_off(co
     assert row["retry_not_before"] is not None
 
 
-async def test_frozen_claim_without_correlatable_evidence_stays_claimed(conversation):
+async def test_frozen_claim_without_correlatable_evidence_stays_claimed(reconciliation_conversation):
     """The containment contract: no proof means no release and no completion."""
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     await _freeze(db, claim)
@@ -272,9 +272,11 @@ async def test_frozen_claim_without_correlatable_evidence_stays_claimed(conversa
     assert row["reconcile_attempts"] == 1
 
 
-async def test_provider_settlement_then_crash_before_application_stays_parked(conversation, processing_tenant):
+async def test_provider_settlement_then_crash_before_application_stays_parked(
+    reconciliation_conversation, processing_tenant
+):
     """Settlement proves spend, not that a memory/Wiki effect or no-op committed."""
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     await _freeze(db, claim)
@@ -305,9 +307,11 @@ async def test_provider_settlement_then_crash_before_application_stays_parked(co
         ("wiki", "wiki_skipped_low_confidence"),
     ],
 )
-async def test_retained_validated_noop_then_crash_completes_without_replay(conversation, operation, outcome):
+async def test_retained_validated_noop_then_crash_completes_without_replay(
+    reconciliation_conversation, operation, outcome
+):
     """A validated no-op marker is sufficient; no provider redispatch is needed."""
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, operation)
     assert claim is not None
     frozen = await _freeze(db, claim)
@@ -328,9 +332,9 @@ async def test_retained_validated_noop_then_crash_completes_without_replay(conve
     assert row["application_outcome"] is None
 
 
-async def test_memory_effect_and_application_evidence_commit_before_cursor_completion(conversation):
+async def test_memory_effect_and_application_evidence_commit_before_cursor_completion(reconciliation_conversation):
     """The Memory rows and claim evidence share one transaction."""
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     frozen = await _freeze(db, claim)
@@ -364,12 +368,12 @@ async def test_memory_effect_and_application_evidence_commit_before_cursor_compl
     assert count == 1
 
 
-async def test_wiki_effect_and_application_evidence_commit_before_cursor_completion(conversation):
+async def test_wiki_effect_and_application_evidence_commit_before_cursor_completion(reconciliation_conversation):
     """The Wiki row and its claim evidence share one transaction."""
     from framework.execution.runtime_partition import PersonalScopePartition
     from framework.wiki.wiki_service import get_wiki_page, upsert_wiki_page
 
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "wiki")
     assert claim is not None
     frozen = await _freeze(db, claim)
@@ -397,12 +401,12 @@ async def test_wiki_effect_and_application_evidence_commit_before_cursor_complet
     assert row["application_outcome"] is None
 
 
-async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(conversation, monkeypatch):
+async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(reconciliation_conversation, monkeypatch):
     """A stale maintenance claim cannot write conversation content into its former partition."""
     from framework.execution.runtime_partition import PersonalScopePartition
     from framework.wiki.wiki_service import get_wiki_page, upsert_wiki_page
 
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     downtown = "scope:v1:sha256:" + "a" * 64
     airport = "scope:v1:sha256:" + "b" * 64
     async with db.async_session_factory() as session:
@@ -440,9 +444,11 @@ async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(convers
     assert (await _row(db, identity, "wiki"))["application_outcome"] is None
 
 
-async def test_settled_evidence_for_another_conversation_never_completes_this_claim(conversation, processing_tenant):
+async def test_settled_evidence_for_another_conversation_never_completes_this_claim(
+    reconciliation_conversation, processing_tenant
+):
     """A token whose outcome names a different conversation is not proof for this one."""
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     await _freeze(db, claim)
@@ -464,9 +470,9 @@ async def test_settled_evidence_for_another_conversation_never_completes_this_cl
     assert (await _row(db, identity))["claim_token"] == claim.token
 
 
-async def test_rejected_only_evidence_leaves_the_claim_parked(conversation, processing_tenant):
+async def test_rejected_only_evidence_leaves_the_claim_parked(reconciliation_conversation, processing_tenant):
     """A no-spend rejection cannot prove a sibling retry attempt was not dispatched."""
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     await _freeze(db, claim)
@@ -485,14 +491,14 @@ async def test_rejected_only_evidence_leaves_the_claim_parked(conversation, proc
     assert (await _row(db, identity))["claim_token"] == claim.token
 
 
-async def test_release_loses_the_fence_to_an_owner_that_froze_its_review(conversation):
+async def test_release_loses_the_fence_to_an_owner_that_froze_its_review(reconciliation_conversation):
     """The owner is alive after all: its freeze must win and keep the claim.
 
     Without the ``review_digest IS NULL`` recheck inside the release statement,
     a claim whose provider call is already in flight would be handed to another
     worker and paid for twice.
     """
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     stale = await progress.load_parked_claims(limit=10)
@@ -528,7 +534,9 @@ async def _put_down(claim, *, route: str, outcome: str) -> bool:
 
 
 @pytest.mark.parametrize("route", ["abandon", "finish"])
-async def test_repeated_failures_back_off_and_then_stop_admitting_the_operation(conversation, route: str):
+async def test_repeated_failures_back_off_and_then_stop_admitting_the_operation(
+    reconciliation_conversation, route: str
+):
     """A recurring failure must stop re-paying on every conversation event.
 
     Both routes that put a claim down without advancing it are covered, because
@@ -537,7 +545,7 @@ async def test_repeated_failures_back_off_and_then_stop_admitting_the_operation(
     accounting rule that lived only in ``finish_maintenance`` would leave the
     most common recurring failure spinning without a backoff at all.
     """
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     for expected_streak in range(1, progress.MAX_NO_PROGRESS_STREAK + 1):
         await _clear_backoff(db, identity)
         claim = await progress.claim_maintenance(identity, user, "memory")
@@ -553,8 +561,8 @@ async def test_repeated_failures_back_off_and_then_stop_admitting_the_operation(
 
 
 @pytest.mark.parametrize("route", ["abandon", "finish"])
-async def test_backoff_defers_the_next_claim_until_its_retry_time(conversation, route: str):
-    db, identity, user = conversation
+async def test_backoff_defers_the_next_claim_until_its_retry_time(reconciliation_conversation, route: str):
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     assert await _put_down(claim, route=route, outcome="preparation_error")
@@ -562,7 +570,7 @@ async def test_backoff_defers_the_next_claim_until_its_retry_time(conversation, 
     assert await progress.claim_maintenance(identity, user, "memory") is None
 
 
-async def test_abandoning_a_frozen_claim_still_consumes_the_retry_bound(conversation):
+async def test_abandoning_a_frozen_claim_still_consumes_the_retry_bound(reconciliation_conversation):
     """A pre-dispatch release after the freeze is still a failure, not progress.
 
     This is the shape the base added: a known failure arriving after the review
@@ -571,7 +579,7 @@ async def test_abandoning_a_frozen_claim_still_consumes_the_retry_bound(conversa
     failure — and it must clear the digest along with the token, or a reclaim
     would inherit a frozen interval it never reviewed.
     """
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     frozen = await _freeze(db, claim)
@@ -588,14 +596,14 @@ async def test_abandoning_a_frozen_claim_still_consumes_the_retry_bound(conversa
 @pytest.mark.parametrize(
     "outcome", ["insufficient_content", "cancelled_before_dispatch", "claim_acquisition_interrupted"]
 )
-async def test_benign_no_progress_outcome_does_not_consume_the_retry_bound(conversation, outcome: str):
+async def test_benign_no_progress_outcome_does_not_consume_the_retry_bound(reconciliation_conversation, outcome: str):
     """Short conversations and graceful drains must not suspend a healthy operation.
 
     A rollout cancels in-flight maintenance on every deploy. Charging that to
     the failure budget would suspend every busy conversation after eight
     uneventful restarts, which is a worse outage than the one being bounded.
     """
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     route = "finish" if outcome == "insufficient_content" else "abandon"
     for _ in range(3):
         claim = await progress.claim_maintenance(identity, user, "memory")
@@ -606,7 +614,7 @@ async def test_benign_no_progress_outcome_does_not_consume_the_retry_bound(conve
     assert row["retry_not_before"] is None
 
 
-async def test_claimable_work_check_agrees_with_what_can_actually_be_claimed(conversation):
+async def test_claimable_work_check_agrees_with_what_can_actually_be_claimed(reconciliation_conversation):
     """The post-run wake-up check must not promise work the admission bounds refuse.
 
     ``has_claimable_maintenance`` decides whether a finished run reschedules
@@ -614,7 +622,7 @@ async def test_claimable_work_check_agrees_with_what_can_actually_be_claimed(con
     ignored the no-progress bounds it would keep re-waking a suspended
     operation that ``claim_maintenance`` then declines, every single turn.
     """
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     # Enrolment happens on the first claim, so start by taking and cleanly
     # handing back a claim: source is unprocessed and nothing is backed off.
     claim = await progress.claim_maintenance(identity, user, "memory")
@@ -634,8 +642,8 @@ async def test_claimable_work_check_agrees_with_what_can_actually_be_claimed(con
     assert await progress.has_claimable_maintenance(identity, user) is True
 
 
-async def test_completion_resets_a_failure_streak(conversation):
-    db, identity, user = conversation
+async def test_completion_resets_a_failure_streak(reconciliation_conversation):
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     assert await progress.abandon_maintenance(claim, outcome="preparation_error")
@@ -705,9 +713,9 @@ async def test_reconciliation_statement_count_is_independent_of_parked_claim_cou
             await session.commit()
 
 
-async def test_stuck_claim_is_reported_after_repeated_unresolved_observations(conversation):
+async def test_stuck_claim_is_reported_after_repeated_unresolved_observations(reconciliation_conversation):
     """ "Parked forever" must become visible without ever authorizing a takeover."""
-    db, identity, user = conversation
+    db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
     await _freeze(db, claim)
@@ -723,7 +731,9 @@ async def test_stuck_claim_is_reported_after_repeated_unresolved_observations(co
     assert (await _row(db, identity))["claim_token"] == claim.token
 
 
-async def test_bounded_scan_reaches_a_newly_parked_claim_ahead_of_repeatedly_unresolved_ones(conversation):
+async def test_bounded_scan_reaches_a_newly_parked_claim_ahead_of_repeatedly_unresolved_ones(
+    reconciliation_conversation,
+):
     """A permanently unresolvable claim must not own the head of every bounded batch.
 
     Scanning by park time alone starves new work. ``record_unresolved_claims``
@@ -734,7 +744,7 @@ async def test_bounded_scan_reaches_a_newly_parked_claim_ahead_of_repeatedly_unr
     and fills every ``batch_limit`` pass ahead of claims parked later, including
     the cheap release-undispatched case this job exists to handle.
     """
-    db, stale_identity, stale_user = conversation
+    db, stale_identity, stale_user = reconciliation_conversation
     for operation in ("memory", "wiki"):
         stale_claim = await progress.claim_maintenance(stale_identity, stale_user, operation)
         assert stale_claim is not None

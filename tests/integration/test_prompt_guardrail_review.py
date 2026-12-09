@@ -73,10 +73,10 @@ async def _user_message(conversation_id: str, content: str) -> tuple[str, int]:
     return message_id, part.seq
 
 
-async def _user_message_reviews(tenant: str, conversation_id: str) -> dict[str, dict[str, Any] | None]:
+async def _user_message_reviews(review_tenant: str, conversation_id: str) -> dict[str, dict[str, Any] | None]:
     app = FastAPI()
     app.include_router(conversation_endpoints.router, prefix="/api/v1")
-    principal = authenticated_principal_fixture(user_id=_OWNER, tenant_name=tenant)
+    principal = authenticated_principal_fixture(user_id=_OWNER, tenant_name=review_tenant)
     app.dependency_overrides[conversation_endpoints.get_current_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
@@ -87,7 +87,7 @@ async def _user_message_reviews(tenant: str, conversation_id: str) -> dict[str, 
 
 
 @pytest.fixture
-async def tenant() -> AsyncIterator[str]:
+async def review_tenant() -> AsyncIterator[str]:
     name = os.environ["TENANT"]
     set_current_tenant(name)
     await close_database()
@@ -99,7 +99,7 @@ async def tenant() -> AsyncIterator[str]:
 
 
 async def test_review_reports_how_a_background_prompt_block_settled(
-    tenant: str, monkeypatch: pytest.MonkeyPatch
+    review_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(llm_evaluator, "call_guardrail_model", _block_verdict)
     db = await get_database()
@@ -121,7 +121,7 @@ async def test_review_reports_how_a_background_prompt_block_settled(
         )
         await prompt_block._run_prompt_guardrails(
             PromptGuardrailJob(
-                tenant=tenant,
+                tenant=review_tenant,
                 user_id=_OWNER,
                 agent_id=agent.id,
                 conversation_id=conversation.id,
@@ -185,7 +185,7 @@ async def test_review_reports_how_a_background_prompt_block_settled(
         error_message="replacement failed",
     )
 
-    reviews = await _user_message_reviews(tenant, conversation.id)
+    reviews = await _user_message_reviews(review_tenant, conversation.id)
 
     expected = {
         superseded_id: GuardrailEvaluationStatus.SUPERSEDED,
@@ -222,7 +222,7 @@ def _pending_record(status: GuardrailEvaluationStatus, activity_at: str) -> dict
     return {"guardrails": {"evaluations": {PROMPT_BACKGROUND_EVALUATION_KEY: record}}}
 
 
-async def test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot(tenant: str) -> None:
+async def test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot(review_tenant: str) -> None:
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER)
     stale_at = (utc_now_naive() - STALE_SETTLEMENT_AFTER - timedelta(minutes=1)).isoformat()
     snapshot = await ConversationService.create_run(
@@ -243,7 +243,7 @@ async def test_recovery_cannot_settle_a_claim_renewed_since_its_snapshot(tenant:
     )
 
 
-async def test_stale_settlements_recover_and_live_ones_keep_the_conversation_active(tenant: str) -> None:
+async def test_stale_settlements_recover_and_live_ones_keep_the_conversation_active(review_tenant: str) -> None:
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER)
     stale_at = (utc_now_naive() - STALE_SETTLEMENT_AFTER - timedelta(minutes=1)).isoformat()
     fresh_at = utc_now_naive().isoformat()

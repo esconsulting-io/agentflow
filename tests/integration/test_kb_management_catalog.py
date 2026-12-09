@@ -19,7 +19,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 
 @pytest.fixture
-def owner(processing_tenant, monkeypatch):
+def catalog_owner(processing_tenant, monkeypatch):
     async def forbid_initialization(*_args, **_kwargs):
         raise AssertionError("Catalog and metadata changes must not initialize an index")
 
@@ -54,14 +54,14 @@ async def _publish_empty(kb, database):
     ],
 )
 async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
-    source_kb, owner, processing_tenant, public, available, caller, visible
+    source_kb, catalog_owner, processing_tenant, public, available, caller, visible
 ):
     """The owner/admin can recover an empty paused KB; public or signed access cannot widen ownership."""
     kb, database = source_kb
     scope_id = "athens" if caller == "denied" else "foreign" if caller == "foreign_scope" else None
-    await _set_access(kb, owner, public=public, available=available, scope_id=scope_id)
+    await _set_access(kb, catalog_owner, public=public, available=available, scope_id=scope_id)
     await _publish_empty(kb, database)
-    principal = owner
+    principal = catalog_owner
     if caller in {"admin", "other"}:
         principal = authenticated_principal_fixture(
             user_id="auth0|catalog-other",
@@ -69,7 +69,7 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
             token_scopes=("agentflow:admin",) if caller == "admin" else (),
         )
     elif caller == "denied":
-        principal = _with_denials(owner, [kb.id], resource_type="knowledge_base")
+        principal = _with_denials(catalog_owner, [kb.id], resource_type="knowledge_base")
     before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
     response = await _request(principal, "GET", params={"management_view": True})
     assert response.status_code == 200, response.text
@@ -101,14 +101,16 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
 
 
 @pytest.mark.parametrize("source_count", [1, 128])
-async def test_catalog_counts_retained_sources_after_file_policy_in_bounded_reads(source_kb, owner, source_count):
+async def test_catalog_counts_retained_sources_after_file_policy_in_bounded_reads(
+    source_kb, catalog_owner, source_count
+):
     """Retained failed/empty originals count separately from chunks, without denied file counts or per-file I/O."""
-    await _assert_retained_source_counts(source_kb, owner, source_count)
+    await _assert_retained_source_counts(source_kb, catalog_owner, source_count)
 
 
-async def _assert_retained_source_counts(source_kb, owner, source_count):
+async def _assert_retained_source_counts(source_kb, catalog_owner, source_count):
     kb, database = source_kb
-    await _set_access(kb, owner, scope_id="athens")
+    await _set_access(kb, catalog_owner, scope_id="athens")
     sources = [_source(kb.id, f"doc-{index:04}") for index in range(source_count)]
     versions = await _register(kb.id, sources)
     await _write(database, sources[0], versions[0])
@@ -135,7 +137,8 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
         )
         await session.commit()
     principal = _with_denials(
-        owner, [f"{kb.id}/hidden-id", "Hidden pricing.pdf", "hidden/path.pdf", f"{uuid4()}/{sources[0].document_id}"]
+        catalog_owner,
+        [f"{kb.id}/hidden-id", "Hidden pricing.pdf", "hidden/path.pdf", f"{uuid4()}/{sources[0].document_id}"],
     )
     before = (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources
     db = await get_database()
@@ -177,16 +180,16 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
     assert (await read_source_file_page(kb_id=UUID(kb.id), limit=1000)).sources == before
 
 
-async def test_catalog_projects_visible_sources_independently_of_global_job_state(source_kb, owner):
+async def test_catalog_projects_visible_sources_independently_of_global_job_state(source_kb, catalog_owner):
     """Visible-file state ignores denied/removed files and global job state without changing indexed counts."""
     kb, database = source_kb
-    await _set_access(kb, owner, scope_id="athens")
+    await _set_access(kb, catalog_owner, scope_id="athens")
     sources = [_source(kb.id, identity) for identity in ("original", "added", "hidden", "removed")]
     versions = await _register(kb.id, sources)
     for source, version in zip(sources, versions, strict=True):
         await _write(database, source, version)
     await database.retire_source(version=versions[-1])
-    principal = _with_denials(owner, [f"{kb.id}/hidden"])
+    principal = _with_denials(catalog_owner, [f"{kb.id}/hidden"])
     from framework.knowledge.processing_status import write_processing_status
 
     async with get_async_session() as session:
@@ -223,18 +226,18 @@ async def test_catalog_projects_visible_sources_independently_of_global_job_stat
 
 
 async def test_catalog_filters_signed_kb_decisions_before_pagination_and_preserves_id_precedence(
-    source_kb, owner, processing_tenant
+    source_kb, catalog_owner, processing_tenant
 ):
     """A denied newest KB cannot empty a page; an explicit ID decision still wins over a name decision."""
     kb, _database = source_kb
-    await _set_access(kb, owner, scope_id="athens")
+    await _set_access(kb, catalog_owner, scope_id="athens")
     denied = make_knowledge_base(
         name=f"hidden-{uuid4()}", description="Hidden catalog fixture", tenant=processing_tenant
     )
     await denied.save_to_database()
     try:
-        await _set_access(denied, owner, scope_id="athens")
-        principal = _with_denials(owner, [denied.id], resource_type="knowledge_base")
+        await _set_access(denied, catalog_owner, scope_id="athens")
+        principal = _with_denials(catalog_owner, [denied.id], resource_type="knowledge_base")
         response = await _request(principal, "GET", params={"management_view": True, "limit": 1})
         assert response.status_code == 200, response.text
         assert [row["id"] for row in response.json()] == [kb.id]
@@ -262,16 +265,16 @@ async def test_catalog_filters_signed_kb_decisions_before_pagination_and_preserv
 
 
 async def test_empty_metadata_and_availability_updates_preserve_index_state(
-    source_kb, owner, processing_tenant, monkeypatch
+    source_kb, catalog_owner, processing_tenant, monkeypatch
 ):
     """Editing or pausing an empty KB cannot reactivate search or rewrite its retained source generations."""
     from app.endpoints.knowledge_bases import update as update_endpoint
 
     kb, database = source_kb
-    await _set_access(kb, owner, public=True)
+    await _set_access(kb, catalog_owner, public=True)
     await _publish_empty(kb, database)
     before = (await read_source_file_page(kb_id=UUID(kb.id))).sources
-    update = await _request(owner, "PATCH", f"/{kb.id}", json={"description": "Updated empty source guidance"})
+    update = await _request(catalog_owner, "PATCH", f"/{kb.id}", json={"description": "Updated empty source guidance"})
     assert update.status_code == 200, update.text
     assert update.json()["description"] == "Updated empty source guidance"
     assert update.json()["editable"] is True
@@ -279,7 +282,7 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
     read_only = await _request(reader, "PATCH", f"/{kb.id}", json={"description": "Unauthorized public edit"})
     assert read_only.status_code == 404, read_only.text
     assert read_only.json()["code"] == "knowledge_base_not_found"
-    forbidden = await _request(owner, "PATCH", f"/{kb.id}", json={"available": False})
+    forbidden = await _request(catalog_owner, "PATCH", f"/{kb.id}", json={"available": False})
     assert forbidden.status_code == 403, forbidden.text
     assert forbidden.json()["code"] == "permission_denied"
     admin = authenticated_principal_fixture(
@@ -307,18 +310,18 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
     assert (await read_source_file_page(kb_id=UUID(kb.id))).sources == before
 
 
-async def test_provisional_kb_is_absent_from_management_reads_and_mutations(source_kb, owner):
+async def test_provisional_kb_is_absent_from_management_reads_and_mutations(source_kb, catalog_owner):
     """An unfinished creation cannot become editable, visible, or available through the management exception."""
     kb, _database = source_kb
-    await _set_access(kb, owner)
+    await _set_access(kb, catalog_owner)
     async with get_async_session() as session:
         await session.execute(sa.text("UPDATE knowledge_bases SET is_active=false WHERE id=:id"), {"id": UUID(kb.id)})
         await session.commit()
-    catalog = await _request(owner, "GET", params={"management_view": True})
+    catalog = await _request(catalog_owner, "GET", params={"management_view": True})
     assert catalog.status_code == 200 and catalog.json() == []
-    detail = await _request(owner, "GET", f"/{kb.id}")
+    detail = await _request(catalog_owner, "GET", f"/{kb.id}")
     assert detail.status_code == 404, detail.text
-    update = await _request(owner, "PATCH", f"/{kb.id}", json={"description": "Must not publish"})
+    update = await _request(catalog_owner, "PATCH", f"/{kb.id}", json={"description": "Must not publish"})
     assert update.status_code == 404, update.text
     assert update.json()["code"] == "knowledge_base_not_found"
     db = await get_database()
@@ -326,7 +329,9 @@ async def test_provisional_kb_is_absent_from_management_reads_and_mutations(sour
 
 
 @pytest.mark.parametrize("literal", ["%", "_", "\\"])
-async def test_catalog_search_matches_literal_text_and_applies_offset(source_kb, owner, processing_tenant, literal):
+async def test_catalog_search_matches_literal_text_and_applies_offset(
+    source_kb, catalog_owner, processing_tenant, literal
+):
     """Search punctuation cannot match a different KB, and the database must apply the requested page offset."""
     kb, _database = source_kb
     needle = f"Supplier{literal}renewal"
@@ -335,17 +340,17 @@ async def test_catalog_search_matches_literal_text_and_applies_offset(source_kb,
     )
     await decoy.save_to_database()
     try:
-        await _set_access(kb, owner)
-        await _set_access(decoy, owner)
+        await _set_access(kb, catalog_owner)
+        await _set_access(decoy, catalog_owner)
         async with get_async_session() as session:
             await session.execute(
                 sa.text("UPDATE knowledge_bases SET name=:name WHERE id=:id"), {"name": needle, "id": UUID(kb.id)}
             )
             await session.commit()
-        first = await _request(owner, "GET", params={"search": needle, "limit": 1, "offset": 0})
+        first = await _request(catalog_owner, "GET", params={"search": needle, "limit": 1, "offset": 0})
         assert first.status_code == 200, first.text
         assert [(row["id"], row["name"]) for row in first.json()] == [(kb.id, needle)]
-        after = await _request(owner, "GET", params={"search": needle, "limit": 1, "offset": 1})
+        after = await _request(catalog_owner, "GET", params={"search": needle, "limit": 1, "offset": 1})
         assert after.status_code == 200 and after.json() == []
     finally:
         async with get_async_session() as session:

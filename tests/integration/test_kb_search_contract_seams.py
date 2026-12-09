@@ -37,7 +37,7 @@ TENANT = os.getenv("TENANT", "")
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context(monkeypatch: pytest.MonkeyPatch):
+def _tenant_with_embedding_policy(monkeypatch: pytest.MonkeyPatch):
     set_current_tenant(TENANT)
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={DEFAULT_EMBEDDING_MODEL}))
     yield

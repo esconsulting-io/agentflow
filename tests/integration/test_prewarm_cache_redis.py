@@ -25,7 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.fixture
-async def shared_redis(monkeypatch: pytest.MonkeyPatch):
+async def prewarm_run(monkeypatch: pytest.MonkeyPatch):
     redis_url = require_session_redis_url("the prewarm cache is shared through a real Redis")
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
@@ -54,13 +54,13 @@ async def _warm(tenant_id: str) -> dict:
 
 
 async def test_a_repeat_warm_of_the_same_prefix_sends_no_provider_request(
-    monkeypatch: pytest.MonkeyPatch, shared_redis: str
+    monkeypatch: pytest.MonkeyPatch, prewarm_run: str
 ) -> None:
     agent = _FakeAgent("anthropic/claude-opus-4-8")
     _patch_prewarm_dependencies(monkeypatch, agent)
 
-    first = await _warm(f"tenant-{shared_redis}")
-    second = await _warm(f"tenant-{shared_redis}")
+    first = await _warm(f"tenant-{prewarm_run}")
+    second = await _warm(f"tenant-{prewarm_run}")
 
     assert first == {"status": "scheduled", "model": "anthropic/claude-opus-4-8"}
     assert second == {"status": "warm", "model": "anthropic/claude-opus-4-8"}
@@ -68,13 +68,13 @@ async def test_a_repeat_warm_of_the_same_prefix_sends_no_provider_request(
 
 
 async def test_another_tenant_or_a_changed_prefix_still_warms(
-    monkeypatch: pytest.MonkeyPatch, shared_redis: str
+    monkeypatch: pytest.MonkeyPatch, prewarm_run: str
 ) -> None:
     agent = _FakeAgent("openai/gpt-5.4")
     _patch_prewarm_dependencies(monkeypatch, agent)
-    await _warm(f"tenant-a-{shared_redis}")
+    await _warm(f"tenant-a-{prewarm_run}")
 
-    other_tenant = await _warm(f"tenant-b-{shared_redis}")
+    other_tenant = await _warm(f"tenant-b-{prewarm_run}")
     monkeypatch.setattr(
         agent,
         "_resolve_selected_tool_definitions",
@@ -82,21 +82,21 @@ async def test_another_tenant_or_a_changed_prefix_still_warms(
             {"type": "function", "function": {"name": "do_other_thing"}}
         ],
     )
-    changed_prefix = await _warm(f"tenant-a-{shared_redis}")
+    changed_prefix = await _warm(f"tenant-a-{prewarm_run}")
 
     assert other_tenant["status"] == "scheduled"
     assert changed_prefix["status"] == "scheduled"
     assert len(agent.llm_service.response_kwargs) == 3
 
 
-async def test_a_changed_agent_reasoning_warms_again(monkeypatch: pytest.MonkeyPatch, shared_redis: str) -> None:
+async def test_a_changed_agent_reasoning_warms_again(monkeypatch: pytest.MonkeyPatch, prewarm_run: str) -> None:
     """Adaptive-thinking caches are keyed on effort, so a claim for one effort must not stand in for another."""
     agent = _FakeAgent("anthropic/claude-opus-4-8")
     _patch_prewarm_dependencies(monkeypatch, agent)
-    await _warm(f"tenant-{shared_redis}")
+    await _warm(f"tenant-{prewarm_run}")
 
     agent.config.llm_config["reasoning"] = {"mode": "effort", "effort": "high"}
-    changed_reasoning = await _warm(f"tenant-{shared_redis}")
+    changed_reasoning = await _warm(f"tenant-{prewarm_run}")
 
     assert changed_reasoning["status"] == "scheduled"
     assert len(agent.llm_service.chat_kwargs) == 2

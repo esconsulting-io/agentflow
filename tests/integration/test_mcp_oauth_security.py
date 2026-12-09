@@ -140,7 +140,7 @@ def tenant_and_encryption(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
+def oauth_provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
     provider = Provider()
 
     async def public_url(url: str) -> str:
@@ -173,9 +173,9 @@ async def server() -> AsyncIterator[Any]:
     [("read write", "read", ["read write"]), (None, "read", ["read"]), (None, None, None)],
 )
 async def test_authorization_never_requests_all_advertised_as_scopes(
-    provider: Provider, server: Any, configured: str | None, challenge: str | None, expected: list[str] | None
+    oauth_provider: Provider, server: Any, configured: str | None, challenge: str | None, expected: list[str] | None
 ):
-    provider.challenge_scope = challenge
+    oauth_provider.challenge_scope = challenge
     if configured is not None:
         server = await McpService.update_server(server.id, oauth_scopes=configured)
     started = await start_authorization(
@@ -189,11 +189,11 @@ async def test_authorization_never_requests_all_advertised_as_scopes(
 
 
 @pytest.mark.parametrize("forged", ["issuer", "resource"])
-async def test_discovery_rejects_a_forged_identity(provider: Provider, server: Any, forged: str):
+async def test_discovery_rejects_a_forged_identity(oauth_provider: Provider, server: Any, forged: str):
     if forged == "issuer":
-        provider.issuer = "https://attacker.example.com"
+        oauth_provider.issuer = "https://attacker.example.com"
     else:
-        provider.resource = "https://attacker.example.com/mcp"
+        oauth_provider.resource = "https://attacker.example.com/mcp"
     with pytest.raises(McpOauthFlowError, match="does not match"):
         await discover_authorization_server(server)
 
@@ -227,14 +227,14 @@ async def _grant(server: Any, *, legacy: bool = False, client_id: str = "test-cl
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_disconnect_revokes_refresh_then_access(provider: Provider, server: Any, legacy: bool):
+async def test_disconnect_revokes_refresh_then_access(oauth_provider: Provider, server: Any, legacy: bool):
     credential = await _grant(server, legacy=legacy)
     assert await oauth_flow.revoke_oauth_credentials(server, [credential]) == "revoked"
-    assert provider.revocations == [("refresh_token", "initial-refresh"), ("access_token", "rejected-access")]
+    assert oauth_provider.revocations == [("refresh_token", "initial-refresh"), ("access_token", "rejected-access")]
 
 
 @pytest.mark.parametrize("second_rejection", [False, True])
-async def test_runtime_401_refreshes_and_replays_once(provider: Provider, server: Any, second_rejection: bool):
+async def test_runtime_401_refreshes_and_replays_once(oauth_provider: Provider, server: Any, second_rejection: bool):
     credential = await _grant(server)
     discovery = McpDiscoveryResult(
         server_name="provider",
@@ -268,7 +268,7 @@ async def test_runtime_401_refreshes_and_replays_once(provider: Provider, server
         ),
         require_approval=False,
     )
-    provider.reject_refreshed = second_rejection
+    oauth_provider.reject_refreshed = second_rejection
     runtime = build_tool_runtime_context(
         call_id="oauth-retry",
         tenant_id=session_tenant(),
@@ -277,7 +277,7 @@ async def test_runtime_401_refreshes_and_replays_once(provider: Provider, server
     )
 
     async def request(_client: Any, connected_server: Any, headers: dict[str, str]):
-        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=provider.app)) as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=oauth_provider.app)) as client:
             response = await client.post(connected_server.endpoint_url, headers=headers)
             try:
                 response.raise_for_status()
@@ -293,13 +293,13 @@ async def test_runtime_401_refreshes_and_replays_once(provider: Provider, server
         assert await tool.request_server(request, runtime=runtime, execution_timeout=tool.execution_timeout) == {
             "result": "authorized"
         }
-    assert provider.refreshes == ["initial-refresh"]
-    assert provider.authorizations == ["Bearer rejected-access", "Bearer fresh-access"]
+    assert oauth_provider.refreshes == ["initial-refresh"]
+    assert oauth_provider.authorizations == ["Bearer rejected-access", "Bearer fresh-access"]
     persisted = await McpService.get_credential(server_id=server.id, credential_id=credential.id, user_id=USER)
     assert persisted.status == ("needs_reauth" if second_rejection else "active")
 
 
-async def test_concurrent_users_share_one_encrypted_dynamic_registration(provider: Provider, server: Any):
+async def test_concurrent_users_share_one_encrypted_dynamic_registration(oauth_provider: Provider, server: Any):
     async def connect(user_id: str):
         return await start_authorization(
             server=server,
@@ -310,7 +310,7 @@ async def test_concurrent_users_share_one_encrypted_dynamic_registration(provide
         )
 
     first, second = await asyncio.gather(connect("first-user"), connect("second-user"))
-    assert len(provider.registrations) == 1
+    assert len(oauth_provider.registrations) == 1
     assert parse_qs(urlsplit(first.authorization_url).query)["client_id"] == ["test-client-1"]
     assert parse_qs(urlsplit(second.authorization_url).query)["client_id"] == ["test-client-1"]
     async with (await get_database()).async_session_factory() as session:
@@ -331,8 +331,8 @@ async def test_concurrent_users_share_one_encrypted_dynamic_registration(provide
     )
 
 
-async def test_cimd_uses_public_document_without_dynamic_registration(provider: Provider, server: Any):
-    provider.cimd_supported = True
+async def test_cimd_uses_public_document_without_dynamic_registration(oauth_provider: Provider, server: Any):
+    oauth_provider.cimd_supported = True
     started = await start_authorization(
         server=server,
         credential_scope="user",
@@ -343,11 +343,11 @@ async def test_cimd_uses_public_document_without_dynamic_registration(provider: 
     assert parse_qs(urlsplit(started.authorization_url).query)["client_id"] == [
         "https://agentflow.oauth-security.example.com/api/v1/mcp/oauth/client-metadata"
     ]
-    assert provider.registrations == []
+    assert oauth_provider.registrations == []
 
 
 async def test_invalid_client_discards_only_rejected_registration_and_next_connect_registers_again(
-    provider: Provider,
+    oauth_provider: Provider,
     server: Any,
 ):
     started = await start_authorization(
@@ -357,7 +357,7 @@ async def test_invalid_client_discards_only_rejected_registration_and_next_conne
         redirect_uri=CALLBACK,
         completion_url="https://app.example.com/done",
     )
-    provider.reject_client = True
+    oauth_provider.reject_client = True
     with pytest.raises(McpOauthFlowError, match="invalid_client"):
         await oauth_flow.exchange_authorization_pending_completion(
             server=server,
@@ -367,7 +367,7 @@ async def test_invalid_client_discards_only_rejected_registration_and_next_conne
             state=started.state,
             redirect_uri=CALLBACK,
         )
-    provider.reject_client = False
+    oauth_provider.reject_client = False
     restarted = await start_authorization(
         server=server,
         credential_scope="user",
@@ -375,17 +375,19 @@ async def test_invalid_client_discards_only_rejected_registration_and_next_conne
         redirect_uri=CALLBACK,
         completion_url="https://app.example.com/done",
     )
-    assert len(provider.registrations) == 2
+    assert len(oauth_provider.registrations) == 2
     assert parse_qs(urlsplit(restarted.authorization_url).query)["client_id"] == ["test-client-2"]
 
 
-async def test_discovery_preserves_issuer_response_requirement(provider: Provider, server: Any):
-    provider.requires_issuer = True
+async def test_discovery_preserves_issuer_response_requirement(oauth_provider: Provider, server: Any):
+    oauth_provider.requires_issuer = True
     discovered = await discover_authorization_server(server)
     assert discovered.authorization_response_iss_parameter_supported is True
 
 
-async def test_refresh_invalid_client_invalidates_cached_registration_before_reconnect(provider: Provider, server: Any):
+async def test_refresh_invalid_client_invalidates_cached_registration_before_reconnect(
+    oauth_provider: Provider, server: Any
+):
     await start_authorization(
         server=server,
         credential_scope="user",
@@ -394,10 +396,10 @@ async def test_refresh_invalid_client_invalidates_cached_registration_before_rec
         completion_url="https://app.example.com/done",
     )
     credential = await _grant(server, client_id="test-client-1")
-    provider.token_error = "invalid_client"
+    oauth_provider.token_error = "invalid_client"
     with pytest.raises(token_refresh.McpReauthRequiredError):
         await token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="runtime_401")
-    provider.token_error = None
+    oauth_provider.token_error = None
     restarted = await start_authorization(
         server=server,
         credential_scope="user",
@@ -405,7 +407,7 @@ async def test_refresh_invalid_client_invalidates_cached_registration_before_rec
         redirect_uri=CALLBACK,
         completion_url="https://app.example.com/done",
     )
-    assert len(provider.registrations) == 2
+    assert len(oauth_provider.registrations) == 2
     assert parse_qs(urlsplit(restarted.authorization_url).query)["client_id"] == ["test-client-2"]
     persisted = await McpService.get_credential(server_id=server.id, credential_id=credential.id, user_id=USER)
     assert persisted.status == "needs_reauth"
@@ -438,28 +440,28 @@ async def _wait_for_refresh_lock_waiter(credential):
 @pytest.mark.protected_behavior("security-0437")
 @pytest.mark.protected_behavior("security-0443")
 async def test_database_lock_single_flights_concurrent_rejected_token_refreshes(
-    provider: Provider, server: Any, monkeypatch
+    oauth_provider: Provider, server: Any, monkeypatch
 ):
     async def forbidden_redis():
         raise AssertionError("OAuth refresh ownership must not depend on Redis availability")
 
     monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", forbidden_redis)
     credential = await _grant(server)
-    provider.refresh_started = asyncio.Event()
-    provider.allow_refresh = asyncio.Event()
+    oauth_provider.refresh_started = asyncio.Event()
+    oauth_provider.allow_refresh = asyncio.Event()
     first = asyncio.create_task(
         token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="runtime_401")
     )
-    await provider.refresh_started.wait()
+    await oauth_provider.refresh_started.wait()
     second = asyncio.create_task(
         token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="runtime_401")
     )
     try:
         await _wait_for_refresh_lock_waiter(credential)
     finally:
-        provider.allow_refresh.set()
+        oauth_provider.allow_refresh.set()
     results = await asyncio.gather(first, second)
-    assert provider.refreshes == ["initial-refresh"]
+    assert oauth_provider.refreshes == ["initial-refresh"]
     assert [result.plaintext_payload()["tokens"]["access_token"] for result in results] == [
         "fresh-access",
         "fresh-access",
@@ -469,7 +471,7 @@ async def test_database_lock_single_flights_concurrent_rejected_token_refreshes(
 @pytest.mark.parametrize("target", ["credential", "server"])
 async def test_disconnect_waits_for_rotation_and_revokes_latest_tokens(
     monkeypatch: pytest.MonkeyPatch,
-    provider: Provider,
+    oauth_provider: Provider,
     server: Any,
     target: str,
 ):
@@ -483,12 +485,12 @@ async def test_disconnect_waits_for_rotation_and_revokes_latest_tokens(
     monkeypatch.setattr(mcp_servers, "_require_mcp_admin", admin)
     principal = authenticated_principal_fixture(user_id="oauth-admin", tenant_name=session_tenant())
     credential = await _grant(server)
-    provider.refresh_started = asyncio.Event()
-    provider.allow_refresh = asyncio.Event()
+    oauth_provider.refresh_started = asyncio.Event()
+    oauth_provider.allow_refresh = asyncio.Event()
     refresh = asyncio.create_task(
         token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="runtime_401")
     )
-    await provider.refresh_started.wait()
+    await oauth_provider.refresh_started.wait()
     if target == "credential":
         delete = asyncio.create_task(mcp_servers.delete_mcp_credential(server.id, uuid.UUID(credential.id), principal))
     else:
@@ -496,24 +498,24 @@ async def test_disconnect_waits_for_rotation_and_revokes_latest_tokens(
     try:
         await _wait_for_refresh_lock_waiter(credential)
     finally:
-        provider.allow_refresh.set()
+        oauth_provider.allow_refresh.set()
     _, response = await asyncio.gather(refresh, delete)
     assert response.status_code == 204
     assert response.headers["Mcp-Revocation-Status"] == "revoked"
-    assert provider.revocations == [("refresh_token", "fresh-refresh"), ("access_token", "fresh-access")]
+    assert oauth_provider.revocations == [("refresh_token", "fresh-refresh"), ("access_token", "fresh-access")]
     assert await McpService.get_credential(server_id=server.id, credential_id=credential.id, user_id=USER) is None
 
 
-async def test_rotating_refresh_cannot_overwrite_a_reconnected_grant(provider: Provider, server: Any):
+async def test_rotating_refresh_cannot_overwrite_a_reconnected_grant(oauth_provider: Provider, server: Any):
     credential = await _grant(server)
-    provider.refresh_started = asyncio.Event()
-    provider.allow_refresh = asyncio.Event()
+    oauth_provider.refresh_started = asyncio.Event()
+    oauth_provider.allow_refresh = asyncio.Event()
     refresh = asyncio.create_task(
         token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="runtime_401")
     )
-    await provider.refresh_started.wait()
+    await oauth_provider.refresh_started.wait()
     replacement = await _grant(server, client_id="replacement-client")
-    provider.allow_refresh.set()
+    oauth_provider.allow_refresh.set()
     with pytest.raises(token_refresh.McpTokenRefreshError, match="changed while its token was refreshing"):
         await refresh
     persisted = await McpService.get_credential(server_id=server.id, credential_id=replacement.id, user_id=USER)
@@ -522,7 +524,7 @@ async def test_rotating_refresh_cannot_overwrite_a_reconnected_grant(provider: P
 
 
 async def test_pending_discovery_refresh_preserves_pending_status_and_revocation_endpoint(
-    provider: Provider, server: Any
+    oauth_provider: Provider, server: Any
 ):
     credential = await _grant(server, status="pending_projection")
     payload = credential.plaintext_payload()
@@ -560,14 +562,14 @@ async def test_pending_discovery_refresh_preserves_pending_status_and_revocation
 
 @pytest.mark.protected_behavior("security-0363")
 @pytest.mark.protected_behavior("security-0374")
-async def test_rotating_refresh_cannot_reactivate_disabled_grant(provider: Provider, server: Any):
+async def test_rotating_refresh_cannot_reactivate_disabled_grant(oauth_provider: Provider, server: Any):
     credential = await _grant(server)
-    provider.refresh_started = asyncio.Event()
-    provider.allow_refresh = asyncio.Event()
+    oauth_provider.refresh_started = asyncio.Event()
+    oauth_provider.allow_refresh = asyncio.Event()
     refreshing = asyncio.create_task(
         token_refresh.refresh_oauth_credential(server=server, credential=credential, reason="runtime_401")
     )
-    await provider.refresh_started.wait()
+    await oauth_provider.refresh_started.wait()
     try:
         await McpService.update_credential(
             server_id=server.id,
@@ -577,7 +579,7 @@ async def test_rotating_refresh_cannot_reactivate_disabled_grant(provider: Provi
             status="disabled",
         )
     finally:
-        provider.allow_refresh.set()
+        oauth_provider.allow_refresh.set()
     with pytest.raises(token_refresh.McpTokenRefreshError, match="changed"):
         await refreshing
     persisted = await McpService.get_credential(server_id=server.id, credential_id=credential.id, user_id=USER)
@@ -593,7 +595,7 @@ async def test_rotating_refresh_cannot_reactivate_disabled_grant(provider: Provi
 
 
 async def test_pending_credential_serializes_for_admin_and_self_without_exposing_tokens(
-    provider: Provider, server: Any
+    oauth_provider: Provider, server: Any
 ):
     from app.api_errors import ApiError, api_error_handler
     from app.endpoints.mcp_servers import router
