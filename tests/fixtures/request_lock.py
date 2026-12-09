@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 from framework.execution.request_lock import RequestLockLease
 
@@ -37,3 +38,28 @@ def request_lock_outcomes(*outcomes: bool | BaseException) -> Callable[..., Awai
         return await grant_request_lock(**kwargs) if outcome else None
 
     return _acquire
+
+
+_LOCK_KEY_PREFIX = "agentflow_request_lock:"
+
+
+class _ReleaseRecordingRedis:
+    """Redis stand-in that answers only the release compare-and-delete, reporting each to ``release``."""
+
+    def __init__(self, release: Callable[..., Awaitable[Any]]) -> None:
+        self._release = release
+
+    async def eval(self, _script: str, _numkeys: int, key: str, owner_token: str) -> int:
+        tenant_id, identity = key.removeprefix(_LOCK_KEY_PREFIX).split(":", 1)
+        conversation_id, message_id = identity.rsplit(":", 1)
+        await self._release(tenant_id, conversation_id, message_id, owner_token=owner_token)
+        return 1
+
+
+def record_request_lock_releases(monkeypatch: Any, release: Callable[..., Awaitable[Any]]) -> None:
+    """Fake the request lock's Redis so each lease release reports ``(tenant_id, conversation_id, message_id,
+    owner_token=)`` to ``release``. Pair with a stubbed acquire such as :func:`grant_request_lock`."""
+    monkeypatch.setattr(
+        "framework.execution.request_lock.get_shared_redis",
+        AsyncMock(return_value=_ReleaseRecordingRedis(release)),
+    )

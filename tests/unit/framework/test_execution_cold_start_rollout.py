@@ -26,7 +26,7 @@ from framework.tools.tool_manager import ToolManager
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
-from tests.fixtures.request_lock import grant_request_lock
+from tests.fixtures.request_lock import grant_request_lock, record_request_lock_releases
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
@@ -35,12 +35,6 @@ from tests.fixtures.settings import user_settings_fixture
 def _no_stored_system_prompts(monkeypatch):
     monkeypatch.setattr(prep_mod, "core_memory_withdrawal_revision", AsyncMock(return_value="0"))
     monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.agents._prompt_mixin.load_conversation_system_prompt", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.agents._prompt_mixin.load_latest_root_system_prompt", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        "framework.agents._prompt_mixin.store_conversation_system_prompt",
-        AsyncMock(side_effect=lambda _conversation_id, _scope_key, prompt: prompt),
-    )
 
 
 def _without_completion_instant(payloads: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
@@ -646,13 +640,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
             ),
         )
 
-    async def _fake_rebuild_history(  # noqa: ARG001
-        conversation_id,
-        parent_call_id=None,
-        min_seq=None,
-        user_timezone=None,
-        conversation=None,
-    ):
+    async def _fake_rebuild_history(conversation_id, *, conversation, checkpoint):  # noqa: ARG001
         return [
             {"role": "user", "content": "u1", SEQ_KEY: 1},
             {"role": "assistant", "content": "a1", SEQ_KEY: 2},
@@ -709,10 +697,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
 
     monkeypatch.setattr(exec_mod, "init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
-    # Existing conversation (was_created=False) → the turn-serialization guard
-    # runs; report no in-flight run so the turn proceeds.
-    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
+    monkeypatch.setattr(prep_mod, "rebuild_root_history", _fake_rebuild_history)
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _noop_persist_final_assistant_turn)
     monkeypatch.setattr(Agent, "_log_final_metrics", _noop_log_final_metrics)
@@ -724,20 +709,23 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         "framework.services.execution_service.ExecutionService.record_agent_text_segment",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
+    # No persisted message to replay and no in-flight run on the conversation.
+    monkeypatch.setattr(ConversationService, "get_conversation_part", AsyncMock(return_value=None))
+    monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
+    # The completed turn persisted no root text for the response payload.
+    monkeypatch.setattr(ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
-    from framework.execution import request_lock as request_dedup_module
 
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "_release_lock", _fake_release_request_lock)
+    record_request_lock_releases(monkeypatch, _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(
         prep_mod.ConversationService,
@@ -751,7 +739,6 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "build_request_context", lambda **_kwargs: prompt_context)
-    monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
@@ -852,20 +839,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
         return exec_mod.ConversationResolveResult(was_created=False, conversation=_FakeConversation())
 
-    # Existing-conversation path triggers an Agent._rebuild_llm_history_from_parts
-    # call. Without stubbing it the test reaches the real PostgreSQL session and
-    # picks up cross-event-loop asyncpg connections leaked by earlier tests in
-    # the suite, manifesting as a flaky "attached to a different loop" failure.
-    async def _fake_rebuild_history(  # noqa: ARG001
-        conversation_id,
-        parent_call_id=None,
-        min_seq=None,
-        user_timezone=None,
-        conversation=None,
-    ):
-        return []
-
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
+    # The existing conversation has no persisted history; without this the
+    # rebuild reaches the real PostgreSQL session.
+    monkeypatch.setattr(prep_mod, "rebuild_root_history", AsyncMock(return_value=[]))
 
     async def _fake_fetch_user_profile():
         return None
@@ -915,17 +891,18 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     bind_kb_scope = AsyncMock()
     monkeypatch.setattr(exec_mod, "bind_knowledge_base_scope_authority", bind_kb_scope)
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
-    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
+    # No persisted message to replay and no in-flight run on the conversation.
+    monkeypatch.setattr(ConversationService, "get_conversation_part", AsyncMock(return_value=None))
+    monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
-    from framework.execution import request_lock as request_dedup_module
 
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "_release_lock", _fake_release_request_lock)
+    record_request_lock_releases(monkeypatch, _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(
         prep_mod.ConversationService,
@@ -955,8 +932,6 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     )
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _fake_try_acquire_sse_slot)
     monkeypatch.setattr(det_mod, "create_sse_response", _identity_sse_response)
-    # Continuation path runs the turn-serialization guard; no run is in flight.
-    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
 
     request = exec_mod.BaseAgentRequest(
         message="Need earlier context",
