@@ -17,6 +17,7 @@ These run the real middlewares against tiny Starlette/ASGI apps:
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -64,7 +65,7 @@ class _RecordingTracer:
 @pytest.fixture
 def recording_tracer(monkeypatch: pytest.MonkeyPatch) -> _RecordingTracer:
     tracer = _RecordingTracer()
-    monkeypatch.setattr(tracing, "_tracer", lambda: tracer)
+    monkeypatch.setattr(tracing, "observability_backend", lambda: SimpleNamespace(tracer=tracer))
     return tracer
 
 

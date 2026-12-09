@@ -16,6 +16,11 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 from tests.fixtures.sse_capacity import install_sse_capacity
 
 
+def _model_resolver(model: str) -> SimpleNamespace:
+    """The tenant LLM service's model resolution, answering ``model`` for any request."""
+    return SimpleNamespace(resolve_model=AsyncMock(return_value=SimpleNamespace(model=model)))
+
+
 def _request(*, stream: bool) -> llm.LLMChatRequest:
     return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=stream)
 
@@ -65,9 +70,7 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=_acquire),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
@@ -82,9 +85,7 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(HTTPException) as exc_info,
@@ -102,9 +103,7 @@ async def test_llm_chat_non_streaming_preserves_user_budget_exception():
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         pytest.raises(UserBudgetLimitReached),
     ):
         await llm.llm_chat(_request(stream=False), _http_request(), current_user=_user())
@@ -116,9 +115,7 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(UserBudgetLimitReached),
@@ -156,9 +153,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
@@ -191,9 +186,7 @@ async def test_llm_chat_forwards_request_messages_without_identity_injection():
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
     ):
         await llm.llm_chat(_request(stream=False), _http_request(), current_user=current_user)
 
@@ -233,9 +226,7 @@ async def test_production_stream_admission_refuses_redis_outage_before_provider(
     service = SimpleNamespace(create_chat_completion=AsyncMock())
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         pytest.raises(HTTPException) as rejected,
     ):
         await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())

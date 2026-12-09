@@ -355,8 +355,8 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch(
-            "framework.observability.llmobs._load_llmobs",
-            return_value=SimpleNamespace(annotate=fake_annotate_llmobs_span),
+            "framework.observability.llmobs.observability_backend",
+            return_value=SimpleNamespace(llm_observability=SimpleNamespace(annotate=fake_annotate_llmobs_span)),
         ),
         patch("config.settings.settings.DD_LLMOBS_CAPTURE_CONTENT", True),
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),

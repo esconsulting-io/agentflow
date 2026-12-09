@@ -50,7 +50,7 @@ async def test_miss_then_hit_sequence_emits_both_events(_mock_metrics_client):
     this is the core regression signal the dashboard will watch."""
     kb = _make_mock_kb("docs", "kb-1")
 
-    with patch("framework.knowledge.kb_registry._tenant_key", return_value="tenant_a"):
+    with patch("framework.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
         # Cold miss before register.
         assert kb_registry.get_by_id("kb-1") is None
         await kb_registry.register(kb, auto_initialize=False)
@@ -70,7 +70,7 @@ async def test_get_composite_emits_single_metric_with_composite_tag(_mock_metric
     both underlying lookups would double-count every name-lookup call and
     inflate the miss rate on the dashboard. Pin the single-emit contract."""
     kb = _make_mock_kb("docs", "kb-1")
-    with patch("framework.knowledge.kb_registry._tenant_key", return_value="tenant_a"):
+    with patch("framework.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
         await kb_registry.register(kb, auto_initialize=False)
         # Name lookup via the composite helper — id path misses, name path hits.
         result = kb_registry.get("docs")
@@ -88,7 +88,7 @@ async def test_get_composite_emits_single_metric_with_composite_tag(_mock_metric
 
 
 async def test_get_composite_miss_emits_composite_miss(_mock_metrics_client):
-    with patch("framework.knowledge.kb_registry._tenant_key", return_value="tenant_a"):
+    with patch("framework.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
         result = kb_registry.get("never-registered")
 
     assert result is None

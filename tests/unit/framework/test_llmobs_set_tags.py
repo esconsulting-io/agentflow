@@ -17,6 +17,7 @@ them in a single ``Span.set_tags(dict)`` call rather than looping with
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -51,7 +52,7 @@ class _RecordingSpan:
 @pytest.fixture
 def disabled_llmobs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force the fallback path: ``_load_llmobs`` returns ``None``."""
-    monkeypatch.setattr(llmobs, "_load_llmobs", lambda: None)
+    monkeypatch.setattr(llmobs, "observability_backend", lambda: SimpleNamespace(llm_observability=None))
 
 
 @pytest.mark.parametrize("capture", [False, True])
@@ -64,7 +65,7 @@ def test_span_capture_policy_covers_creation_and_later_annotations(monkeypatch, 
     exporter = Mock()
     span = _RecordingSpan()
     exporter.tool.return_value = nullcontext(span)
-    monkeypatch.setattr(llmobs, "_load_llmobs", lambda: exporter)
+    monkeypatch.setattr(llmobs, "observability_backend", lambda: SimpleNamespace(llm_observability=exporter))
     monkeypatch.setattr(settings, "DD_LLMOBS_CAPTURE_CONTENT", capture)
 
     handle = llmobs.start_llmobs_span("tool", name="example", input_data={"query": "private input"})

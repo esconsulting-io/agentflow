@@ -699,14 +699,14 @@ class TestKnowledgeBaseTenantIsolation:
         kb_b = self._make_mock_kb("docs", "kb-b")
 
         with patch(
-            "framework.knowledge.kb_registry._tenant_key",
+            "framework.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_a",
         ):
             await kb_registry.register(kb_a, auto_initialize=False)
             assert kb_registry.get("docs") is kb_a
 
         with patch(
-            "framework.knowledge.kb_registry._tenant_key",
+            "framework.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_b",
         ):
             assert kb_registry.get("docs") is None
@@ -715,7 +715,7 @@ class TestKnowledgeBaseTenantIsolation:
             assert kb_registry.get("docs") is kb_b
 
         with patch(
-            "framework.knowledge.kb_registry._tenant_key",
+            "framework.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_a",
         ):
             assert kb_registry.get("docs") is kb_a
@@ -730,7 +730,7 @@ class TestKnowledgeBaseTenantIsolation:
         kb_registry._registry.name_to_id["tenant_b"] = {"B": "kb-b"}
 
         with patch(
-            "framework.knowledge.kb_registry._tenant_key",
+            "framework.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_a",
         ):
             kb_registry.clear()

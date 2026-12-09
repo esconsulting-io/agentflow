@@ -293,7 +293,7 @@ async def test_agent_core_changes_commit_once_and_audit_exact_values(monkeypatch
     audit = AsyncMock()
     monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
     monkeypatch.setattr(edit_settings_module, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", invalidate)
+    monkeypatch.setattr(edit_settings_module, "invalidate_runtime_caches_after_commit", invalidate)
     monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
 
     result = await edit_settings_module.edit_settings(
@@ -318,7 +318,10 @@ async def test_agent_core_changes_commit_once_and_audit_exact_values(monkeypatch
         "max_turns": 20,
     }
     commit.assert_awaited_once()
-    invalidate.assert_awaited_once_with(_AGENT_ID, tools=False)
+    invalidate.assert_awaited_once()
+    assert invalidate.await_args.args == (_AGENT_ID,)
+    assert invalidate.await_args.kwargs["tools"] is False
+    assert invalidate.await_args.kwargs["operation"] == "edit_settings"
     audit.assert_awaited_once()
     assert audit.await_args.kwargs["before"] == {"response.voice": "efficient", "model.maxTurns": 12}
     assert audit.await_args.kwargs["after"] == {"response.voice": "professional", "model.maxTurns": 20}
@@ -391,7 +394,7 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
     monkeypatch.setattr(edit_settings_module, "validate_knowledge_base_ids", validate_kbs)
     monkeypatch.setattr(edit_settings_module, "validate_skill_ids", validate_skills)
     monkeypatch.setattr(edit_settings_module, "validate_artifact_ids", validate_artifacts)
-    monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", invalidate)
+    monkeypatch.setattr(edit_settings_module, "invalidate_runtime_caches_after_commit", invalidate)
     monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
 
     result = await edit_settings_module.edit_settings(
@@ -428,7 +431,10 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
         "artifact_ids": [_ARTIFACT_ID],
     }
     commit.assert_awaited_once()
-    invalidate.assert_awaited_once_with(_AGENT_ID, tools=True)
+    invalidate.assert_awaited_once()
+    assert invalidate.await_args.args == (_AGENT_ID,)
+    assert invalidate.await_args.kwargs["tools"] is True
+    assert invalidate.await_args.kwargs["operation"] == "edit_settings"
     audit.assert_awaited_once()
 
 
@@ -450,7 +456,7 @@ async def test_kb_edit_reports_retained_assignment_outside_run_selection(
         AsyncMock(side_effect=lambda kb_ids: kb_ids),
     )
     monkeypatch.setattr(edit_settings_module, "runtime_visible_knowledge_base_ids", lambda kb_ids: kb_ids)
-    monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", AsyncMock())
+    monkeypatch.setattr(edit_settings_module, "invalidate_runtime_caches_after_commit", AsyncMock())
     monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
 
     set_knowledge_bases([_KB_ID])
@@ -488,7 +494,7 @@ async def test_single_resource_change_does_not_load_or_validate_unselected_resou
     monkeypatch.setattr(edit_settings_module, "validate_knowledge_base_ids", validate_kbs)
     monkeypatch.setattr(edit_settings_module, "validate_skill_ids", validate_skills)
     monkeypatch.setattr(edit_settings_module, "validate_artifact_ids", validate_artifacts)
-    monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", AsyncMock())
+    monkeypatch.setattr(edit_settings_module, "invalidate_runtime_caches_after_commit", AsyncMock())
     monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", AsyncMock())
 
     await edit_settings_module.edit_settings(

@@ -22,6 +22,11 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.asyncio]
 
 
+def _model_resolver(model: str) -> SimpleNamespace:
+    """The tenant LLM service's model resolution, answering ``model`` for any request."""
+    return SimpleNamespace(resolve_model=AsyncMock(return_value=SimpleNamespace(model=model)))
+
+
 def _request(*, top_p: float | None = None) -> llm.LLMChatRequest:
     return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=False, top_p=top_p)
 
@@ -60,9 +65,7 @@ async def _invoke(principal: AuthenticatedPrincipal):
     )
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         patch.object(llm, "_emit_llm_chat_completion_observability", Mock()),
     ):
         return await llm.llm_chat(_request(), _http_request(), current_user=principal), service
@@ -89,7 +92,7 @@ async def test_llm_chat_forwards_authenticated_principal_to_model_resolution():
     resolve_model = AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(llm, "_resolve_request_model", new=resolve_model),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: SimpleNamespace(resolve_model=resolve_model)),
         patch.object(llm, "_emit_llm_chat_completion_observability", Mock()),
     ):
         response = await llm.llm_chat(_request(), _http_request(), current_user=principal)
@@ -111,9 +114,7 @@ async def test_llm_chat_rejects_top_p_after_effective_model_resolution():
     service = SimpleNamespace(create_chat_completion=AsyncMock())
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
-        patch.object(
-            llm, "_resolve_request_model", new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
-        ),
+        patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
         pytest.raises(HTTPException) as exc_info,
     ):
         await llm.llm_chat(_request(top_p=0.8), _http_request(), current_user=principal)

@@ -402,7 +402,7 @@ async def test_propagates_non_primary_key_unique_violation_for_retry() -> None:
 @pytest.mark.asyncio
 async def test_absorbs_foreign_key_violation_only_when_conversation_absent(monkeypatch) -> None:
     monkeypatch.setattr(
-        "framework.services.outbox_handlers._conversation_exists",
+        "framework.services.outbox_handlers.conversation_exists",
         _AsyncReturn(False),
     )
     exc = _wrap_asyncpg(ForeignKeyViolationError("conversation_id fk"))
@@ -415,7 +415,7 @@ async def test_retries_foreign_key_violation_when_conversation_still_exists(monk
     """An FK error while the conversation row is present must NOT discard the
     write — a different FK or a transient gap would otherwise lose a real row."""
     monkeypatch.setattr(
-        "framework.services.outbox_handlers._conversation_exists",
+        "framework.services.outbox_handlers.conversation_exists",
         _AsyncReturn(True),
     )
     exc = _wrap_asyncpg(ForeignKeyViolationError("some other fk"))
