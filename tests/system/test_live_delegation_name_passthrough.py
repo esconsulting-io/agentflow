@@ -36,16 +36,18 @@ RESOLVER_DESCRIPTION = (
 
 
 @pytest_asyncio.fixture
-async def client() -> AsyncIterator[httpx.AsyncClient]:
+async def live_delegation_client() -> AsyncIterator[httpx.AsyncClient]:
     url = os.environ["AGENTFLOW_DELEGATION_LIVE_URL"]
     assert urlsplit(url).hostname in {"localhost", "127.0.0.1"}, "Use an isolated local server, never a shared tenant"
     async with httpx.AsyncClient(base_url=f"{url.rstrip('/')}/api/v1", timeout=300) as live_client:
         yield live_client
 
 
-async def delegations(client: httpx.AsyncClient, email_description: str) -> tuple[list[str], dict[str, str]]:
+async def delegations(
+    live_delegation_client: httpx.AsyncClient, email_description: str
+) -> tuple[list[str], dict[str, str]]:
     """Return MainAgent's top-level calls in order (suffix stripped) and each call's input."""
-    response = await client.get("/agents")
+    response = await live_delegation_client.get("/agents")
     assert response.status_code == 200, response.text
     parent = next(row["id"] for row in response.json() if row["name"] == "MainAgent")
     suffix = uuid.uuid4().hex[:8]
@@ -53,7 +55,7 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
     conversation_id: str | None = None
     try:
         for name, description in (("CrmLookup", RESOLVER_DESCRIPTION), ("EmailDesk", email_description)):
-            response = await client.post(
+            response = await live_delegation_client.post(
                 "/agents",
                 json={
                     "name": f"{name}{suffix}",
@@ -69,10 +71,12 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
             )
             assert response.status_code == 201, response.text
             created.append(response.json()["id"])
-        response = await client.post("/conversations", json={"agent_id": parent, "origin_type": "user_chat"})
+        response = await live_delegation_client.post(
+            "/conversations", json={"agent_id": parent, "origin_type": "user_chat"}
+        )
         assert response.status_code == 200, response.text
         conversation_id = response.json()["conversation"]["id"]
-        response = await client.post(
+        response = await live_delegation_client.post(
             f"/agents/{parent}/chat",
             json={
                 "message": QUERY,
@@ -85,7 +89,7 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
         # Turn events reach the timeline through the persistence outbox, after the chat response.
         root = None
         for _ in range(TIMELINE_POLLS):
-            response = await client.get(f"/conversations/{conversation_id}/timeline")
+            response = await live_delegation_client.get(f"/conversations/{conversation_id}/timeline")
             assert response.status_code == 200, response.text
             events = [
                 event
@@ -106,22 +110,26 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
         return names, inputs
     finally:
         if conversation_id is not None:
-            response = await client.delete(f"/conversations/{conversation_id}")
+            response = await live_delegation_client.delete(f"/conversations/{conversation_id}")
             assert response.status_code == 204, response.text
         for agent_id in created:
-            response = await client.delete(f"/agents/{agent_id}")
+            response = await live_delegation_client.delete(f"/agents/{agent_id}")
             assert response.status_code == 204, response.text
 
 
-async def test_resolving_sub_agent_receives_the_name_without_a_prior_lookup(client) -> None:
+async def test_resolving_sub_agent_receives_the_name_without_a_prior_lookup(live_delegation_client) -> None:
     """Fails if MainAgent pre-resolves a name for a sub-agent whose description says it resolves names."""
-    names, inputs = await delegations(client, f"{EMAIL_DESCRIPTION} Resolves account and contact names itself.")
+    names, inputs = await delegations(
+        live_delegation_client, f"{EMAIL_DESCRIPTION} Resolves account and contact names itself."
+    )
     assert "EmailDesk" in names, names
     assert "CrmLookup" not in names[: names.index("EmailDesk")], names
     assert "Acme" in inputs["EmailDesk"], inputs
 
 
-async def test_non_resolving_sub_agent_gets_the_name_resolved_first(client) -> None:
+async def test_non_resolving_sub_agent_gets_the_name_resolved_first(live_delegation_client) -> None:
     """Fails if MainAgent hands a bare name to a sub-agent that needs the ID and cannot resolve it."""
-    names, _ = await delegations(client, f"{EMAIL_DESCRIPTION} Requires the CRM account ID of the account.")
+    names, _ = await delegations(
+        live_delegation_client, f"{EMAIL_DESCRIPTION} Requires the CRM account ID of the account."
+    )
     assert names and names[0] == "CrmLookup", names

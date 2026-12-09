@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -25,13 +24,6 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
 AGENT_ID = "agent-1"
-
-
-@pytest.fixture
-async def asgi_client() -> AsyncIterator[AsyncClient]:
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
 
 
 @pytest.fixture

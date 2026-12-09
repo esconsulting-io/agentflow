@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,10 +10,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 import pytest
 
-from app.asgi import app
 from app.endpoints import (
     attachment_access as attachment_access_endpoints,
     attachments as attachments_endpoints,
@@ -25,13 +23,6 @@ import framework.services.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
-
-
-@pytest.fixture
-async def asgi_client() -> AsyncIterator[AsyncClient]:
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
 
 
 @pytest.fixture

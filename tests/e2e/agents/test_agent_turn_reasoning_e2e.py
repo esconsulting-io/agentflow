@@ -85,7 +85,7 @@ def _mark() -> Capture:
 
 
 @pytest_asyncio.fixture
-async def client() -> AsyncIterator[httpx.AsyncClient]:
+async def stack_client() -> AsyncIterator[httpx.AsyncClient]:
     url = os.environ["AGENTFLOW_E2E_BASE_URL"]
     assert urlsplit(url).hostname in {"localhost", "127.0.0.1"}, "Use an isolated local server, never a shared tenant"
     async with httpx.AsyncClient(
@@ -95,29 +95,29 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
         yield live_client
 
 
-async def _agent_ids(client: httpx.AsyncClient) -> dict[str, str]:
-    response = await client.get("/agents")
+async def _agent_ids(stack_client: httpx.AsyncClient) -> dict[str, str]:
+    response = await stack_client.get("/agents")
     assert response.status_code == 200, response.text
     return {row["name"]: row["id"] for row in response.json()}
 
 
 @pytest_asyncio.fixture
-async def main_id(client: httpx.AsyncClient) -> str:
-    return (await _agent_ids(client))["MainAgent"]
+async def main_id(stack_client: httpx.AsyncClient) -> str:
+    return (await _agent_ids(stack_client))["MainAgent"]
 
 
 @pytest_asyncio.fixture
-async def created(client: httpx.AsyncClient) -> AsyncIterator[list[tuple[str, str]]]:
+async def created(stack_client: httpx.AsyncClient) -> AsyncIterator[list[tuple[str, str]]]:
     """(parent_id, agent_id) of every disposable sub-agent, deleted children first."""
     rows: list[tuple[str, str]] = []
     yield rows
     for _parent, agent in reversed(rows):
-        response = await client.delete(f"/agents/{agent}")
+        response = await stack_client.delete(f"/agents/{agent}")
         assert response.status_code == 204, response.text
 
 
 async def _sub_agent(
-    client: httpx.AsyncClient,
+    stack_client: httpx.AsyncClient,
     created: list[tuple[str, str]],
     parent: str,
     *,
@@ -129,7 +129,7 @@ async def _sub_agent(
     llm_config: dict[str, Any] = {"model": _CHILD_MODEL, "max_tokens": 2000}
     if reasoning is not None:
         llm_config["reasoning"] = reasoning
-    response = await client.post(
+    response = await stack_client.post(
         "/agents",
         json={
             "name": name,
@@ -150,7 +150,7 @@ async def _sub_agent(
 
 
 async def _chat(
-    client: httpx.AsyncClient,
+    stack_client: httpx.AsyncClient,
     agent_id: str,
     message: str,
     *,
@@ -173,7 +173,7 @@ async def _chat(
         body["model"] = model
     conversation_id: str | None = None
     succeeded = False
-    async with client.stream("POST", f"/agents/{agent_id}/chat", json=body) as response:
+    async with stack_client.stream("POST", f"/agents/{agent_id}/chat", json=body) as response:
         assert response.status_code == 200, (await response.aread()).decode()[:500]
         async for line in response.aiter_lines():
             if not line.startswith("data: "):
@@ -188,12 +188,12 @@ async def _chat(
 
 
 async def _usage(
-    client: httpx.AsyncClient, conversation_id: str, agent_names: set[str], *, call_id_prefix: str = ""
+    stack_client: httpx.AsyncClient, conversation_id: str, agent_names: set[str], *, call_id_prefix: str = ""
 ) -> list[dict[str, Any]]:
     """Agent-turn usage events of one conversation, waiting until each named agent has one with ``call_id_prefix``."""
     deadline = time.monotonic() + 120
     while True:
-        response = await client.get("/admin/usage/events", params={"range": "7d", "limit": 500})
+        response = await stack_client.get("/admin/usage/events", params={"range": "7d", "limit": 500})
         assert response.status_code == 200, response.text
         events = [
             event
@@ -225,18 +225,18 @@ def _delegate(*names: str, background: bool = False) -> str:
     )
 
 
-async def test_default_turn_sends_the_catalog_effort_to_primary_and_child(client, main_id, created) -> None:
+async def test_default_turn_sends_the_catalog_effort_to_primary_and_child(stack_client, main_id, created) -> None:
     """Fails when an agent turn without request or saved reasoning stops sending its model's default effort."""
-    child = await _sub_agent(client, created, main_id, role="default")
+    child = await _sub_agent(stack_client, created, main_id, role="default")
     capture = _mark()
 
-    conversation_id = await _chat(client, main_id, _delegate(child))
+    conversation_id = await _chat(stack_client, main_id, _delegate(child))
 
     main_turns = capture.agent_turns("MainAgent", "openai/gpt-5.4")
     child_turns = capture.agent_turns(child, _CHILD_MODEL)
     assert main_turns and child_turns
     assert set(_efforts(main_turns + child_turns)) == {"low"}
-    events = await _usage(client, conversation_id, {"MainAgent", child})
+    events = await _usage(stack_client, conversation_id, {"MainAgent", child})
     assert {(event["metadata"]["reasoning_mode"], event["metadata"]["reasoning_effort"]) for event in events} == {
         ("enabled", "low")
     }
@@ -257,26 +257,30 @@ async def test_default_turn_sends_the_catalog_effort_to_primary_and_child(client
     [({"mode": "effort", "effort": "medium"}, "medium"), ({"mode": "disabled"}, "none")],
 )
 async def test_composer_reasoning_applies_to_the_primary_agent_only(
-    client, main_id, created, composer, primary_effort
+    stack_client, main_id, created, composer, primary_effort
 ) -> None:
     """Fails when the composer effort stops reaching MainAgent or starts reaching its children."""
-    child = await _sub_agent(client, created, main_id, role="plain")
+    child = await _sub_agent(stack_client, created, main_id, role="plain")
     capture = _mark()
 
-    await _chat(client, main_id, _delegate(child), reasoning=composer)
+    await _chat(stack_client, main_id, _delegate(child), reasoning=composer)
 
     assert set(_efforts(capture.agent_turns("MainAgent", "openai/gpt-5.4"))) == {primary_effort}
     assert set(_efforts(capture.agent_turns(child, _CHILD_MODEL))) == {"low"}
 
 
-async def test_saved_child_reasoning_wins_and_opt_outs_hold(client, main_id, created) -> None:
+async def test_saved_child_reasoning_wins_and_opt_outs_hold(stack_client, main_id, created) -> None:
     """Fails when a sub-agent's saved effort, disabled or omitted is replaced by a default or the composer."""
-    medium = await _sub_agent(client, created, main_id, role="medium", reasoning={"mode": "effort", "effort": "medium"})
-    disabled = await _sub_agent(client, created, main_id, role="off", reasoning={"mode": "disabled"})
-    omitted = await _sub_agent(client, created, main_id, role="omit", reasoning={"mode": "omitted"})
+    medium = await _sub_agent(
+        stack_client, created, main_id, role="medium", reasoning={"mode": "effort", "effort": "medium"}
+    )
+    disabled = await _sub_agent(stack_client, created, main_id, role="off", reasoning={"mode": "disabled"})
+    omitted = await _sub_agent(stack_client, created, main_id, role="omit", reasoning={"mode": "omitted"})
     capture = _mark()
 
-    await _chat(client, main_id, _delegate(medium, disabled, omitted), reasoning={"mode": "effort", "effort": "high"})
+    await _chat(
+        stack_client, main_id, _delegate(medium, disabled, omitted), reasoning={"mode": "effort", "effort": "high"}
+    )
 
     assert set(_efforts(capture.agent_turns("MainAgent", "openai/gpt-5.4"))) == {"high"}
     assert set(_efforts(capture.agent_turns(medium, _CHILD_MODEL))) == {"medium"}
@@ -285,25 +289,25 @@ async def test_saved_child_reasoning_wins_and_opt_outs_hold(client, main_id, cre
     assert omitted_turns and all("reasoning" not in turn for turn in omitted_turns)
 
 
-async def test_sub_agent_selected_as_chat_agent_owns_the_composer_effort(client, main_id, created) -> None:
+async def test_sub_agent_selected_as_chat_agent_owns_the_composer_effort(stack_client, main_id, created) -> None:
     """Fails when a sub-agent chatted with directly loses the composer effort, or passes it to its own child."""
-    primary = await _sub_agent(client, created, main_id, role="primary")
+    primary = await _sub_agent(stack_client, created, main_id, role="primary")
     primary_id = created[-1][1]
-    grandchild = await _sub_agent(client, created, primary_id, role="grand")
+    grandchild = await _sub_agent(stack_client, created, primary_id, role="grand")
     capture = _mark()
 
-    await _chat(client, primary_id, _delegate(grandchild), reasoning={"mode": "effort", "effort": "medium"})
+    await _chat(stack_client, primary_id, _delegate(grandchild), reasoning={"mode": "effort", "effort": "medium"})
 
     assert set(_efforts(capture.agent_turns(primary, _CHILD_MODEL))) == {"medium"}
     assert set(_efforts(capture.agent_turns(grandchild, _CHILD_MODEL))) == {"low"}
 
 
-async def test_inherited_composer_model_uses_that_models_default(client, main_id, created) -> None:
+async def test_inherited_composer_model_uses_that_models_default(stack_client, main_id, created) -> None:
     """Fails when a composer-picked model inherited by a child keeps the parent model's reasoning or errors."""
-    child = await _sub_agent(client, created, main_id, role="inherit")
+    child = await _sub_agent(stack_client, created, main_id, role="inherit")
     capture = _mark()
 
-    await _chat(client, main_id, _delegate(child), model="anthropic/claude-sonnet-4-6")
+    await _chat(stack_client, main_id, _delegate(child), model="anthropic/claude-sonnet-4-6")
 
     anthropic_turns = [record["body"] for record in capture.records("anthropic")]
     child_turns = [turn for turn in anthropic_turns if not any(tool["name"] == child for tool in turn.get("tools", []))]
@@ -313,7 +317,7 @@ async def test_inherited_composer_model_uses_that_models_default(client, main_id
         assert turn["output_config"]["effort"] == "low"
 
     capture = _mark()
-    await _chat(client, main_id, _delegate(child), model="xai/grok-4-1-fast-non-reasoning")
+    await _chat(stack_client, main_id, _delegate(child), model="xai/grok-4-1-fast-non-reasoning")
     xai_turns = capture.records("xai")
     assert len(xai_turns) >= 2
     for record in xai_turns:
@@ -321,65 +325,67 @@ async def test_inherited_composer_model_uses_that_models_default(client, main_id
         assert "reasoning" not in record["body"] and "reasoning_effort" not in record["body"]
 
 
-async def test_background_child_and_follow_up_send_the_catalog_effort(client, main_id, created) -> None:
+async def test_background_child_and_follow_up_send_the_catalog_effort(stack_client, main_id, created) -> None:
     """Fails when a non-blocking child or the parent's background follow-up turn runs without reasoning."""
-    child = await _sub_agent(client, created, main_id, role="bg")
+    child = await _sub_agent(stack_client, created, main_id, role="bg")
     capture = _mark()
 
-    conversation_id = await _chat(client, main_id, _delegate(child, background=True))
-    await _usage(client, conversation_id, {"MainAgent"}, call_id_prefix="agent_bg_follow_up_")
-    await _usage(client, conversation_id, {child})
+    conversation_id = await _chat(stack_client, main_id, _delegate(child, background=True))
+    await _usage(stack_client, conversation_id, {"MainAgent"}, call_id_prefix="agent_bg_follow_up_")
+    await _usage(stack_client, conversation_id, {child})
 
     assert set(_efforts(capture.agent_turns("MainAgent", "openai/gpt-5.4"))) == {"low"}
     assert set(_efforts(capture.agent_turns(child, _CHILD_MODEL))) == {"low"}
 
 
-async def test_system_agent_reasoning_is_editable_and_nothing_else_is(client, main_id) -> None:
+async def test_system_agent_reasoning_is_editable_and_nothing_else_is(stack_client, main_id) -> None:
     """Fails when a reasoning-only edit on a system agent is refused or ignored, or a model edit is accepted."""
-    research_id = (await _agent_ids(client))["ResearchAgent"]
+    research_id = (await _agent_ids(stack_client))["ResearchAgent"]
 
-    response = await client.patch(f"/agents/{main_id}", json={"llm_config": {"model": "openai/gpt-5.4-mini"}})
+    response = await stack_client.patch(f"/agents/{main_id}", json={"llm_config": {"model": "openai/gpt-5.4-mini"}})
     assert response.status_code == 403
     assert "code-owned keys cannot be edited: model" in response.json()["detail"]
-    response = await client.patch(f"/agents/{research_id}", json={"llm_config": {"temperature": 0.7}})
+    response = await stack_client.patch(f"/agents/{research_id}", json={"llm_config": {"temperature": 0.7}})
     assert response.status_code == 403
-    response = await client.patch(f"/agents/{research_id}", json={"llm_config": {"reasoning": {"mode": "disabled"}}})
+    response = await stack_client.patch(
+        f"/agents/{research_id}", json={"llm_config": {"reasoning": {"mode": "disabled"}}}
+    )
     assert response.status_code == 200, response.text
 
-    response = await client.patch(
+    response = await stack_client.patch(
         f"/agents/{main_id}", json={"llm_config": {"reasoning": {"mode": "effort", "effort": "medium"}}}
     )
     assert response.status_code == 200, response.text
     try:
         capture = _mark()
-        await _chat(client, main_id, "Reply with just the word ready.")
+        await _chat(stack_client, main_id, "Reply with just the word ready.")
         assert set(_efforts(capture.agent_turns("MainAgent", "openai/gpt-5.4"))) == {"medium"}
     finally:
         for path, payload in (
             (f"/agents/{main_id}", {"llm_config": {"reasoning": None}}),
             (f"/agents/{research_id}", {"llm_config": {"reasoning": None}}),
         ):
-            response = await client.patch(path, json=payload)
+            response = await stack_client.patch(path, json=payload)
             assert response.status_code == 200, response.text
-    agents = {row["name"]: row for row in (await client.get("/agents")).json()}
+    agents = {row["name"]: row for row in (await stack_client.get("/agents")).json()}
     assert "reasoning" not in agents["MainAgent"]["llm_config"]
     assert "reasoning" not in agents["ResearchAgent"]["llm_config"]
 
 
-async def test_goal_start_follow_up_sends_the_catalog_effort(client, main_id) -> None:
+async def test_goal_start_follow_up_sends_the_catalog_effort(stack_client, main_id) -> None:
     """Fails when the goal-start root follow-up turn runs without reasoning."""
-    response = await client.post("/conversations", json={"agent_id": main_id, "origin_type": "user_chat"})
+    response = await stack_client.post("/conversations", json={"agent_id": main_id, "origin_type": "user_chat"})
     assert response.status_code == 200, response.text
     conversation_id = response.json()["conversation"]["id"]
     capture = _mark()
 
-    response = await client.post(
+    response = await stack_client.post(
         f"/conversations/{conversation_id}/goal",
         json={"objective": "Write a one-sentence haiku about the sea and report that it is done."},
     )
     assert response.status_code == 201, response.text
-    await _usage(client, conversation_id, {"MainAgent"})
+    await _usage(stack_client, conversation_id, {"MainAgent"})
 
     assert set(_efforts(capture.agent_turns("MainAgent", "openai/gpt-5.4"))) == {"low"}
-    response = await client.post(f"/conversations/{conversation_id}/goal/cancel")
+    response = await stack_client.post(f"/conversations/{conversation_id}/goal/cancel")
     assert response.status_code == 200, response.text

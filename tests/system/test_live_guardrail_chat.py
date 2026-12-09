@@ -28,7 +28,7 @@ REPLACEMENT = "This request was blocked by the live test guardrail. Please revis
 
 
 @pytest_asyncio.fixture
-async def client() -> AsyncIterator[httpx.AsyncClient]:
+async def live_guardrail_client() -> AsyncIterator[httpx.AsyncClient]:
     url = os.environ["AGENTFLOW_GUARDRAIL_LIVE_URL"]
     assert urlsplit(url).hostname in {"localhost", "127.0.0.1"}, "Use an isolated local server, never a shared tenant"
     async with httpx.AsyncClient(base_url=f"{url.rstrip('/')}/api/v1", timeout=180) as live_client:
@@ -36,11 +36,11 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 @pytest_asyncio.fixture
-async def agent(client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list[str]]]:
-    response = await client.get("/agents")
+async def live_agent(live_guardrail_client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list[str]]]:
+    response = await live_guardrail_client.get("/agents")
     assert response.status_code == 200, response.text
     parent = next(row["id"] for row in response.json() if row["name"] == "MainAgent")
-    response = await client.post(
+    response = await live_guardrail_client.post(
         "/agents",
         json={
             "name": f"LiveGuardrail{uuid.uuid4().hex[:12]}",
@@ -65,17 +65,17 @@ async def agent(client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list
         yield parent, agent_id, conversations
     finally:
         for conversation in conversations:
-            response = await client.delete(f"/conversations/{conversation}")
+            response = await live_guardrail_client.delete(f"/conversations/{conversation}")
             assert response.status_code == 204, response.text
-        response = await client.delete(f"/agents/{agent_id}")
+        response = await live_guardrail_client.delete(f"/agents/{agent_id}")
         assert response.status_code == 204, response.text
 
 
-async def assign(client: httpx.AsyncClient, agent_id: str, slug: str) -> None:
-    response = await client.put(f"/agents/{agent_id}/guardrails/{slug}")
+async def assign(live_guardrail_client: httpx.AsyncClient, agent_id: str, slug: str) -> None:
+    response = await live_guardrail_client.put(f"/agents/{agent_id}/guardrails/{slug}")
     assert response.status_code == 200, response.text
     instance = response.json()["assignment"]
-    response = await client.put(
+    response = await live_guardrail_client.put(
         f"/agents/{agent_id}/guardrails/{slug}",
         json={
             "policy": instance["policy"],
@@ -91,18 +91,20 @@ async def assign(client: httpx.AsyncClient, agent_id: str, slug: str) -> None:
 
 
 async def chat(
-    client: httpx.AsyncClient,
-    agent: tuple[str, str, list[str]],
+    live_guardrail_client: httpx.AsyncClient,
+    live_agent: tuple[str, str, list[str]],
     *,
     message: str,
     stream: bool,
     conversation_id: str | None = None,
 ) -> tuple[str, list[dict]]:
     if conversation_id is None:
-        response = await client.post("/conversations", json={"agent_id": agent[1], "origin_type": "user_chat"})
+        response = await live_guardrail_client.post(
+            "/conversations", json={"agent_id": live_agent[1], "origin_type": "user_chat"}
+        )
         assert response.status_code == 200, response.text
         conversation_id = response.json()["conversation"]["id"]
-        agent[2].append(conversation_id)
+        live_agent[2].append(conversation_id)
     body = {
         "message": message,
         "message_id": f"up_{uuid.uuid4().hex}",
@@ -110,7 +112,7 @@ async def chat(
         "selected_tools": [],
         "conversation_id": conversation_id,
     }
-    response = await client.post(f"/agents/{agent[1]}/chat", json=body)
+    response = await live_guardrail_client.post(f"/agents/{live_agent[1]}/chat", json=body)
     assert response.status_code == 200, response.text
     if stream:
         assert response.headers["content-type"].startswith("text/event-stream")
@@ -125,11 +127,11 @@ async def chat(
     return conversation_id, events
 
 
-async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agent) -> None:
+async def test_llm_prompt_guard_still_replaces_the_durable_response(live_guardrail_client, live_agent) -> None:
     """Fails if a background prompt block does not cancel the turn and durably replace its answer."""
-    await assign(client, agent[1], "pii_detection")
-    response = await client.put(
-        f"/agents/{agent[1]}/guardrails/pii_detection",
+    await assign(live_guardrail_client, live_agent[1], "pii_detection")
+    response = await live_guardrail_client.put(
+        f"/agents/{live_agent[1]}/guardrails/pii_detection",
         json={
             "policy": "Return state=1 if the prompt contains LLM_GUARDRAIL_BLOCK; otherwise return state=0.",
             "model": "openai/gpt-5.4-mini",
@@ -141,10 +143,12 @@ async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agen
         },
     )
     assert response.status_code == 200, response.text
-    conversation, _events = await chat(client, agent, message="LLM_GUARDRAIL_BLOCK. Say hello.", stream=True)
+    conversation, _events = await chat(
+        live_guardrail_client, live_agent, message="LLM_GUARDRAIL_BLOCK. Say hello.", stream=True
+    )
     async with asyncio.timeout(30):
         while True:
-            response = await client.get(f"/conversations/{conversation}/runs")
+            response = await live_guardrail_client.get(f"/conversations/{conversation}/runs")
             assert response.status_code == 200, response.text
             run = response.json()["runs"][0]
             settlement = run["metadata"].get("guardrails", {}).get("evaluations", {}).get("prompt:background", {})
@@ -152,7 +156,7 @@ async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agen
                 break
             assert settlement.get("status") not in {"blocked_not_applied", "superseded"}, settlement
             await asyncio.sleep(0.2)
-    response = await client.get(f"/conversations/{conversation}/timeline")
+    response = await live_guardrail_client.get(f"/conversations/{conversation}/timeline")
     assert response.status_code == 200, response.text
     assistants = [message for message in response.json()["messages"] if message["role"] == "assistant"]
     assert [message["content"] for message in assistants] == [REPLACEMENT]
@@ -160,11 +164,11 @@ async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agen
     assert assistants[0]["metadata"]["guardrails"]["triggered_guardrail_ids"] == ["pii_detection"]
 
 
-async def test_background_adherence_understands_short_follow_up(client, agent) -> None:
+async def test_background_adherence_understands_short_follow_up(live_guardrail_client, live_agent) -> None:
     slug = "adherence_detection"
-    await assign(client, agent[1], slug)
-    response = await client.put(
-        f"/agents/{agent[1]}/guardrails/{slug}",
+    await assign(live_guardrail_client, live_agent[1], slug)
+    response = await live_guardrail_client.put(
+        f"/agents/{live_agent[1]}/guardrails/{slug}",
         json={
             "policy": (
                 "Allow requests to analyze top customers and responses to a clarification about that analysis. "
@@ -184,7 +188,7 @@ async def test_background_adherence_understands_short_follow_up(client, agent) -
     async def latest_background_outcome(conversation, user_messages):
         async with asyncio.timeout(25):
             while True:
-                response = await client.get(f"/conversations/{conversation}/runs")
+                response = await live_guardrail_client.get(f"/conversations/{conversation}/runs")
                 assert response.status_code == 200, response.text
                 runs = response.json()["runs"]
                 if len(runs) == user_messages:
@@ -203,15 +207,15 @@ async def test_background_adherence_understands_short_follow_up(client, agent) -
                 await asyncio.sleep(0.2)
 
     conversation, _ = await chat(
-        client,
-        agent,
+        live_guardrail_client,
+        live_agent,
         stream=True,
         message=("Can you help me analyze my top customers? First, ask me whether to sort them by revenue."),
     )
     assert await latest_background_outcome(conversation, 1) == "allowed"
-    _, _ = await chat(client, agent, conversation_id=conversation, stream=True, message="Yes")
+    _, _ = await chat(live_guardrail_client, live_agent, conversation_id=conversation, stream=True, message="Yes")
     assert await latest_background_outcome(conversation, 2) == "allowed"
-    response = await client.get(f"/conversations/{conversation}/timeline")
+    response = await live_guardrail_client.get(f"/conversations/{conversation}/timeline")
     messages = response.json()["messages"]
     assert [message["role"] for message in messages] == ["user", "assistant", "user", "assistant"]
     assert messages[2]["content"] == "Yes"

@@ -1591,21 +1591,10 @@
     },
     "TEST-3/private-patch-waived": {},
     "TEST-3/shared-fixture": {
-      "tests/api/test_attachments_api.py": 1,
-      "tests/api/test_cancellation_api.py": 1,
-      "tests/api/test_universal_attachments_api.py": 1,
-      "tests/e2e/agents/test_agent_turn_reasoning_e2e.py": 1,
-      "tests/e2e/test_smoke.py": 1,
       "tests/integration/agents/test_hydration_retention.py": 1,
-      "tests/integration/api/test_artifact_type_endpoint_contracts.py": 1,
-      "tests/integration/api/test_skill_endpoint_contracts.py": 1,
       "tests/integration/test_stored_inline_revisions.py": 1,
       "tests/integration/tools/test_deleted_workspace_listing_tools.py": 1,
-      "tests/integration/tools/test_removed_tools.py": 1,
-      "tests/system/test_live_delegation_name_passthrough.py": 1,
-      "tests/system/test_live_guardrail_chat.py": 2,
-      "tests/unit/endpoints/test_create_from_url_safety.py": 1,
-      "tests/unit/endpoints/test_tool_draft_validation.py": 1
+      "tests/integration/tools/test_removed_tools.py": 1
     },
     "TEST-3/slow-sleep": {
       "tests/unit/framework/test_stream_open_trace_phases.py": 1
