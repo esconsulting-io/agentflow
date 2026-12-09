@@ -69,7 +69,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [MIG-3/downgrade](#mig_3_downgrade) | downgrade() that does nothing | block | visitor |
 | [MIG-4/online-index](#mig_4_online_index) | index on an existing table built without CONCURRENTLY | block | visitor |
 | [MIG-4/timeout](#mig_4_timeout) | lock_timeout/statement_timeout set inside a revision | block | visitor |
-| [MIG-5/imports](#mig_5_imports) | revision imports live application code | block | visitor |
+| [MIG-5/imports](#mig_5_imports) | revision or migration helper imports live application code | block | visitor |
 | [MIG-5/hot-table](#mig_5_hot_table) | single-statement rewrite of a hot table | block | visitor |
 | [MIG-5/retired-helper](#mig_5_retired_helper) | revision imports a frozen helper retired before it | block | script |
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
@@ -3052,15 +3052,27 @@ def downgrade() -> None:
 
 <a id="mig_5_imports"></a>
 
-## MIG-5/imports: revision imports live application code
+## MIG-5/imports: revision or migration helper imports live application code
 
 - Mode: block
 - Detector: visitor in `rules/mig_migration_lint.py`
-- Scope: migrations/versions/*.py
+- Scope: migrations/versions/*.py, migrations/*.py; excluding migrations/env.py, migrations/connection_envelope.py, migrations/schema_contract.py
 - Waiver: `# allow[MIG-5/imports:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Why: A revision must replay identically forever; importing live code changes what an old revision does whenever that code changes. No case to waive. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
-- Fix: Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live framework/app/config/tools code.
+- Why: A revision must replay identically forever; importing live code changes what an old revision does whenever that code changes. The same holds for every helper under migrations/ that revisions import, at any revision number (the Alembic runner modules env.py, connection_envelope.py and schema_contract.py are out of scope: no revision imports them). No case to waive. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live framework/app/config/tools code. A helper revisions already import is hash-locked: freeze it in a new _v2 module, or change it under the migration-history-change label with an upgrade proof.
 - Good example in the tree: `migrations/frozen_0366_kb_vectors_v1.py`
+
+Violation (`migrations/leaky_helper_v1.py`):
+
+```python
+"""A shared helper revisions import: it must not read live code either."""
+
+
+def chunker_identity() -> dict[str, str]:
+    from framework.knowledge import chunking
+
+    return {"semantic_chunking": chunking.semantic_chunking_fingerprint()}
+```
 
 Violation (`migrations/versions/0900_widget_flags.py`):
 
@@ -3102,6 +3114,16 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     raise IrreversibleMigration("keeps the flag")
+```
+
+Compliant (`migrations/env.py`):
+
+```python
+"""The Alembic runner reads operator settings; no revision imports it, so it is out of MIG-5/imports scope."""
+
+from config.settings import settings
+
+LOCK_TIMEOUT = settings.AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS
 ```
 
 <a id="mig_5_hot_table"></a>

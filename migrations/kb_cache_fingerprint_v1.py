@@ -6,8 +6,9 @@ This module reproduces that payload from the stored config, the row's ``extra_me
 runtime resolved, without constructing a ``KnowledgeBase``, so later runtime changes cannot change what these
 revisions compute.
 
-The chunker identity keys (``semantic_chunking`` / ``token_chunking``) still come from the installed chunking module,
-as they did in the runtime: they name the chonkie release that produced the stored chunks.
+The chunker identity keys (``semantic_chunking`` / ``token_chunking``) and the enrichment schema dump come from the
+reviewed snapshots in ``migrations.frozen_kb_fingerprint_v1`` and ``migrations.frozen_enrichment_model_v1``, which
+reproduce the runtime of these revisions' time, so this module imports no live framework code (rulebook MIG-5).
 """
 
 from __future__ import annotations
@@ -16,6 +17,9 @@ import copy
 import hashlib
 import json
 from typing import Any
+
+from migrations import frozen_kb_fingerprint_v1
+from migrations.frozen_enrichment_model_v1 import EnrichmentSchema
 
 _EMBEDDING_STORAGE_DIMENSION = 1536
 _WEBSITE_VOLATILE_KEYS = (
@@ -50,34 +54,11 @@ def stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]
 
 def chunker_identity(source_type: str, chunk_size: Any, overlap: Any, chunking_strategy: Any) -> dict[str, Any]:
     """The chunker identity key a semantic or token KB adds to its fingerprint; empty for every other strategy."""
-    from framework.knowledge.chunking import (
-        ChunkingOverrides,
-        ChunkingStrategy,
-        chonkie_token_chunking_fingerprint,
-        resolve_chunking_config,
-        semantic_chunking_fingerprint,
-    )
-
-    strategy = None
-    if chunking_strategy:
-        try:
-            strategy = ChunkingStrategy(chunking_strategy)
-        except ValueError:
-            strategy = None
-    resolved = resolve_chunking_config(
-        source_type, ChunkingOverrides(chunk_size=chunk_size, overlap=overlap, strategy=strategy)
-    ).strategy
-    if resolved is ChunkingStrategy.SEMANTIC:
-        return {"semantic_chunking": semantic_chunking_fingerprint()}
-    if resolved is ChunkingStrategy.TOKEN:
-        return {"token_chunking": chonkie_token_chunking_fingerprint()}
-    return {}
+    return frozen_kb_fingerprint_v1.chunker_identity(source_type, chunk_size, overlap, chunking_strategy)
 
 
 def _enrichment_dump(value: Any) -> dict[str, Any] | None:
     if isinstance(value, dict):
-        from framework.knowledge.enrichment import EnrichmentSchema
-
         return EnrichmentSchema.from_dict(value).model_dump()
     if not value:
         return None

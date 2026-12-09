@@ -221,6 +221,19 @@ def test_the_repository_revisions_pass() -> None:
     assert core.collect(Repo(), list(RULES.values())) == []
 
 
+def test_helpers_are_linted_for_live_imports_and_runner_modules_are_not(tmp_path: Path) -> None:
+    migrations = tmp_path / "migrations"
+    (migrations / "versions").mkdir(parents=True)
+    (migrations / "frozen_v1.py").write_text("import json\n", encoding="utf-8")
+    (migrations / "leaky_v1.py").write_text(
+        "def f():\n    from framework.knowledge import chunking\n    return chunking\n", encoding="utf-8"
+    )
+    for runner in mig.RUNNER_MODULES:
+        (migrations / runner).write_text("from config.settings import settings\n", encoding="utf-8")
+
+    assert _findings(Repo(tmp_path)) == [("migrations/leaky_v1.py", 2, "MIG-5/imports")]
+
+
 def test_no_revision_above_the_watermark_carries_a_legacy_pragma() -> None:
     repo = Repo()
     marked = [

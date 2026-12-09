@@ -9,7 +9,10 @@ change, so these rules read only revisions numbered above ``WATERMARK``. Every n
 - MIG-4/online-index: build indexes on existing tables ``CONCURRENTLY`` (``migrations.online_index_v1``).
 - MIG-4/timeout: never set ``lock_timeout``/``statement_timeout``; the operator envelope in ``migrations/env.py``
   owns them.
-- MIG-5/imports: never import ``framework``, ``app``, ``config`` or ``tools``, even inside a function.
+- MIG-5/imports: never import ``framework``, ``app``, ``config`` or ``tools``, even inside a function. Shared helper
+  modules (``migrations/*.py``, imported by revisions and hash-locked with them) are linted at every revision number,
+  because a helper's live import changes what historical revisions compute. The Alembic runner modules in
+  ``RUNNER_MODULES`` are exempt: no revision imports them, and they read operator settings and ORM metadata.
 - MIG-5/hot-table: never ``UPDATE``/``DELETE`` a hot table in one statement inside the DDL revision.
 - MIG-5/retired-helper: a revision after ``RETIRED_HELPERS``' cut-over revision in the chain (``down_revision`` order,
   not file number) never imports that frozen helper; it imports its successor. A whole-tree ``Script``.
@@ -38,6 +41,13 @@ HOT_TABLES = ("conversation_parts", "conversations", "llm_usage_events", "kb_chu
 FORBIDDEN_IMPORT_ROOTS = frozenset({"framework", "app", "config", "tools"})
 
 SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
+# Alembic runner modules: env.py and connection_envelope.py read operator settings, schema_contract.py reads ORM
+# metadata for autogenerate. No revision or helper imports them, so their imports never change a revision's effect.
+RUNNER_MODULES = ("env.py", "connection_envelope.py", "schema_contract.py")
+IMPORTS_SCOPE = Scope(
+    include=(f"{VERSIONS}/*.py", "migrations/*.py"),
+    exclude=tuple(f"migrations/{name}" for name in RUNNER_MODULES),
+)
 
 _NUMBER = re.compile(r"^(\d{4})")
 _FILENAME = re.compile(r"^(\d{4})_[a-z0-9_]+$")
@@ -388,18 +398,21 @@ RULES = [
     ),
     Rule(
         id=IMPORTS,
-        title="revision imports live application code",
+        title="revision or migration helper imports live application code",
         detector=Visitor(_per_file(imports)),
-        scope=SCOPE,
+        scope=IMPORTS_SCOPE,
         fixtures="mig_lint_imports",
         fix=(
             "Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live "
-            "framework/app/config/tools code."
+            "framework/app/config/tools code. A helper revisions already import is hash-locked: freeze it in a new "
+            "_v2 module, or change it under the migration-history-change label with an upgrade proof."
         ),
         example="migrations/frozen_0366_kb_vectors_v1.py",
         rationale=(
             "A revision must replay identically forever; importing live code changes what an old revision does "
-            "whenever that code changes. No case to waive. " + _HISTORY
+            "whenever that code changes. The same holds for every helper under migrations/ that revisions import, "
+            "at any revision number (the Alembic runner modules env.py, connection_envelope.py and "
+            "schema_contract.py are out of scope: no revision imports them). No case to waive. " + _HISTORY
         ),
     ),
     Rule(

@@ -91,7 +91,7 @@
         "frozen_0366_kb_vectors_v1.py": "2c249a1fa69e8fb02a2a754adbb54385acc2c7267b0475d9e29b7b5a5e538e3a",
         "frozen_kb_fingerprint_v1.py": "4a7f9d038322192076dddcdfcd724d2ada0b222e4595f7505bf113523857d718",
         "frozen_enrichment_model_v1.py": "ce018d2167157e4226bc29f4433f5a912b6ca31bc7ce565c9b00bd4fb635ea75",
-        "kb_cache_fingerprint_v1.py": "2f59640cc5e2105d1e4bd6985cc3f11b7f8440021a4fe3326cb0e949b0bab0a7"
+        "kb_cache_fingerprint_v1.py": "105a85dfef5a45a660047714a567558e247a5f1c77412ab493cdd4c2a3548b4e"
       },
       "reason": "Pin the complete reviewed enrichment, chunker-default and engine-identity fingerprint graph; retain original SQL effects and revision identity."
     },
@@ -102,7 +102,7 @@
         "frozen_0367_kb_settings_v1.py": "57f02dbcf7198f13b56d664023359359268eee76c8d513a30bfa95142d0f808b",
         "frozen_kb_fingerprint_v1.py": "4a7f9d038322192076dddcdfcd724d2ada0b222e4595f7505bf113523857d718",
         "frozen_enrichment_model_v1.py": "ce018d2167157e4226bc29f4433f5a912b6ca31bc7ce565c9b00bd4fb635ea75",
-        "kb_cache_fingerprint_v1.py": "2f59640cc5e2105d1e4bd6985cc3f11b7f8440021a4fe3326cb0e949b0bab0a7"
+        "kb_cache_fingerprint_v1.py": "105a85dfef5a45a660047714a567558e247a5f1c77412ab493cdd4c2a3548b4e"
       },
       "reason": "Pin the complete reviewed enrichment, chunker-default and engine-identity fingerprint graph; retain original SQL effects and revision identity."
     }
