@@ -53,6 +53,11 @@ runs:
       shell: bash
       run: uv sync --locked
 
+    # Tests restrict network access to loopback, so provision this fixed asset before pytest.
+    - name: Prefetch fixed tokenizer
+      shell: bash
+      run: uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'
+
     - name: Setup Deno
       uses: denoland/setup-deno@v2
       with:

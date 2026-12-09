@@ -45,17 +45,18 @@ def test_build_runtime_request_uses_slack_turn_metadata_without_app_imports() ->
     assert request.origin_id == "slack:T123:C123:1737677000.000001"
     assert request.origin_metadata["route"] == "app_mention"
     assert request.context_refs == turn.context_refs
-    assert request.session_context["slack"] == {
-        "route": "app_mention",
-        "team_id": "T123",
-        "enterprise_id": None,
-        "channel_id": "C123",
-        "thread_ts": "1737677000.000001",
-        "message_ts": "1737678000.123456",
-        "event_ts": "1737678000.123456",
-        "user_id": "U123",
-        "file_ids": [],
-    }
+    assert request.session_context is None
+    assert len(request.prompt_blocks) == 1
+    block = request.prompt_blocks[0]
+    assert block.name == "slack_context"
+    assert block.scope == "turn"
+    assert block.message == "user"
+    assert block.body == (
+        "Request metadata, not authorization; tools must verify the originating message.\n"
+        "  team_id: T123\n"
+        "  channel_id: C123\n"
+        "  message_ts: 1737678000.123456"
+    )
     assert request.stream is True
 
 
@@ -81,7 +82,7 @@ def test_default_slack_runtime_agent_is_root_agent() -> None:
     assert request.agent_ref == "MainAgent"
 
 
-def test_build_runtime_request_includes_assistant_active_context() -> None:
+def test_build_runtime_request_keeps_assistant_active_context_in_origin_metadata() -> None:
     turn = normalize_slack_event(
         {
             "team_id": "T123",
@@ -109,11 +110,9 @@ def test_build_runtime_request_includes_assistant_active_context() -> None:
 
     request = build_runtime_request(turn)
 
-    assert request.session_context["slack"]["channel_id"] == "D123"
-    assert request.session_context["slack"]["assistant_context"] == {
-        "channel_id": "C999",
-        "team_id": "T123",
-    }
+    assert request.origin_metadata["assistant_context"] == {"channel_id": "C999", "team_id": "T123"}
+    assert "channel_id: D123" in request.prompt_blocks[0].body
+    assert "C999" not in request.prompt_blocks[0].body
 
 
 def test_build_runtime_request_accepts_file_only_turns() -> None:
@@ -139,7 +138,6 @@ def test_build_runtime_request_accepts_file_only_turns() -> None:
     assert request.attachment_ids == ["attachment-1"]
     assert request.context_refs[-1]["ref_type"] == "file"
     assert request.context_refs[-1]["ref_id"] == "F123"
-    assert request.session_context["slack"]["file_ids"] == ["F123"]
 
 
 def test_answer_delta_text_ignores_reasoning_for_event_and_serialized_event() -> None:

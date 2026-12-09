@@ -66,6 +66,8 @@ from typing import Any
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 import pytest
 
+from app.endpoints.chat_preparation import _build_persisted_turn_input
+from app.endpoints.shared import BaseAgentRequest
 from framework.agents import history_rebuilder as history_rebuilder_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
@@ -101,13 +103,21 @@ from framework.models.enums import (
     MessageRole,
     normalize_role,
 )
-from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
+from framework.prompts.context_aggregation import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    build_turn_input_artifact,
+    extract_turn_input_content,
+)
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
+    add_prompt_block_groups_to_request_context,
     build_user_turn_input_with_runtime_context,
     extract_persisted_runtime_user_context_blocks,
+    route_prompt_blocks,
 )
 from framework.services.system_events import SystemEventKind, build_system_event
+from framework.slack.agent_bridge import build_runtime_request
+from framework.slack.events import normalize_slack_event
 from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.cache_attribution import digest_body, first_divergence
@@ -1109,6 +1119,69 @@ def test_scenario_6_persisted_turn_input_replays_append_only_as_turns_age() -> N
         for later in requests[turn + 1 :]:
             replayed = [m["content"] for m in later if normalize_role(m.get("role")) == "user"][turn]
             assert replayed == sent, f"user turn {turn} re-rendered on a later request"
+
+
+@pytest.mark.parametrize("channel_id", ["C123", "C<123>&"])
+def test_channel_prompt_blocks_replay_without_breaking_cache_prefix(channel_id: str) -> None:
+    """Changing Slack message IDs must not rewrite earlier turns or the cached system prefix.
+
+    Cross the source adapter, channel request serialization, ordinary request validation,
+    prompt routing, hidden turn input, history rebuild and provider cache transformation.
+    """
+    host = _PromptHost()
+    committed: list[ConversationPartData] = []
+    requests: list[list[dict[str, Any]]] = []
+    for index in range(3):
+        message_ts = f"173767800{index}.123456"
+        turn = normalize_slack_event(
+            {
+                "team_id": "T123",
+                "event": {
+                    "type": "app_mention",
+                    "channel": channel_id,
+                    "user": "U123",
+                    "text": f"<@UAPP> Question {index}",
+                    "ts": message_ts,
+                    "thread_ts": "1737678000.123456",
+                    "credential": "must-not-enter-prompt",
+                },
+            }
+        )
+        assert turn is not None
+        channel_request = build_runtime_request(turn)
+        request = BaseAgentRequest(**channel_request.model_dump(exclude={"agent_ref", "stream"}))
+        groups = route_prompt_blocks(request.prompt_blocks)
+        context = _request_context()
+        add_prompt_block_groups_to_request_context(context, groups)
+        sent_at = _TURN_ZERO + timedelta(minutes=index)
+        live = _assemble(
+            host, _rebuild(committed), live=[_live_user_message(request.message, sent_at)], request_context=context
+        )
+        requests.append(live)
+        content = str(live[-1]["content"])
+        assert f"message_ts: {message_ts}" in content
+        escaped_channel = "C&lt;123&gt;&amp;" if "<" in channel_id else channel_id
+        assert f"channel_id: {escaped_channel}" in content
+        assert content.count("<slack_context>") == 1
+        assert "must-not-enter-prompt" not in content
+        assert "user_id:" not in content
+        assert live[0]["content"] == _STATIC_SYSTEM_PROMPT
+        persisted = _build_persisted_turn_input(request.message, request_context=context, runtime_prompt_groups=groups)
+        replay = extract_turn_input_content(persisted)
+        assert isinstance(replay, str)
+        committed.extend(
+            [
+                _user_part(seq=index * 2 + 1, started_at=sent_at, text=request.message, enriched_input=replay),
+                _agent_part(seq=index * 2 + 2, text=f"Answer {index}", final=True),
+            ]
+        )
+        # A new rebuilder has only durable parts, with no Slack/request context.
+        rebuilt = _assemble(host, _rebuild(committed))
+        assert rebuilt[-2]["content"] == content
+
+    digests = [_digest(messages) for messages in requests]
+    _assert_append_only("channel_prompt_blocks", digests)
+    _assert_prefix_never_breaks_in_tools_or_system("channel_prompt_blocks", digests)
 
 
 # ---------------------------------------------------------------------------

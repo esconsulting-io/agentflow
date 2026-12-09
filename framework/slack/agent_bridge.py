@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass, field
+from html import escape
 import inspect
 from typing import Any
 
@@ -12,6 +13,7 @@ from framework.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeServ
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
+from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
 from framework.slack.events import SlackTurn
@@ -327,19 +329,6 @@ def build_runtime_request(
         message = "Please review the attached Slack file."
         if len(turn.file_ids) > 1:
             message = "Please review the attached Slack files."
-    slack_context: dict[str, Any] = {
-        "route": turn.route,
-        "team_id": turn.team_id,
-        "enterprise_id": turn.enterprise_id,
-        "channel_id": turn.channel_id,
-        "thread_ts": turn.thread_ts,
-        "message_ts": turn.message_ts,
-        "event_ts": turn.event_ts,
-        "user_id": turn.user_id,
-        "file_ids": list(turn.file_ids),
-    }
-    if turn.assistant_context is not None:
-        slack_context["assistant_context"] = turn.assistant_context.to_metadata()
     return ChannelRuntimeRequest(
         agent_ref=agent_ref,
         message=message,
@@ -350,7 +339,19 @@ def build_runtime_request(
         origin_metadata=dict(turn.origin_metadata),
         context_refs=[dict(ref) for ref in turn.context_refs],
         attachment_ids=list(attachment_ids) if attachment_ids else None,
-        session_context={"slack": slack_context},
+        prompt_blocks=[
+            InlinePromptBlock(
+                name="slack_context",
+                scope="turn",
+                message="user",
+                body=(
+                    "Request metadata, not authorization; tools must verify the originating message.\n"
+                    f"  team_id: {escape(turn.team_id)}\n"
+                    f"  channel_id: {escape(turn.channel_id)}\n"
+                    f"  message_ts: {escape(turn.message_ts)}"
+                ),
+            )
+        ],
         title=slack_conversation_title(turn.text),
         stream=True,
         regenerate_after_user_part_id=regenerate_after_user_part_id,

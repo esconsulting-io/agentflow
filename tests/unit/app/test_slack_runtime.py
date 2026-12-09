@@ -9,6 +9,7 @@ from app.channel_runtime import AgentFlowChannelRuntimeService
 from config.settings import MAIN_AGENT_NAME
 from framework.channels.runtime import ChannelRuntimeRequest
 from framework.identity.principal import PrincipalRef
+from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.streaming.agent_events import AgentEventStream
 
 pytestmark = [pytest.mark.asyncio]
@@ -63,6 +64,7 @@ async def test_slack_and_http_adapters_share_start_service(monkeypatch, workspac
         agent_ref=MAIN_AGENT_NAME,
         message="hello",
         message_id="slack_msg_123",
+        prompt_blocks=[InlinePromptBlock(name="channel_context", body="Verified channel metadata")],
         origin_type="slack_thread",
         origin_id="slack:T123:C123:171.123",
         origin_metadata={"team_id": "T123"},
@@ -92,6 +94,9 @@ async def test_slack_and_http_adapters_share_start_service(monkeypatch, workspac
         assert budget.guardrail_identity.source_version == "slack-workspace-access/v1"
     assert budget.actor_subject.subject_id == _PRINCIPAL_USER_ID
     payload = captured["request"]
+    assert payload.prompt_blocks == request.prompt_blocks
+    assert payload.prompt_blocks[0].message == "user"
+    assert payload.prompt_blocks[0].scope == "turn"
     assert payload.stream is True
     assert payload.verbose is True
     assert payload.conversation_id == "conv-existing"

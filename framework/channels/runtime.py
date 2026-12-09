@@ -5,6 +5,8 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.models.inline_prompt_block import InlinePromptBlock
+
 
 class ChannelRuntimeRequest(BaseModel):
     """Only channel input metadata; omitted fields retain the ordinary start defaults."""
@@ -20,6 +22,7 @@ class ChannelRuntimeRequest(BaseModel):
     context_refs: list[dict[str, Any]] | None = None
     attachment_ids: list[str] | None = None
     session_context: dict[str, Any] | None = None
+    prompt_blocks: list[InlinePromptBlock] | None = None
     stream: bool = True
     conversation_id: str | None = None
     title: str | None = None
