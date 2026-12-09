@@ -1,9 +1,11 @@
 """Export authored HTML through the bounded native-document worker."""
 
-from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_binary_job
+from framework.document_parsing.native_parser import (
+    MAX_HTML_PDF_INPUT_BYTES,
+    NativeDocumentParseError,
+    run_native_binary_job,
+)
 from framework.exceptions import ToolError
-
-MAX_HTML_PDF_INPUT_BYTES = 2 * 1024 * 1024
 
 
 async def html_to_pdf(html: str) -> bytes:

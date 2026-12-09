@@ -62,6 +62,8 @@ NativeReader = Literal[
     "source_zip",
     "structured_chunks",
 ]
+# The html_pdf job's input limit: checked by the caller before dispatch and again inside the worker.
+MAX_HTML_PDF_INPUT_BYTES = 2 * 1024 * 1024
 # A contended semaphore holds its event loop. Weak values avoid retaining a closed loop through that back-reference.
 _CAPACITY: LoopLocal[asyncio.Semaphore] = LoopLocal(
     lambda: asyncio.Semaphore(settings.DOCUMENT_PARSER_CONCURRENCY), while_used=True

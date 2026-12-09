@@ -11,9 +11,9 @@ from bs4 import BeautifulSoup
 from weasyprint import HTML
 from weasyprint.urls import FatalURLFetchingError, URLFetcher, URLFetcherResponse
 
+from framework.document_parsing.native_parser import MAX_HTML_PDF_INPUT_BYTES
 from framework.llm.http_client import create_public_resource_session
 from framework.security.url_safety import fetch_text_with_safe_redirects
-from framework.services.html_pdf_export import MAX_HTML_PDF_INPUT_BYTES
 
 MAX_PDF_RESOURCES = 32
 MAX_PDF_RESOURCE_BYTES = 4 * 1024 * 1024
