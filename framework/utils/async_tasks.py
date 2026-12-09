@@ -17,13 +17,14 @@ from typing import Any, Literal, TypeVar, overload
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.loop_local import LoopLocal
 
 logger = get_logger()
 
 _T = TypeVar("_T")
 
-# Module-level strong references so fire-and-forget tasks are not GC'd.
-_background_tasks: set[asyncio.Task[Any]] = set()
+# Strong references, per event loop, so fire-and-forget tasks are not GC'd; shutdown drains the running loop's.
+_background_tasks: LoopLocal[set[asyncio.Task[Any]]] = LoopLocal(set)
 
 
 @overload
@@ -182,10 +183,11 @@ def fire_and_forget(
     the default log so callers can record the failure in custom metrics.
     """
     task = asyncio.create_task(coro)
-    _background_tasks.add(task)
+    tasks = _background_tasks.get()
+    tasks.add(task)
 
     def _done(t: asyncio.Task[Any]) -> None:
-        _background_tasks.discard(t)
+        tasks.discard(t)
         if t.cancelled():
             return
         exc = t.exception()
@@ -235,7 +237,7 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:  # noqa: ASY
     while True:
         # Re-read rather than reuse: the done callback removes finished tasks,
         # and a task that just finished may have added its successor.
-        pending = [t for t in _background_tasks if not t.done()]
+        pending = [t for t in _background_tasks.get() if not t.done()]
         if not pending:
             break
         remaining = deadline - time.monotonic()

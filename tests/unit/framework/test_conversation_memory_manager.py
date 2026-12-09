@@ -743,7 +743,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
 
     from framework.utils.async_tasks import _background_tasks
 
-    tasks_before = set(_background_tasks)
+    tasks_before = set(_background_tasks.get())
 
     await manager.compact_history(
         history,
@@ -753,7 +753,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
         trigger_reason="test",
     )
 
-    for task in list(_background_tasks - tasks_before):
+    for task in list(_background_tasks.get() - tasks_before):
         await task
 
     assert cas_calls["count"] >= 2

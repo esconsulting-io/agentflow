@@ -38,8 +38,7 @@
       "app/mcp_server/tools.py": 1,
       "app/middleware/auth0_middleware.py": 1,
       "framework/knowledge/knowledge_base.py": 1,
-      "framework/llm/provider_model_access.py": 3,
-      "framework/utils/async_tasks.py": 1
+      "framework/llm/provider_model_access.py": 3
     },
     "ASYNC-3/module-global-state-waived": {},
     "CFG-1/settings-module-import": {

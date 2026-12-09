@@ -2,24 +2,13 @@
 
 import asyncio
 
-import pytest
-
 from framework.utils.async_tasks import (
     _background_tasks,
     drain_background_tasks,
     fire_and_forget,
 )
 
-
-@pytest.fixture(autouse=True)
-def _clear_registry():
-    """Each test starts with an empty background-task registry."""
-    _background_tasks.clear()
-    yield
-    for t in list(_background_tasks):
-        if not t.done():
-            t.cancel()
-    _background_tasks.clear()
+# Background tasks are tracked per event loop, so each async test starts with an empty registry.
 
 
 class TestDrainHappyPath:
@@ -36,7 +25,7 @@ class TestDrainHappyPath:
         await drain_background_tasks(timeout=1.0)
 
         assert sorted(results) == ["a", "b"]
-        assert _background_tasks == set()
+        assert _background_tasks.get() == set()
 
     async def test_no_pending_tasks_returns_immediately(self):
         await drain_background_tasks(timeout=0.01)
@@ -69,7 +58,7 @@ class TestDrainHappyPath:
         await drain_background_tasks(timeout=2.0)
 
         assert landed == ["apply", "post_commit"]
-        assert _background_tasks == set()
+        assert _background_tasks.get() == set()
 
 
 class TestDrainTimeoutDoesNotCancelInFlightWork:

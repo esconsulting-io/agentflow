@@ -297,7 +297,7 @@ async def test_secrets_manager_cleanup_scheduler_keeps_cleanup_task_referenced(m
     service._inflight_fetches["openai"] = fetch  # type: ignore[assignment]
 
     service._schedule_inflight_fetch_cleanup("openai", fetch)  # type: ignore[arg-type]
-    assert any(not task.done() for task in async_tasks._background_tasks)
+    assert any(not task.done() for task in async_tasks._background_tasks.get())
 
     await async_tasks.drain_background_tasks(timeout=1)
     assert "openai" not in service._inflight_fetches

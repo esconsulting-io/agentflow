@@ -458,11 +458,11 @@ async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
         return await generate(*args, **kwargs)
 
     monkeypatch.setattr(title_service, "_do_generate_title", gated_generate)
-    already_running = set(async_tasks._background_tasks)
+    already_running = set(async_tasks._background_tasks.get())
 
     async def run_title() -> None:
         title_gate.set()
-        (title_task,) = set(async_tasks._background_tasks) - already_running
+        (title_task,) = set(async_tasks._background_tasks.get()) - already_running
         await asyncio.wait_for(title_task, timeout=30)
 
     async def held_turn() -> RootTurnLease:

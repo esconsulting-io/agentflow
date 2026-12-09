@@ -57,9 +57,9 @@ async def cold_poll(state: CompletionIntent) -> int:
 
 async def poll_then_crash(state: CompletionIntent) -> int:
     """Apply outbox rows, then lose this process before its post-commit dispatch can finish."""
-    before = set(async_tasks._background_tasks)
+    before = set(async_tasks._background_tasks.get())
     processed = await cold_poll(state)
-    dispatches = [task for task in async_tasks._background_tasks - before if not task.done()]
+    dispatches = [task for task in async_tasks._background_tasks.get() - before if not task.done()]
     for task in dispatches:
         task.cancel()
     await asyncio.gather(*dispatches, return_exceptions=True)
