@@ -733,8 +733,10 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     candidate = SimpleNamespace(
         id="proposal", agent_id="source-agent", parent_agent_id=None, conversation_id="placeholder"
     )
+    # A code-defined or legacy source agent may carry a NULL description; the fork and its response use "".
     source_agent = SimpleNamespace(
         name="Source",
+        description=None,
         llm_config={"model": "openai/gpt-5.4", "max_tokens": 16384, "reasoning": {"mode": "effort", "effort": "low"}},
         knowledge_bases=[],
         memory_policy="off",
@@ -825,9 +827,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
             return_value=SimpleNamespace(get_effective_prompt_config=AsyncMock(return_value={"block_ids": ["base"]}))
         ),
     )
-    create = AsyncMock(
-        return_value=SimpleNamespace(id="new-agent", name="Winner", description="Reviewed improvement", metadata={})
-    )
+    create = AsyncMock(return_value=SimpleNamespace(id="new-agent", name="Winner", description=None, metadata={}))
     create.side_effect = creation_error
     monkeypatch.setattr(lab.AgentConfigurationService, "create_agent", create)
     principal = authenticated_principal_fixture(
@@ -856,6 +856,8 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         return
     result = await operation
     assert result.agent_id == "new-agent"
+    assert result.description == ""
+    assert create.await_args.kwargs["description"] == ""
     assert create.await_args.kwargs["creation_metadata"] == {
         "agent_lab_origin": {
             "session_id": "lab-session",

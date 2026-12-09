@@ -28,11 +28,16 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import SummaryRequest
 from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
+from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.models.memory_policy import effective_memory_policy
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_system_prompts import load_latest_root_system_prompt
+from framework.services.conversation_system_prompts import (
+    core_memory_withdrawal_revision,
+    load_latest_root_system_prompt,
+)
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
@@ -143,9 +148,23 @@ async def compress_conversation_history(
 
                 # The handoff is written by the conversation's model under the
                 # root system prompt the user's turns send. A manual request runs
-                # outside any turn, so it carries no tool selection.
+                # outside any turn, so it carries no tool selection. The stored
+                # prompt is reused only under the memory access a turn of this
+                # user and agent has now, resolved as a direct run resolves it.
+                memory_policy = effective_memory_policy(
+                    agent.config.memory_policy,
+                    None,
+                    current_user,
+                    **await load_run_memory_capabilities(current_user.user_id, current_user),
+                )
                 stored_prompt = await load_latest_root_system_prompt(
-                    conversation_id, user_id=current_user.user_id, agent=agent
+                    conversation_id,
+                    user_id=current_user.user_id,
+                    agent=agent,
+                    memory_policy=memory_policy,
+                    withdrawal_revision=await core_memory_withdrawal_revision(
+                        user_id=current_user.user_id, agent_id=agent._db_agent_id, policy=memory_policy
+                    ),
                 )
                 system_messages = [stored_prompt.system_message()] if stored_prompt is not None else []
                 with runtime_model_policy_overlay_scope(

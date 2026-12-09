@@ -1288,7 +1288,7 @@ async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAg
         AgentLabCreatedAgent(
             agent_id=agent.id,
             name=agent.name,
-            description=agent.description,
+            description=agent.description or "",
             candidate_id=cast(dict[str, Any], agent.extra_metadata)["agent_lab_origin"]["candidate_id"],
             **_promotion_receipt_fields(agent.extra_metadata),
         )
@@ -2776,7 +2776,7 @@ async def _create_improved_agent(
             user_id=current_user.user_id,
             audit_principal=current_user,
             name=name,
-            description=source_agent.description if description is None else description,
+            description=(source_agent.description or "") if description is None else description,
             tool_ids=tool_ids,
             kb_ids=kb_ids,
             skill_ids=skill_ids,
@@ -2818,7 +2818,7 @@ async def _create_improved_agent(
     return AgentLabPromotedAgent(
         agent_id=present(created.id, "a stored agent has an ID"),
         name=created.name,
-        description=created.description,
+        description=created.description or "",
         **_promotion_receipt_fields(created.metadata),
     )
 
@@ -2834,7 +2834,7 @@ async def _source_change_result(
     return AgentLabPromotedAgent(
         agent_id=present(agent.id, "a stored agent has an ID"),
         name=agent.name,
-        description=agent.description,
+        description=agent.description or "",
         source_change=receipt,
         initial_configuration_fingerprint=receipt.after_fingerprint,
         validation_run_id=evidence.validated.run_id,

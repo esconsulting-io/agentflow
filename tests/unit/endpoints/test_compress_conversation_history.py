@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, create_autospec
 
 from fastapi import HTTPException, Request
 import pytest
@@ -10,9 +10,16 @@ from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.batch.job_store import BatchJobOwnership
 from framework.models.executable import EventType
+from framework.models.memory_policy import MemoryPolicy
+from framework.services import conversation_system_prompts
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+def _serve_history(monkeypatch: pytest.MonkeyPatch, rebuild_history) -> None:  # noqa: ANN001
+    """Serve the conversation's stored history; the endpoint reads it through the agent's history rebuild."""
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(rebuild_history))
 
 
 def _request() -> Request:
@@ -27,8 +34,19 @@ def _ordinary_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(origin_type="user_chat")),
     )
-    # No stored root system prompt: the handoff request carries no system messages.
-    monkeypatch.setattr(exec_mod, "load_latest_root_system_prompt", AsyncMock(return_value=None))
+    # No stored root system prompt: the handoff request carries no system messages. The autospec keeps the
+    # endpoint's call honest against the real signature.
+    monkeypatch.setattr(
+        exec_mod,
+        "load_latest_root_system_prompt",
+        create_autospec(conversation_system_prompts.load_latest_root_system_prompt, return_value=None),
+    )
+    monkeypatch.setattr(
+        exec_mod,
+        "load_run_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": False}),
+    )
+    monkeypatch.setattr(exec_mod, "core_memory_withdrawal_revision", AsyncMock(return_value="disabled"))
 
 
 def test_conversation_compression_result_fails_when_summary_is_not_persisted():
@@ -153,9 +171,11 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
         config = SimpleNamespace(
             keep_messages=30,
             llm_config={"model": "openai/gpt-5.4"},
+            memory_policy=MemoryPolicy(),
         )
         return SimpleNamespace(
             config=config,
+            _db_agent_id=None,
             llm_service=object(),
             memory_manager=SimpleNamespace(
                 compact_history=_slow_manage, count_outbound_context_tokens=AsyncMock(return_value=0)
@@ -244,7 +264,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     monkeypatch.setattr(jobs_mod, "mark_batch_job_completed", _mark_completed)
     monkeypatch.setattr(jobs_mod, "mark_batch_job_failed", _mark_failed)
     monkeypatch.setattr(exec_mod, "create_sse_response", lambda event_generator, **_kwargs: event_generator)
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_rebuild_history))
+    _serve_history(monkeypatch, _rebuild_history)
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(exec_mod, "MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(exec_mod, "MANUAL_COMPRESSION_MAX_WAIT_SECONDS", 0.02)
@@ -452,9 +472,11 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
         config = SimpleNamespace(
             keep_messages=30,
             llm_config={"model": "openai/gpt-5.4"},
+            memory_policy=MemoryPolicy(),
         )
         return SimpleNamespace(
             config=config,
+            _db_agent_id=None,
             llm_service=object(),
             memory_manager=SimpleNamespace(
                 compact_history=_raise_manage, count_outbound_context_tokens=AsyncMock(return_value=0)
@@ -504,7 +526,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "fail_manual_compression_job", _fail_manual_compression_job)
     monkeypatch.setattr(exec_mod, "create_sse_response", lambda event_generator, **_kwargs: event_generator)
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_rebuild_history))
+    _serve_history(monkeypatch, _rebuild_history)
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
 
     current_user = authenticated_principal_fixture(
@@ -702,3 +724,93 @@ async def test_prepare_manual_compression_job_maps_retry_create_race_to_existing
     assert deleted_jobs == ["manual_conversation_compression:finished-job"]
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:racing-job"
+
+
+async def test_manual_compaction_loads_the_stored_prompt_under_the_runs_memory_policy(monkeypatch):
+    """Fails when manual compaction calls ``load_latest_root_system_prompt`` without the memory policy and
+    withdrawal revision a turn of this user and agent would use: the call raises TypeError and every manual
+    compaction fails."""
+    user_id = canonical_test_user_id("auth0|test")
+    current_user = authenticated_principal_fixture(user_id=user_id, email="test@example.com", tenant_name="test-tenant")
+    agent_policy = MemoryPolicy(archival_auto_recall=True)
+    load_prompt = create_autospec(conversation_system_prompts.load_latest_root_system_prompt, return_value=None)
+    withdrawal = AsyncMock(return_value="rev-7")
+    compact_history = AsyncMock(
+        return_value=[
+            {
+                "role": "user",
+                "content": "<system_events><conversation_summary>Manual summary</conversation_summary></system_events>",
+            },
+            {"role": "user", "content": "u2"},
+        ]
+    )
+
+    async def _get_agent_by_id(_agent_id: str):
+        return SimpleNamespace(
+            config=SimpleNamespace(
+                keep_messages=30, llm_config={"model": "openai/gpt-5.4"}, memory_policy=agent_policy
+            ),
+            _db_agent_id="agent-db-id",
+            memory_manager=SimpleNamespace(
+                compact_history=compact_history, count_outbound_context_tokens=AsyncMock(return_value=0)
+            ),
+        )
+
+    async def _rebuild_history(conversation_id: str, parent_call_id: str | None = None):
+        return [{"role": "user", "content": "u1", SEQ_KEY: 1}, {"role": "user", "content": "u2", SEQ_KEY: 2}]
+
+    checkpoints = iter([None, {"summary_text": "Manual summary", "covered_until_seq": 1}])
+
+    async def _get_checkpoint(_conversation_id: str):
+        return next(checkpoints)
+
+    failed_jobs: list[str] = []
+
+    async def _mark_failed(ownership: SimpleNamespace, message: str) -> None:
+        failed_jobs.append(message)
+
+    async def _noop(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(exec_mod, "load_latest_root_system_prompt", load_prompt)
+    monkeypatch.setattr(exec_mod, "core_memory_withdrawal_revision", withdrawal)
+    monkeypatch.setattr(
+        exec_mod,
+        "load_run_memory_capabilities",
+        AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": False}),
+    )
+    monkeypatch.setattr(exec_mod, "require_conversation_access", _noop)
+    monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(
+        exec_mod,
+        "resolve_tenant_model",
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
+    )
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        jobs_mod,
+        "create_claimed_job",
+        AsyncMock(side_effect=lambda *args, **_kwargs: make_batch_job_ownership(args[0])),
+    )
+    monkeypatch.setattr(jobs_mod, "save_batch_job_results", _noop)
+    monkeypatch.setattr(jobs_mod, "mark_batch_job_completed", _noop)
+    monkeypatch.setattr(jobs_mod, "mark_batch_job_failed", _mark_failed)
+    monkeypatch.setattr(exec_mod, "create_sse_response", lambda event_generator, **_kwargs: event_generator)
+    _serve_history(monkeypatch, _rebuild_history)
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+
+    stream = await exec_mod.compress_conversation_history(
+        _request(), id="MainAgent", conversation_id="conv-manual", current_user=current_user
+    )
+    events = [event async for event in stream]
+
+    assert failed_jobs == []
+    assert events[-1].type == EventType.END
+    compact_history.assert_awaited_once()
+    load_prompt.assert_awaited_once()
+    kwargs = load_prompt.await_args.kwargs
+    assert kwargs["user_id"] == user_id
+    assert kwargs["memory_policy"].archival_auto_recall is True
+    assert kwargs["withdrawal_revision"] == "rev-7"
+    withdrawal.assert_awaited_once_with(user_id=user_id, agent_id="agent-db-id", policy=kwargs["memory_policy"])
