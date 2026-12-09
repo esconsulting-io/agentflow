@@ -4,7 +4,6 @@ from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import TENANT_ADMIN, authorize
@@ -12,8 +11,8 @@ from app.endpoints import agents
 from app.endpoints.catalog_scope import bind_catalog_scope
 from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
 from framework.database.agent_definition_history import agent_definition_document
+from framework.database.agent_portability import load_agent, read_portable_resources, read_resource_references
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent
 from framework.error_codes import ErrorCode
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.mentions.catalog import list_mention_types
@@ -157,52 +156,6 @@ def _contains_secret(value: object) -> bool:
     return isinstance(value, str) and redact_text(value, max_chars=max(len(value), 1)) != value
 
 
-_RESOURCE_QUERY = text("""
-SELECT jsonb_build_object(
-  'tool_ids', (SELECT COALESCE(jsonb_agg(tool_id::text ORDER BY tool_id), '[]')
-               FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL),
-  'skill_ids', (SELECT COALESCE(jsonb_agg(skill_id::text ORDER BY skill_id), '[]')
-               FROM agent_skills WHERE agent_id=:id AND archived_at IS NULL),
-  'artifact_type_ids', (SELECT COALESCE(jsonb_agg(artifact_id::text ORDER BY artifact_id), '[]')
-               FROM agent_artifacts WHERE agent_id=:id AND archived_at IS NULL),
-  'knowledge_base_ids', (SELECT COALESCE(jsonb_agg(knowledge_base_id::text ORDER BY knowledge_base_id), '[]')
-               FROM agent_knowledge_bases WHERE agent_id=:id AND is_active),
-  'parent_ids', (SELECT COALESCE(jsonb_agg(parent_id ORDER BY parent_id), '[]')
-               FROM agent_subagents WHERE child_id=:id AND is_active),
-  'sub_agent_ids', (SELECT COALESCE(jsonb_agg(child_id ORDER BY child_id), '[]')
-               FROM agent_subagents WHERE parent_id=:id AND is_active),
-  'guardrails', EXISTS(SELECT 1 FROM agent_guardrails WHERE agent_id=:id AND is_active),
-  'prompt_block_ids', (SELECT block_ids FROM prompt_configs WHERE agent_id=:id AND user_id IS NULL),
-  'required_tool_ids', (SELECT COALESCE(jsonb_agg(tool_id::text ORDER BY tool_id), '[]')
-               FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL AND assignment_source='system_default'
-                AND (config->>'_managed_by_tool_requirement'='true' OR config->>'_managed_by_kb_capability'='true')),
-  'tool_configs', (SELECT COALESCE(jsonb_object_agg(tool_id::text, config), '{}')
-               FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL))
-""")
-
-_REFERENCE_QUERY = text("""
-SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',kind,'id',id,'name',name) ORDER BY kind,id),'[]')
-FROM (
-  SELECT CASE WHEN a.assignment_source='system_default' AND
-    (a.config->>'_managed_by_tool_requirement'='true' OR a.config->>'_managed_by_kb_capability'='true')
-    THEN 'required_tool_ids' ELSE 'tool_ids' END AS kind, t.id::text AS id, t.name
-    FROM agent_tools a JOIN tools t ON t.id=a.tool_id WHERE a.agent_id=:id AND a.archived_at IS NULL
-  UNION ALL SELECT 'skill_ids', s.id::text, s.name FROM agent_skills a JOIN skills s ON s.id=a.skill_id
-    WHERE a.agent_id=:id AND a.archived_at IS NULL
-  UNION ALL SELECT 'artifact_type_ids', s.id::text, s.name FROM agent_artifacts a JOIN artifacts s ON s.id=a.artifact_id
-    WHERE a.agent_id=:id AND a.archived_at IS NULL
-  UNION ALL SELECT 'knowledge_base_ids', s.id::text, s.name FROM agent_knowledge_bases a
-    JOIN knowledge_bases s ON s.id=a.knowledge_base_id WHERE a.agent_id=:id AND a.is_active
-  UNION ALL SELECT 'parent_ids', s.id, s.name FROM agent_subagents a JOIN agents s ON s.id=a.parent_id
-    WHERE a.child_id=:id AND a.is_active
-  UNION ALL SELECT 'sub_agent_ids', s.id, s.name FROM agent_subagents a JOIN agents s ON s.id=a.child_id
-    WHERE a.parent_id=:id AND a.is_active
-  UNION ALL SELECT 'prompt_block_ids', b.value, b.value FROM prompt_configs c,
-    LATERAL jsonb_array_elements_text(c.block_ids) b(value) WHERE c.agent_id=:id AND c.user_id IS NULL
-) reference_rows
-""")
-
-
 @router.get(
     "/{agent_id}/export", response_model=PortableAgentDocument, responses=api_error_responses(403, 404, 409, 503)
 )
@@ -221,13 +174,13 @@ async def export_agent(
     async with db.async_session_factory() as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         await agents.load_assignment_agent(agent_id, current_user, session=session)
-        row = await session.get(Agent, agent_id)
+        row = await load_agent(session, agent_id)
         assert row is not None
         if cast(bool, row.is_system_agent):
             raise ApiError(
                 409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "Code-defined agents must be installed from their package."
             )
-        resources = (await session.execute(_RESOURCE_QUERY, {"id": agent_id})).scalar_one()
+        resources = await read_portable_resources(session, agent_id)
         if resources.pop("guardrails"):
             raise ApiError(
                 409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "Configured guardrail instances cannot be ported faithfully."
@@ -324,7 +277,7 @@ async def export_agent(
                 raise ApiError(
                     403, ErrorCode.PERMISSION_DENIED, "An agent knowledge base is outside the selected scope."
                 )
-            references = (await session.execute(_REFERENCE_QUERY, {"id": agent_id})).scalar_one()
+            references = await read_resource_references(session, agent_id)
             references.extend(
                 {"kind": "mention_type_ids", "id": item.id, "name": item.key}
                 for item in mention_types

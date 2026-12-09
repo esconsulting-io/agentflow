@@ -13,8 +13,6 @@
     "endpoints-no-sqlalchemy": [
       "app.endpoints.agent_lab_post_promotion -> framework.database.migration_models",
       "app.endpoints.agent_lab_post_promotion -> sqlalchemy",
-      "app.endpoints.agent_portability -> framework.database.migration_models",
-      "app.endpoints.agent_portability -> sqlalchemy",
       "app.endpoints.artifact_types -> sqlalchemy",
       "app.endpoints.cancellation -> sqlalchemy",
       "app.endpoints.eval_question_sets -> framework.database.migration_models",
