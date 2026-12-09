@@ -26,11 +26,11 @@ def _mock_metrics_client():
 @pytest.fixture(autouse=True)
 def _clean_registry():
     """Reset the module-level KB registry before and after each test."""
-    kb_registry._knowledge_bases.clear()
-    kb_registry._name_to_id.clear()
+    kb_registry._registry.by_id.clear()
+    kb_registry._registry.name_to_id.clear()
     yield
-    kb_registry._knowledge_bases.clear()
-    kb_registry._name_to_id.clear()
+    kb_registry._registry.by_id.clear()
+    kb_registry._registry.name_to_id.clear()
 
 
 def _make_mock_kb(name: str, kb_id: str) -> MagicMock:

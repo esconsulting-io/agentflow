@@ -28,7 +28,6 @@ from framework.memory.sleep_time import (
     _resolve_agent_label,
     _schedule_counter,
     _scope_tag,
-    _suppressed_conversations,
     schedule_memory_creation,
 )
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -637,13 +636,11 @@ def _reset_state(monkeypatch):
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
     _schedule_counter.clear()
     _last_creation_seq.clear()
-    _suppressed_conversations.clear()
-    sleep_time._pricing_blocked_tenants.clear()
+    sleep_time._local.reset()
     yield
     _schedule_counter.clear()
     _last_creation_seq.clear()
-    _suppressed_conversations.clear()
-    sleep_time._pricing_blocked_tenants.clear()
+    sleep_time._local.reset()
 
 
 def _patch_sleep_time_runtime(
@@ -1268,19 +1265,19 @@ async def test_remote_suppression_is_consumed_once_across_workers(monkeypatch, u
     redis = SimpleNamespace(set=set_remote, getdel=consume_remote)
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=redis))
     writer_state = OrderedDict()
-    monkeypatch.setattr(sleep_time, "_suppressed_conversations", writer_state)
+    monkeypatch.setattr(sleep_time._local, "suppressed_conversations", writer_state)
     await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")
 
-    monkeypatch.setattr(sleep_time, "_suppressed_conversations", OrderedDict())
+    monkeypatch.setattr(sleep_time._local, "suppressed_conversations", OrderedDict())
     assert await sleep_time._consume_memory_suppression("tenant-b", "shared-conversation") is False
     assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is True
-    monkeypatch.setattr(sleep_time, "_suppressed_conversations", writer_state)
+    monkeypatch.setattr(sleep_time._local, "suppressed_conversations", writer_state)
     assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is False
 
 
 @pytest.mark.asyncio
 async def test_local_suppression_cannot_survive_redis_recovery_and_a_later_outage(monkeypatch):
-    monkeypatch.setattr(sleep_time, "_suppressed_conversations", OrderedDict())
+    monkeypatch.setattr(sleep_time._local, "suppressed_conversations", OrderedDict())
     get_redis = AsyncMock(return_value=None)
     monkeypatch.setattr(sleep_time, "_get_redis", get_redis)
     await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")

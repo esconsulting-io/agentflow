@@ -28,8 +28,17 @@ def _tenant_key() -> str:
 
 
 # Tenant-scoped storage
-_knowledge_bases: dict[str, dict[str, KnowledgeBase]] = {}
-_name_to_id: dict[str, dict[str, str]] = {}
+class _TenantKnowledgeBases:
+    """This process's registered knowledge bases and their name index, per tenant."""
+
+    __slots__ = ("by_id", "name_to_id")
+
+    def __init__(self) -> None:
+        self.by_id: dict[str, dict[str, KnowledgeBase]] = {}
+        self.name_to_id: dict[str, dict[str, str]] = {}
+
+
+_registry = _TenantKnowledgeBases()
 
 
 _INITIALIZE_TIMEOUT_SEC = 30.0
@@ -52,14 +61,14 @@ async def _initialize_for_registry(knowledge_base: KnowledgeBase) -> None:
 
 
 def _store(knowledge_base: KnowledgeBase, tenant: str) -> None:
-    _knowledge_bases.setdefault(tenant, {})[knowledge_base.id] = knowledge_base
+    _registry.by_id.setdefault(tenant, {})[knowledge_base.id] = knowledge_base
     _refresh_name_index(tenant, knowledge_base.name)
 
 
 def _refresh_name_index(tenant: str, name: str) -> None:
     """Publish a name alias only when it identifies exactly one tenant KB."""
-    matching_ids = [kb_id for kb_id, kb in _knowledge_bases.get(tenant, {}).items() if kb.name == name]
-    tenant_names = _name_to_id.setdefault(tenant, {})
+    matching_ids = [kb_id for kb_id, kb in _registry.by_id.get(tenant, {}).items() if kb.name == name]
+    tenant_names = _registry.name_to_id.setdefault(tenant, {})
     if len(matching_ids) == 1:
         tenant_names[name] = matching_ids[0]
     else:
@@ -125,7 +134,7 @@ async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: b
 def _publish_replacement(stale: KnowledgeBase, fresh: KnowledgeBase, tenant: str) -> None:
     """Replace a registered instance after its caller-owned initialization."""
 
-    tenant_kbs = _knowledge_bases.setdefault(tenant, {})
+    tenant_kbs = _registry.by_id.setdefault(tenant, {})
 
     tenant_kbs[fresh.id] = fresh
     if stale.id != fresh.id and tenant_kbs.get(stale.id) is stale:
@@ -138,7 +147,7 @@ def _publish_replacement(stale: KnowledgeBase, fresh: KnowledgeBase, tenant: str
 def unregister(kb_id: str, kb_name: str) -> KnowledgeBase | None:
     """Remove a knowledge base from the tenant-scoped registry."""
     tenant = _tenant_key()
-    knowledge_base = _knowledge_bases.get(tenant, {}).pop(kb_id, None)
+    knowledge_base = _registry.by_id.get(tenant, {}).pop(kb_id, None)
     _refresh_name_index(tenant, kb_name)
     return knowledge_base
 
@@ -146,7 +155,7 @@ def unregister(kb_id: str, kb_name: str) -> KnowledgeBase | None:
 def unregister_if_current(knowledge_base: KnowledgeBase) -> KnowledgeBase | None:
     """Remove ``knowledge_base`` only if it is still the registered instance."""
     tenant = _tenant_key()
-    tenant_kbs = _knowledge_bases.get(tenant, {})
+    tenant_kbs = _registry.by_id.get(tenant, {})
     if tenant_kbs.get(knowledge_base.id) is not knowledge_base:
         return None
     tenant_kbs.pop(knowledge_base.id, None)
@@ -167,15 +176,15 @@ async def evict(kb_id: str, kb_name: str) -> None:
 
 def _lookup_by_id(tenant: str, id: str) -> KnowledgeBase | None:
     """Inner id lookup — no metric emission."""
-    return _knowledge_bases.get(tenant, {}).get(id)
+    return _registry.by_id.get(tenant, {}).get(id)
 
 
 def _lookup_by_name(tenant: str, name: str) -> KnowledgeBase | None:
     """Inner name lookup — no metric emission."""
-    kb_id = _name_to_id.get(tenant, {}).get(name)
+    kb_id = _registry.name_to_id.get(tenant, {}).get(name)
     if kb_id is None:
         return None
-    return _knowledge_bases.get(tenant, {}).get(kb_id)
+    return _registry.by_id.get(tenant, {}).get(kb_id)
 
 
 def get_by_id(id: str) -> KnowledgeBase | None:
@@ -202,9 +211,9 @@ def get(id_or_name: str) -> KnowledgeBase | None:
 def clear(global_clear: bool = False) -> None:
     """Clear registered knowledge bases. By default clears current tenant only."""
     if global_clear:
-        _knowledge_bases.clear()
-        _name_to_id.clear()
+        _registry.by_id.clear()
+        _registry.name_to_id.clear()
     else:
         tenant = _tenant_key()
-        _knowledge_bases.pop(tenant, None)
-        _name_to_id.pop(tenant, None)
+        _registry.by_id.pop(tenant, None)
+        _registry.name_to_id.pop(tenant, None)

@@ -70,7 +70,9 @@ async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason
 
     monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
     monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
-    monkeypatch.setattr(sleep_time, "_pricing_blocked_tenants", {_TENANT_ID} if reason == "pricing_blocked" else set())
+    monkeypatch.setattr(
+        sleep_time._local, "pricing_blocked_tenants", {_TENANT_ID} if reason == "pricing_blocked" else set()
+    )
     select = AsyncMock()
     monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
     scheduled = Mock()

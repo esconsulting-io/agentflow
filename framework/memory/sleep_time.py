@@ -100,22 +100,36 @@ _MAX_TRACKED_CONVERSATIONS = 5000
 
 # Monotonic counter per conversation to debounce rapid scheduling (LRU-bounded).
 _schedule_counter: OrderedDict[str, int] = OrderedDict()
-# Forget requests suppress one review so the reviewer cannot immediately restore the removed memory.
-_suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
 
-# A deterministic pricing failure requires operator repair and process restart.
-# Tenant IDs only: never cache credentials, conversation contents or user IDs.
-_pricing_blocked_tenants: set[str] = set()
+
+class _SleepTimeLocalState:
+    """Process-local review gates; ``reset`` restores a fresh process."""
+
+    __slots__ = ("pricing_blocked_tenants", "suppressed_conversations")
+
+    def __init__(self) -> None:
+        # Forget requests suppress one review so the reviewer cannot immediately restore the removed memory.
+        self.suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
+        # A deterministic pricing failure requires operator repair and process restart.
+        # Tenant IDs only: never cache credentials, conversation contents or user IDs.
+        self.pricing_blocked_tenants: set[str] = set()
+
+    def reset(self) -> None:
+        self.suppressed_conversations.clear()
+        self.pricing_blocked_tenants.clear()
+
+
+_local = _SleepTimeLocalState()
 
 
 def sleep_time_enabled(tenant_id: str) -> bool:
     """Shared admission check for event, recovery and queued maintenance work."""
-    return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _pricing_blocked_tenants
+    return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _local.pricing_blocked_tenants
 
 
 def _block_missing_pricing(tenant_id: str, error: ModelPricingMissingError) -> None:
-    if tenant_id not in _pricing_blocked_tenants:
-        _pricing_blocked_tenants.add(tenant_id)
+    if tenant_id not in _local.pricing_blocked_tenants:
+        _local.pricing_blocked_tenants.add(tenant_id)
         logger.error(
             "Sleep-time maintenance blocked: repair model pricing and restart this process to resume",
             event="sleep_time.pricing_blocked",
@@ -431,9 +445,9 @@ async def suppress_memory_creation(tenant_id: str, conversation_id: str) -> None
     key = _maintenance_key(tenant_id, conversation_id)
     redis = await _get_redis()
     if redis is None:
-        _lru_touch(_suppressed_conversations, key, True)
+        _lru_touch(_local.suppressed_conversations, key, True)
         return
-    _suppressed_conversations.pop(key, None)
+    _local.suppressed_conversations.pop(key, None)
     try:
         await redis.set(f"{_REDIS_SUPPRESSION_PREFIX}{key}", "1", ex=_REDIS_SUPPRESSION_TTL_SEC)
     except _REDIS_TRANSIENT_ERRORS as e:
@@ -448,9 +462,9 @@ async def suppress_memory_creation(tenant_id: str, conversation_id: str) -> None
 
 async def _consume_memory_suppression(tenant_id: str, conversation_id: str) -> bool:
     key = _maintenance_key(tenant_id, conversation_id)
-    local_suppressed = key in _suppressed_conversations
+    local_suppressed = key in _local.suppressed_conversations
     if local_suppressed:
-        _suppressed_conversations.pop(key, None)
+        _local.suppressed_conversations.pop(key, None)
 
     redis = await _get_redis()
     if redis is None:

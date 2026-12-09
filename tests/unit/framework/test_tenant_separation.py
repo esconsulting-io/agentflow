@@ -676,11 +676,11 @@ class TestKnowledgeBaseTenantIsolation:
         """Clear kb_registry storage before/after each test."""
         from framework.knowledge import kb_registry
 
-        kb_registry._knowledge_bases.clear()
-        kb_registry._name_to_id.clear()
+        kb_registry._registry.by_id.clear()
+        kb_registry._registry.name_to_id.clear()
         yield
-        kb_registry._knowledge_bases.clear()
-        kb_registry._name_to_id.clear()
+        kb_registry._registry.by_id.clear()
+        kb_registry._registry.name_to_id.clear()
 
     def _make_mock_kb(self, name: str, kb_id: str) -> Mock:
         """Create a minimal mock KnowledgeBase."""
@@ -724,10 +724,10 @@ class TestKnowledgeBaseTenantIsolation:
     def test_clear_scoped_to_tenant(self):
         from framework.knowledge import kb_registry
 
-        kb_registry._knowledge_bases["tenant_a"] = {"kb-a": Mock()}
-        kb_registry._knowledge_bases["tenant_b"] = {"kb-b": Mock()}
-        kb_registry._name_to_id["tenant_a"] = {"A": "kb-a"}
-        kb_registry._name_to_id["tenant_b"] = {"B": "kb-b"}
+        kb_registry._registry.by_id["tenant_a"] = {"kb-a": Mock()}
+        kb_registry._registry.by_id["tenant_b"] = {"kb-b": Mock()}
+        kb_registry._registry.name_to_id["tenant_a"] = {"A": "kb-a"}
+        kb_registry._registry.name_to_id["tenant_b"] = {"B": "kb-b"}
 
         with patch(
             "framework.knowledge.kb_registry._tenant_key",
@@ -735,20 +735,20 @@ class TestKnowledgeBaseTenantIsolation:
         ):
             kb_registry.clear()
 
-        assert "tenant_a" not in kb_registry._knowledge_bases
-        assert "tenant_a" not in kb_registry._name_to_id
-        assert "kb-b" in kb_registry._knowledge_bases["tenant_b"]
+        assert "tenant_a" not in kb_registry._registry.by_id
+        assert "tenant_a" not in kb_registry._registry.name_to_id
+        assert "kb-b" in kb_registry._registry.by_id["tenant_b"]
 
     @pytest.mark.protected_behavior("security-0467")
     def test_clear_global(self):
         from framework.knowledge import kb_registry
 
-        kb_registry._knowledge_bases["tenant_a"] = {"kb-a": Mock()}
-        kb_registry._knowledge_bases["tenant_b"] = {"kb-b": Mock()}
+        kb_registry._registry.by_id["tenant_a"] = {"kb-a": Mock()}
+        kb_registry._registry.by_id["tenant_b"] = {"kb-b": Mock()}
 
         kb_registry.clear(global_clear=True)
-        assert len(kb_registry._knowledge_bases) == 0
-        assert len(kb_registry._name_to_id) == 0
+        assert len(kb_registry._registry.by_id) == 0
+        assert len(kb_registry._registry.name_to_id) == 0
 
 
 # ===========================================================================
