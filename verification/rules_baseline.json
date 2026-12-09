@@ -1831,7 +1831,7 @@
       "tests/unit/tools/test_conversation_render_budgets.py": 2,
       "tests/unit/tools/test_edit_settings_contract.py": 8,
       "tests/unit/tools/test_goal_workflow_primitives_tool.py": 1,
-      "tests/unit/tools/test_model_council.py": 24,
+      "tests/unit/tools/test_model_council.py": 5,
       "tests/unit/tools/test_workflow_events.py": 1,
       "tests/unit/utils/test_file_utils.py": 1,
       "tests/unit/utils/test_sse_utils.py": 1

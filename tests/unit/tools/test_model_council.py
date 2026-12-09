@@ -187,7 +187,6 @@ async def test_happy_path_council_size_2_rounds_1():
             return_value=_mock_llm_service(casting, ["The ", "Council ", "recommends ", "X."]),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="Should we ship the new feature?", council_size=2, rounds=1)
 
@@ -269,7 +268,6 @@ async def test_member_rounds_keep_one_conversation_and_deliver_only_new_peer_con
     newer = {"round": 2, "speaker": "Hypatia", "pov": "delivery", "argument": "Include a rollback."}
     with (
         patch.object(type(conversation.agent), "execute_as_tool", new=execute),
-        patch.object(type(conversation.agent), "_ensure_initialized", new=lambda _self: None),
     ):
         for index, transcript in enumerate(([first], [first, own, newer]), 1):
             reply, failed = await _run_member_turn(
@@ -314,7 +312,6 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
 
     with (
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         text, error = await _run_member_model_turn(
             model="anthropic/claude-opus-4-6",
@@ -354,7 +351,6 @@ async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_swit
     try:
         with (
             patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-            patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
         ):
             text, error = await _run_member_model_turn(
                 model="anthropic/claude-opus-4-6",
@@ -444,7 +440,6 @@ async def test_error_delta_uses_persisted_error_content():
             "framework.first_party.model_council.tool._cast_council",
             new=AsyncMock(side_effect=RuntimeError("casting down")),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="x", council_size=2, rounds=1)
 
@@ -475,7 +470,6 @@ async def test_operation_cancelled_marks_artifact_cancelled_and_propagates():
             "framework.first_party.model_council.tool._cast_council",
             new=AsyncMock(side_effect=OperationCancelled(_CALL_ID)),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
         pytest.raises(OperationCancelled),
     ):
         async for _ in model_council(question="x", council_size=2, rounds=1, **_KWARGS):
@@ -500,7 +494,6 @@ async def test_error_path_emits_in_voice_terminal_progress():
             "framework.first_party.model_council.tool._cast_council",
             new=AsyncMock(side_effect=RuntimeError("casting down")),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="x", council_size=2, rounds=1)
 
@@ -529,7 +522,6 @@ async def test_cancelled_path_emits_stood_down_progress_before_propagating():
             "framework.first_party.model_council.tool._cast_council",
             new=AsyncMock(side_effect=OperationCancelled(_CALL_ID)),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
         pytest.raises(OperationCancelled),
     ):
         async for item in model_council(question="x", council_size=2, rounds=1, **_KWARGS):
@@ -697,7 +689,6 @@ async def test_court_judgment_type_updates_artifact_status():
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -759,7 +750,6 @@ async def test_independent_orchestration_runs_each_member_alone_in_parallel():
             return_value=_mock_llm_service(casting, ["Reconciled ", "answer."]),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -849,7 +839,6 @@ async def test_independent_orchestration_maps_turns_to_members_under_out_of_orde
             return_value=_mock_llm_service(casting, ["Reconciled ", "answer."]),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -957,7 +946,6 @@ async def test_rapporteur_run_attaches_structured_concordance():
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -1064,7 +1052,6 @@ async def test_rapporteur_streams_sections_incrementally_with_stable_key_set():
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         await _run_tool(
             question="Should we ship?",
@@ -1225,7 +1212,6 @@ async def test_directed_orchestration_uses_director_to_select_speaker_and_conven
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -1279,7 +1265,6 @@ async def test_member_turn_error_does_not_kill_debate():
             return_value=_mock_llm_service(casting, ["synth"]),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_flaky_debater),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="x", council_size=2, rounds=1)
 
@@ -1344,7 +1329,6 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
         ),
         patch("framework.first_party.model_council.tool.build_synthesis_prompt", new=_capture_synthesis_prompt),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
 
@@ -1434,7 +1418,6 @@ async def test_failed_member_is_excluded_from_rapporteur_transcript():
         ),
         patch("framework.first_party.model_council.tool.build_rapporteur_prompt", new=_capture_rapporteur_prompt),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -1503,7 +1486,6 @@ async def test_all_members_failed_returns_degraded_without_synthesis():
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_always_failing_debater),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
 
@@ -1575,7 +1557,6 @@ async def test_partial_failure_still_synthesizes_over_active_turns():
         ),
         patch("framework.first_party.model_council.tool.build_synthesis_prompt", new=_capture_synthesis_prompt),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
 
@@ -1714,7 +1695,6 @@ async def _run_vote(ballots: dict[str, Any], **overrides: Any) -> tuple[list[dic
             return_value=_vote_llm_service(casting, ballots),
         ),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
-        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
         results = await _run_tool(
             question="Ship it?",
