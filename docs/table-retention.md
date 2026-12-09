@@ -89,7 +89,7 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `conversation_wake_budgets` | retention | The `conversation_wake_budget_reaper` job deletes rows by `expires_at` after _WAKE_COUNT_TTL_SECONDS (960 s after the last wake). |
 | `conversations` | kept | User conversations: grow with use, deleted by the owner; dependents cascade. |
 | `core_memory_withdrawals` | bounded | one row per memory scope (revision upserted) |
-| `custom_api_integrations` | bounded | authored integrations; soft-deleted rows (deleted_at) are kept |
+| `custom_api_integrations` | bounded | authored integrations; archived rows (archived_at) are kept |
 | `evaluation_candidate_attempts` | cascade | Deleted with its `evaluation_questions` row. |
 | `evaluation_environment_sessions` | cascade | Deleted with its `conversations` row. |
 | `evaluation_judge_attempts` | cascade | Deleted with its `evaluation_candidate_attempts` row. |
@@ -132,7 +132,7 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `legacy_attempt_cutoff` | kept | Legacy attempt cutoff captured once by migration 0231; retained evidence. |
 | `legacy_estimate_conflict_archive` | kept | One-time archive from migration 0235; retained financial evidence. |
 | `legacy_usage_outbox_archive` | kept | One-time archive from migration 0230; retained financial evidence. |
-| `llm_configurations` | bounded | one row per provider configuration; soft-deleted rows (deleted_at) are kept |
+| `llm_configurations` | bounded | one row per provider configuration; archived rows (archived_at) are kept |
 | `llm_parameter_receipts` | cascade | Deleted with its `conversations` row. |
 | `llm_request_blobs` | retention | The `llm_request_snapshot_reaper` job deletes rows by `llm_request_snapshots.created_at` after LLM_REQUEST_SNAPSHOT_RETENTION_DAYS (default 30 days); content-addressed, swept once unreferenced. |
 | `llm_request_snapshots` | retention | The `llm_request_snapshot_reaper` job deletes rows by `created_at` after LLM_REQUEST_SNAPSHOT_RETENTION_DAYS (default 30 days). |

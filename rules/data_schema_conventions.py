@@ -180,7 +180,7 @@ RULES = [
     ),
     Rule(
         id="DATA-2/naive-timestamp",
-        mode="ratchet",
+        mode="block",
         **_shared(
             "DATA-2/naive-timestamp",
             "DateTime without a time zone",

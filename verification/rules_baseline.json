@@ -147,9 +147,6 @@
       "framework/services/goal_background_run_guard.py": 1
     },
     "DATA-2/naive-clock-waived": {},
-    "DATA-2/naive-timestamp": {
-      "llm_configurations.deleted_at": 1
-    },
     "DATA-4/tenant-column": {
       "client_request_cancellation_fences.tenant_id": 1,
       "conversation_runs.retained_stop_tenant_id": 1,
@@ -174,12 +171,8 @@
       "agents.is_active": 1,
       "artifacts.is_active": 1,
       "conversations.is_active": 1,
-      "custom_api_integrations.deleted_at": 1,
-      "custom_api_integrations.is_active": 1,
       "guardrails.is_active": 1,
       "knowledge_bases.is_active": 1,
-      "llm_configurations.deleted_at": 1,
-      "llm_configurations.is_active": 1,
       "mention_types.is_active": 1,
       "prompt_blocks.is_active": 1,
       "skills.is_active": 1,

@@ -281,6 +281,12 @@ async def test_saved_comparisons_still_run_again_and_adopt_and_lab_sources_must_
                 agent_id, _OWNER, session_source["source_config_fingerprint"]
             )
         live = await integrity.capture_configuration(agent_id, _OWNER)
+        # The frozen retirement steps select live provider configurations by ``deleted_at``, which 0480 replaced
+        # with ``archived_at``; restore the column they read (the hash-locked helper cannot change).
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text("ALTER TABLE llm_configurations ADD COLUMN IF NOT EXISTS deleted_at timestamp")
+            )
         _run_migration(
             monkeypatch,
             migration,

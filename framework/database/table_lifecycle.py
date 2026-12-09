@@ -208,7 +208,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "conversations": Keep(reason="User conversations: grow with use, deleted by the owner; dependents cascade."),
     "core_memory_withdrawals": Bounded(by="one row per memory scope (revision upserted)"),
     # framework/integrations/custom_api_service.py:295
-    "custom_api_integrations": Bounded(by="authored integrations; soft-deleted rows (deleted_at) are kept"),
+    "custom_api_integrations": Bounded(by="authored integrations; archived rows (archived_at) are kept"),
     "evaluation_candidate_attempts": Cascade(parent="evaluation_questions"),
     "evaluation_environment_sessions": Cascade(parent="conversations"),
     "evaluation_judge_attempts": Cascade(parent="evaluation_candidate_attempts"),
@@ -288,7 +288,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         reason="One-time archive from migration 0235; retained financial evidence.",
     ),
     "legacy_usage_outbox_archive": Keep(reason="One-time archive from migration 0230; retained financial evidence."),
-    "llm_configurations": Bounded(by="one row per provider configuration; soft-deleted rows (deleted_at) are kept"),
+    "llm_configurations": Bounded(by="one row per provider configuration; archived rows (archived_at) are kept"),
     # docs/agent-lab-provenance.md:127 retained with the conversation
     "llm_parameter_receipts": Cascade(parent="conversations"),
     # framework/workers/scheduled_job_handlers.py:151

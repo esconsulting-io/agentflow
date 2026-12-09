@@ -77,8 +77,6 @@ def _migration_column(
     )
 
 
-_LEGACY_LIFECYCLE_INDEX = "CQ-093 expand: index on a legacy lifecycle column, dropped with it"
-
 # These tables deliberately began as raw-SQL or migration-local persistence
 # surfaces.  A later ORM mapping takes precedence automatically because the
 # include hook only filters reflected-only objects.
@@ -175,11 +173,7 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_index("kb_documents", "idx_kb_documents_context_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("memories", "idx_memories_content_embedding_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("skills", "idx_skills_tags", "JSONB GIN index"),
-    _migration_index("llm_configurations", "uq_llm_configs_active_provider", "partial expression index"),
-    _migration_index("llm_configurations", "ix_llm_configs_active", _LEGACY_LIFECYCLE_INDEX),
-    _migration_index("llm_configurations", "ix_llm_configs_deleted", _LEGACY_LIFECYCLE_INDEX),
-    _migration_index("slack_installations", "idx_slack_installations_enabled", _LEGACY_LIFECYCLE_INDEX),
-    _migration_index("custom_api_integrations", "ix_custom_api_integrations_active", _LEGACY_LIFECYCLE_INDEX),
+    _migration_index("llm_configurations", "uq_llm_configs_live_provider", "partial expression index"),
 )
 
 _OWNERSHIP_BY_KEY = {entry.key: entry for entry in EXTERNALLY_OWNED_OBJECTS}

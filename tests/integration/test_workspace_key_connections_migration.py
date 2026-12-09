@@ -104,16 +104,21 @@ async def _seed_previous_release_rows(session: Any) -> None:
                 "deleted_at": deleted_at,
             },
         )
+    # 0434 read custom API liveness from ``deleted_at``, which 0480 replaced with ``archived_at``; restore the column
+    # 0434 reads (the hash-locked revision cannot change) and record each row's lifecycle in both.
+    await session.execute(
+        sa.text("ALTER TABLE custom_api_integrations ADD COLUMN IF NOT EXISTS deleted_at timestamptz")
+    )
     for custom_id, deleted in ((_CUSTOM_API_ID, False), (_DELETED_CUSTOM_API_ID, True)):
         await session.execute(
             sa.text(
                 """
                 INSERT INTO custom_api_integrations (
                     id, slug, display_name, description, base_url, auth_type, auth_header_name,
-                    created_by_user_id, updated_by_user_id, is_active, deleted_at
+                    created_by_user_id, updated_by_user_id, archived_at, deleted_at
                 ) VALUES (
                     CAST(:id AS uuid), :slug, 'Orders API', 'Tenant orders', 'https://api.example.com', 'api_key',
-                    'X-Api-Key', :owner, :owner, NOT CAST(:deleted AS boolean),
+                    'X-Api-Key', :owner, :owner, CASE WHEN CAST(:deleted AS boolean) THEN now() END,
                     CASE WHEN CAST(:deleted AS boolean) THEN now() END
                 )
                 """

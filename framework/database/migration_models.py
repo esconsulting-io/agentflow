@@ -1616,13 +1616,7 @@ class SlackInstallation(Base):
     user_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     incoming_webhook: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     response_metadata: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    # NULL = live; disabling archives. Migration 0468 keeps the legacy is_enabled/disabled_at columns derived from
-    # it until the contract revision drops them; they stay mapped (schema parity) but nothing reads or writes them.
-    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_enabled: Mapped[bool] = mapped_column(
-        "is_enabled", Boolean, nullable=False, server_default=sa.text("true")
-    )
-    legacy_disabled_at: Mapped[datetime | None] = mapped_column("disabled_at", DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = live
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -4239,10 +4233,6 @@ class LLMConfigurationModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = live
-    # Derived from archived_at by the 0468 trigger until the contract revision drops them; mapped for schema parity
-    # only, nothing reads or writes them.
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.text("true"))
-    legacy_deleted_at: Mapped[datetime | None] = mapped_column("deleted_at", DateTime, nullable=True)
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
@@ -4304,10 +4294,6 @@ class CustomApiIntegrationModel(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = live
-    # Derived from archived_at by the 0468 trigger until the contract revision drops them; mapped for schema parity
-    # only, nothing reads or writes them.
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.text("true"))
-    legacy_deleted_at: Mapped[datetime | None] = mapped_column("deleted_at", DateTime(timezone=True), nullable=True)
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
@@ -4315,8 +4301,6 @@ class CustomApiIntegrationModel(Base):
         return cls.archived_at.is_(None)
 
     __table_args__ = (
-        # Migration 0468 keeps the legacy is_active/deleted_at columns derived from archived_at until the contract
-        # revision drops them.
         CheckConstraint("slug = btrim(slug) AND slug ~ '^[a-z][a-z0-9_]*$'", name="check_custom_api_slug"),
         CheckConstraint("btrim(display_name) <> ''", name="check_custom_api_display_name"),
         CheckConstraint("btrim(description) <> ''", name="check_custom_api_description"),
@@ -4338,10 +4322,10 @@ class CustomApiIntegrationModel(Base):
             name="check_custom_api_auth_query",
         ),
         Index(
-            "uq_custom_api_integrations_active_slug",
+            "uq_custom_api_integrations_live_slug",
             "slug",
             unique=True,
-            postgresql_where=sa.text("deleted_at IS NULL"),
+            postgresql_where=sa.text("archived_at IS NULL"),
         ),
     )
 
