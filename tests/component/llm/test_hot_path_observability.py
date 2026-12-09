@@ -572,7 +572,7 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
 
     with (
         patch.object(litellm_service, "_serialize_tool_call", side_effect=counting_serialize),
-        patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
+        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -661,7 +661,7 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
-        patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
+        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -720,7 +720,7 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
-        patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
+        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):

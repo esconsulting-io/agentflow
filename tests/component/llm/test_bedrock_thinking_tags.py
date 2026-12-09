@@ -228,7 +228,7 @@ async def test_bedrock_streaming_reasoning_tags_are_annotated_to_llmobs() -> Non
 
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.litellm_service.annotate_llmobs_span", side_effect=capture_llmobs_output),
+        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=capture_llmobs_output),
         patch("framework.observability.llmobs.llmobs_capture_content_enabled", return_value=True),
     ):
         async for _ in service._wrap_stream_with_metrics(

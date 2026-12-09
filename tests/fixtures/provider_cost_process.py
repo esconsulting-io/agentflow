@@ -130,9 +130,9 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                     new=AsyncMock(return_value=None),
                 ),
                 patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
-                patch.object(litellm_service, "start_llm_span", return_value=MagicMock()),
-                patch.object(litellm_service, "annotate_llmobs_span"),
-                patch.object(litellm_service, "finish_llm_span"),
+                patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()),
+                patch("framework.observability.llmobs.annotate_llmobs_span"),
+                patch("framework.observability.llmobs.finish_llm_span"),
             ):
                 await litellm_service.LiteLLMService().create_response(
                     messages=[{"role": "user", "content": "verify dispatch ordering"}],

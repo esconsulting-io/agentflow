@@ -238,20 +238,8 @@ from framework.models.enums import (
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
 )
-from framework.observability.llmobs import (
-    LLMObsSpanHandle,
-    annotate_llmobs_span,
-    annotation_context,
-    build_input_data,
-    build_metrics,
-    build_output_data,
-    build_prompt_metadata,
-    finish_llm_span,
-    llmobs_active,
-    resolve_ml_app,
-    start_llm_span,
-)
-from framework.observability.tracing import start_span
+from framework.observability import llmobs, tracing
+from framework.observability.llmobs import LLMObsSpanHandle
 from framework.observability.usage_context import (
     get_usage_principal_id,
     llm_metrics_context,
@@ -373,7 +361,7 @@ def _llmobs_setup(
     }
     if not _llmobs_payloads_enabled():
         return model_provider, {}, [], tags
-    prompt = build_prompt_metadata(
+    prompt = llmobs.build_prompt_metadata(
         messages=normalized_messages,
         model=target_model,
         stream=stream,
@@ -383,7 +371,7 @@ def _llmobs_setup(
         reasoning_summary=reasoning_summary,
         operation=prompt_operation,
     )
-    input_data = build_input_data(normalized_messages)
+    input_data = llmobs.build_input_data(normalized_messages)
     return model_provider, prompt, input_data, tags
 
 
@@ -1331,7 +1319,7 @@ def _redacted_provider_exc_info(error: BaseException) -> tuple[type[BaseExceptio
 
 @contextlib.contextmanager
 def _redacted_provider_span(*args: Any, **kwargs: Any) -> Iterator[Any]:
-    span_cm = start_span(*args, **kwargs)
+    span_cm = tracing.start_span(*args, **kwargs)
     span = span_cm.__enter__()
     try:
         yield span
@@ -1714,7 +1702,10 @@ async def close_llm_counter_redis() -> None:
 
 
 def _llmobs_payloads_enabled() -> bool:
-    return llmobs_active() or getattr(annotation_context, "__module__", "") != "framework.observability.llmobs"
+    return (
+        llmobs.llmobs_active()
+        or getattr(llmobs.annotation_context, "__module__", "") != "framework.observability.llmobs"
+    )
 
 
 def _require_budget_redis() -> Any:
@@ -2493,7 +2484,7 @@ async def _finish_unstarted_stream(
         with contextlib.suppress(Exception):
             span_cm.__exit__(None, None, None)
         if llmobs_span_handle is not None:
-            finish_llm_span(llmobs_span_handle)
+            llmobs.finish_llm_span(llmobs_span_handle)
 
 
 def _request_ledger(**fields: Any) -> ProviderRequestLedger:
@@ -2983,10 +2974,10 @@ class LiteLLMService:
                 for slot in tool_call_slots.values():
                     slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
                 collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
-                annotate_llmobs_span(
+                llmobs.annotate_llmobs_span(
                     span=llmobs_span.span,
                     input_data=llmobs_input_data,
-                    output_data=build_output_data(
+                    output_data=llmobs.build_output_data(
                         content=output_text,
                         reasoning_summary=reasoning_text,
                         tool_calls=collected_tool_calls or None,
@@ -2997,7 +2988,7 @@ class LiteLLMService:
                         "operation": llmobs_operation,
                         **reasoning_fields,
                     },
-                    metrics=build_metrics(
+                    metrics=llmobs.build_metrics(
                         input_tokens=accounting.input_tokens,
                         output_tokens=accounting.output_tokens,
                         reasoning_tokens=int(accounting.reasoning_tokens or 0),
@@ -3014,7 +3005,7 @@ class LiteLLMService:
                     },
                 )
         finally:
-            finish_llm_span(llmobs_span)
+            llmobs.finish_llm_span(llmobs_span)
 
     def _finalize_stream_observability(
         self,
@@ -4313,9 +4304,9 @@ class LiteLLMService:
             _cc_llmobs_metadata["sampling_omission_reason"] = sampling_params_omission_reason
 
         def start_request_observation() -> LLMObsSpanHandle:
-            return start_llm_span(
+            return llmobs.start_llm_span(
                 name="llm",
-                ml_app=resolve_ml_app(use_service_fallback=False),
+                ml_app=llmobs.resolve_ml_app(use_service_fallback=False),
                 model_name=target_model,
                 model_provider=_cc_model_provider,
                 input_data=_cc_llmobs_input_data,
@@ -4330,14 +4321,14 @@ class LiteLLMService:
             provider_failure_recorded = False
             # For streaming: manually manage the span so it stays open until
             # the stream is fully consumed in _wrap_stream_with_metrics.
-            _llm_span_cm = start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
+            _llm_span_cm = tracing.start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
             _llm_span = _llm_span_cm.__enter__()
             try:
                 await admit_llm_request(
                     tenant_id,
                     response_metadata=response_metadata,
                 )
-                with annotation_context(prompt=_cc_llmobs_prompt):
+                with llmobs.annotation_context(prompt=_cc_llmobs_prompt):
                     _cc_llmobs_span_handle = start_request_observation()
 
                     async def _open_chat_stream() -> Any:
@@ -4451,14 +4442,14 @@ class LiteLLMService:
             except LLMUsageAccountingError as e:
                 redacted_exc_info = _redacted_provider_exc_info(e)
                 if _cc_llmobs_span_handle is not None:
-                    finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
+                    llmobs.finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                 raise
             except (asyncio.CancelledError, Exception) as e:
                 redacted_exc_info = _redacted_provider_exc_info(e)
                 with contextlib.suppress(Exception):
                     _llm_span_cm.__exit__(*redacted_exc_info)
                 if _cc_llmobs_span_handle is not None:
-                    finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
+                    llmobs.finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                 if not provider_failure_recorded:
                     await usage_recording.record_llm_usage_event(
                         tenant_id=tenant_id,
@@ -4491,7 +4482,7 @@ class LiteLLMService:
                         tenant_id,
                         response_metadata=response_metadata,
                     )
-                    with annotation_context(prompt=_cc_llmobs_prompt):
+                    with llmobs.annotation_context(prompt=_cc_llmobs_prompt):
                         _cc_llmobs_span_handle = start_request_observation()
                         async with self._provider_capacity.slot(tenant_id):
                             chat_request, provider_dispatch_attempt = await prepare_chat_attempt(usage_event_key)
@@ -4562,16 +4553,16 @@ class LiteLLMService:
                     # an open Datadog span when callers pass context=None.
                     if _cc_llmobs_span_handle is not None:
                         try:
-                            annotate_llmobs_span(
+                            llmobs.annotate_llmobs_span(
                                 span=_cc_llmobs_span_handle.span,
-                                output_data=build_output_data(
+                                output_data=llmobs.build_output_data(
                                     content=message.content,
                                     reasoning_summary=message.reasoning_content,
                                     tool_calls=[_serialize_tool_call(call) for call in message.tool_calls]
                                     if message.tool_calls
                                     else None,
                                 ),
-                                metrics=build_metrics(
+                                metrics=llmobs.build_metrics(
                                     input_tokens=input_tokens,
                                     output_tokens=output_tokens,
                                     reasoning_tokens=reasoning_tokens,
@@ -4585,7 +4576,7 @@ class LiteLLMService:
                                 },
                             )
                         finally:
-                            finish_llm_span(_cc_llmobs_span_handle)
+                            llmobs.finish_llm_span(_cc_llmobs_span_handle)
                             _cc_llmobs_span_handle = None
 
                     # Emit DD metrics for non-streaming completion
@@ -4626,12 +4617,12 @@ class LiteLLMService:
                     await _record_dispatched_charge_unknown(provider_dispatch_attempt, e)
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
-                        finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
+                        llmobs.finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                     raise
                 except (asyncio.CancelledError, Exception) as e:
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
-                        finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
+                        llmobs.finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                     await ledger.record_failed_request(
                         e,
                         result=result,
@@ -5654,9 +5645,9 @@ class LiteLLMService:
             return request_params, attempt
 
         def start_request_observation() -> LLMObsSpanHandle:
-            return start_llm_span(
+            return llmobs.start_llm_span(
                 name="llm",
-                ml_app=resolve_ml_app(use_service_fallback=False),
+                ml_app=llmobs.resolve_ml_app(use_service_fallback=False),
                 model_name=target_model,
                 model_provider=llmobs_model_provider,
                 input_data=llmobs_input_data,
@@ -5694,7 +5685,7 @@ class LiteLLMService:
                         tenant_id,
                         response_metadata=response_metadata,
                     )
-                    with annotation_context(prompt=llmobs_prompt):
+                    with llmobs.annotation_context(prompt=llmobs_prompt):
                         llmobs_span_handle = start_request_observation()
                         async with self._provider_capacity.slot(tenant_id):
                             responses_http_client = shared_request_client(
@@ -5773,10 +5764,10 @@ class LiteLLMService:
 
                     if llmobs_span_handle is not None:
                         try:
-                            annotate_llmobs_span(
+                            llmobs.annotate_llmobs_span(
                                 span=llmobs_span_handle.span,
                                 input_data=llmobs_input_data,
-                                output_data=build_output_data(
+                                output_data=llmobs.build_output_data(
                                     content=None,
                                     reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
                                     tool_calls=None,
@@ -5787,7 +5778,7 @@ class LiteLLMService:
                                     "operation": "responses_api",
                                     **reasoning_fields,
                                 },
-                                metrics=build_metrics(
+                                metrics=llmobs.build_metrics(
                                     input_tokens=input_tokens,
                                     output_tokens=output_tokens,
                                     reasoning_tokens=reasoning_tokens,
@@ -5798,7 +5789,7 @@ class LiteLLMService:
                                 tags=llmobs_tags,
                             )
                         finally:
-                            finish_llm_span(llmobs_span_handle)
+                            llmobs.finish_llm_span(llmobs_span_handle)
                             llmobs_span_handle = None
 
                     return result
@@ -5806,12 +5797,12 @@ class LiteLLMService:
                     await _record_dispatched_charge_unknown(provider_dispatch_attempt, e)
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
-                        finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
+                        llmobs.finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
                     raise
                 except (asyncio.CancelledError, Exception) as e:
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
-                        finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
+                        llmobs.finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
                     await ledger.record_failed_request(
                         e,
                         result=result,
@@ -5832,13 +5823,13 @@ class LiteLLMService:
                 tenant_id,
                 response_metadata=response_metadata,
             )
-            _resp_span_cm = start_span(
+            _resp_span_cm = tracing.start_span(
                 "llm.response",
                 resource=target_model,
                 tags=llmobs_tags,
             )
             _resp_span = _resp_span_cm.__enter__()
-            with annotation_context(prompt=llmobs_prompt):
+            with llmobs.annotation_context(prompt=llmobs_prompt):
                 llmobs_span_handle = start_request_observation()
 
                 async def _open_responses_stream() -> Any:
@@ -5970,7 +5961,7 @@ class LiteLLMService:
         except LLMUsageAccountingError as e:
             redacted_exc_info = _redacted_provider_exc_info(e)
             if llmobs_span_handle is not None:
-                finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
+                llmobs.finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             raise
         except (asyncio.CancelledError, Exception) as e:
             redacted_exc_info = _redacted_provider_exc_info(e)
@@ -5978,7 +5969,7 @@ class LiteLLMService:
                 with contextlib.suppress(Exception):
                     _resp_span_cm.__exit__(*redacted_exc_info)
             if llmobs_span_handle is not None:
-                finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
+                llmobs.finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             if not provider_failure_recorded:
                 provider_failure_recorded = True
                 await ledger.record_attempt_failure(

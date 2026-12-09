@@ -267,9 +267,9 @@ def test_llmobs_setup_skips_payload_build_when_llmobs_inactive():
     from framework.llm import litellm_service
 
     with (
-        patch("framework.llm.litellm_service.llmobs_active", return_value=False),
-        patch("framework.llm.litellm_service.build_prompt_metadata", side_effect=AssertionError("prompt built")),
-        patch("framework.llm.litellm_service.build_input_data", side_effect=AssertionError("input built")),
+        patch("framework.observability.llmobs.llmobs_active", return_value=False),
+        patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+        patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
     ):
         model_provider, prompt, input_data, tags = litellm_service._llmobs_setup(
             target_model="openai/gpt-5.4",
@@ -315,11 +315,11 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service, 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.llm.litellm_service._llmobs_payloads_enabled", return_value=False),
-        patch("framework.llm.litellm_service.build_prompt_metadata", side_effect=AssertionError("prompt built")),
-        patch("framework.llm.litellm_service.build_input_data", side_effect=AssertionError("input built")),
-        patch("framework.llm.litellm_service.annotation_context", side_effect=fake_annotation_context),
-        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()) as mock_start_llm_span,
-        patch("framework.llm.litellm_service.annotate_llmobs_span") as annotate,
+        patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+        patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
+        patch("framework.observability.llmobs.annotation_context", side_effect=fake_annotation_context),
+        patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()) as mock_start_llm_span,
+        patch("framework.observability.llmobs.annotate_llmobs_span") as annotate,
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
@@ -674,7 +674,7 @@ async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
 
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
-        patch("framework.llm.litellm_service.build_output_data", build_output_data),
+        patch("framework.observability.llmobs.build_output_data", build_output_data),
     ):
         async for _ in wrapped:
             pass
@@ -1797,8 +1797,8 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.annotate_llmobs_span") as mock_annotate_llmobs_span,
-        patch("framework.llm.litellm_service.start_span") as mock_start_span,
+        patch("framework.observability.llmobs.annotate_llmobs_span") as mock_annotate_llmobs_span,
+        patch("framework.observability.tracing.start_span") as mock_start_span,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
@@ -3214,12 +3214,12 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
 
 _OPTB_PATCHES = (
     "framework.llm.litellm_service.normalize_llm_parameters",
-    "framework.llm.litellm_service.start_llm_span",
-    "framework.llm.litellm_service.finish_llm_span",
-    "framework.llm.litellm_service.annotate_llmobs_span",
-    "framework.llm.litellm_service.annotation_context",
-    "framework.llm.litellm_service.build_prompt_metadata",
-    "framework.llm.litellm_service.build_input_data",
+    "framework.observability.llmobs.start_llm_span",
+    "framework.observability.llmobs.finish_llm_span",
+    "framework.observability.llmobs.annotate_llmobs_span",
+    "framework.observability.llmobs.annotation_context",
+    "framework.observability.llmobs.build_prompt_metadata",
+    "framework.observability.llmobs.build_input_data",
     "framework.observability.tracing.start_span",
     "framework.observability.metrics.MetricsClient.get",
 )

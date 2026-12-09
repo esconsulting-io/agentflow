@@ -3542,11 +3542,13 @@ class TestCreateResponseLLMObs:
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch("framework.llm.litellm_service._llmobs_payloads_enabled", return_value=False),
-            patch("framework.llm.litellm_service.build_prompt_metadata", side_effect=AssertionError("prompt built")),
-            patch("framework.llm.litellm_service.build_input_data", side_effect=AssertionError("input built")),
-            patch("framework.llm.litellm_service.annotation_context", side_effect=fake_annotation_context),
-            patch("framework.llm.litellm_service.start_llm_span", return_value=fake_llmobs_span) as mock_start_llm_span,
-            patch("framework.llm.litellm_service.start_span", side_effect=fake_resp_span),
+            patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+            patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
+            patch("framework.observability.llmobs.annotation_context", side_effect=fake_annotation_context),
+            patch(
+                "framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span
+            ) as mock_start_llm_span,
+            patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
@@ -3681,15 +3683,15 @@ class TestCreateResponseLLMObs:
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.llm.litellm_service.annotation_context",
+                "framework.observability.llmobs.annotation_context",
                 side_effect=fake_annotation_context,
             ) as mock_annotation_context,
             patch(
-                "framework.llm.litellm_service.start_llm_span",
+                "framework.observability.llmobs.start_llm_span",
                 return_value=fake_llmobs_span,
             ) as mock_start_llmobs_span,
-            patch("framework.llm.litellm_service.annotate_llmobs_span") as mock_llmobs_annotate,
-            patch("framework.llm.litellm_service.finish_llm_span") as mock_finish_llmobs_span,
+            patch("framework.observability.llmobs.annotate_llmobs_span") as mock_llmobs_annotate,
+            patch("framework.observability.llmobs.finish_llm_span") as mock_finish_llmobs_span,
             patch(
                 "framework.billing.provider_usage_pricing.cost_breakdown_for_exact_model",
                 return_value=(exact_breakdown, False),
@@ -3824,15 +3826,15 @@ class TestCreateResponseLLMObs:
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
             patch(
-                "framework.llm.litellm_service.annotation_context",
+                "framework.observability.llmobs.annotation_context",
                 side_effect=fake_annotation_context,
             ),
             patch(
-                "framework.llm.litellm_service.start_llm_span",
+                "framework.observability.llmobs.start_llm_span",
                 return_value=fake_llmobs_span,
             ),
             patch(
-                "framework.llm.litellm_service.finish_llm_span",
+                "framework.observability.llmobs.finish_llm_span",
                 side_effect=lambda *args, **kwargs: finished.append((args, kwargs)),
             ),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
@@ -3890,12 +3892,12 @@ class TestCreateResponseLLMObs:
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
             patch(
-                "framework.llm.litellm_service.annotation_context",
+                "framework.observability.llmobs.annotation_context",
                 side_effect=fake_annotation_context,
             ),
-            patch("framework.llm.litellm_service.start_llm_span", return_value=fake_llmobs_span),
-            patch("framework.llm.litellm_service.finish_llm_span"),
-            patch("framework.llm.litellm_service.start_span", return_value=span_context),
+            patch("framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span),
+            patch("framework.observability.llmobs.finish_llm_span"),
+            patch("framework.observability.tracing.start_span", return_value=span_context),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.aresponses = AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}"))
