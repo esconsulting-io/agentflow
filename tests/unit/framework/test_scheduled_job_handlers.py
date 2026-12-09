@@ -341,7 +341,7 @@ async def test_runtime_scope_policy_snapshot_reaper_stops_at_run_ceiling_and_sig
 
 @pytest.mark.asyncio
 async def test_scheduled_job_execution_reaper_keeps_running_rows_and_each_jobs_latest_failure(monkeypatch):
-    """Fails when the reaper can touch queued/running rows, another tenant, or every failure of a job."""
+    """Fails when the reaper can touch queued/running rows or every failure of a job, or names a dropped column."""
     fake_session = _FakeSession([3])
     monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
 
@@ -352,7 +352,9 @@ async def test_scheduled_job_execution_reaper_keeps_running_rows_and_each_jobs_l
     assert "DELETE FROM scheduled_job_executions" in sql
     assert "x.status IN ('completed', 'failed')" in sql
     assert "DISTINCT ON (job_id)" in sql and "NOT IN (SELECT id FROM latest_failure)" in sql
-    assert params == {"tenant_id": _TENANT_ID, "days": 3, "limit": handlers._REAP_BATCH_SIZE}
+    # scheduled_job_executions has no tenant_id since 0479: the tenant database is the tenant.
+    assert "tenant_id" not in sql
+    assert params == {"days": 3, "limit": handlers._REAP_BATCH_SIZE}
 
 
 @pytest.mark.asyncio

@@ -320,11 +320,11 @@ async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]
 _EXPIRED_SCHEDULED_JOB_EXECUTIONS = text(
     "WITH latest_failure AS ("
     "SELECT DISTINCT ON (job_id) id FROM scheduled_job_executions "
-    "WHERE tenant_id = :tenant_id AND status = 'failed' "
+    "WHERE status = 'failed' "
     "ORDER BY job_id, completed_at DESC NULLS LAST, id DESC"
     "), expired AS ("
     "SELECT x.id FROM scheduled_job_executions x "
-    "WHERE x.tenant_id = :tenant_id AND x.status IN ('completed', 'failed') "
+    "WHERE x.status IN ('completed', 'failed') "
     "AND x.completed_at < now() - (:days * interval '1 day') "
     "AND x.id NOT IN (SELECT id FROM latest_failure) "
     "LIMIT :limit FOR UPDATE OF x SKIP LOCKED"
@@ -339,9 +339,7 @@ async def handle_scheduled_job_execution_reaper(tenant_id: str, config: dict[str
     execution key of a deleted row names an occurrence the scheduler will never claim again.
     """
     retention_days = _positive_int_config(config, "retention_days", SCHEDULED_JOB_EXECUTION_RETENTION_DAYS)
-    executions = await _reap(
-        _EXPIRED_SCHEDULED_JOB_EXECUTIONS, {"tenant_id": tenant_id, "days": retention_days}, config
-    )
+    executions = await _reap(_EXPIRED_SCHEDULED_JOB_EXECUTIONS, {"days": retention_days}, config)
     logger.info(
         f"scheduled_job_execution_reaper deleted {executions.deleted} execution(s) for tenant {tenant_id}; "
         f"backlog_may_remain={executions.backlog_may_remain}"
