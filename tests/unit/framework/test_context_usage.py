@@ -286,8 +286,8 @@ def test_context_usage_detail_requires_version_and_exact_item_fields():
 
 
 def test_build_context_usage_snapshot_groups_system_blocks_and_tool_schemas(monkeypatch):
-    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(context_usage.usage_helpers, "count_local_tokens", lambda *, text, **_kwargs: len(text.split()))
+    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 200_000)
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
@@ -317,8 +317,8 @@ def test_build_context_usage_snapshot_groups_system_blocks_and_tool_schemas(monk
 
 
 def test_build_context_usage_snapshot_preserves_outbound_chat_tool_result_identity(monkeypatch):
-    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(context_usage.usage_helpers, "count_local_tokens", lambda *, text, **_kwargs: len(text.split()))
+    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 200_000)
 
     from framework.models.enums import MessageRole
 
@@ -360,8 +360,8 @@ def test_context_usage_rejects_conflicting_or_noncanonical_tool_result_identity(
 
 
 def test_build_context_usage_snapshot_separates_system_runtime_blocks(monkeypatch):
-    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(context_usage.usage_helpers, "count_local_tokens", lambda *, text, **_kwargs: len(text.split()))
+    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 200_000)
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
@@ -400,8 +400,8 @@ def test_build_context_usage_snapshot_separates_system_runtime_blocks(monkeypatc
 
 
 def test_build_context_usage_snapshot_preserves_system_instruction_chunks_around_prompt_blocks(monkeypatch):
-    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(context_usage.usage_helpers, "count_local_tokens", lambda *, text, **_kwargs: len(text.split()))
+    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 200_000)
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
@@ -447,8 +447,8 @@ def test_build_context_usage_snapshot_preserves_system_instruction_chunks_around
 
 
 def test_build_context_usage_snapshot_preserves_user_message_chunks_around_runtime_blocks(monkeypatch):
-    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(context_usage.usage_helpers, "count_local_tokens", lambda *, text, **_kwargs: len(text.split()))
+    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 200_000)
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
@@ -492,8 +492,8 @@ def test_build_context_usage_snapshot_preserves_user_message_chunks_around_runti
 
 
 def test_build_context_usage_snapshot_groups_user_routed_prompt_blocks(monkeypatch):
-    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(context_usage.usage_helpers, "count_local_tokens", lambda *, text, **_kwargs: len(text.split()))
+    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 200_000)
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
@@ -533,8 +533,8 @@ def test_build_context_usage_snapshot_groups_user_routed_prompt_blocks(monkeypat
 
 
 def test_build_context_usage_snapshot_keeps_request_turn_reminder_and_event_surfaces_distinct(monkeypatch):
-    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(context_usage.usage_helpers, "count_local_tokens", lambda *, text, **_kwargs: len(text.split()))
+    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 200_000)
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",

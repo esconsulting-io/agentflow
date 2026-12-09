@@ -715,17 +715,18 @@ async def test_dynamic_mention_resolver_rejects_repaired_structured_refs(monkeyp
 async def test_data_object_catalog_route_preserves_unsupported_diagnostics(monkeypatch):
     catalog = _data_object_route_catalog()
 
-    async def allow_admin(_current_user):
-        return None
+    async def allow_admin(_current_user, *, detail):
+        _ = detail
+        return True
 
     async def bind_context(**_kwargs):
         return None
 
-    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "is_tenant_admin_principal", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
     monkeypatch.setattr(
         mention_types_endpoint,
-        "_get_data_object_provider",
+        "get_data_object_catalog_provider",
         lambda: SimpleNamespace(list_data_objects=lambda: _async_value(catalog)),
     )
 
@@ -742,8 +743,9 @@ async def test_data_object_catalog_route_preserves_unsupported_diagnostics(monke
 async def test_data_object_routes_report_missing_optional_provider_without_claiming_selectability(monkeypatch):
     log_calls: list[tuple[str, str | None, dict | None]] = []
 
-    async def allow_admin(_current_user):
-        return None
+    async def allow_admin(_current_user, *, detail):
+        _ = detail
+        return True
 
     async def bind_context(**_kwargs):
         return None
@@ -754,11 +756,11 @@ async def test_data_object_routes_report_missing_optional_provider_without_claim
     def capture_warning(message, *, event=None, data=None):
         log_calls.append((message, event, data))
 
-    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "is_tenant_admin_principal", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
     monkeypatch.setattr(
         mention_types_endpoint,
-        "_get_data_object_provider",
+        "get_data_object_catalog_provider",
         missing_provider,
     )
     monkeypatch.setattr(mention_types_endpoint.logger, "warning", capture_warning)
@@ -785,8 +787,9 @@ async def test_data_object_routes_report_missing_optional_provider_without_claim
 
 @pytest.mark.asyncio
 async def test_data_object_catalog_reports_redacted_provider_runtime_error(monkeypatch):
-    async def allow_admin(_current_user):
-        return None
+    async def allow_admin(_current_user, *, detail):
+        _ = detail
+        return True
 
     async def bind_context(**_kwargs):
         return None
@@ -794,11 +797,11 @@ async def test_data_object_catalog_reports_redacted_provider_runtime_error(monke
     async def fail_catalog():
         raise MentionProviderError("GraphQL failed with authorization: Bearer super-secret-token-value")
 
-    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "is_tenant_admin_principal", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
     monkeypatch.setattr(
         mention_types_endpoint,
-        "_get_data_object_provider",
+        "get_data_object_catalog_provider",
         lambda: SimpleNamespace(list_data_objects=fail_catalog),
     )
     monkeypatch.setattr(mention_types_endpoint.logger, "warning", lambda *_args, **_kwargs: None)
@@ -816,8 +819,9 @@ async def test_data_object_catalog_reports_redacted_provider_runtime_error(monke
 
 @pytest.mark.asyncio
 async def test_data_object_catalog_distinguishes_invalid_registered_provider(monkeypatch):
-    async def allow_admin(_current_user):
-        return None
+    async def allow_admin(_current_user, *, detail):
+        _ = detail
+        return True
 
     async def bind_context(**_kwargs):
         return None
@@ -825,9 +829,9 @@ async def test_data_object_catalog_distinguishes_invalid_registered_provider(mon
     def invalid_provider():
         raise MentionProviderError("Registered provider has an incompatible implementation.")
 
-    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "is_tenant_admin_principal", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
-    monkeypatch.setattr(mention_types_endpoint, "_get_data_object_provider", invalid_provider)
+    monkeypatch.setattr(mention_types_endpoint, "get_data_object_catalog_provider", invalid_provider)
     monkeypatch.setattr(mention_types_endpoint.logger, "warning", lambda *_args, **_kwargs: None)
 
     result = await list_mention_data_objects(SimpleNamespace(), None)
@@ -934,8 +938,10 @@ def _data_object_with_unavailable_primary_key(
 async def test_preview_data_object_mention_returns_options_and_exact_context(monkeypatch):
     current_user = SimpleNamespace(tenant_name="acme", user_id="auth0|admin")
 
-    async def require_admin(principal):
+    async def require_admin(principal, *, detail):
+        _ = detail
         assert principal is current_user
+        return True
 
     async def set_context(**kwargs):
         assert kwargs == {"current_user": current_user, "credentials": None}
@@ -962,10 +968,10 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
         assert kwargs["ref_id"] == "case-1"
         return {"content": "<dynamic_mention_context>case-1</dynamic_mention_context>"}
 
-    monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", require_admin)
+    monkeypatch.setattr("app.endpoints.mention_types.is_tenant_admin_principal", require_admin)
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
     monkeypatch.setattr(
-        "app.endpoints.mention_types._get_data_object_provider",
+        "app.endpoints.mention_types.get_data_object_catalog_provider",
         lambda: SimpleNamespace(key="contoso_data_object"),
     )
     monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
@@ -1008,8 +1014,10 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
 async def test_preview_data_object_mention_returns_structured_client_error(monkeypatch):
     current_user = SimpleNamespace(tenant_name="acme", user_id="auth0|admin")
 
-    async def require_admin(principal):
+    async def require_admin(principal, *, detail):
+        _ = detail
         assert principal is current_user
+        return True
 
     async def set_context(**kwargs):
         _ = kwargs
@@ -1018,10 +1026,10 @@ async def test_preview_data_object_mention_returns_structured_client_error(monke
         _ = (args, kwargs)
         raise MentionProviderError("search_fields contains unsupported field 'missing'")
 
-    monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", require_admin)
+    monkeypatch.setattr("app.endpoints.mention_types.is_tenant_admin_principal", require_admin)
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
     monkeypatch.setattr(
-        "app.endpoints.mention_types._get_data_object_provider",
+        "app.endpoints.mention_types.get_data_object_catalog_provider",
         lambda: SimpleNamespace(key="contoso_data_object"),
     )
     monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
@@ -1050,14 +1058,15 @@ async def test_preview_data_object_mention_returns_structured_client_error(monke
 async def test_preview_data_object_mention_requires_tenant_admin(monkeypatch):
     current_user = SimpleNamespace(tenant_name="acme", user_id="auth0|member")
 
-    async def reject_non_admin(principal):
+    async def reject_non_admin(principal, *, detail):
+        _ = detail
         assert principal is current_user
-        raise HTTPException(status_code=403, detail="Tenant admin permission required for mention type changes.")
+        return False
 
     async def unexpected_context_setup(**kwargs):
         raise AssertionError(f"request context should not be set for a non-admin: {kwargs}")
 
-    monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", reject_non_admin)
+    monkeypatch.setattr("app.endpoints.mention_types.is_tenant_admin_principal", reject_non_admin)
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", unexpected_context_setup)
 
     with pytest.raises(HTTPException) as exc_info:
