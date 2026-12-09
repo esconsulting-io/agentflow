@@ -1203,6 +1203,7 @@
     "max_turns:positional_or_keyword?",
     "keep_messages:positional_or_keyword?",
     "enable_metrics:positional_or_keyword?",
+    "turn_steps:positional_or_keyword?",
     "config_overrides:var_keyword?"
    ]
   },
@@ -1222,9 +1223,85 @@
     "boundary:keyword_only?"
    ]
   },
+  "framework.extensions.api.agents.ChatTurnResult": {
+   "kind": "class",
+   "params": [
+    "content:positional_or_keyword",
+    "tool_calls:positional_or_keyword",
+    "reasoning:positional_or_keyword",
+    "content_start_seq:positional_or_keyword",
+    "reasoning_start_seq:positional_or_keyword",
+    "finish_reason:positional_or_keyword?",
+    "content_started_at:positional_or_keyword?",
+    "content_completed_at:positional_or_keyword?",
+    "reasoning_started_at:positional_or_keyword?",
+    "reasoning_completed_at:positional_or_keyword?",
+    "durable_text_part_id:positional_or_keyword?",
+    "citation_invocation:positional_or_keyword?",
+    "canonical_structured_response:positional_or_keyword?",
+    "thinking_blocks:positional_or_keyword?",
+    "reasoning_items:positional_or_keyword?",
+    "reasoning_provenance:positional_or_keyword?",
+    "streamed_artifact_ids:positional_or_keyword?",
+    "artifact_publications:positional_or_keyword?",
+    "stream_diagnostics:positional_or_keyword?",
+    "turn_completion_phase:positional_or_keyword?",
+    "generation_feedback:positional_or_keyword?"
+   ]
+  },
+  "framework.extensions.api.agents.FinalTranscriptRequest": {
+   "kind": "class",
+   "params": [
+    "context:keyword_only",
+    "turn_result:keyword_only",
+    "phase_text:keyword_only",
+    "phase_reasoning:keyword_only"
+   ]
+  },
+  "framework.extensions.api.agents.LLMCallOverrides": {
+   "kind": "class",
+   "params": [
+    "model:positional_or_keyword?",
+    "temperature:positional_or_keyword?",
+    "max_tokens:positional_or_keyword?",
+    "top_p:positional_or_keyword?",
+    "frequency_penalty:positional_or_keyword?",
+    "presence_penalty:positional_or_keyword?",
+    "verbosity:positional_or_keyword?",
+    "reasoning:positional_or_keyword?",
+    "include_reasoning:positional_or_keyword?",
+    "reasoning_summary:positional_or_keyword?",
+    "show_reasoning:positional_or_keyword?",
+    "tool_choice:positional_or_keyword?",
+    "response_format:positional_or_keyword?"
+   ]
+  },
   "framework.extensions.api.agents.MAIN_AGENT_NAME": {
    "kind": "value",
    "type": "str"
+  },
+  "framework.extensions.api.agents.ModelTurnRequest": {
+   "kind": "class",
+   "params": [
+    "context:keyword_only",
+    "params:keyword_only?",
+    "selected_tools:keyword_only?",
+    "request_context:keyword_only?",
+    "system_messages:keyword_only?",
+    "tools:keyword_only?",
+    "injection_invariants:keyword_only?",
+    "allowed_artifact_types:keyword_only?",
+    "resolved_tenant_model:keyword_only?",
+    "durable_stream:keyword_only?",
+    "context_usage_snapshot_tasks:keyword_only?"
+   ]
+  },
+  "framework.extensions.api.agents.ModelTurnStream": {
+   "kind": "callable",
+   "params": [
+    "args:var_positional?",
+    "kwargs:var_keyword?"
+   ]
   },
   "framework.extensions.api.agents.RuntimeContext": {
    "kind": "class",
@@ -1289,6 +1366,14 @@
     "chat_search_enabled:keyword_only?"
    ]
   },
+  "framework.extensions.api.agents.RuntimeContextInvariants": {
+   "kind": "class",
+   "params": [
+    "persisted_context_blocks:positional_or_keyword?",
+    "reminders:positional_or_keyword?",
+    "prefixes:positional_or_keyword?"
+   ]
+  },
   "framework.extensions.api.agents.SubAgent": {
    "kind": "class",
    "params": [
@@ -1298,6 +1383,17 @@
     "parent_agent_id:positional_or_keyword?",
     "config_overrides:var_keyword?"
    ]
+  },
+  "framework.extensions.api.agents.ToolCallsRequest": {
+   "kind": "class",
+   "params": [
+    "context:keyword_only",
+    "turn_result:keyword_only"
+   ]
+  },
+  "framework.extensions.api.agents.TurnSteps": {
+   "kind": "class",
+   "params": []
   },
   "framework.extensions.api.agents.agent": {
    "kind": "callable",

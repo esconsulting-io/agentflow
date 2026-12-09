@@ -8,6 +8,10 @@ authors. A descriptor declares a literal `api_version=1`; unsupported versions f
 These are additive v1 contracts in the current unpublished candidate:
 
 - Agent, tool, prompt, artifact and mention declarations, runtime context and explicit implementation registration.
+- Turn steps: `Agent(turn_steps=...)` takes a `TurnSteps` subclass that can observe or replace a turn's model call,
+  tool dispatch and final transcript write. Each step receives a frozen request (`ModelTurnRequest`,
+  `ToolCallsRequest`, `FinalTranscriptRequest`) and `default`, the agent's own implementation; `ChatTurnResult`,
+  `LLMCallOverrides` and `RuntimeContextInvariants` come from the same module.
 - Current-tenant artifact catalog reads that acquire their own database and preserve invocation/catalog authority.
 - Verified principal/request context, client dependencies, approval metadata, result summarizers and `AppliesWhen`.
 - Model capability/configuration/schema helpers, local token estimation, tenant/task model resolution and dispatch.

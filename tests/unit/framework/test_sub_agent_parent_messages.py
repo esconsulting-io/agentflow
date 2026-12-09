@@ -18,6 +18,7 @@ from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
+from tests.fixtures.turn_steps import ScriptedTurnSteps, answering
 
 
 def _sub_agent_context() -> ExecutionContext:
@@ -112,7 +113,8 @@ async def _collect_events_and_outcomes(
 
 
 async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_knows_empty(monkeypatch):
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("Task complete."))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     run_state = _run_state()
     run_state.skip_initial_pending_injection_check = True
@@ -120,27 +122,10 @@ async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_kn
     async def _get_pending_conversation_inputs(**_kwargs):
         raise AssertionError("initial pending-injection DB query should be skipped")
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Task complete.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
-
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
@@ -155,7 +140,8 @@ async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
     child can never be a target of ``message_sub_agent`` — the parent is
     suspended awaiting it — so the poll is skipped on later turns too.
     """
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("Task complete."))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     run_state = _run_state()
     run_state.is_blocking_sub_agent = True
@@ -166,27 +152,10 @@ async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
     async def _get_pending_conversation_inputs(**_kwargs):
         raise AssertionError("blocking sub-agent must not query pending injections")
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Task complete.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
-
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
@@ -196,7 +165,8 @@ async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
 
 async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
     """A non-blocking (background) sub-agent still polls injections each turn."""
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("Task complete."))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     run_state = _run_state()
     assert run_state.is_blocking_sub_agent is False
@@ -207,27 +177,10 @@ async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
         polled = True
         return []
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Task complete.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
-
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
@@ -237,7 +190,8 @@ async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
 
 
 async def test_final_response_is_trace_phased(monkeypatch):
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("Task complete.", reasoning="looked up task state"))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     context.persist_trace_phases = True
     run_state = _run_state()
@@ -245,27 +199,10 @@ async def test_final_response_is_trace_phased(monkeypatch):
     async def _get_pending_conversation_inputs(**_kwargs):
         return []
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Task complete.",
-                tool_calls=[],
-                reasoning="looked up task state",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=context.next_seq(),
-            ),
-        )
-
-    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
-
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
     phase_starts = [
@@ -278,8 +215,22 @@ async def test_final_response_is_trace_phased(monkeypatch):
     assert "persist_final_response" in phase_starts
 
 
+async def _empty_answer(request):  # noqa: ANN001, ANN202
+    yield (
+        None,
+        ChatTurnResult(
+            content="",
+            tool_calls=[],
+            reasoning="reasoned but produced no answer",
+            content_start_seq=None,
+            reasoning_start_seq=request.context.next_seq(),
+        ),
+    )
+
+
 async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch):
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=_empty_answer)
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     context.persist_trace_phases = True
     run_state = _run_state()
@@ -288,24 +239,11 @@ async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch):
     async def _get_pending_conversation_inputs(**_kwargs):
         return []
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="",
-                tool_calls=[],
-                reasoning="reasoned but produced no answer",
-                content_start_seq=None,
-                reasoning_start_seq=context.next_seq(),
-            ),
-        )
-
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
     monkeypatch.setattr("framework.agents.agent.asyncio.sleep", sleep)
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
 
     events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
     phase_starts = [
@@ -322,42 +260,24 @@ async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch):
 @pytest.mark.asyncio
 async def test_parent_message_reply_finishes_an_ordinary_turn(monkeypatch):
     """A parent message does not impose a special reply-then-continue policy."""
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("I have finished source review and am checking the account notes."))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     run_state = _run_state()
     injected_part = _injected_parent_message()
-    phases: list[str] = []
 
     async def _get_pending_conversation_inputs(**_kwargs):
         return [injected_part]
-
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="I have finished source review and am checking the account notes.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, *, context, turn_result, phase_text, **_kwargs):  # noqa: ANN001
-        phases.append(phase_text)
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
 
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.COMPLETED]
-    assert phases == ["final"]
+    assert steps.final_phases == ["final"]
     assert run_state.turn_state.continue_after_parent_message_reply is False
     # The injected parent message carries its source row seq under ``_seq`` and
     # the parent-agent continuation marker; the assistant reply is a fresh turn
@@ -376,7 +296,8 @@ async def test_parent_message_reply_finishes_an_ordinary_turn(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_parent_message_reply_uses_the_normal_response_format(monkeypatch):
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering('{"answer":"The delegated task is ready."}'))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     response_format = {
         "type": "json_schema",
@@ -393,47 +314,27 @@ async def test_parent_message_reply_uses_the_normal_response_format(monkeypatch)
     }
     run_state = _run_state(response_format=response_format)
     injected_part = _injected_parent_message()
-    received_response_formats: list[dict | None] = []
 
     async def _get_pending_conversation_inputs(**_kwargs):
         return [injected_part]
-
-    async def _fake_process_chat_turn(self, context, *, params, **_kwargs):  # noqa: ANN001, ARG001
-        received_response_formats.append(params.response_format)
-        yield (
-            None,
-            ChatTurnResult(
-                content='{"answer":"The delegated task is ready."}',
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, **_kwargs):  # noqa: ANN001
-        return None
 
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.COMPLETED]
-    assert received_response_formats == [response_format]
+    assert [request.params.response_format for request in steps.model_requests if request.params] == [response_format]
     assert any(event.type == EventType.DELTA for event in events)
 
 
 async def test_pending_injection_failure_prevents_a_model_call_and_completion(monkeypatch):
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("unreachable"))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     run_state = _run_state()
-    model_call = AsyncMock()
-    monkeypatch.setattr(Agent, "_process_chat_turn", model_call)
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         AsyncMock(side_effect=RuntimeError("database unavailable")),
@@ -445,7 +346,7 @@ async def test_pending_injection_failure_prevents_a_model_call_and_completion(mo
         ):
             if event is not None:
                 events.append(event)
-    model_call.assert_not_called()
+    assert steps.model_requests == []
     assert run_state.turn_state.completed is False
     phase_ends = [
         event
@@ -466,7 +367,8 @@ async def test_legacy_injection_without_continue_flag_completes_normally(monkeyp
     or non-message injection would have permanently flagged the sub-agent as
     "expecting parent reply" and prevented normal task completion.
     """
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("Task complete."))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     run_state = _run_state()
     legacy_part = SimpleNamespace(
@@ -477,40 +379,21 @@ async def test_legacy_injection_without_continue_flag_completes_normally(monkeyp
         extra_metadata={"source": "system"},
         started_at=datetime(2026, 8, 23, 17, 5, 5, tzinfo=timezone.utc),
     )
-    phases: list[str] = []
 
     async def _get_pending_conversation_inputs(**_kwargs):
         return [legacy_part]
-
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Task complete.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, *, context, turn_result, phase_text, **_kwargs):  # noqa: ANN001
-        phases.append(phase_text)
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
 
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     # Legacy injection lacked the explicit flag, so the sub-agent must complete
     # normally rather than treat its text response as an intermediate turn.
     assert outcomes == [TurnOutcome.COMPLETED]
-    assert phases == ["final"]
+    assert steps.final_phases == ["final"]
     assert run_state.turn_state.continue_after_parent_message_reply is False
 
 
@@ -522,9 +405,6 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
     pending injections before the loop exits and takes one more turn to consume
     it (granting a turn extension at the max-turns boundary), so the message is
     never stranded unread."""
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
-    context = _sub_agent_context()
-    run_state = _run_state(max_turns=1)
     late_part = SimpleNamespace(
         id="inject_late",
         seq=30,
@@ -533,7 +413,6 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
         extra_metadata={"injected": True, "message_kind": "parent_agent_message"},
         started_at=datetime(2026, 8, 23, 17, 6, 5, tzinfo=timezone.utc),
     )
-    phases: list[str] = []
     landed = False
     turn_results = [
         ChatTurnResult(
@@ -560,32 +439,28 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
         excluded = exclude_part_ids or set()
         return [] if late_part.id in excluded else [late_part]
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _model_turn(_request):  # noqa: ANN001, ANN202
         nonlocal landed
         result = turn_results.pop(0)
         landed = True
         yield None, result
 
-    async def _fake_persist_final(self, *, context, turn_result, phase_text, **_kwargs):  # noqa: ANN001
-        phases.append(phase_text)
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
-
-    async def _unexpected_forced_final(self, **_kwargs):  # noqa: ANN001
-        raise AssertionError("the recheck-granted turn should complete normally, not force a final turn")
-        yield None
+    steps = ScriptedTurnSteps(model_turn=_model_turn)
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1, turn_steps=steps)
+    context = _sub_agent_context()
+    run_state = _run_state(max_turns=1)
 
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
-    monkeypatch.setattr(Agent, "_run_forced_final_turn", _unexpected_forced_final)
 
     async for _event in sub_agent._run_turn_loop(context=context, run_state=run_state):
         pass
 
-    assert phases == ["final", "final"]
+    assert steps.final_phases == ["final", "final"]
+    # The recheck-granted turn completes normally; it is not the forced wrap-up.
+    assert steps.forced_final_requests == []
     assert run_state.turn_budget.base_max_turns == 1
     assert run_state.turn_budget.effective_max_turns == 2
     assert run_state.turn_budget.completion_continuation_rechecks == 1
@@ -600,7 +475,8 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
 async def test_completion_seam_requires_a_successful_empty_inbox_read(monkeypatch, fail_completion_read):
     """The completion recheck must be a no-op when nothing is pending: a normal
     completion exits immediately without burning an extra turn."""
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    steps = ScriptedTurnSteps(model_turn=answering("Task complete."))
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=steps)
     context = _sub_agent_context()
     run_state = _run_state()
     poll_calls = 0
@@ -612,27 +488,10 @@ async def test_completion_seam_requires_a_successful_empty_inbox_read(monkeypatc
             raise RuntimeError("completion inbox unavailable")
         return []
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Task complete.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
-        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
-
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     if fail_completion_read:
         with pytest.raises(RuntimeError, match="completion inbox unavailable"):

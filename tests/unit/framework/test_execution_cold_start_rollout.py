@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
-from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.context.tool_context import set_auth_principal
@@ -29,6 +28,7 @@ from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.request_lock import grant_request_lock, record_request_lock_releases
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
+from tests.fixtures.turn_steps import ScriptedTurnSteps, answering
 
 
 @pytest.fixture(autouse=True)
@@ -578,24 +578,6 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     checkpoint_store = _install_checkpoint_store(monkeypatch)
     install_root_checkpoint_boundary(monkeypatch, checkpoint_store, mock_agent_writer_fence=True)
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Final answer.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _noop_persist_final_assistant_turn(self, **kwargs):  # noqa: ANN001, ARG001
-        return None
-
-    async def _noop_log_final_metrics(self, **kwargs):  # noqa: ANN001, ARG001
-        return None
-
     fake_llm = _FakeLLMService()
     agent = Agent(
         name="TestAgent",
@@ -603,6 +585,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         llm_config={"model": "openai/gpt-5.5"},
         keep_messages=2,
         max_turns=1,
+        turn_steps=ScriptedTurnSteps(model_turn=answering("Final answer.")),
     )
     agent._db_agent_id = "agent-db-id"
     monkeypatch.setattr("framework.agents.agent.get_database", AsyncMock(return_value=object()))
@@ -698,9 +681,6 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     monkeypatch.setattr(exec_mod, "init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(prep_mod, "rebuild_root_history", _fake_rebuild_history)
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _noop_persist_final_assistant_turn)
-    monkeypatch.setattr(Agent, "_log_final_metrics", _noop_log_final_metrics)
     monkeypatch.setattr(
         "framework.services.execution_service.ExecutionService.log_execution_metrics",
         AsyncMock(return_value=None),

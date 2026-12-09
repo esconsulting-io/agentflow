@@ -58,6 +58,7 @@ from framework.agents.hydration_retention import (
     evict_tool_results_at_turn_start,
     evict_tool_results_for_compaction,
 )
+from framework.agents.latency_stages import build_latency_stage_summary_ms
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
@@ -68,6 +69,13 @@ from framework.agents.trace_phases import (
     is_trace_phase_event,
     queue_trace_phase_persistence,
     trace_phase_events_from_exception,
+)
+from framework.agents.turn_steps import (
+    FinalTranscriptRequest,
+    ModelTurnRequest,
+    ModelTurnStream,
+    ToolCallsRequest,
+    TurnSteps,
 )
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
@@ -224,7 +232,7 @@ from framework.services.outbox_handler_names import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
-from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, record_outbox_enqueue_duration_metric
+from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.system_events import (
     ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
@@ -745,91 +753,6 @@ def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) ->
     _record_trace_phase_duration_metric(context, event)
 
 
-def _latency_stage_value_ms(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return round(max(0.0, float(value)), 1)
-
-
-def _build_latency_stage_summary_ms(custom_metrics: dict[str, Any]) -> dict[str, float]:
-    stages: dict[str, float] = {}
-
-    def add_stage(*, metric_key: str, prefix: str, name: Any, value: Any) -> None:
-        if not isinstance(name, str) or not name:
-            return
-        duration_ms = _latency_stage_value_ms(value)
-        if duration_ms is None:
-            logger.warning(
-                "Skipping invalid latency stage metric",
-                event="agent.latency_stage_metric_invalid",
-                data={"metric_key": metric_key, "stage": name, "value_type": type(value).__name__},
-            )
-            return
-        stages[f"{prefix}.{name}"] = duration_ms
-
-    preparation_timings = custom_metrics.get("chat_preparation_timings_ms")
-    if isinstance(preparation_timings, dict):
-        for name, value in preparation_timings.items():
-            add_stage(
-                metric_key="chat_preparation_timings_ms",
-                prefix="chat_preparation",
-                name=name,
-                value=value,
-            )
-
-    latency_timings = custom_metrics.get("chat_latency_timings_ms")
-    if isinstance(latency_timings, dict):
-        for name, value in latency_timings.items():
-            add_stage(
-                metric_key="chat_latency_timings_ms",
-                prefix="chat_latency",
-                name=name,
-                value=value,
-            )
-
-    trace_phase_timings = custom_metrics.get("agent_trace_phase_timings_ms")
-    if isinstance(trace_phase_timings, dict):
-        for name, value in trace_phase_timings.items():
-            add_stage(
-                metric_key="agent_trace_phase_timings_ms",
-                prefix="agent_trace",
-                name=name,
-                value=value,
-            )
-
-    outbox_timings = custom_metrics.get(OUTBOX_ENQUEUE_TIMINGS_METRIC)
-    if isinstance(outbox_timings, dict):
-        for name, value in outbox_timings.items():
-            add_stage(
-                metric_key=OUTBOX_ENQUEUE_TIMINGS_METRIC,
-                prefix="outbox.enqueue",
-                name=name,
-                value=value,
-            )
-
-    # Structured latency metrics reject bools rather than treating True/False
-    # as 1/0; a boolean here means a caller violated the numeric metric
-    # contract, not a legitimate zero/one-second duration.
-    for metric_key, stage_name in (
-        ("first_llm_first_chunk_seconds", "user_perceived.first_llm_first_chunk"),
-        ("request_to_first_chunk_seconds", "user_perceived.ttft_total"),
-    ):
-        seconds = custom_metrics.get(metric_key)
-        if not isinstance(seconds, bool) and isinstance(seconds, int | float):
-            stages[stage_name] = round(max(0.0, float(seconds)) * 1000.0, 1)
-        elif seconds is not None:
-            logger.warning(
-                "Skipping invalid latency stage metric",
-                event="agent.latency_stage_metric_invalid",
-                data={
-                    "metric_key": metric_key,
-                    "stage": stage_name,
-                    "value_type": type(seconds).__name__,
-                },
-            )
-    return stages
-
-
 def _record_first_llm_chunk_latency(
     context: ExecutionContext,
     *,
@@ -965,6 +888,7 @@ class Agent(PromptMixin, Executable):
         max_turns: int | None = None,
         keep_messages: int | None = None,
         enable_metrics: bool = True,
+        turn_steps: TurnSteps | None = None,
         **config_overrides,
     ):
         """
@@ -988,6 +912,9 @@ class Agent(PromptMixin, Executable):
             keep_messages: Maximum number of recent user messages a compaction
                 handoff carries verbatim
             enable_metrics: Persist execution metrics for this agent.
+            turn_steps: Observes or replaces the model call, tool dispatch and
+                final transcript write of each turn (see ``framework.agents.turn_steps``).
+                Omitted, every step runs the built-in implementation.
             **config_overrides: Additional configuration overrides
         """
         # Get class-level config from decorator (if any)
@@ -1033,6 +960,7 @@ class Agent(PromptMixin, Executable):
 
         self._llm_timeout = DEFAULT_LLM_TIMEOUT
         self._llm_service = llm_service
+        self._turn_steps = turn_steps if turn_steps is not None else TurnSteps()
         self._initialized = False
         # Prompt-config driven toggle for runtime datetime injection.
         # Cached to avoid repeated prompt-config store reads.
@@ -3176,6 +3104,22 @@ class Agent(PromptMixin, Executable):
             seq=context.next_seq(),
         )
 
+    def _run_model_turn_request(self, request: ModelTurnRequest) -> ModelTurnStream:
+        """The built-in ``TurnSteps.model_turn``: one streamed model call."""
+        return self._process_chat_turn(
+            request.context,
+            params=request.params,
+            selected_tools=request.selected_tools,
+            request_context=request.request_context,
+            system_messages=request.system_messages,
+            tools=request.tools,
+            injection_invariants=request.injection_invariants,
+            allowed_artifact_types=request.allowed_artifact_types,
+            resolved_tenant_model=request.resolved_tenant_model,
+            durable_stream=request.durable_stream,
+            context_usage_snapshot_tasks=request.context_usage_snapshot_tasks,
+        )
+
     async def _process_chat_turn(
         self,
         context: ExecutionContext,
@@ -5291,17 +5235,20 @@ class Agent(PromptMixin, Executable):
                 ts.turn_stream_started_at = turn_stream_started_at
             try:
                 try:
-                    turn_stream = self._process_chat_turn(
-                        context,
-                        durable_stream=not has_private_final_candidate,
-                        params=turn_params,
-                        request_context=run_state.request_context,
-                        system_messages=run_state.system_messages,
-                        tools=run_state.tools,
-                        injection_invariants=run_state.injection_invariants,
-                        allowed_artifact_types=run_state.allowed_artifact_types,
-                        resolved_tenant_model=run_state.resolved_tenant_model,
-                        context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
+                    turn_stream = self._turn_steps.model_turn(
+                        ModelTurnRequest(
+                            context=context,
+                            durable_stream=not has_private_final_candidate,
+                            params=turn_params,
+                            request_context=run_state.request_context,
+                            system_messages=run_state.system_messages,
+                            tools=run_state.tools,
+                            injection_invariants=run_state.injection_invariants,
+                            allowed_artifact_types=run_state.allowed_artifact_types,
+                            resolved_tenant_model=run_state.resolved_tenant_model,
+                            context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
+                        ),
+                        self._run_model_turn_request,
                     )
                     async with contextlib.aclosing(turn_stream) as owned_stream:
                         async for event, result in owned_stream:
@@ -5415,11 +5362,18 @@ class Agent(PromptMixin, Executable):
             return
 
         if turn_result.tool_calls:
-            async for event in self._dispatch_tool_calls(
-                context=context,
-                run_state=run_state,
-                turn_result=turn_result,
-                buffered_events=buffered_events,
+
+            def _default_tool_calls(request: ToolCallsRequest) -> AsyncIterator[Event]:
+                return self._dispatch_tool_calls(
+                    context=request.context,
+                    run_state=run_state,
+                    turn_result=request.turn_result,
+                    buffered_events=buffered_events,
+                )
+
+            async for event in self._turn_steps.tool_calls(
+                ToolCallsRequest(context=context, turn_result=turn_result),
+                _default_tool_calls,
             ):
                 yield event, None
             yield None, TurnOutcome.CONTINUE
@@ -6366,46 +6320,59 @@ class Agent(PromptMixin, Executable):
         is_final: bool,
     ) -> None:
         """Persist the final reasoning + text segments and update conversation history."""
-        text_parent = context.call_id if context.parent_call_id else None
-        persistence_tasks: list[Awaitable[Any]] = [
-            self._record_agent_reasoning_segment(
-                context=context,
-                parent_call_id=text_parent,
-                content=turn_result.reasoning,
-                seq=turn_result.reasoning_start_seq,
-                phase=phase_reasoning,
-                citation_metadata=(
-                    {CITATION_AUTHORITY_METADATA_KEY: turn_result.citation_invocation.authority.to_metadata()}
-                    if turn_result.citation_invocation is not None
-                    else None
-                ),
-                started_at=turn_result.reasoning_started_at,
-                completed_at=turn_result.reasoning_completed_at,
-            )
-        ]
-        if turn_result.content:
-            extra_metadata: dict[str, Any] | None = None
-            if is_final:
-                extra_metadata = {"final_response": True}
-                if phase_text == "final_no_tools":
-                    extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_turns")
-                if run_state.request_context.origin_type == WORKFLOW_CHAT_ORIGIN_TYPE:
-                    extra_metadata[WORKFLOW_OUTPUT_METADATA_KEY] = build_workflow_output_metadata(
-                        run_state.params.response_format
-                    )
-                if turn_result.finish_reason == "length":
-                    extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_tokens")
-            persistence_tasks.append(
-                self._complete_or_record_turn_text(
-                    context=context,
+
+        async def _write_final_transcript(request: FinalTranscriptRequest) -> None:
+            text_parent = request.context.call_id if request.context.parent_call_id else None
+            citation_invocation = request.turn_result.citation_invocation
+            persistence_tasks: list[Awaitable[Any]] = [
+                self._record_agent_reasoning_segment(
+                    context=request.context,
                     parent_call_id=text_parent,
-                    turn_result=turn_result,
-                    phase=phase_text,
-                    extra_metadata=extra_metadata,
-                    persistence_required=True,
+                    content=request.turn_result.reasoning,
+                    seq=request.turn_result.reasoning_start_seq,
+                    phase=request.phase_reasoning,
+                    citation_metadata=(
+                        {CITATION_AUTHORITY_METADATA_KEY: citation_invocation.authority.to_metadata()}
+                        if citation_invocation is not None
+                        else None
+                    ),
+                    started_at=request.turn_result.reasoning_started_at,
+                    completed_at=request.turn_result.reasoning_completed_at,
                 )
-            )
-        await _await_required_transcript_writes(persistence_tasks)
+            ]
+            if request.turn_result.content:
+                extra_metadata: dict[str, Any] | None = None
+                if is_final:
+                    extra_metadata = {"final_response": True}
+                    if request.phase_text == "final_no_tools":
+                        extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_turns")
+                    if run_state.request_context.origin_type == WORKFLOW_CHAT_ORIGIN_TYPE:
+                        extra_metadata[WORKFLOW_OUTPUT_METADATA_KEY] = build_workflow_output_metadata(
+                            run_state.params.response_format
+                        )
+                    if request.turn_result.finish_reason == "length":
+                        extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_tokens")
+                persistence_tasks.append(
+                    self._complete_or_record_turn_text(
+                        context=request.context,
+                        parent_call_id=text_parent,
+                        turn_result=request.turn_result,
+                        phase=request.phase_text,
+                        extra_metadata=extra_metadata,
+                        persistence_required=True,
+                    )
+                )
+            await _await_required_transcript_writes(persistence_tasks)
+
+        await self._turn_steps.final_transcript(
+            FinalTranscriptRequest(
+                context=context,
+                turn_result=turn_result,
+                phase_text=phase_text,
+                phase_reasoning=phase_reasoning,
+            ),
+            _write_final_transcript,
+        )
         if is_final:
             run_state.turn_state.completed_assistant_turn = turn_result
             context.final_result_override = turn_result.content
@@ -6749,7 +6716,7 @@ class Agent(PromptMixin, Executable):
             await self._drain_context_usage_snapshot_tasks(context, run_state)
             llm = context.get_llm_metrics()
             custom_metrics = dict(context.get_custom_metrics())
-            latency_stages_ms = _build_latency_stage_summary_ms(custom_metrics)
+            latency_stages_ms = build_latency_stage_summary_ms(custom_metrics)
             if latency_stages_ms:
                 custom_metrics["latency_stages_ms"] = latency_stages_ms
             await ExecutionService.log_execution_metrics(

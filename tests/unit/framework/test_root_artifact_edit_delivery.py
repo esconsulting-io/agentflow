@@ -31,6 +31,7 @@ from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
+from tests.fixtures.turn_steps import ScriptedTurnSteps, answering
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 _EDIT_CONTENT = (
@@ -92,24 +93,8 @@ def _edit_part(*, part_id: str = "ctx_action_art_1_user_edited_e1", seq: int = 1
     )
 
 
-def _completing_chat_turn():
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="Acknowledged your edit.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=context.next_seq(),
-                reasoning_start_seq=None,
-            ),
-        )
-
-    return _fake_process_chat_turn
-
-
-async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
-    context.conversation_history.append({"role": "assistant", "content": turn_result.content})
+def _completing_turn_steps() -> ScriptedTurnSteps:
+    return ScriptedTurnSteps(model_turn=answering("Acknowledged your edit."))
 
 
 async def _collect_outcomes(agent, context, run_state, *, appended_part_ids: set[str]):
@@ -150,7 +135,7 @@ def _phase_events(events, event_type: EventType, phase_name: str):
 
 
 async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatch):
-    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
+    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=_completing_turn_steps())
     context = _root_context()
     run_state = _run_state()
     edit_part = _edit_part()
@@ -164,8 +149,6 @@ async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatc
         "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     appended_part_ids: set[str] = set()
     outcomes = await _collect_outcomes(agent, context, run_state, appended_part_ids=appended_part_ids)
@@ -188,7 +171,7 @@ async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatc
 
 
 async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatch):
-    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
+    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=_completing_turn_steps())
     context = _root_context()
     run_state = _run_state()
     edit_part = _edit_part()
@@ -201,8 +184,6 @@ async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatc
         "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     appended_part_ids: set[str] = set()
     await _collect_outcomes(agent, context, run_state, appended_part_ids=appended_part_ids)
@@ -215,7 +196,7 @@ async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatc
 async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
     """A run with no root user-message seq has no delivery rail
     and must never issue the query."""
-    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
+    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=_completing_turn_steps())
     context = _root_context()
     run_state = _run_state(root_user_message_seq=None)
 
@@ -226,8 +207,6 @@ async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
         "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     outcomes = await _collect_outcomes(agent, context, run_state, appended_part_ids=set())
 
@@ -236,7 +215,7 @@ async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
 
 async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
     """The two root continuation reads are visible as their own awaited work."""
-    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
+    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=_completing_turn_steps())
     context = _root_context()
     run_state = _run_state()
     query_calls: list[int] = []
@@ -249,8 +228,6 @@ async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
         "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
     assert query_calls == [5, 5]
@@ -264,7 +241,9 @@ async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
 async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
     """Sub-agent scope is unchanged: the root artifact-action rail is root-only, so a
     sub-agent turn must never issue the query."""
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    sub_agent = SubAgent(
+        name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=_completing_turn_steps()
+    )
     context = _sub_agent_context()
     run_state = _run_state()
 
@@ -282,8 +261,6 @@ async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
         "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
@@ -292,7 +269,7 @@ async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
 
 @pytest.mark.parametrize("failure_phase", ["check_turn_continuations", "check_completion_continuations"])
 async def test_unavailable_artifact_inbox_prevents_completion(monkeypatch, failure_phase):
-    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3)
+    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=3, turn_steps=_completing_turn_steps())
     context = _root_context()
     run_state = _run_state()
     polls = 0
@@ -308,8 +285,6 @@ async def test_unavailable_artifact_inbox_prevents_completion(monkeypatch, failu
         "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     events = []
     with pytest.raises(RuntimeError, match="database unavailable"):
@@ -328,9 +303,6 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
     """An artifact action that lands during the root agent's final turn — after its top-of-turn
     poll — must not be stranded: the completion seam rechecks and takes one more turn
     to deliver it."""
-    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=1)
-    context = _root_context()
-    run_state = _run_state(max_turns=1)
     edit_part = _edit_part()
     landed = False
     turn_results = [
@@ -358,29 +330,30 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
         excluded = exclude_part_ids or set()
         return [] if edit_part.id in excluded else [edit_part]
 
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _model_turn(_request):  # noqa: ANN001, ANN202
         nonlocal landed
         result = turn_results.pop(0)
         landed = True
         yield None, result
 
-    async def _unexpected_forced_final(self, **_kwargs):  # noqa: ANN001
-        raise AssertionError("the recheck-granted turn should complete normally, not force a final turn")
-        yield None
+    steps = ScriptedTurnSteps(model_turn=_model_turn)
+    agent = Agent(name="MainAgent", llm_service=SimpleNamespace(), max_turns=1, turn_steps=steps)
+    context = _root_context()
+    run_state = _run_state(max_turns=1)
 
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
-    monkeypatch.setattr(Agent, "_run_forced_final_turn", _unexpected_forced_final)
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     assert run_state.turn_budget.completion_continuation_rechecks == 1
     assert run_state.turn_budget.completion_continuation_extensions_granted == 1
     assert run_state.turn_state.completed is True
+    # The recheck-granted turn completes normally; it is not the forced wrap-up.
+    assert steps.final_phases == ["final", "final"]
+    assert steps.forced_final_requests == []
     edit_messages = [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     assert len(edit_messages) == 1
     completion_end = _phase_events(events, EventType.END, "check_completion_continuations")[0]

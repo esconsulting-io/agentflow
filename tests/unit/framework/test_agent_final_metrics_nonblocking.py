@@ -15,7 +15,8 @@ from unittest.mock import Mock
 import pytest
 
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent, _build_latency_stage_summary_ms, _record_request_context_custom_metrics
+from framework.agents.agent import Agent, _record_request_context_custom_metrics
+from framework.agents.latency_stages import build_latency_stage_summary_ms
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
@@ -35,7 +36,7 @@ class _NativeSpan:
 
 
 def test_build_latency_stage_summary_combines_persisted_turn_stages():
-    summary = _build_latency_stage_summary_ms(
+    summary = build_latency_stage_summary_ms(
         {
             "chat_preparation_timings_ms": {
                 "endpoint_preflight": 42.25,
@@ -72,7 +73,7 @@ def test_build_latency_stage_summary_combines_persisted_turn_stages():
 
 
 def test_build_latency_stage_summary_keeps_stages_when_first_chunk_is_invalid():
-    summary = _build_latency_stage_summary_ms(
+    summary = build_latency_stage_summary_ms(
         {
             "chat_preparation_timings_ms": {"endpoint_preflight": 42.25},
             "first_llm_first_chunk_seconds": "missing",
@@ -501,7 +502,7 @@ async def test_do_marks_only_owned_non_cancelled_terminal_failures(monkeypatch, 
 
 
 def test_build_latency_stage_summary_surfaces_end_to_end_ttft():
-    summary = _build_latency_stage_summary_ms(
+    summary = build_latency_stage_summary_ms(
         {
             "first_llm_first_chunk_seconds": 0.456,
             "request_to_first_chunk_seconds": 1.789,
@@ -516,7 +517,7 @@ def test_build_latency_stage_summary_surfaces_end_to_end_ttft():
 
 def test_build_latency_stage_summary_drops_invalid_end_to_end_ttft():
     """A bool is a contract violation, not a 1-second turn."""
-    summary = _build_latency_stage_summary_ms(
+    summary = build_latency_stage_summary_ms(
         {
             "first_llm_first_chunk_seconds": 0.456,
             "request_to_first_chunk_seconds": True,

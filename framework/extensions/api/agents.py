@@ -5,6 +5,16 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.shared_registry import get_agent_registry
 from framework.agents.sub_agent import SubAgent
+from framework.agents.turn_steps import (
+    ChatTurnResult,
+    FinalTranscriptRequest,
+    LLMCallOverrides,
+    ModelTurnRequest,
+    ModelTurnStream,
+    RuntimeContextInvariants,
+    ToolCallsRequest,
+    TurnSteps,
+)
 from framework.decorators import agent, sub_agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import reserve_owned_seq_block
@@ -26,6 +36,14 @@ __all__ = [
     "AgentInvocationMode",
     "RuntimeContext",
     "SubAgent",
+    "TurnSteps",
+    "ModelTurnRequest",
+    "ModelTurnStream",
+    "ToolCallsRequest",
+    "FinalTranscriptRequest",
+    "ChatTurnResult",
+    "LLMCallOverrides",
+    "RuntimeContextInvariants",
     "agent",
     "sub_agent",
 ]

@@ -148,6 +148,7 @@ agent is not chatted with, run, delegated to, or assignable as a sub-agent; Main
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
 | `framework/agents/agent.py` | Base Agent class |
+| `framework/agents/turn_steps.py` | `TurnSteps`: observe or replace a turn's model call, tool dispatch and final transcript write through `Agent(turn_steps=...)` (extensions import it from `framework.extensions.api.agents`); tests use `tests/fixtures/turn_steps.py` instead of patching agent internals |
 | `framework/models/executable.py` | Executable ABC (base for agents + tools) |
 | `framework/decorators/tool.py` | @tool decorator |
 | `framework/decorators/sub_agent.py` | @sub_agent decorator |

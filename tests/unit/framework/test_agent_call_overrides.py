@@ -17,6 +17,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.agents.turn_steps import ModelTurnRequest
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
@@ -25,6 +26,7 @@ from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, Resolv
 from framework.tools.tool import Tool
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
+from tests.fixtures.turn_steps import ScriptedTurnSteps
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
@@ -461,17 +463,9 @@ async def test_pre_resolved_tenant_model_reaches_llm_request():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fail_first", [False, True])
-async def test_forced_tool_choice_is_consumed_only_after_productive_turn(monkeypatch, fail_first):
-    agent = Agent(
-        name="ToolChoiceAgent",
-        llm_service=_RecordingLLMService(responses=["ok"]),
-        llm_config={"model": "openai/gpt-5.4"},
-    )
-    calls: list[dict] = []
-
-    async def fake_process_chat_turn(_context: ExecutionContext, **kwargs):
-        calls.append(kwargs)
-        if fail_first and len(calls) == 1:
+async def test_forced_tool_choice_is_consumed_only_after_productive_turn(fail_first):
+    async def model_turn(_request: ModelTurnRequest):
+        if fail_first and len(steps.model_requests) == 1:
             from framework.llm.litellm_service import ResponsesPreOutputEOFError
 
             raise ResponsesPreOutputEOFError("Stream ended before output")
@@ -486,8 +480,13 @@ async def test_forced_tool_choice_is_consumed_only_after_productive_turn(monkeyp
             ),
         )
 
-    monkeypatch.setattr(agent, "_process_chat_turn", fake_process_chat_turn)
-    monkeypatch.setattr(agent, "_persist_final_assistant_turn", AsyncMock())
+    steps = ScriptedTurnSteps(model_turn=model_turn)
+    agent = Agent(
+        name="ToolChoiceAgent",
+        llm_service=_RecordingLLMService(responses=["ok"]),
+        llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=steps,
+    )
     run_state = _RunState(
         request_context=object(),
         executor=object(),
@@ -511,9 +510,9 @@ async def test_forced_tool_choice_is_consumed_only_after_productive_turn(monkeyp
         ):
             if turn_outcome is not None:
                 outcome = turn_outcome
-    assert [call["params"].tool_choice for call in calls] == ["required"] * (2 if fail_first else 1)
+    tool_choices = [request.params.tool_choice for request in steps.model_requests if request.params is not None]
+    assert tool_choices == ["required"] * (2 if fail_first else 1)
     assert outcome == TurnOutcome.COMPLETED
-    assert calls[0]["params"].tool_choice == "required"
     assert run_state.params.tool_choice is None
 
 

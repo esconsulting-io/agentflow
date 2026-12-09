@@ -774,7 +774,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M5-latency-stage-collision",
-        "framework/agents/agent.py",
+        "framework/agents/latency_stages.py",
         'stages[f"{prefix}.{name}"] = duration_ms',
         "stages[name] = duration_ms",
         "Stage names lose their prefix, so chat_preparation.total and "

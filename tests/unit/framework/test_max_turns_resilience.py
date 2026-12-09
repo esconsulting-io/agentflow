@@ -33,6 +33,7 @@ from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
+from tests.fixtures.turn_steps import ScriptedTurnSteps
 
 pytestmark = pytest.mark.usefixtures("no_prompt_block_sources")
 
@@ -154,7 +155,7 @@ def _chat_turn_result(
 @pytest.mark.asyncio
 async def test_structured_final_response_is_validated_before_publish(
     monkeypatch,
-    captured_persist,
+    turn_steps,
     response_format,
     content,
     visible_content,
@@ -162,14 +163,17 @@ async def test_structured_final_response_is_validated_before_publish(
     error_type,
     stream,
 ):
-    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     context.stream = stream
     run_state = _run_state(max_turns=1, response_format=response_format)
     calls: list[tuple[bool, str | dict | None]] = []
     candidate_results: list[ChatTurnResult] = []
 
-    async def _candidate_turn(self, context, *, durable_stream=True, params=None, **_kwargs):  # noqa: ANN001
+    async def _candidate_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
+        durable_stream = request.durable_stream
+        params = request.params
         candidate = content[min(len(calls), len(content) - 1)] if isinstance(content, list) else content
         calls.append((durable_stream, params.tool_choice))
         yield (
@@ -185,13 +189,13 @@ async def test_structured_final_response_is_validated_before_publish(
         candidate_results.append(turn_result)
         yield None, turn_result
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    turn_steps.model_turn_script = _candidate_turn
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     visible_deltas = [event for event in events if event.type == EventType.DELTA]
     assert [event.content for event in visible_deltas] == visible_content
-    assert captured_persist == persisted_content
+    assert turn_steps.final_records == persisted_content
     assert calls == [(False, None)] * (len(content) if isinstance(content, list) else 3 if error_type else 1)
     if visible_deltas:
         assert visible_deltas[0].seq == candidate_results[-1].content_start_seq
@@ -215,19 +219,21 @@ async def test_structured_final_response_is_validated_before_publish(
 @pytest.mark.asyncio
 async def test_structured_final_is_not_published_when_persistence_fails(monkeypatch):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    steps = ScriptedTurnSteps(write_transcripts=True)
+    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps)
     context = _context()
     context.conversation_id = "conv_structured"
     run_state = _run_state(max_turns=1, response_format=response_format)
 
-    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _candidate_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         content = '{"answer":"done"}'
         yield None, _chat_turn_result(context, content)
 
     async def _fail_persistence(**_kwargs):
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    steps.model_turn_script = _candidate_turn
     monkeypatch.setattr(agent_module.ExecutionService, "record_agent_text_segment", _fail_persistence)
 
     events: list[Event] = []
@@ -239,14 +245,15 @@ async def test_structured_final_is_not_published_when_persistence_fails(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_structured_pre_tool_prose_stays_internal(monkeypatch, captured_persist):
+async def test_structured_pre_tool_prose_stays_internal(monkeypatch, turn_steps):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", max_turns=2, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="StructuredAgent", max_turns=2, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=2, response_format=response_format)
     dispatched_content: list[str] = []
 
-    async def _tool_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _tool_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         content = "Great question, let me look into that."
         yield (
             Event.delta(
@@ -278,7 +285,7 @@ async def test_structured_pre_tool_prose_stays_internal(monkeypatch, captured_pe
             yield None
 
     run_state.executor = SimpleNamespace(execute=_execute_tool_calls)
-    monkeypatch.setattr(Agent, "_process_chat_turn", _tool_turn)
+    turn_steps.model_turn_script = _tool_turn
 
     events: list[Event] = []
     outcomes: list[TurnOutcome] = []
@@ -294,19 +301,22 @@ async def test_structured_pre_tool_prose_stays_internal(monkeypatch, captured_pe
 
     assert outcomes == [TurnOutcome.CONTINUE]
     assert not any(event.type == EventType.DELTA for event in events)
-    assert captured_persist == []
+    assert turn_steps.final_records == []
     assert dispatched_content == ["Great question, let me look into that."]
 
 
 @pytest.mark.asyncio
-async def test_structured_forced_final_fails_closed_without_streaming_invalid_content(monkeypatch, captured_persist):
+async def test_structured_forced_final_fails_closed_without_streaming_invalid_content(monkeypatch, turn_steps):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=1, response_format=response_format)
     calls: list[tuple[bool, str | dict | None]] = []
 
-    async def _invalid_turn(self, context, *, durable_stream=True, params=None, **_kwargs):  # noqa: ANN001
+    async def _invalid_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
+        durable_stream = request.durable_stream
+        params = request.params
         content = '{"answer":3}'
         calls.append((durable_stream, params.tool_choice))
         yield (
@@ -320,30 +330,31 @@ async def test_structured_forced_final_fails_closed_without_streaming_invalid_co
         )
         yield None, _chat_turn_result(context, content)
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _invalid_turn)
+    turn_steps.model_turn_script = _invalid_turn
 
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
     assert not any(event.type == EventType.DELTA for event in events)
     [error] = [event for event in events if event.type == EventType.ERROR]
     assert error.content["error_type"] == "ResponseFormatValidationError"
-    assert captured_persist == []
+    assert turn_steps.final_records == []
     assert calls == [(False, "none")] * 3
     assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
 
 
 @pytest.mark.asyncio
-async def test_structured_forced_final_publishes_during_persist_phase(monkeypatch, captured_persist):
+async def test_structured_forced_final_publishes_during_persist_phase(monkeypatch, turn_steps):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="StructuredAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=1, response_format=response_format)
 
-    async def _valid_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _valid_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         content = '{"answer":"done"}'
         yield None, _chat_turn_result(context, content)
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _valid_turn)
+    turn_steps.model_turn_script = _valid_turn
 
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
@@ -364,7 +375,7 @@ async def test_structured_forced_final_publishes_during_persist_phase(monkeypatc
         and event.metadata.additional_data.get("phase_name") == "persist_forced_final_response"
     )
     assert persist_start_index < publish_index < persist_end_index
-    assert captured_persist == [("final_no_tools", '{"answer":"done"}')]
+    assert turn_steps.final_records == [("final_no_tools", '{"answer":"done"}')]
 
 
 class _EmptyThenTextLLM:
@@ -545,20 +556,13 @@ async def test_do_emits_prepare_failure_trace_events(monkeypatch):
 
 
 @pytest.fixture
-def captured_persist(monkeypatch):
-    """Substitute the persistence boundary; record (phase_text, content)."""
-    records: list[tuple[str, str]] = []
-
-    async def _fake_persist_final(self, *, context, turn_result, phase_text, **_kwargs):  # noqa: ANN001, ARG001
-        records.append((phase_text, turn_result.content))
-        context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
-
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
-    return records
+def turn_steps() -> ScriptedTurnSteps:
+    """Turn steps that record each final answer instead of writing it to the transcript."""
+    return ScriptedTurnSteps()
 
 
 @pytest.mark.asyncio
-async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed(monkeypatch, captured_persist):
+async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed(monkeypatch, turn_steps):
     class _ToolToolFinalLLM:
         def __init__(self):
             self.calls: list[dict] = []
@@ -583,16 +587,17 @@ async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed
         llm_service=llm,
         max_turns=3,
         llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "Do several tool-backed checks."})
     run_state = _run_state(max_turns=3)
 
-    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+    async def _noop_dispatch(request):  # noqa: ANN001, ANN202
         if False:
             yield None
 
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+    turn_steps.tool_calls_script = _noop_dispatch
 
     _events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
@@ -609,7 +614,7 @@ async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed
     assert _budget_notes(sent_messages[1]) == [agent_module._TURN_BUDGET_WARNING_CONTENT]
     assert _budget_notes(sent_messages[2]) == []
     assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
-    assert captured_persist == [("final", "Done.")]
+    assert turn_steps.final_records == [("final", "Done.")]
     assert run_state.turn_state.completed is True
     assert run_state.turn_state.turn == 3
     assert run_state.turn_state.turn_budget_warning_injected is True
@@ -630,19 +635,16 @@ def test_turn_budget_warning_cleanup_removes_copied_transient_message():
 
 @pytest.mark.asyncio
 async def test_max_turns_zero_does_not_run_forced_final_turn(monkeypatch):
-    agent = Agent(name="ResilientAgent", max_turns=0, llm_config={"model": "openai/gpt-5.4"})
+    steps = ScriptedTurnSteps(write_transcripts=True)
+    agent = Agent(name="ResilientAgent", max_turns=0, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps)
     context = _context()
     run_state = _run_state(max_turns=0)
-
-    async def _unexpected_forced_final(self, **_kwargs):  # noqa: ANN001
-        raise AssertionError("max_turns=0 must not make an LLM call")
-        yield None
-
-    monkeypatch.setattr(Agent, "_run_forced_final_turn", _unexpected_forced_final)
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     assert [event for event in events if not is_trace_phase_event(event)] == []
+    # max_turns=0 must not make an LLM call, forced wrap-up included.
+    assert steps.model_requests == []
     assert run_state.turn_state.turn == 0
     assert run_state.turn_state.completed is False
 
@@ -718,13 +720,14 @@ async def test_negative_max_turns_is_rejected_before_history_mutation(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_empty_response_retry_does_not_chain_unusable_response(captured_persist):
+async def test_empty_response_retry_does_not_chain_unusable_response(turn_steps):
     llm = _EmptyThenTextLLM()
     agent = Agent(
         name="ResilientAgent",
         llm_service=llm,
         max_turns=2,
         llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
@@ -733,7 +736,7 @@ async def test_empty_response_retry_does_not_chain_unusable_response(captured_pe
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     assert any(event.type == EventType.DELTA and event.content == "Recovered answer." for event in events)
-    assert captured_persist == [("final", "Recovered answer.")]
+    assert turn_steps.final_records == [("final", "Recovered answer.")]
     assert len(llm.response_metadata_inputs) == 2
     assert "previous_response_id" not in llm.response_metadata_inputs[0]
     assert "previous_response_id" not in llm.response_metadata_inputs[1]
@@ -923,15 +926,17 @@ async def test_authentication_error_mid_stream_does_not_retry(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_max_turns_prior_answer_survives_an_empty_wrap_up(monkeypatch, captured_persist):
+async def test_max_turns_prior_answer_survives_an_empty_wrap_up(monkeypatch, turn_steps):
     """A prior answer survives an empty wrap-up."""
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=1)
     supersede = AsyncMock()
     monkeypatch.setattr(agent_module.ExecutionService, "supersede_assistant_message_state", supersede)
 
-    async def _tool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _tool_then_empty(request):  # noqa: ANN001, ANN202
+        context = request.context
+        params = request.params
         # Turn 1: request a tool (consumes the only turn). Forced-final
         # turns (tool_choice == "none") come back empty no matter how often retried.
         if params is not None and params.tool_choice == "none":
@@ -967,7 +972,7 @@ async def test_max_turns_prior_answer_survives_an_empty_wrap_up(monkeypatch, cap
         "memory_manager",
         property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _tool_then_empty)
+    turn_steps.model_turn_script = _tool_then_empty
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
@@ -975,12 +980,12 @@ async def test_max_turns_prior_answer_survives_an_empty_wrap_up(monkeypatch, cap
     assert len(error_events) == 1
     assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
     assert error_events[0].metadata.additional_data["terminal_outcome"] == "incomplete"
-    assert captured_persist == []
+    assert turn_steps.final_records == []
     assert run_state.turn_state.completed is False
 
 
 @pytest.mark.asyncio
-async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captured_persist):
+async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, turn_steps):
     """C4: the forced wrap-up turn is steered with a system instruction and
     retried on empty; a non-empty retry produces the final answer. The
     wrap-up keeps the run's tools attached while tool_choice="none" forbids
@@ -989,7 +994,7 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
         "type": "function",
         "function": {"name": "lookup", "description": "Look things up", "parameters": {"type": "object"}},
     }
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
@@ -1002,14 +1007,11 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     forced_calls = {"n": 0}
     forced_tools: list = []
 
-    async def _process(  # noqa: ANN001, ARG001
-        self,
-        context,
-        params=None,
-        tools=None,
-        system_messages=None,
-        **_kwargs,
-    ):
+    async def _process(request):  # noqa: ANN001, ANN202
+        context = request.context
+        params = request.params
+        tools = request.tools
+        system_messages = request.system_messages
         if params is not None and params.tool_choice == "none":
             forced_tools.append(tools)
             forced_system_kwargs.append(system_messages)
@@ -1052,12 +1054,12 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
             ),
         )
 
-    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+    async def _noop_dispatch(request):  # noqa: ANN001, ANN202
         if False:
             yield None
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _process)
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+    turn_steps.model_turn_script = _process
+    turn_steps.tool_calls_script = _noop_dispatch
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
@@ -1081,12 +1083,12 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
         e for e in events if e.type == EventType.REFINEMENT and e.content.get("status") == "retrying_empty_response"
     ]
     assert len(progress_events) == 1, "an empty-retry must surface a progress event before the backoff"
-    assert captured_persist == [("final_no_tools", "Here is the summary of what I found.")]
+    assert turn_steps.final_records == [("final_no_tools", "Here is the summary of what I found.")]
     assert run_state.turn_state.completed is True
 
 
 @pytest.mark.asyncio
-async def test_forced_final_provider_request_preserves_system_prompt_after_tool_turn(monkeypatch, captured_persist):
+async def test_forced_final_provider_request_preserves_system_prompt_after_tool_turn(monkeypatch, turn_steps):
     """A forced wrap-up after a tool turn preserves the cached run-wide system prompt."""
     lookup_tool_definition = {
         "type": "function",
@@ -1118,6 +1120,7 @@ async def test_forced_final_provider_request_preserves_system_prompt_after_tool_
         llm_service=llm,
         max_turns=1,
         llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "Look up the renewal risk."})
@@ -1128,16 +1131,16 @@ async def test_forced_final_provider_request_preserves_system_prompt_after_tool_
     assert run_state.system_messages
     assert system_prompt in run_state.system_messages[0]["content"]
 
-    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+    async def _noop_dispatch(request):  # noqa: ANN001, ANN202
         if False:
             yield None
 
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+    turn_steps.tool_calls_script = _noop_dispatch
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     assert any(event.type == EventType.DELTA for event in events)
-    assert captured_persist == [("final_no_tools", "Here is the final summary.")]
+    assert turn_steps.final_records == [("final_no_tools", "Here is the final summary.")]
     assert len(llm.calls) == 2
     forced_call = llm.calls[1]
     assert forced_call["tool_choice"] == "none"
@@ -1156,7 +1159,7 @@ async def test_forced_final_provider_request_preserves_system_prompt_after_tool_
 
 
 @pytest.mark.asyncio
-async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monkeypatch, captured_persist):
+async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monkeypatch, turn_steps):
     """A low max_turns wrap-up should surface partial completion instead of sounding all-done."""
     lookup_tool_definition = {
         "type": "function",
@@ -1195,6 +1198,7 @@ async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monk
         llm_service=llm,
         max_turns=1,
         llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
     )
     context = _context()
     context.conversation_history.append(
@@ -1203,7 +1207,8 @@ async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monk
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
 
-    async def _partial_dispatch(self, *, context, **_kwargs):  # noqa: ANN001
+    async def _partial_dispatch(request):  # noqa: ANN001, ANN202
+        context = request.context
         context.conversation_history.append(
             {
                 "role": MessageRole.TOOL,
@@ -1215,22 +1220,22 @@ async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monk
         if False:
             yield None
 
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _partial_dispatch)
+    turn_steps.tool_calls_script = _partial_dispatch
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     assert len(llm.calls) == 2
     assert llm.calls[-1]["tool_choice"] == "none"
     assert any(event.type == EventType.DELTA for event in events)
-    assert captured_persist == [("final_no_tools", final_answer)]
-    persisted_answer = captured_persist[0][1]
+    assert turn_steps.final_records == [("final_no_tools", final_answer)]
+    persisted_answer = turn_steps.final_records[0][1]
     assert "Part 3 was not completed" in persisted_answer
     assert "concrete next step" in persisted_answer
     assert run_state.turn_state.completed is True
 
 
 @pytest.mark.asyncio
-async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_history(captured_persist):
+async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_history(turn_steps):
     """The wrap-up LLM call receives the run-wide prompt plus trailing no-tool steering.
 
     Completed tool calls/results remain in conversation history as evidence,
@@ -1262,6 +1267,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
         llm_service=llm,
         max_turns=1,
         llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
     )
     context = _context()
     context.conversation_history.extend(
@@ -1285,7 +1291,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
     assert any(event.type == EventType.DELTA for event in events)
-    assert captured_persist == [("final_no_tools", "Here is the summary from the gathered information.")]
+    assert turn_steps.final_records == [("final_no_tools", "Here is the summary from the gathered information.")]
     assert len(llm.calls) == 1
     call = llm.calls[0]
     assert call["tools"] == [lookup_tool_definition]
@@ -1314,12 +1320,13 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
 
 
 @pytest.mark.asyncio
-async def test_forced_final_length_status_event_matches_event_iterator_contract(monkeypatch):
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+async def test_forced_final_length_status_event_matches_event_iterator_contract():
+    steps = ScriptedTurnSteps()
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps)
     context = _context()
     run_state = _run_state(max_turns=1)
 
-    async def _length_limited_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _length_limited_turn(request):  # noqa: ANN001, ANN202
         yield (
             None,
             ChatTurnResult(
@@ -1332,13 +1339,7 @@ async def test_forced_final_length_status_event_matches_event_iterator_contract(
             ),
         )
 
-    persisted: list[ChatTurnResult] = []
-
-    async def _fake_persist_final_assistant_turn(**kwargs):
-        persisted.append(kwargs["turn_result"])
-
-    monkeypatch.setattr(Agent, "_process_chat_turn", _length_limited_turn)
-    monkeypatch.setattr(agent, "_persist_final_assistant_turn", _fake_persist_final_assistant_turn)
+    steps.model_turn_script = _length_limited_turn
 
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
@@ -1366,14 +1367,17 @@ async def test_forced_final_length_status_event_matches_event_iterator_contract(
         and event.metadata.additional_data.get("phase_name") == "persist_forced_final_response"
     )
     assert persist_start_index < status_index < persist_end_index
-    assert persisted and persisted[0].finish_reason == "length"
+    [persisted] = steps.final_transcripts
+    assert persisted.phase_text == "final_no_tools"
+    assert persisted.turn_result.finish_reason == "length"
     assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"length": 1}
     assert context.get_custom_metrics()["final_response_truncated"] is True
 
 
 @pytest.mark.asyncio
 async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch):
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    steps = ScriptedTurnSteps(write_transcripts=True)
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps)
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -1384,7 +1388,9 @@ async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch
     )
     run_state = _run_state(max_turns=1)
 
-    async def _probe_then_raise(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _probe_then_raise(request):  # noqa: ANN001, ANN202
+        context = request.context
+        params = request.params
         assert params is not None and params.tool_choice == "none"
         forced_index = len(context.conversation_history) - 1
         # Temporary steering turn carries no ``_seq``.
@@ -1393,7 +1399,7 @@ async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch
         raise RuntimeError("forced-final cleanup probe")
         yield None
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _probe_then_raise)
+    steps.model_turn_script = _probe_then_raise
 
     with pytest.raises(RuntimeError, match="forced-final cleanup probe"):
         _events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
@@ -1405,7 +1411,8 @@ async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch
 
 @pytest.mark.asyncio
 async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkeypatch):
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    steps = ScriptedTurnSteps(write_transcripts=True)
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps)
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -1416,14 +1423,16 @@ async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkey
     )
     run_state = _run_state(max_turns=1)
 
-    async def _remove_prompt_then_raise(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _remove_prompt_then_raise(request):  # noqa: ANN001, ANN202
+        context = request.context
+        params = request.params
         assert params is not None and params.tool_choice == "none"
         assert context.conversation_history[-1]["role"] == MessageRole.SYSTEM
         context.conversation_history.pop()
         raise RuntimeError("forced-final missing prompt cleanup probe")
         yield None
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _remove_prompt_then_raise)
+    steps.model_turn_script = _remove_prompt_then_raise
 
     with pytest.raises(RuntimeError, match="forced-final missing prompt cleanup probe"):
         _events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
@@ -1433,16 +1442,18 @@ async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkey
 
 
 @pytest.mark.asyncio
-async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_persist):
+async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, turn_steps):
     """C4: with genuinely nothing to fall back to, fail loud — the bare
     MaxTurnsExhaustedError is still emitted (no silent empty completion)."""
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     original_metadata = EventMetadata(display_name="Relay counter", icon="keyword-tag", additional_data={"marker": 7})
     context = dataclasses.replace(context, metadata=original_metadata)
     run_state = _run_state(max_turns=1)
 
-    async def _always_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _always_empty(request):  # noqa: ANN001, ANN202
+        context = request.context
+        params = request.params
         if params is not None and params.tool_choice == "none":
             yield (
                 None,
@@ -1466,12 +1477,12 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
             ),
         )
 
-    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+    async def _noop_dispatch(request):  # noqa: ANN001, ANN202
         if False:
             yield None
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _always_empty)
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+    turn_steps.model_turn_script = _always_empty
+    turn_steps.tool_calls_script = _noop_dispatch
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
@@ -1482,7 +1493,7 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
     assert error_events[0].metadata.icon == "keyword-tag"
     assert error_events[0].metadata.additional_data["marker"] == 7
     assert original_metadata.additional_data == {"marker": 7}
-    assert captured_persist == []
+    assert turn_steps.final_records == []
     assert run_state.turn_state.completed is False
 
 
@@ -1531,10 +1542,10 @@ async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch, captured_persist):
+async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch, turn_steps):
     """H13: a transient empty LLM response is retried without burning one of
     the user's max_turns, and surfaces a progress event before the backoff."""
-    agent = Agent(name="ResilientAgent", max_turns=2, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="ResilientAgent", max_turns=2, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=2)
 
@@ -1551,10 +1562,10 @@ async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch
         ),
     ]
 
-    async def _scripted(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _scripted(request):  # noqa: ANN001, ANN202
         yield None, scripted.pop(0)
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _scripted)
+    turn_steps.model_turn_script = _scripted
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
@@ -1568,16 +1579,16 @@ async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch
     # The retry produced content, so the transient-empty counter resets to 0;
     # the cap bounds consecutive blips, not the run's lifetime total.
     assert run_state.turn_state.empty_response_retries == 0
-    assert captured_persist == [("final", "First substantive answer.")]
+    assert turn_steps.final_records == [("final", "First substantive answer.")]
     assert run_state.turn_state.completed is True
 
 
 @pytest.mark.asyncio
-async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, captured_persist):
+async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, turn_steps):
     """A long, healthy run that hits scattered empty blips between productive
     turns must not die: the counter resets on output, so the cap bounds
     *consecutive* empties rather than accumulating run-wide."""
-    agent = Agent(name="ResilientAgent", max_turns=10, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="ResilientAgent", max_turns=10, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=10)
 
@@ -1609,20 +1620,20 @@ async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, 
         _final_turn(),
     ]
 
-    async def _scripted(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _scripted(request):  # noqa: ANN001, ANN202
         yield None, scripted.pop(0)
 
-    async def _noop_dispatch(self, *, context, run_state, turn_result, buffered_events):  # noqa: ANN001, ARG001
+    async def _noop_dispatch(request):  # noqa: ANN001, ANN202
         if False:
             yield None
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _scripted)
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+    turn_steps.model_turn_script = _scripted
+    turn_steps.tool_calls_script = _noop_dispatch
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     # The run reached the final answer instead of erroring on a lifetime cap.
-    assert captured_persist == [("final", "Done.")]
+    assert turn_steps.final_records == [("final", "Done.")]
     assert run_state.turn_state.completed is True
     assert run_state.turn_state.empty_response_retries == 0
     # All scripted turns were consumed.
@@ -1684,7 +1695,7 @@ async def test_dispatch_tool_calls_passes_runtime_and_model_reserve(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_dispatch_tool_calls_emits_trace_phase(monkeypatch):
-    agent = Agent(name="TraceDispatchAgent", max_turns=3, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="TraceDispatchAgent", max_turns=3, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=3)
 
@@ -1740,12 +1751,12 @@ async def test_dispatch_tool_calls_emits_trace_phase(monkeypatch):
 @pytest.mark.asyncio
 async def test_forced_final_steering_text_matches_invocation_mode(
     monkeypatch,
-    captured_persist,
+    turn_steps,
     invocation_mode,
     expected_phrase,
     forbidden_phrase,
 ):
-    agent = Agent(name="SteeringAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="SteeringAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.request_context = RuntimeContext(
@@ -1753,13 +1764,14 @@ async def test_forced_final_steering_text_matches_invocation_mode(
     )
     steering_contents: list[str] = []
 
-    async def _final_turn(self, context, *, params=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _final_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         steering_contents.extend(
             message["content"] for message in context.conversation_history if message.get("role") == MessageRole.SYSTEM
         )
         yield None, _chat_turn_result(context, "wrapped up")
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _final_turn)
+    turn_steps.model_turn_script = _final_turn
 
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
@@ -1773,7 +1785,7 @@ async def test_forced_final_steering_text_matches_invocation_mode(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["Reached 5 of 6; one round remains.", ""])
-async def test_exhausted_child_remains_incomplete_through_background_consumer(monkeypatch, captured_persist, answer):
+async def test_exhausted_child_remains_incomplete_through_background_consumer(monkeypatch, turn_steps, answer):
     """The relay's partial forced answer must never become a successful background result."""
     from framework.batch.background_follow_up import background_result_extra_metadata
     from framework.batch.processor import _consume_background_runner_events
@@ -1783,10 +1795,12 @@ async def test_exhausted_child_remains_incomplete_through_background_consumer(mo
         llm_service=SimpleNamespace(),
         max_turns=1,
         llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
     )
 
-    async def _partial_turn(self, context, **kwargs):
-        assert kwargs["params"].tool_choice == "none"
+    async def _partial_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
+        assert request.params.tool_choice == "none"
         if answer:
             yield Event.delta(call_id=context.call_id, content=answer), None
         yield None, _chat_turn_result(context, answer)
@@ -1797,7 +1811,7 @@ async def test_exhausted_child_remains_incomplete_through_background_consumer(mo
         async for event in self._run_turn_loop(context=context, run_state=state):
             yield event
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _partial_turn)
+    turn_steps.model_turn_script = _partial_turn
     monkeypatch.setattr(SubAgent, "_do", _exhausted_run)
     result, status, _run_metadata = await _consume_background_runner_events(
         runner=child.run(input="Continue counting", call_id="child", parent_call_id="parent", root_call_id="parent"),
@@ -1856,18 +1870,19 @@ async def test_retry_wait_observes_cooperative_stop():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("visible_before_error", [False, True])
-async def test_forced_final_retries_only_before_visible_output(monkeypatch, captured_persist, visible_before_error):
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+async def test_forced_final_retries_only_before_visible_output(monkeypatch, turn_steps, visible_before_error):
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     state = _run_state(max_turns=1)
     attempts = 0
     closed = []
 
-    async def process(self, context, **kwargs):
+    async def process(request):  # noqa: ANN001, ANN202
+        context = request.context
         nonlocal attempts
         attempts += 1
         attempt = attempts
-        assert kwargs["params"].tool_choice == "none"
+        assert request.params.tool_choice == "none"
         try:
             if attempt == 1:
                 if visible_before_error:
@@ -1882,29 +1897,31 @@ async def test_forced_final_retries_only_before_visible_output(monkeypatch, capt
         finally:
             closed.append(attempt)
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", process)
+    turn_steps.model_turn_script = process
     if visible_before_error:
         with pytest.raises(ProviderRateLimitError):
             _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
-        assert attempts == 1 and captured_persist == []
+        assert attempts == 1 and turn_steps.final_records == []
     else:
         _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
         assert attempts == 2
         assert state.turn_state.forced_final_attempts == 1
-        assert captured_persist == [("final_no_tools", "Finished")]
+        assert turn_steps.final_records == [("final_no_tools", "Finished")]
     assert closed == list(range(1, attempts + 1))
     assert all(message["role"] != MessageRole.SYSTEM for message in context.conversation_history)
 
 
 @pytest.mark.asyncio
 async def test_closing_forced_final_closes_provider_stream_before_return(monkeypatch):
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    steps = ScriptedTurnSteps(write_transcripts=True)
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps)
     context = _context()
     state = _run_state(max_turns=1)
     state.turn_state.turn = 1
     closed = False
 
-    async def process(self, context, **kwargs):
+    async def process(request):  # noqa: ANN001, ANN202
+        context = request.context
         nonlocal closed
         try:
             yield Event.delta(call_id=context.call_id, content="partial", seq=context.next_seq()), None
@@ -1912,7 +1929,7 @@ async def test_closing_forced_final_closes_provider_stream_before_return(monkeyp
         finally:
             closed = True
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", process)
+    steps.model_turn_script = process
     stream = agent._run_turn_loop(context=context, run_state=state)
     assert (await anext(stream)).content == "partial"
     await stream.aclose()
@@ -1922,18 +1939,19 @@ async def test_closing_forced_final_closes_provider_stream_before_return(monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repeated_violation", [False, True])
-async def test_forced_final_repairs_unresolvable_artifact_once(monkeypatch, captured_persist, repeated_violation):
+async def test_forced_final_repairs_unresolvable_artifact_once(monkeypatch, turn_steps, repeated_violation):
     from framework.services.artifact_service import ArtifactPresentationContractError
 
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     state = _run_state(max_turns=1)
     attempts = 0
 
-    async def process(self, context, **kwargs):
+    async def process(request):  # noqa: ANN001, ANN202
+        context = request.context
         nonlocal attempts
         attempts += 1
-        assert kwargs["params"].tool_choice == "none"
+        assert request.params.tool_choice == "none"
         if attempts == 1 or repeated_violation:
             raise ArtifactPresentationContractError("Artifact does not exist")
         assert any("Remove the unresolved artifact" in str(item["content"]) for item in context.conversation_history)
@@ -1944,30 +1962,36 @@ async def test_forced_final_repairs_unresolvable_artifact_once(monkeypatch, capt
             ),
         )
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", process)
+    turn_steps.model_turn_script = process
     if repeated_violation:
         with pytest.raises(ArtifactPresentationContractError):
             _ = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
-        assert captured_persist == []
+        assert turn_steps.final_records == []
     else:
         events = [event async for event in agent._run_forced_final_turn(context=context, run_state=state)]
         assert any(
             isinstance(event.content, dict) and event.content.get("status") == "repairing_artifact_contract"
             for event in events
         )
-        assert captured_persist == [("final_no_tools", "Verified answer")]
+        assert turn_steps.final_records == [("final_no_tools", "Verified answer")]
     assert attempts == 2
     assert all(message["role"] != MessageRole.SYSTEM for message in context.conversation_history)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("forced_final", [False, True])
-async def test_completed_model_turn_closes_its_handed_off_phase(monkeypatch, captured_persist, forced_final):
+async def test_completed_model_turn_closes_its_handed_off_phase(monkeypatch, turn_steps, forced_final):
     """A completed wrap-up must not leave the live/durable debug phase running."""
     service = _ScriptedStreamLLM(
         [lambda: [_stream_chunk(content="Completed answer."), _stream_chunk(finish_reason="stop")]]
     )
-    agent = Agent(name="CompletionPhaseAgent", llm_service=service, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(
+        name="CompletionPhaseAgent",
+        llm_service=service,
+        max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
+    )
     context = _context(persist_trace_phases=True)
     state = _run_state(max_turns=1)
     state.turn_state.turn = int(forced_final)
@@ -1990,7 +2014,7 @@ async def test_completed_model_turn_closes_its_handed_off_phase(monkeypatch, cap
     assert [event for event in queued_phases if event.call_id == starts[0].call_id] == ends
     assert ends[0].content["success"] is True
     assert state.turn_state.completed is True
-    assert captured_persist == [("final_no_tools" if forced_final else "final", "Completed answer.")]
+    assert turn_steps.final_records == [("final_no_tools" if forced_final else "final", "Completed answer.")]
     assert service.calls == 1
 
 
@@ -1999,7 +2023,8 @@ async def test_completed_model_turn_closes_its_handed_off_phase(monkeypatch, cap
 @pytest.mark.parametrize("durable_row", [False, True])
 async def test_final_transcript_failure_cannot_report_a_completed_turn(monkeypatch, forced_final, durable_row):
     """Ordinary plain-text answers need the same durable acknowledgment as structured output."""
-    agent = Agent(name="DurabilityAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    steps = ScriptedTurnSteps(write_transcripts=True)
+    agent = Agent(name="DurabilityAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps)
     context = _context()
     state = _run_state(max_turns=1)
     state.turn_state.turn = int(forced_final)
@@ -2009,7 +2034,8 @@ async def test_final_transcript_failure_cannot_report_a_completed_turn(monkeypat
     monkeypatch.setattr(agent_module.ExecutionService, "record_agent_text_segment", record)
     monkeypatch.setattr(agent_module.ExecutionService, "checkpoint_assistant_message_state", checkpoint)
 
-    async def completed_provider_turn(self, context, **_kwargs):
+    async def completed_provider_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         # The model-completion boundary supplies a persisted conversation, without unrelated pre-turn SQL.
         context.conversation_id = "conv_terminal_failure"
         yield (
@@ -2024,7 +2050,7 @@ async def test_final_transcript_failure_cannot_report_a_completed_turn(monkeypat
             ),
         )
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", completed_provider_turn)
+    steps.model_turn_script = completed_provider_turn
     with pytest.raises(RuntimeError, match="terminal transcript unavailable"):
         _ = [event async for event in agent._run_turn_loop(context=context, run_state=state)]
     assert state.turn_state.completed is False
@@ -2039,7 +2065,10 @@ async def test_final_transcript_failure_cannot_report_a_completed_turn(monkeypat
 
 @pytest.mark.asyncio
 async def test_terminal_reasoning_failure_cannot_complete_a_plain_answer(monkeypatch):
-    agent = Agent(name="ReasoningDurabilityAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    steps = ScriptedTurnSteps(write_transcripts=True)
+    agent = Agent(
+        name="ReasoningDurabilityAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=steps
+    )
     context = _context()
     state = _run_state(max_turns=1)
     reason = AsyncMock(side_effect=RuntimeError("reasoning transcript unavailable"))
@@ -2052,7 +2081,8 @@ async def test_terminal_reasoning_failure_cannot_complete_a_plain_answer(monkeyp
 
     monkeypatch.setattr(agent_module.ExecutionService, "record_agent_text_segment", finish_text)
 
-    async def completed_provider_turn(self, context, **_kwargs):
+    async def completed_provider_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         context.conversation_id = "conv_reasoning_failure"
         yield (
             None,
@@ -2065,7 +2095,7 @@ async def test_terminal_reasoning_failure_cannot_complete_a_plain_answer(monkeyp
             ),
         )
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", completed_provider_turn)
+    steps.model_turn_script = completed_provider_turn
 
     async def finish_turn():
         return [event async for event in agent._run_turn_loop(context=context, run_state=state)]
@@ -2112,9 +2142,7 @@ def _trace_phase_backoffs(events: list, phase_name: str) -> list[float]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retry_after", [None, 0.01])
-async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(
-    monkeypatch, captured_persist, retry_after
-):
+async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(monkeypatch, turn_steps, retry_after):
     _close_agent_background_tasks(monkeypatch)
     llm = _ScriptedStreamLLM(
         [
@@ -2136,6 +2164,7 @@ async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(
         llm_service=llm,
         max_turns=2,
         llm_config={"model": "openai/gpt-5.4"},
+        turn_steps=turn_steps,
     )
     run_state = _patch_prepared_run(monkeypatch, agent, max_turns=2)
 
@@ -2170,7 +2199,7 @@ async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(
     assert any(event.type == EventType.DELTA and event.content == "Recovered answer." for event in events)
     assert terminal_errors == []
     assert terminal_ends[-1].content["success"] is True
-    assert captured_persist == [("final", "Recovered answer.")]
+    assert turn_steps.final_records == [("final", "Recovered answer.")]
     assert run_state.turn_state.completed is True
     assert run_state.turn_state.turn == 1
     assert run_state.turn_state.turn_stream_retries == 0
@@ -2226,8 +2255,8 @@ async def test_third_consecutive_stream_timeout_is_terminal_original_error(monke
 
 
 @pytest.mark.asyncio
-async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatch, captured_persist):
-    agent = Agent(name="ResilientAgent", max_turns=5, llm_config={"model": "openai/gpt-5.4"})
+async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatch, turn_steps):
+    agent = Agent(name="ResilientAgent", max_turns=5, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=5)
 
@@ -2252,22 +2281,22 @@ async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatc
         _final_turn(),
     ]
 
-    async def _scripted(self, context, **_kwargs):  # noqa: ANN001, ARG001
+    async def _scripted(request):  # noqa: ANN001, ANN202
         step = scripted.pop(0)
         if isinstance(step, BaseException):
             raise step
         yield None, step
 
-    async def _noop_dispatch(self, *, context, run_state, turn_result, buffered_events):  # noqa: ANN001, ARG001
+    async def _noop_dispatch(request):  # noqa: ANN001, ANN202
         if False:
             yield None
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _scripted)
-    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+    turn_steps.model_turn_script = _scripted
+    turn_steps.tool_calls_script = _noop_dispatch
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
-    assert captured_persist == [("final", "Done.")]
+    assert turn_steps.final_records == [("final", "Done.")]
     assert len(backoffs := _trace_phase_backoffs(events, "stream_failure_retry")) == 2
     assert all(0.25 <= delay <= 0.5 for delay in backoffs)
     assert run_state.turn_state.completed is True
@@ -2276,15 +2305,17 @@ async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_max_turns_preamble_cannot_become_a_final_answer(monkeypatch, captured_persist):
+async def test_max_turns_preamble_cannot_become_a_final_answer(monkeypatch, turn_steps):
     """A prior answer survives an empty wrap-up."""
-    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"})
+    agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()
     run_state = _run_state(max_turns=1)
     supersede = AsyncMock()
     monkeypatch.setattr(agent_module.ExecutionService, "supersede_assistant_message_state", supersede)
 
-    async def _tool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _tool_then_empty(request):  # noqa: ANN001, ANN202
+        context = request.context
+        params = request.params
         # Turn 1: request a tool (consumes the only turn). Forced-final
         # turns (tool_choice == "none") come back empty no matter how often retried.
         if params is not None and params.tool_choice == "none":
@@ -2320,7 +2351,7 @@ async def test_max_turns_preamble_cannot_become_a_final_answer(monkeypatch, capt
         "memory_manager",
         property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
     )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _tool_then_empty)
+    turn_steps.model_turn_script = _tool_then_empty
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
@@ -2328,5 +2359,5 @@ async def test_max_turns_preamble_cannot_become_a_final_answer(monkeypatch, capt
     assert len(error_events) == 1
     assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
     assert error_events[0].metadata.additional_data["terminal_outcome"] == "incomplete"
-    assert captured_persist == []
+    assert turn_steps.final_records == []
     assert run_state.turn_state.completed is False
