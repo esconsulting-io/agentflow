@@ -116,7 +116,7 @@ async def test_bedrock_target_access_evidence_reuses_the_provider_snapshot(proce
     service = TenantLLMService()
     monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(decrypt=lambda value: value))
     monkeypatch.setattr(llm_module, "get_tenant_llm_service", lambda: service)
-    monkeypatch.setattr(access, "_target_model_access_cache", type(access._target_model_access_cache)())
+    monkeypatch.setattr(access._access_caches, "targets", type(access._access_caches.targets)())
     model_id = "bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
     async with db.async_session_factory() as session:
         session.add(

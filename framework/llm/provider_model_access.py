@@ -76,10 +76,6 @@ class _ProviderModelAccessCacheEntry:
     servable_until: float
 
 
-_provider_model_access_cache: OrderedDict[_ProviderProbeKey, _ProviderModelAccessCacheEntry] = OrderedDict()
-_provider_model_access_inflight: dict[_ProviderProbeKey, asyncio.Task[set[str] | None]] = {}
-
-
 @dataclass(frozen=True)
 class ProviderModelAccess:
     """Whether a catalog model is reachable with the tenant's provider credentials."""
@@ -353,13 +349,13 @@ async def validate_candidate_provider_credentials(
 
 def _read_provider_model_access_cache(key: _ProviderProbeKey, now: float) -> _ProviderModelAccessCacheEntry | None:
     """Return the entry for ``key`` while it is fresh or still servable stale."""
-    entry = _provider_model_access_cache.get(key)
+    entry = _access_caches.probes.get(key)
     if entry is None:
         return None
     if now >= entry.servable_until:
-        del _provider_model_access_cache[key]
+        del _access_caches.probes[key]
         return None
-    _provider_model_access_cache.move_to_end(key)
+    _access_caches.probes.move_to_end(key)
     return entry
 
 
@@ -374,15 +370,15 @@ def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_id
     else:
         fresh_until = now + _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS
         servable_until = now + _PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS if provider_model_ids else fresh_until
-    _provider_model_access_cache[key] = _ProviderModelAccessCacheEntry(
+    _access_caches.probes[key] = _ProviderModelAccessCacheEntry(
         provider_model_ids=frozenset(provider_model_ids) if provider_model_ids is not None else None,
         confirmed_at=now,
         fresh_until=fresh_until,
         servable_until=servable_until,
     )
-    _provider_model_access_cache.move_to_end(key)
-    while len(_provider_model_access_cache) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
-        _provider_model_access_cache.popitem(last=False)
+    _access_caches.probes.move_to_end(key)
+    while len(_access_caches.probes) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
+        _access_caches.probes.popitem(last=False)
 
 
 @dataclass(frozen=True)
@@ -392,7 +388,18 @@ class _TargetModelEvidence:
     expires_at: float
 
 
-_target_model_access_cache: OrderedDict[tuple[_CredentialScopeKey, str], _TargetModelEvidence] = OrderedDict()
+class _ModelAccessCaches:
+    """Provider list probes (bounded LRU), their in-flight tasks, and per-target access evidence (bounded LRU)."""
+
+    __slots__ = ("inflight", "probes", "targets")
+
+    def __init__(self) -> None:
+        self.probes: OrderedDict[_ProviderProbeKey, _ProviderModelAccessCacheEntry] = OrderedDict()
+        self.inflight: dict[_ProviderProbeKey, asyncio.Task[set[str] | None]] = {}
+        self.targets: OrderedDict[tuple[_CredentialScopeKey, str], _TargetModelEvidence] = OrderedDict()
+
+
+_access_caches = _ModelAccessCaches()
 
 
 def remember_target_model_access(
@@ -418,15 +425,15 @@ def remember_target_model_access(
     scope = (tenant_id, provider, credential_version_id, credential_mode)
     for model_id in checked_model_ids:
         key = (scope, model_id)
-        previous = _target_model_access_cache.get(key)
+        previous = _access_caches.targets.get(key)
         if previous is not None and previous.observed_at > observed_at:
             continue
-        _target_model_access_cache[key] = _TargetModelEvidence(
+        _access_caches.targets[key] = _TargetModelEvidence(
             available=model_id in available_model_ids, observed_at=observed_at, expires_at=expires_at
         )
-        _target_model_access_cache.move_to_end(key)
-    while len(_target_model_access_cache) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
-        _target_model_access_cache.popitem(last=False)
+        _access_caches.targets.move_to_end(key)
+    while len(_access_caches.targets) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
+        _access_caches.targets.popitem(last=False)
 
 
 async def _cached_target_model_access(
@@ -437,7 +444,7 @@ async def _cached_target_model_access(
     provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
 ) -> dict[str, ProviderModelAccess]:
     result = {model_id: ProviderModelAccess(accessible=None) for model_id in model_ids}
-    if not any(key[0][0] == tenant_id and key[0][1] == provider for key in _target_model_access_cache):
+    if not any(key[0][0] == tenant_id and key[0][1] == provider for key in _access_caches.targets):
         return result
     try:
         credentials = await resolve_tenant_litellm_credentials(
@@ -454,13 +461,13 @@ async def _cached_target_model_access(
     scope = (tenant_id, provider, credential_version_id, credential_mode)
     for model_id in model_ids:
         key = (scope, model_id)
-        evidence = _target_model_access_cache.get(key)
+        evidence = _access_caches.targets.get(key)
         if evidence is None:
             continue
         if time.monotonic() >= evidence.expires_at:
-            del _target_model_access_cache[key]
+            del _access_caches.targets[key]
             continue
-        _target_model_access_cache.move_to_end(key)
+        _access_caches.targets.move_to_end(key)
         if not evidence.available:
             get_logger().warning(
                 f"Cached targeted discovery excludes {model_id}",
@@ -528,8 +535,8 @@ def _provider_model_access_probe_completed(
     key: _ProviderProbeKey,
     task: asyncio.Task[set[str] | None],
 ) -> None:
-    if _provider_model_access_inflight.get(key) is task:
-        del _provider_model_access_inflight[key]
+    if _access_caches.inflight.get(key) is task:
+        del _access_caches.inflight[key]
     if task.cancelled():
         return
     task.exception()
@@ -560,7 +567,7 @@ def _start_provider_model_access_probe(
         if stale_entry is not None
         else asyncio.create_task(probe)
     )
-    _provider_model_access_inflight[key] = task
+    _access_caches.inflight[key] = task
     task.add_done_callback(
         lambda completed, probe_key=key: _provider_model_access_probe_completed(probe_key, completed)
     )
@@ -596,7 +603,7 @@ async def _cached_provider_model_ids(
     now = time.monotonic()
     entry = _read_provider_model_access_cache(key, now)
     if entry is not None:
-        if now >= entry.fresh_until and key not in _provider_model_access_inflight:
+        if now >= entry.fresh_until and key not in _access_caches.inflight:
             _start_provider_model_access_probe(
                 key=key,
                 tenant_id=tenant_id,
@@ -606,7 +613,7 @@ async def _cached_provider_model_ids(
             )
         return _cache_entry_model_ids(entry)
 
-    task = _provider_model_access_inflight.get(key)
+    task = _access_caches.inflight.get(key)
     if task is None:
         task = _start_provider_model_access_probe(
             key=key,
@@ -649,7 +656,7 @@ async def _cached_only_provider_model_ids(
     scan_now = time.monotonic()
     if not any(
         key[0] == tenant_id and key[1] == provider and key[4] == decision_models and scan_now < entry.fresh_until
-        for key, entry in _provider_model_access_cache.items()
+        for key, entry in _access_caches.probes.items()
     ):
         return None
     try:

@@ -68,9 +68,9 @@ def openai_model_list(monkeypatch: pytest.MonkeyPatch) -> _OpenAIModelList:
 @pytest.fixture
 def fresh_provider_list_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start from an empty process cache and make every confirmed list stale on its next read."""
-    monkeypatch.setattr(access, "_provider_model_access_cache", OrderedDict())
+    monkeypatch.setattr(access._access_caches, "probes", OrderedDict())
     monkeypatch.setattr(access, "_PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS", 0.0)
-    assert not access._provider_model_access_inflight
+    assert not access._access_caches.inflight
 
 
 @pytest.fixture
@@ -91,7 +91,7 @@ async def models_client(
 
 
 async def _settle_refreshes() -> None:
-    await asyncio.gather(*access._provider_model_access_inflight.values(), return_exceptions=True)
+    await asyncio.gather(*access._access_caches.inflight.values(), return_exceptions=True)
 
 
 async def _openai_models(client: AsyncClient) -> dict[str, dict]:
@@ -135,7 +135,7 @@ async def test_stale_list_is_served_while_exactly_one_refresh_runs(
     assert all(served[dropped]["available"] is True for served in concurrent)
     assert openai_model_list.requested_keys == [platform_openai_key, platform_openai_key]
 
-    refresh = next(iter(access._provider_model_access_inflight.values()))
+    refresh = next(iter(access._access_caches.inflight.values()))
     openai_model_list.release.set()
     await refresh
     refreshed = await _openai_models(models_client)

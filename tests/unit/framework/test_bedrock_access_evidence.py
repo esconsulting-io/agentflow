@@ -69,11 +69,11 @@ def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied
 
 @pytest.fixture(autouse=True)
 def clear_access_evidence():
-    access._target_model_access_cache.clear()
-    access._provider_model_access_cache.clear()
+    access._access_caches.targets.clear()
+    access._access_caches.probes.clear()
     yield
-    access._target_model_access_cache.clear()
-    access._provider_model_access_cache.clear()
+    access._access_caches.targets.clear()
+    access._access_caches.probes.clear()
 
 
 @pytest.mark.parametrize("first,second", [(SONNET, HAIKU), (HAIKU, SONNET)])
@@ -89,7 +89,7 @@ async def test_targeted_discovery_preserves_other_model_dispatch(first: str, sec
     async def discover(_credentials, *, target_model_ids):
         return [BedrockDiscoveredModel(id=model) for model in target_model_ids]
 
-    access._provider_model_access_cache.clear()
+    access._access_caches.probes.clear()
     with (
         patch.object(service._bedrock_discovery, "discover_from_payload", side_effect=discover),
         patch.object(service, "resolve_litellm_credentials", AsyncMock(return_value=credentials)),

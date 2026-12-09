@@ -22,9 +22,7 @@ import pytest
 
 from framework.llm.provider_model_access import (
     ProviderModelAccess,
-    _provider_model_access_cache,
-    _provider_model_access_inflight,
-    _target_model_access_cache,
+    _access_caches,
     remember_target_model_access,
     resolve_provider_model_access,
 )
@@ -54,13 +52,13 @@ def _credentials(version: str = "credential-v1") -> ResolvedLiteLLMCredentials:
 
 @pytest.fixture(autouse=True)
 def _clear_provider_model_access_state() -> None:
-    _provider_model_access_cache.clear()
-    _target_model_access_cache.clear()
-    _provider_model_access_inflight.clear()
+    _access_caches.probes.clear()
+    _access_caches.targets.clear()
+    _access_caches.inflight.clear()
     yield
-    _provider_model_access_cache.clear()
-    _target_model_access_cache.clear()
-    _provider_model_access_inflight.clear()
+    _access_caches.probes.clear()
+    _access_caches.targets.clear()
+    _access_caches.inflight.clear()
 
 
 def test_definitive_provider_exclusion_hides_a_priceable_model() -> None:
@@ -230,7 +228,7 @@ async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_th
         )
 
     assert access[_MODEL].accessible is None
-    for task in list(_provider_model_access_inflight.values()):
+    for task in list(_access_caches.inflight.values()):
         task.cancel()
 
 

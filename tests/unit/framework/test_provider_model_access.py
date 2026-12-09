@@ -9,13 +9,12 @@ import pytest
 from framework.llm.provider_model_access import (
     _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS,
     ProviderCredentialValidationError,
+    _access_caches,
     _candidate_provider_model_ids,
     _fetch_provider_model_ids,
     _model_is_listed,
     _normalize_provider_model_ids,
     _provider_list_probe_result,
-    _provider_model_access_cache,
-    _provider_model_access_inflight,
     resolve_provider_model_access,
     validate_candidate_provider_credentials,
 )
@@ -33,8 +32,8 @@ def _credentials(version: str) -> ResolvedLiteLLMCredentials:
 
 @pytest.fixture(autouse=True)
 def _clear_provider_model_access_state() -> None:
-    _provider_model_access_cache.clear()
-    assert not _provider_model_access_inflight
+    _access_caches.probes.clear()
+    assert not _access_caches.inflight
 
 
 def test_openai_model_matches_provider_list() -> None:
@@ -430,7 +429,7 @@ async def test_resolve_provider_model_access_preserves_fast_provider_when_anothe
 
         release_slow_probe.set()
         for _ in range(10):
-            if not _provider_model_access_inflight:
+            if not _access_caches.inflight:
                 break
             await asyncio.sleep(0)
 
@@ -553,12 +552,12 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
         await resolve_provider_model_access(tenant_id="tenant-b", model_ids=["openai/gpt-5.5"])
 
     assert fetch.await_count == 3
-    assert set(_provider_model_access_cache) == {
+    assert set(_access_caches.probes) == {
         ("tenant-a", "openai", "credential-a-v1", "active", False),
         ("tenant-a", "openai", "credential-a-v2", "active", False),
         ("tenant-b", "openai", "credential-b-v1", "active", False),
     }
-    assert "test-provider-key" not in repr(_provider_model_access_cache.keys())
+    assert "test-provider-key" not in repr(_access_caches.probes.keys())
 
 
 @pytest.mark.asyncio
@@ -650,14 +649,14 @@ async def test_provider_model_access_caller_cancellation_does_not_leak_or_poison
         with pytest.raises(asyncio.CancelledError):
             await caller
 
-        assert len(_provider_model_access_inflight) == 1
+        assert len(_access_caches.inflight) == 1
         release_probe.set()
         for _ in range(10):
-            if not _provider_model_access_inflight:
+            if not _access_caches.inflight:
                 break
             await asyncio.sleep(0)
 
-        assert not _provider_model_access_inflight
+        assert not _access_caches.inflight
         recovered = await resolve_provider_model_access(
             tenant_id="tenant-cancel",
             model_ids=["openai/gpt-5.5"],
@@ -692,12 +691,12 @@ async def test_provider_model_access_probe_cancellation_cleans_inflight_and_allo
             resolve_provider_model_access(tenant_id="tenant-task-cancel", model_ids=["openai/gpt-5.5"])
         )
         await probe_started.wait()
-        probe_task = next(iter(_provider_model_access_inflight.values()))
+        probe_task = next(iter(_access_caches.inflight.values()))
         probe_task.cancel()
 
         canceled_result = await caller
         await asyncio.sleep(0)
-        assert not _provider_model_access_inflight
+        assert not _access_caches.inflight
 
         recovered = await resolve_provider_model_access(
             tenant_id="tenant-task-cancel",

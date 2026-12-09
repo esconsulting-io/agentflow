@@ -32,8 +32,7 @@
     },
     "ASYNC-1/asyncio-run-waived": {},
     "ASYNC-3/module-global-state": {
-      "app/middleware/auth0_middleware.py": 1,
-      "framework/llm/provider_model_access.py": 3
+      "app/middleware/auth0_middleware.py": 1
     },
     "ASYNC-3/module-global-state-waived": {},
     "CFG-1/settings-module-import": {
@@ -1724,8 +1723,7 @@
       "tests/integration/test_mcp_oauth_security.py": 3,
       "tests/integration/test_mcp_resource_tools.py": 1,
       "tests/integration/test_memory_consolidation_batch.py": 1,
-      "tests/integration/test_model_catalog_snapshot_reads.py": 1,
-      "tests/integration/test_models_provider_list_revalidation.py": 3,
+      "tests/integration/test_models_provider_list_revalidation.py": 2,
       "tests/integration/test_native_delegation_events.py": 3,
       "tests/integration/test_openrouter_reasoning_roundtrip.py": 2,
       "tests/integration/test_outbox_service.py": 1,
