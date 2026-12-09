@@ -9,7 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_MAX_TURNS
+from config.agent_execution import DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.configuration_errors import (
     AgentConfigurationConflict,

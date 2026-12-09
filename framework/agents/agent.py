@@ -20,10 +20,10 @@ import time
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
+from config.agent_execution import TURN_BUDGET_WARNING_REMAINING_TURNS
 from config.settings import (
     DEFAULT_LLM_TIMEOUT,
     LLM_STREAM_RETRY_MAX_TOTAL,
-    TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
 from framework.agent_request_options import validate_selected_tools
 from framework.agents._models import (

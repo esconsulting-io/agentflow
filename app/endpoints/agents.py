@@ -37,7 +37,7 @@ from app.endpoints.shared import (
     validate_resource_uuid_ids,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import DEFAULT_MAX_TURNS
+from config.agent_execution import DEFAULT_MAX_TURNS
 from framework.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,

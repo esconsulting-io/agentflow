@@ -14,10 +14,6 @@ from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from config.agent_execution import (
-    DEFAULT_MAX_TURNS as DEFAULT_MAX_TURNS,
-    TURN_BUDGET_WARNING_REMAINING_TURNS as TURN_BUDGET_WARNING_REMAINING_TURNS,
-)
 from framework.agents.identity import MAIN_AGENT_NAME as MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.registry import is_builtin_provider

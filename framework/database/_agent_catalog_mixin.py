@@ -11,7 +11,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_MAX_TURNS
+from config.agent_execution import DEFAULT_MAX_TURNS
 from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.database._mixin_contract import AgentCatalogHost
 from framework.database._postgresql_helpers import _validate_agent_name
