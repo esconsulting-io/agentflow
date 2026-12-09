@@ -5,6 +5,7 @@ from typing import Any, Literal, cast
 
 import litellm
 from litellm.exceptions import APIConnectionError, MidStreamFallbackError
+from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 
 from config.settings import LITELLM_DEBUG, LITELLM_TIMEOUT
 from framework.llm.http_client import (
@@ -19,6 +20,24 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 _SHARED_CHAT_HTTP_HANDLER_PROVIDERS = frozenset({"anthropic", "gemini", "vertex_ai", "xai", OPENROUTER_PROVIDER_ID})
+
+
+def _remove_stream_finalizer() -> None:
+    """Stop an abandoned LiteLLM stream from setting ContextVars while the garbage collector frees it.
+
+    ``CustomStreamWrapper.__del__`` restores LiteLLM's ``trace_id``/``session_id`` ContextVars. On CPython 3.11
+    the cyclic collector can run inside the node allocation of another ``ContextVar.set``; a finalizer that sets
+    a variable in that same Context then replaces and frees the HAMT the outer ``set`` is still walking. The
+    result is memory corruption in whichever request happened to trigger the collection: a segfault,
+    ``TypeError: unhashable type: 'hamt_bitmap_node'``, ``MemoryError``, or a ``LookupError`` on a variable that
+    was set. The restore only feeds LiteLLM's own log correlation, which AgentFlow does not read.
+    """
+    # CPython 3.11 HAMT use-after-free when a GC finalizer sets a ContextVar mid-set; remove when runtime >= 3.12.
+    if "__del__" in vars(CustomStreamWrapper):
+        delattr(CustomStreamWrapper, "__del__")
+
+
+_remove_stream_finalizer()
 
 
 def configure_transport() -> None:
