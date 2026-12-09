@@ -44,7 +44,6 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
                 "content_paths",
                 "content_sources",
                 "context_usage",
-                "conversation_pages",
                 "conversation_scope",
                 "conversation_visibility",
                 "database_endpoint",

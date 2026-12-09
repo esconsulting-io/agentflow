@@ -7,8 +7,8 @@ import json
 from fastapi import Request
 
 from app.api_errors import ApiError
-from framework.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.conversation_visibility import ConversationReadVisibility
+from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal

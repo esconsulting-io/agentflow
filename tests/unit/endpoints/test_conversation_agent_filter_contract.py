@@ -12,7 +12,7 @@ import pytest
 
 import app.endpoints.conversations as conversations_endpoint
 from framework.agents.registry_errors import AgentRegistryUnavailable
-from framework.conversation_pages import ConversationPage
+from framework.database.conversation_pages import ConversationPage
 from framework.models.agent_models import AgentConfig
 import framework.services.agent_catalog_service as catalog_service
 from tests.fixtures.principals import authenticated_principal_fixture

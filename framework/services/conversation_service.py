@@ -35,7 +35,6 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database import base as conversation_rows
 from framework.database._sqlstate import (
@@ -73,6 +72,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_current_tenant, require_canonical_tenant_session
+from framework.database.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus

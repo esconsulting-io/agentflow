@@ -23,9 +23,9 @@ from app import agent_start_service as execution
 from app.endpoints import conversation_read_scope, conversations, execution_principal, scope_selection
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, set_auth_principal
-from framework.conversation_pages import ConversationPage
 from framework.database.base import ConversationData
 from framework.database.connection import set_current_tenant
+from framework.database.conversation_pages import ConversationPage
 from framework.execution import runtime_partition
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef

@@ -114,7 +114,6 @@ from framework.context_usage import (
     context_usage_value_contains_sensitive_data,
     public_context_usage_from_metrics,
 )
-from framework.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.conversation_scope import (
     ConversationCreationScopeAttribution,
     UnrecordedConversationCreationScope,
@@ -150,6 +149,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
+from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.error_codes import ErrorCode
 from framework.evals.context import eval_environment_scope
 from framework.exceptions import ToolError

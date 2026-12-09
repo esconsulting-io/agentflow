@@ -33,9 +33,9 @@ from sqlalchemy import event, literal, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError
 
-from framework.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database.connection import get_database
+from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.services.conversation_service import ConversationService
 from tests.integration.conftest import (
     disposable_processing_tenant as disposable_processing_tenant,

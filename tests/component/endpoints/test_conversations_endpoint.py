@@ -30,7 +30,6 @@ from framework.context_usage import (
     CONTEXT_USAGE_SUMMARY_METRIC_KEY,
     build_context_usage_snapshot,
 )
-from framework.conversation_pages import ConversationPage, ConversationPageFilters
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database import clock as database_clock
 from framework.database._conversation_recovery_mixin import ConversationRecoverySource
@@ -45,6 +44,7 @@ from framework.database.base import (
     ConversationPartStatus,
     ConversationPartType,
 )
+from framework.database.conversation_pages import ConversationPage, ConversationPageFilters
 from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id

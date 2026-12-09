@@ -58,7 +58,6 @@ from framework.agents.display_name import resolve_agent_display_name
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.budget.context import BudgetContext
 from framework.citations.egress import expand_visible_citation_parts
-from framework.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.database.agent_lab_rows import (
     list_lab_created_agents,
     read_lab_message_part,
@@ -72,6 +71,7 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
