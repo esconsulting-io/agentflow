@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import contextvars
 from datetime import datetime, timedelta, timezone
 import json
@@ -803,21 +804,26 @@ async def test_async_generator_skips_none_raw_chunks():
 
 
 async def test_user_interaction_generator_timeout_resumes_after_interaction_completion():
+    async def _outlast_the_tool_budget() -> None:
+        # Returns only after a full tool budget has passed since the question was asked.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=tool.timeout)
+
     async def interaction_then_hangs_after_answer():
         yield Event(
             type=EventType.QUESTION_REQUIRED,
             call_id="question_call",
             content={"id": "q1", "tool_name": "ask_question"},
         )
-        # This wait simulates user response time and should not consume tool timeout budget.
-        await asyncio.sleep(0.1)
+        # The user takes longer to answer than the whole tool budget; that wait must not consume it.
+        await _outlast_the_tool_budget()
         yield Event(
             type=EventType.QUESTION_ANSWERED,
             call_id="question_call",
             content={"id": "q1", "tool_name": "ask_question", "answers": {"q1": "a"}},
         )
         # After interaction resolves, timeout enforcement should resume.
-        await asyncio.sleep(0.2)
+        await asyncio.Event().wait()
         yield {"status": "late"}
 
     tool = Tool(
@@ -979,7 +985,7 @@ def test_get_parameter_schema_clean_rejects_malformed_required_metadata(monkeypa
 
 async def test_async_generator_tool_timeout_is_enforced():
     async def slow_stream():
-        await asyncio.sleep(0.2)
+        await asyncio.Event().wait()  # Never yields; the tool timeout must end it.
         yield {"status": "late"}
 
     tool = Tool(

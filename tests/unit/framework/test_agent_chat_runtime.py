@@ -1188,14 +1188,18 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
 
     progress_calls: list[str] = []
+    stamped_twice = asyncio.Event()
 
     async def _note_progress(root_call_id: str) -> None:
         progress_calls.append(root_call_id)
+        if len(progress_calls) >= 2:
+            stamped_twice.set()
 
     async def _generator():
-        # Tool opens (non-root call_id) then a long quiet gap before it ends.
+        # Tool opens (non-root call_id), then a quiet gap that lasts until the
+        # heartbeat has stamped progress twice with no events flowing.
         yield Event(EventType.START, call_id="tool-1", root_call_id="root", content={})
-        await asyncio.sleep(0.2)
+        await stamped_twice.wait()
         yield Event(EventType.END, call_id="tool-1", root_call_id="root", content={"result": "ok"})
         yield Event(EventType.END, call_id="root", root_call_id="root", content={"result": "done"})
 
@@ -1212,8 +1216,7 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
         note_progress_func=_note_progress,
     )
 
-    # The mid-tool gap spanned several heartbeat intervals while the tool was
-    # open, so progress was stamped during it (not only on events).
+    # Progress was stamped during the mid-tool gap (not only on events).
     assert len(progress_calls) >= 2
     assert set(progress_calls) == {"root"}
 

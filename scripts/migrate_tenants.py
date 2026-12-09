@@ -82,8 +82,13 @@ def run_tenant_migration(
 def run_all_tenant_migrations(
     tenants: Sequence[str],
     runner: Callable[[str], bool] | None = None,
+    *,
+    runner_raised: Event | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Run bounded tenant migrations and return input-ordered successes and failures."""
+    """Run bounded tenant migrations and return input-ordered successes and failures.
+
+    ``runner_raised`` is set when a runner raises; pass one in to observe that stop signal.
+    """
     run_tenant = runner or run_tenant_migration
     succeeded: list[str] = []
     failed: list[str] = []
@@ -96,7 +101,7 @@ def run_all_tenant_migrations(
     # connection per tenant at once.
     # Each worker starts the next tenant as soon as its previous one finishes. A runner exception
     # (not a failed migration) stops tenants that have not started yet and propagates.
-    runner_raised = Event()
+    runner_raised = Event() if runner_raised is None else runner_raised
 
     def run_unless_stopped(tenant: str) -> bool | None:
         if runner_raised.is_set():

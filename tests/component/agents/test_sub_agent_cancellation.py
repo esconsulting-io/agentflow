@@ -72,6 +72,7 @@ class _PollingSubAgent(SubAgent):
         self._max_sleeps = max_sleeps
         self.observed_cancelled = False
         self.sleep_iterations = 0
+        self.polled_a_few_times = asyncio.Event()
 
     async def _do(self, _input, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         try:
@@ -79,6 +80,8 @@ class _PollingSubAgent(SubAgent):
                 if context.cancellation_token and context.cancellation_token.is_set():
                     raise OperationCancelled(context.call_id)
                 self.sleep_iterations += 1
+                if self.sleep_iterations == 3:
+                    self.polled_a_few_times.set()
                 await asyncio.sleep(0.02)
             # Never reached when cancellation works — but emit something so
             # a bug ("loop finished before cancel arrived") surfaces as a
@@ -162,9 +165,9 @@ async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
             pass
 
     task = asyncio.create_task(_consume())
-    # Give the sub-agent a few polling iterations so the race between
-    # "cancel arrives" and "loop hasn't started yet" is exercised.
-    await asyncio.sleep(0.1)
+    # Cancel only once the sub-agent has polled a few times, so the cancel
+    # lands mid-loop rather than before the loop starts.
+    await sub.polled_a_few_times.wait()
     assert await cancel_call(parent_call_id) is True
     await task
 

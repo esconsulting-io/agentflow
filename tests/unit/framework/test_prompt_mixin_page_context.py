@@ -600,7 +600,7 @@ async def test_prepare_request_context_rejects_malformed_prompt_config():
 @pytest.mark.asyncio
 async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatch):
     async def _slow_build_blocks(*_args, **_kwargs):
-        await asyncio.sleep(1)
+        await asyncio.Event().wait()  # Never finishes; the build timeout cancels it.
         return {"slow_context": "<slow_context>late</slow_context>"}
 
     monkeypatch.setattr(prompt_mixin_module, "_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
@@ -629,7 +629,7 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
 @pytest.mark.asyncio
 async def test_prepare_request_context_build_timeout_fails_the_request_that_renders_the_system_prompt(monkeypatch):
     async def _slow_build_blocks(*_args, **_kwargs):
-        await asyncio.sleep(1)
+        await asyncio.Event().wait()  # Never finishes; the build timeout cancels it.
         return {"slow_context": "<slow_context>late</slow_context>"}
 
     monkeypatch.setattr(prompt_mixin_module, "CONTEXT_BLOCKS_TIMEOUT_SECONDS", 0.01)

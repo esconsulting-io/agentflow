@@ -2139,11 +2139,8 @@
       "tests/unit/tools/test_workflow_events.py": 1
     },
     "TEST-3/slow-sleep": {
-      "tests/component/agents/test_sub_agent_cancellation.py": 1,
-      "tests/component/context/test_turn_context_rendering.py": 1,
       "tests/component/endpoints/test_conversation_timeline_async_approval.py": 2,
-      "tests/component/endpoints/test_conversations_endpoint.py": 4,
-      "tests/component/endpoints/test_evals_endpoint.py": 1,
+      "tests/component/endpoints/test_conversations_endpoint.py": 3,
       "tests/component/endpoints/test_usage_latency_stages.py": 1,
       "tests/component/llm/test_hot_path_observability.py": 13,
       "tests/component/llm/test_litellm_responses_api.py": 1,
@@ -2151,12 +2148,9 @@
       "tests/unit/app/endpoints/test_goal_runtime_context.py": 1,
       "tests/unit/app/test_goal_schemas.py": 1,
       "tests/unit/artifacts/test_podcast_episode_audio.py": 1,
-      "tests/unit/endpoints/test_context_loading_warnings.py": 2,
       "tests/unit/endpoints/test_kb_search_response_contract.py": 2,
       "tests/unit/endpoints/test_llm_endpoint_agent_attribution.py": 2,
-      "tests/unit/endpoints/test_request_context.py": 1,
       "tests/unit/endpoints/test_usage_metrics.py": 1,
-      "tests/unit/framework/test_agent_chat_runtime.py": 1,
       "tests/unit/framework/test_agent_final_metrics_nonblocking.py": 1,
       "tests/unit/framework/test_artifact_parsers.py": 1,
       "tests/unit/framework/test_artifact_specs.py": 1,
@@ -2167,17 +2161,10 @@
       "tests/unit/framework/test_execution_service.py": 3,
       "tests/unit/framework/test_goal_service.py": 2,
       "tests/unit/framework/test_litellm_rate_limit.py": 1,
-      "tests/unit/framework/test_prompt_mixin_page_context.py": 2,
-      "tests/unit/framework/test_provider_model_access.py": 1,
-      "tests/unit/framework/test_runtime_prompt_blocks.py": 1,
       "tests/unit/framework/test_stream_open_trace_phases.py": 3,
-      "tests/unit/framework/test_sub_agent_progress_updates.py": 1,
-      "tests/unit/framework/test_tool_progress_updates.py": 4,
       "tests/unit/framework/test_trace_duration_excludes_waiting.py": 2,
       "tests/unit/scripts/test_ci_test_sharding.py": 4,
-      "tests/unit/scripts/test_migrate_tenants.py": 1,
-      "tests/unit/tools/test_goal_workflow_primitives_tool.py": 9,
-      "tests/unit/tools/test_tool_execution_contract.py": 3
+      "tests/unit/tools/test_goal_workflow_primitives_tool.py": 9
     },
     "TEST-3/slow-sleep-waived": {}
   }

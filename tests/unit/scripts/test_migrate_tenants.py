@@ -4,7 +4,6 @@ from contextlib import contextmanager
 import importlib.util
 from pathlib import Path
 from threading import Barrier, Event, Lock
-import time
 
 import pytest
 import yaml
@@ -336,6 +335,7 @@ def test_run_all_tenant_migrations_starts_no_tenant_after_runner_exception() -> 
     started: list[str] = []
     started_lock = Lock()
     tenant_b_started = Event()
+    runner_raised = Event()
 
     def _runner(tenant: str) -> bool:
         with started_lock:
@@ -345,13 +345,14 @@ def test_run_all_tenant_migrations_starts_no_tenant_after_runner_exception() -> 
             raise RuntimeError("migration process could not start")
         tenant_b_started.set()
         # Stay busy until tenant-a has raised, so only its stop flag keeps tenant-c from starting.
-        time.sleep(0.5)
+        assert runner_raised.wait(timeout=5)
         return True
 
     with pytest.raises(RuntimeError, match="migration process could not start"):
         migrate_tenants.run_all_tenant_migrations(
             ["tenant-a", "tenant-b", "tenant-c"],
             runner=_runner,
+            runner_raised=runner_raised,
         )
 
     assert sorted(started) == ["tenant-a", "tenant-b"]

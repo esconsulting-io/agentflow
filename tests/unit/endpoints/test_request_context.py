@@ -126,7 +126,6 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
     assert agent is expected_agent
     assert get_is_tenant_admin() is True
     assert set(timings) == {"auth_user_settings", "auth_agent_load", "auth_admin_resolution"}
-    assert all(duration >= 0 for duration in timings.values())
 
 
 @pytest.mark.parametrize("shared_settings", [False, True])

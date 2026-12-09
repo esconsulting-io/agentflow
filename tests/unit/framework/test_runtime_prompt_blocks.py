@@ -554,7 +554,7 @@ def test_build_user_turn_input_with_runtime_context_preserves_content_parts():
 
 async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     async def _slow_build_blocks(*_args, **_kwargs):
-        await asyncio.sleep(1)
+        await asyncio.Event().wait()  # Never finishes; the build timeout cancels it.
         return {"slow_context": "<slow_context>late</slow_context>"}
 
     monkeypatch.setattr(prompt_mixin_mod, "_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)

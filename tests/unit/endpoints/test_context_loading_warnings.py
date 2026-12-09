@@ -115,7 +115,7 @@ async def test_with_timeout_tracked_reports_timeout_degradation():
     async def _slow():
         import asyncio
 
-        await asyncio.sleep(1)
+        await asyncio.Event().wait()  # Never finishes; the timeout cancels it.
 
     ok = await exec_mod._with_timeout_tracked(_ok(), 1.0, {}, "ok")
     assert ok.value == {"a": 1}
@@ -141,7 +141,7 @@ async def test_with_required_timeout_raises_http_504():
     async def _slow():
         import asyncio
 
-        await asyncio.sleep(1)
+        await asyncio.Event().wait()  # Never finishes; the timeout cancels it.
 
     with pytest.raises(exec_mod.HTTPException) as exc_info:
         await exec_mod._with_required_timeout(_slow(), 0.01, "prompt_configs")

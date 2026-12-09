@@ -76,7 +76,7 @@ async def _resolve(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _resolve_too_slowly(_refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    await asyncio.sleep(1)
+    await asyncio.Event().wait()  # Never resolves; the resolver timeout cancels it.
     return []
 
 

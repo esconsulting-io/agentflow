@@ -127,14 +127,18 @@ async def test_sub_agent_do_wraps_inner_events_with_progress(monkeypatch: pytest
     )
 
     collected: list[Any] = []
+    progress_seen = asyncio.Event()
 
     async def _drain() -> None:
         async for event in agent._do(input='{"message": "go"}', context=context):
             collected.append(event)
+            if isinstance(event.content, dict) and event.content.get("type") == "tool_progress":
+                progress_seen.set()
 
     drain_task = asyncio.create_task(_drain())
     await asyncio.wait_for(inner_started.wait(), timeout=2.0)
-    await asyncio.sleep(0.15)  # Let the emitter advance.
+    # Finish only once the emitter has delivered a progress event alongside the inner stream.
+    await progress_seen.wait()
     allow_finish.set()
     await asyncio.wait_for(drain_task, timeout=2.0)
 

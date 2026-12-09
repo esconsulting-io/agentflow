@@ -1037,7 +1037,7 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
 
     async def wait_for_response(response):
         if response.get("conversation_id") == "judge-conversation":
-            await asyncio.sleep(0.2)
+            await asyncio.Event().wait()  # The judge never answers; the chat timeout cancels the wait.
         return response
 
     chat_mock = AsyncMock(side_effect=paid_chat)

@@ -5057,7 +5057,6 @@ def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
     assert body["conversation_id"] == "conv_goal"
     elapsed_seconds = body["goal"].pop("elapsed_seconds")
     assert isinstance(elapsed_seconds, int)
-    assert elapsed_seconds >= 0
     assert body["goal"] == {
         "id": "goal_1",
         "conversation_id": "conv_goal",

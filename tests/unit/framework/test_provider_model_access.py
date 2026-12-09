@@ -754,8 +754,14 @@ async def test_hung_provider_does_not_exhaust_another_providers_inventory_transp
     from framework.llm import provider_metadata_http, provider_model_access
 
     release = asyncio.Event()
+    hung_connections = 0
+    transport_full = asyncio.Event()
 
     async def hang(_reader, writer):
+        nonlocal hung_connections
+        hung_connections += 1
+        if hung_connections >= 20:  # provider_metadata_http's max_connections
+            transport_full.set()
         await release.wait()
         writer.close()
 
@@ -787,7 +793,8 @@ async def test_hung_provider_does_not_exhaust_another_providers_inventory_transp
         for index in range(25)
     ]
     try:
-        await asyncio.sleep(0.2)
+        # Every connection the hung provider's transport allows is now held open.
+        await transport_full.wait()
         assert not any(task.done() for task in hung)
         assert await provider_model_access._request_provider_model_ids(
             tenant_id="tenant-healthy", provider="anthropic", credentials=_credentials("healthy"), timeout_s=1

@@ -18,6 +18,10 @@ def _fast_progress_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("framework.tools.progress.PROGRESS_UPDATE_INTERVAL_SECONDS", 0.05)
 
 
+def _is_progress(event: Any) -> bool:
+    return isinstance(event.content, dict) and event.content.get("type") == "tool_progress"
+
+
 async def test_tool_decorator_normalizes_progress_phrases() -> None:
     """Decorator accepts ProgressPhrase and (phase, status) tuple entries."""
     from framework import tool
@@ -142,6 +146,7 @@ async def test_tool_do_emits_declared_progress_events() -> None:
     )
 
     collected: list[Any] = []
+    progress_seen = asyncio.Event()
 
     async def _drain() -> None:
         async for event in tool_instance.run(
@@ -152,11 +157,13 @@ async def test_tool_do_emits_declared_progress_events() -> None:
             verbose=True,
         ):
             collected.append(event)
+            if _is_progress(event):
+                progress_seen.set()
 
     drain_task = asyncio.create_task(_drain())
     await asyncio.wait_for(started.wait(), timeout=2.0)
-    # Let the emitter advance at least once.
-    await asyncio.sleep(0.15)
+    # Finish only once the emitter has delivered a progress event mid-body.
+    await progress_seen.wait()
     allow_finish.set()
     await asyncio.wait_for(drain_task, timeout=2.0)
 
@@ -288,15 +295,18 @@ async def test_external_cancellation_cleans_up_execute_task() -> None:
         progress_updates=(ProgressPhrase(phase="wait", status="Waiting..."),),
     )
 
+    progress_seen = asyncio.Event()
+
     async def _runner() -> None:
-        async for _event in tool_instance.run(
+        async for event in tool_instance.run(
             runtime=build_tool_runtime_context(call_id="call-cancel"), input="{}", call_id="call-cancel", stream=True
         ):
-            pass
+            if _is_progress(event):
+                progress_seen.set()
 
     runner = asyncio.create_task(_runner())
-    # Let the tool spin up its inner task and emit at least one progress tick.
-    await asyncio.sleep(0.15)
+    # Cancel once the tool has spun up its inner task and emitted a progress tick.
+    await progress_seen.wait()
     runner.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await runner
@@ -372,6 +382,8 @@ async def test_concurrent_tool_calls_have_isolated_progress_streams() -> None:
     events_a: list[Any] = []
     events_b: list[Any] = []
 
+    advanced = {"call-A": asyncio.Event(), "call-B": asyncio.Event()}
+
     async def _drain(context: ExecutionContext, sink: list[Any], label: str) -> None:
         runtime = build_tool_runtime_context(
             call_id=context.call_id,
@@ -380,12 +392,14 @@ async def test_concurrent_tool_calls_have_isolated_progress_streams() -> None:
         )
         async for event in tool_instance._do(input=f'{{"label": "{label}"}}', context=context, runtime=runtime):
             sink.append(event)
+            if _is_progress(event) and event.content["phase"] in {"b", "c"}:
+                advanced[label].set()
 
     task_a = asyncio.create_task(_drain(context_a, events_a, "call-A"))
     task_b = asyncio.create_task(_drain(context_b, events_b, "call-B"))
 
-    # Let both emitters advance past phase 0.
-    await asyncio.sleep(0.2)
+    # Release both calls only once each emitter has advanced past phase 0.
+    await asyncio.gather(advanced["call-A"].wait(), advanced["call-B"].wait())
     release_a.set()
     release_b.set()
     await asyncio.wait_for(asyncio.gather(task_a, task_b), timeout=2.0)
@@ -446,7 +460,7 @@ async def test_emitter_task_cancelled_when_tool_body_raises() -> None:
 
     async def _raising_async_gen_body():
         yield ToolResultDelta(text="chunk")
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0)  # Let the emitter run before the body fails mid-execution.
         raise RuntimeError("boom")
 
     tool_instance = Tool(
