@@ -50,19 +50,13 @@ async def test_poison_job_is_failed_at_its_generation_and_the_queue_keeps_moving
             [],
             JobMetadata(
                 operation="system_kb_reindex",
-                tenant_id=processing_tenant,
                 config={"budget_context": {"payload": "copy"}},
                 budget_context={"metadata": "owner"},
             ),
         )
         is None
     )
-    assert (
-        await create_job(
-            valid_job_id, user_id, [], JobMetadata(operation="kb_ingest", tenant_id=processing_tenant, config={})
-        )
-        is None
-    )
+    assert await create_job(valid_job_id, user_id, [], JobMetadata(operation="kb_ingest", config={})) is None
 
     stale_ownership = await mark_processing(poison_job_id)
     assert stale_ownership is not None
@@ -72,7 +66,7 @@ async def test_poison_job_is_failed_at_its_generation_and_the_queue_keeps_moving
             {"job_id": poison_job_id},
         )
         await session.commit()
-    assert await recover_stale_batch_jobs(tenant_id=processing_tenant) == 1
+    assert await recover_stale_batch_jobs() == 1
     current_generation = await _claim_generation(poison_job_id)
     stale_generation = current_generation - 1
     assert stale_generation >= 0
@@ -108,7 +102,7 @@ async def test_transient_preclaim_capacity_preserves_the_wake_and_retries_its_qu
         job_id,
         canonical_test_user_id(RealTestDataFactory.create_unique_id("capacity-user")),
         [],
-        JobMetadata(operation="child_message_wake", tenant_id=processing_tenant, config={}),
+        JobMetadata(operation="child_message_wake", config={}),
     )
     worker = BatchJobWorker(tenant=processing_tenant, background_capacity=BatchJobBackgroundCapacity(1))
     busy = AsyncMock(side_effect=DatabaseBusyError(scope="registry", retry_after_seconds=2))

@@ -146,7 +146,6 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
     assert user_id == "auth0|user_1"
     assert items == []
     assert metadata.operation == ARTIFACT_ACTION_FOLLOW_UP_OPERATION
-    assert metadata.tenant_id == "tenant_1"
     assert metadata.budget_context == tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True)
     assert metadata.config == {
         "conversation_id": "conv_123",
@@ -183,7 +182,6 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     assert user_id == "auth0|user_1"
     assert items == []
     assert metadata.operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
-    assert metadata.tenant_id == "tenant_1"
     assert metadata.budget_context == tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True)
     assert metadata.config == {
         "conversation_id": "conv_123",

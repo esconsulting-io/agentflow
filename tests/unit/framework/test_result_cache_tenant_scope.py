@@ -20,7 +20,7 @@ def _clear_tenant_context():
     set_current_tenant(None)
 
 
-def test_history_and_result_cache_scope_to_tool_tenant():
+def test_history_cache_scopes_to_tool_tenant_and_result_cache_has_no_label():
     db_tenant = RealTestDataFactory.create_unique_id("db_tenant")
     tool_tenant = RealTestDataFactory.create_unique_id("tool_tenant")
     conversation_id = RealTestDataFactory.create_unique_id("conversation")
@@ -33,7 +33,8 @@ def test_history_and_result_cache_scope_to_tool_tenant():
     predicate = result_cache._scoped_predicate(conversation_id, cache_id)
     assert predicate is not None
     compiled = str(predicate.compile(compile_kwargs={"literal_binds": True}))
-    assert repr(tool_tenant) in compiled
+    # The tenant database selects the tenant; the predicate carries no tenant label (CQ-036).
+    assert repr(tool_tenant) not in compiled
     assert repr(db_tenant) not in compiled
 
 

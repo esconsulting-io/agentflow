@@ -2408,7 +2408,6 @@ class ToolExecutor:
         metadata = JobMetadata(
             operation=operation,
             config=config_payload,
-            tenant_id=get_tenant_id(),
             budget_context=capture_current_runtime_budget_context_payload(),
             model_policy_overlay=model_policy_overlay,
             runtime_scope_snapshot=runtime_scope_snapshot,

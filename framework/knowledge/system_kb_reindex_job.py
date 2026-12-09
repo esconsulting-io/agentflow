@@ -64,8 +64,7 @@ async def _active_reindex_job(session: Any, *, tenant_id: str) -> tuple[str, str
             """
             SELECT id, status
             FROM batch_jobs
-            WHERE metadata->>'tenant_id' = :tenant_id
-              AND operation = :operation
+            WHERE operation = :operation
               AND status IN ('queued', 'processing')
             ORDER BY created_at, id
             LIMIT 1
@@ -97,7 +96,6 @@ async def enqueue_system_kb_reindex(
             "force_rebuild": force_rebuild,
             "stale_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY,
         },
-        tenant_id=tenant_id,
         # The unique index retains terminal jobs too. Each scheduled generation
         # needs its own key; the tenant lock and active-job query deduplicate
         # concurrent submissions, including jobs from older workers.

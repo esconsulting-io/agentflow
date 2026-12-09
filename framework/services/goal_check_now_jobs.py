@@ -62,7 +62,6 @@ async def enqueue_goal_check_now(
     metadata = JobMetadata(
         operation=GOAL_CHECK_NOW_OPERATION,
         config=request_payload,
-        tenant_id=get_current_tenant(),
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         idempotency_key=f"{GOAL_CHECK_NOW_OPERATION}:{goal.id}:{goal.version}",
         model_policy_overlay=model_policy_overlay,
@@ -82,7 +81,7 @@ async def enqueue_goal_check_now(
             "conversation_id": goal.conversation_id,
             "goal_id": goal.id,
             "goal_version": goal.version,
-            "tenant_id": metadata.tenant_id,
+            "tenant_id": get_current_tenant(),
             "user_id": user_id,
         },
     )

@@ -27,7 +27,7 @@ from framework.context.tool_context import (
     get_user_id,
 )
 from framework.database._grants_mixin import _GrantsMixin
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, resolved_tenant_name
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
 from framework.execution.delegation_events import DelegationResumeUnavailable
@@ -53,7 +53,7 @@ def _admitted_identity(metadata: dict[str, Any], *, owner: str) -> AdmittedRunti
     config = metadata["config"]
     identity = AdmittedRuntimeIdentity.from_payload(config.get("admitted_runtime_identity"))
     if (
-        identity.tenant_id != metadata["tenant_id"]
+        identity.tenant_id != resolved_tenant_name()
         or identity.principal_id != owner
         or identity.root_call_id != config["root_call_id"]
         or identity.admitting_call_id != config["parent_call_id"]
@@ -97,7 +97,6 @@ async def _authorized_target_scope(
                         if cancellation_authority != "tenant_admin"
                         else ()
                     ),
-                    BatchJob.job_metadata["tenant_id"].astext == tenant_id,
                     BatchJob.operation == "sub_agent_async",
                     config["event_wait"]["binding_id"].astext == target.binding_id,
                 )
@@ -246,7 +245,6 @@ async def _locked_current_delegation(
             .where(
                 BatchJob.id == claim.job_id,
                 BatchJob.created_by_user_id == user_id,
-                BatchJob.job_metadata["tenant_id"].astext == tenant_id,
                 BatchJob.status == "processing",
                 BatchJob.claim_token == claim.token,
                 BatchJob.claim_generation == claim.generation,
@@ -314,7 +312,6 @@ async def _lock_owned_target(
     owned = (
         BatchJob.id == target.task_id,
         *((BatchJob.created_by_user_id == user_id,) if cancellation_authority != "tenant_admin" else ()),
-        BatchJob.job_metadata["tenant_id"].astext == tenant_id,
         BatchJob.operation == "sub_agent_async",
         config["event_wait"]["binding_id"].astext == target.binding_id,
         BatchJob.created_by_user_id == access.identity.principal_id,

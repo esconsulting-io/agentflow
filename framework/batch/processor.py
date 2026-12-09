@@ -355,9 +355,7 @@ async def _record_provider_batch_usage_event(
             usage_source = "provider_terminal_results"
     requested_model = request_model(request)
     served_model = model
-    budget_context, runtime_scope_snapshot, missing_scope_snapshot = await _provider_batch_usage_context(
-        job_id=job_id, tenant_id=tenant_id
-    )
+    budget_context, runtime_scope_snapshot, missing_scope_snapshot = await _provider_batch_usage_context(job_id=job_id)
     breakdown: dict[str, Any]
     if provider_cost is not None:
         breakdown = _provider_receipt_breakdown(provider_cost, model=model, provider=provider)
@@ -1063,16 +1061,12 @@ async def process_batch_job(
         await deregister_call(batch_call_id)
 
 
-async def _provider_batch_job_context(
-    *, job_id: str, tenant_id: str
-) -> tuple[BudgetContext, RuntimeScopeSnapshot | None]:
+async def _provider_batch_job_context(*, job_id: str) -> tuple[BudgetContext, RuntimeScopeSnapshot | None]:
     """Restore the caller's funding and scope snapshots, never the worker's."""
     job = await get_status(job_id)
     if job is None:
         raise ProviderBatchError(f"Provider batch job {job_id} is missing")
     metadata = job["metadata"]
-    if metadata["tenant_id"] != tenant_id:
-        raise ProviderBatchError(f"Provider batch job {job_id} belongs to a different tenant")
     try:
         budget_context = BudgetContext.model_validate(metadata.get("budget_context"))
     except ValidationError as exc:
@@ -1084,16 +1078,14 @@ async def _provider_batch_job_context(
     return budget_context, runtime_scope_snapshot
 
 
-async def _provider_batch_usage_context(
-    *, job_id: str, tenant_id: str
-) -> tuple[BudgetContext, RuntimeScopeSnapshot | None, bool]:
+async def _provider_batch_usage_context(*, job_id: str) -> tuple[BudgetContext, RuntimeScopeSnapshot | None, bool]:
     """Load funding for unavoidable spend accounting, allowing an unrecoverable legacy scope marker."""
     job = await get_status(job_id)
     if job is None:
         raise ProviderBatchError(f"Provider batch job {job_id} is missing")
     metadata = job.get("metadata")
-    if not isinstance(metadata, dict) or metadata.get("tenant_id") != tenant_id:
-        raise ProviderBatchError(f"Provider batch job {job_id} belongs to a different tenant")
+    if not isinstance(metadata, dict):
+        raise ProviderBatchError(f"Provider batch job {job_id} has no metadata")
     try:
         budget_context = BudgetContext.model_validate(metadata.get("budget_context"))
     except ValidationError as exc:
@@ -1122,9 +1114,7 @@ async def _admit_provider_batch_attempt(
     """
     model = request_model(request)
     work_items, _response_format = build_provider_batch_work_items(request)
-    budget_context, runtime_scope_snapshot = await _provider_batch_job_context(
-        job_id=ownership.job_id, tenant_id=tenant_id
-    )
+    budget_context, runtime_scope_snapshot = await _provider_batch_job_context(job_id=ownership.job_id)
     principal_token = current_auth_principal.set(
         build_internal_proxy_principal(
             tenant_id=tenant_id,
@@ -3768,18 +3758,14 @@ async def _finalize_kb_ingest_job(ownership: BatchJobOwnership) -> tuple[int, in
 
 
 async def _kb_job_budget_context(
-    *, job_id: str, tenant_id: str, operation: str, request_payload: dict[str, Any]
+    *, job_id: str, operation: str, request_payload: dict[str, Any]
 ) -> tuple[BudgetContext, RuntimeScopeSnapshot | None, str]:
     """Restore the verified funding and scope snapshots, never the worker's ambient context."""
     job = await get_status(job_id)
     if job is None:
         raise ValueError("KB job is missing")
     metadata = job["metadata"]
-    if (
-        metadata["tenant_id"] != tenant_id
-        or metadata["operation"] != operation
-        or metadata["config"]["kb_id"] != request_payload.get("kb_id")
-    ):
+    if metadata["operation"] != operation or metadata["config"]["kb_id"] != request_payload.get("kb_id"):
         raise ValueError("KB job metadata does not match the requested operation")
     try:
         budget_context = BudgetContext.model_validate(metadata.get("budget_context"))
@@ -3821,7 +3807,7 @@ async def process_kb_ingest_job(
 
     try:
         context, runtime_scope_snapshot, user_id = await _kb_job_budget_context(
-            job_id=job_id, tenant_id=tenant_id, operation="kb_ingest", request_payload=request_payload
+            job_id=job_id, operation="kb_ingest", request_payload=request_payload
         )
         principal_token = current_auth_principal.set(
             build_internal_proxy_principal(
@@ -3926,7 +3912,7 @@ async def process_kb_index_job(*, job_id: str, request_payload: dict[str, Any], 
     principal_token = None
     try:
         context, runtime_scope_snapshot, user_id = await _kb_job_budget_context(
-            job_id=job_id, tenant_id=tenant_id, operation=operation, request_payload=request_payload
+            job_id=job_id, operation=operation, request_payload=request_payload
         )
         principal_token = current_auth_principal.set(
             build_internal_proxy_principal(

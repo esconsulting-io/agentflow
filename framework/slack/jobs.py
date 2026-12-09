@@ -46,7 +46,6 @@ async def queue_slack_turn(*, tenant_id: str, request: SlackTurnJob, delivery_id
             items=[],
             metadata=JobMetadata(
                 operation="slack_turn",
-                tenant_id=tenant_id,
                 config=request.model_dump(mode="json"),
                 runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             ),

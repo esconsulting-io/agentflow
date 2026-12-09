@@ -34,7 +34,7 @@ async def test_kb_ingest_outcomes_classify_durable_results_in_one_read(processin
         ("completed", {"status": "skipped_empty", "chunk_count": 1}),
         ("completed", None),
     ]
-    metadata = JobMetadata(operation="kb_ingest", tenant_id=processing_tenant, config={})
+    metadata = JobMetadata(operation="kb_ingest", config={})
     try:
         await create_job(job_id, "ingest-outcomes-owner", [{} for _ in results], metadata)
         await create_job(other_job_id, "ingest-outcomes-other", [{}], metadata)

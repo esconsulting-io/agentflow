@@ -93,14 +93,13 @@ async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT)
                                ORDER BY COALESCE(started_at, completed_at) DESC NULLS LAST, id DESC
                            ) AS rn
                     FROM scheduled_job_executions
-                    WHERE tenant_id = :tenant_id
-                      AND job_id = ANY(CAST(:job_ids AS uuid[]))
+                    WHERE job_id = ANY(CAST(:job_ids AS uuid[]))
                 ) ranked
                 WHERE rn <= :execution_limit
                 ORDER BY job_id ASC, rn ASC
                 """
             ),
-            {"tenant_id": tenant_id, "job_ids": job_ids, "execution_limit": execution_limit},
+            {"job_ids": job_ids, "execution_limit": execution_limit},
         )
         executions_by_job: dict[str, list[ScheduledJobExecution]] = {job_id: [] for job_id in job_ids}
         for row in executions_result.mappings().all():

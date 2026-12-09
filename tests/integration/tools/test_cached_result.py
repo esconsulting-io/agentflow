@@ -125,7 +125,6 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_cache
 
-    tenant = _env_tenant()
     owner = get_user_id()
     conv = await _conversation(title="durable cr readers")
     other_conv = await _conversation(title="another conversation")
@@ -319,7 +318,6 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
                 await session.execute(
                     insert(CACHED_RESULTS_TABLE).values(
                         id=cache_id,
-                        tenant_id=tenant,
                         conversation_id=conversation_id,
                         data=legacy,
                         items_key="records",

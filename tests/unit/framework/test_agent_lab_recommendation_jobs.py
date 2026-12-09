@@ -199,7 +199,6 @@ async def test_recommendation_queue_persists_the_verified_budget_snapshot(monkey
         attempt_id="attempt-1",
         evidence_part_id="evidence-1",
         user_id="owner",
-        tenant_id="tenant-1",
         budget_context=funding,
         model_policy_overlay=None,
     )

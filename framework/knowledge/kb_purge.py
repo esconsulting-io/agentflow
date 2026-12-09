@@ -72,7 +72,6 @@ async def request_purge_in_session(
         metadata=JobMetadata(
             operation=KB_PURGE_OPERATION,
             config={"deletion_id": str(deletion_id)},
-            tenant_id=require_resolved_tenant_name(),
             runtime_scope_snapshot=None,
         ),
     )

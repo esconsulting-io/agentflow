@@ -85,7 +85,6 @@ async def background_child(
     job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
     metadata = job_store.JobMetadata(
         operation="sub_agent_async",
-        tenant_id=state.tenant,
         config={
             "agent_id": state.agent_id,
             "conversation_id": state.cid,

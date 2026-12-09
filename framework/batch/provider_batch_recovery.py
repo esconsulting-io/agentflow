@@ -140,7 +140,6 @@ async def verify_provider_batch_attachment(
 
 async def list_ambiguous_provider_batch_submissions(
     *,
-    tenant_id: str,
     limit: int,
     offset: int,
     session: AsyncSession | None = None,
@@ -151,7 +150,6 @@ async def list_ambiguous_provider_batch_submissions(
     where = (
         "status IN ('submission_unknown', 'failed') "
         "AND abandonment_reason = 'provider_submission_outcome_unknown' "
-        "AND metadata->>'tenant_id' = :tenant_id "
         "AND jsonb_typeof(metadata->'provider_batch_submission') = 'object'"
     )
     async with session_scope(db, session) as read_session:
@@ -165,17 +163,16 @@ async def list_ambiguous_provider_batch_submissions(
                     WHERE {where}
                     ORDER BY created_at ASC, id ASC
                     LIMIT :limit OFFSET :offset
-                    """  # noqa: S608  # QRY-5[literal-fragment]: `where` is a literal predicate string defined just above; the tenant binds as :tenant_id
+                    """  # noqa: S608  # QRY-5[literal-fragment]: `where` is a literal predicate string defined just above
                     ),
-                    {"tenant_id": tenant_id, "limit": limit, "offset": offset},
+                    {"limit": limit, "offset": offset},
                 )
             )
             .mappings()
             .all()
         )
         total = await read_session.scalar(
-            sa.text(f"SELECT count(*) FROM batch_jobs WHERE {where}"),  # noqa: S608  # QRY-5[literal-fragment]: `where` is a literal predicate string defined just above; the tenant binds as :tenant_id
-            {"tenant_id": tenant_id},
+            sa.text(f"SELECT count(*) FROM batch_jobs WHERE {where}"),  # noqa: S608  # QRY-5[literal-fragment]: `where` is a literal predicate string defined just above
         )
     return [
         {
@@ -194,18 +191,14 @@ async def list_ambiguous_provider_batch_submissions(
 _JOB_ROW_SQL = """
     SELECT status, abandonment_reason, metadata
     FROM batch_jobs
-    WHERE id = :job_id AND metadata->>'tenant_id' = :tenant_id
+    WHERE id = :job_id
 """
 _LOCKED_JOB_ROW_SQL = _JOB_ROW_SQL + "    FOR UPDATE\n"
 
 
-async def _job_row(session: AsyncSession, *, tenant_id: str, job_id: str, lock: bool) -> RowMapping:
+async def _job_row(session: AsyncSession, *, job_id: str, lock: bool) -> RowMapping:
     row = (
-        (
-            await session.execute(
-                sa.text(_LOCKED_JOB_ROW_SQL if lock else _JOB_ROW_SQL), {"job_id": job_id, "tenant_id": tenant_id}
-            )
-        )
+        (await session.execute(sa.text(_LOCKED_JOB_ROW_SQL if lock else _JOB_ROW_SQL), {"job_id": job_id}))
         .mappings()
         .one_or_none()
     )
@@ -251,7 +244,7 @@ async def attach_provider_batch_submission(
 
     async with session_scope(db, session) as read_session:
         candidate_metadata = _recoverable_metadata(
-            await _job_row(read_session, tenant_id=tenant_id, job_id=job_id, lock=False), provider_batch_id
+            await _job_row(read_session, job_id=job_id, lock=False), provider_batch_id
         )
         if candidate_metadata is None:
             return {"job_id": job_id, "status": "submitted"}
@@ -281,7 +274,7 @@ async def attach_provider_batch_submission(
     )
 
     async with write_scope(db, session) as write_session:
-        row = await _job_row(write_session, tenant_id=tenant_id, job_id=job_id, lock=True)
+        row = await _job_row(write_session, job_id=job_id, lock=True)
         metadata = _recoverable_metadata(row, provider_batch_id)
         if metadata is None:
             return {"job_id": job_id, "status": "submitted"}

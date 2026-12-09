@@ -76,7 +76,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
     async def persist(payload):
         async with db.async_session_factory() as session, session.begin():
             job_id, request = await background_follow_up_jobs.enqueue_background_follow_up_job(
-                session=session, tenant_id=state.tenant, payload=payload
+                session=session, payload=payload
             )
         claim = await job_store.mark_processing(job_id)
         assert claim is not None
@@ -230,10 +230,6 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
                 source = await job_store.get_status(source_id)
                 assert source is not None
                 metadata = source["metadata"]
-                wrong_tenant = {**metadata, "tenant_id": "foreign-tenant"}
-                await update(BatchJob, source_id, job_metadata=wrong_tenant)
-                assert [part.id for part in await read()] == expected[1:]
-                await update(BatchJob, source_id, job_metadata=metadata)
 
                 response_id = build_execution_response_part_id(build_execution_part_id(state.cid, state.call_id))
                 await update(ConversationPart, response_id, tool_name="different-producer")

@@ -117,7 +117,6 @@ async def test_nonchat_background_cancellation_queues_no_subtree_stop(completion
         [],
         job_store.JobMetadata(
             operation="sub_agent_async",
-            tenant_id=state.tenant,
             config={"conversation_id": None, "tool_call_id": job_id, "tool_name": state.child_name},
         ),
     )

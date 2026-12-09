@@ -683,7 +683,6 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                     [{"input": "Owned deferred output"}],
                     JobMetadata(
                         operation="sub_agent_async",
-                        tenant_id=get_current_tenant(),
                         config={
                             "conversation_id": root.conversation_id,
                             "tool_call_id": call_id,
@@ -833,7 +832,6 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                 items=[{"input": "Retried owned work"}],
                 metadata=JobMetadata(
                     operation="sub_agent_async",
-                    tenant_id=get_current_tenant(),
                     config={
                         "conversation_id": writer.conversation_id,
                         "tool_call_id": call_id,

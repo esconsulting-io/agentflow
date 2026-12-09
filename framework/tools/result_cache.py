@@ -79,18 +79,15 @@ class CachedResultRef:
 
 
 def _scoped_predicate(conversation_id: str, cache_id: str | Sequence[str]) -> sa.ColumnElement[bool] | None:
-    """Build the tenant + conversation + freshness predicate for a read.
+    """Build the conversation + freshness predicate for a read.
 
-    Rows live in the selected tenant database. The retained tenant label also
-    binds each row to its execution owner; canonical database routing checks
-    that this caller identity agrees with the selected database before SQL.
+    Rows live in the selected tenant database, which is the tenant: no row carries a tenant label.
 
     Returns ``None`` (caller treats as a miss) when no tenant is bound to the
     execution context: a read with no provable owner must never fall back to
     serving another tenant's row.
     """
-    tenant_id = get_tenant_id()
-    if tenant_id is None:
+    if get_tenant_id() is None:
         logger.error(
             "ResultCache read without tenant context; treating as cache miss",
             data={"cache_id": cache_id, "conversation_id": conversation_id},
@@ -102,7 +99,6 @@ def _scoped_predicate(conversation_id: str, cache_id: str | Sequence[str]) -> sa
             if isinstance(cache_id, str)
             else CACHED_RESULTS_TABLE.c.id.in_(cache_id)
         ),
-        CACHED_RESULTS_TABLE.c.tenant_id == tenant_id,
         CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
         _NOT_EXPIRED,
     )
@@ -141,8 +137,7 @@ class ResultCache:
         ``tool_name`` / ``tool_call_id`` record provenance so a dataset can be
         resolved before the tool_response part (its durable source) is written.
         """
-        tenant_id = get_tenant_id()
-        if tenant_id is None:
+        if get_tenant_id() is None:
             logger.error(
                 "ResultCache store without tenant context; skipping cache",
                 data={"conversation_id": conversation_id},
@@ -156,7 +151,6 @@ class ResultCache:
             await session.execute(
                 sa.insert(CACHED_RESULTS_TABLE).values(
                     id=cache_id,
-                    tenant_id=tenant_id,
                     conversation_id=conversation_id,
                     data=sa.cast(sa.bindparam("data_json", encoded_data, type_=sa.Text()), JSONB),
                     items_key=items_key,
@@ -263,14 +257,11 @@ class ResultCache:
     async def clear_conversation(self, conversation_id: str, *, tenant_id: str | None = None) -> None:
         """Delete this tenant's entries for a conversation.
 
-        Scoped to the bound tenant so deleting a conversation can never reach
-        across the shared table into another tenant's cached rows. With no
-        tenant context there is no provable owner — skip rather than delete
-        cross-tenant; orphaned rows expire on their own TTL.
-        Workers may pass their explicit database tenant without a request context.
+        The selected tenant database holds only this tenant's rows. With no tenant context there is no provable
+        owner, so skip; orphaned rows expire on their own TTL. Workers may pass their explicit database tenant
+        without a request context.
         """
-        tenant_id = get_tenant_id() if tenant_id is None else tenant_id
-        if tenant_id is None:
+        if (get_tenant_id() if tenant_id is None else tenant_id) is None:
             logger.error(
                 "ResultCache clear_conversation without tenant context; skipping",
                 data={"conversation_id": conversation_id},
@@ -279,10 +270,7 @@ class ResultCache:
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
-                sa.delete(CACHED_RESULTS_TABLE).where(
-                    CACHED_RESULTS_TABLE.c.tenant_id == tenant_id,
-                    CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
-                )
+                sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.conversation_id == conversation_id)
             )
             await session.commit()
 
@@ -291,8 +279,7 @@ class ResultCache:
 
         Deliberately tenant-agnostic: this is a time-only TTL sweep
         (``expires_at <= now()``) that exposes no payload, runs from a
-        tenant-less maintenance context, and must still reap NULL-tenant
-        orphan rows. The cross-tenant guard belongs on read/serve paths.
+        tenant-less maintenance context.
         """
         db = await get_database()
         total_deleted = 0

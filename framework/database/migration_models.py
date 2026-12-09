@@ -1609,7 +1609,6 @@ class SlackOAuthState(Base):
     bot_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False
     )
-    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
     admin_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     redirect_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -4560,8 +4559,7 @@ class BatchJob(Base):
 
     __table_args__ = (
         Index(
-            "idx_batch_jobs_queued_dispatch_priority",
-            sa.text("(metadata ->> 'tenant_id'::text)"),
+            "idx_batch_jobs_queued_dispatch_order",
             sa.text(
                 "(\nCASE\n    WHEN operation = ANY "
                 "(ARRAY['artifact_action_follow_up'::text, 'background_completion_follow_up'::text, "
@@ -4649,37 +4647,32 @@ class BatchJob(Base):
             name="ck_batch_jobs_processing_claim_complete",
         ),
         Index(
-            "idx_batch_jobs_idempotency_key",
+            "uq_batch_jobs_owner_idempotency_key",
             sa.text("COALESCE(created_by_user_id, '')"),
-            sa.text("COALESCE(metadata->>'tenant_id', '')"),
             "idempotency_key",
             unique=True,
             postgresql_where=sa.text("idempotency_key IS NOT NULL"),
         ),
         Index(
-            "idx_batch_jobs_provider_poll_available",
-            sa.text("(metadata->>'tenant_id')"),
+            "idx_batch_jobs_provider_poll_due",
             "provider_poll_lease_expires_at",
             "created_at",
             postgresql_where=sa.text("status = 'submitted' AND metadata ? 'provider_batch'"),
         ),
         Index(
-            "idx_batch_jobs_tenant_status_created_at",
-            sa.text("(metadata->>'tenant_id')"),
+            "idx_batch_jobs_status_created_at",
             "status",
             "created_at",
             postgresql_include=["run_after"],
         ),
         Index(
-            "idx_batch_jobs_owner_tenant_created_at",
+            "idx_batch_jobs_owner_created_at",
             "created_by_user_id",
-            sa.text("(metadata->>'tenant_id')"),
             created_at.desc(),
         ),
         Index(
-            "idx_batch_jobs_owner_tenant_operation_created_at",
+            "idx_batch_jobs_owner_operation_created_at",
             "created_by_user_id",
-            sa.text("(metadata->>'tenant_id')"),
             "operation",
             created_at.desc(),
         ),
@@ -4746,7 +4739,6 @@ class CachedResult(Base):
         DateTime(timezone=True), nullable=True, server_default=func.now()
     )
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    tenant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     __table_args__ = (
         Index("idx_cached_results_conversation", "conversation_id"),
@@ -4755,7 +4747,6 @@ class CachedResult(Base):
             "expires_at",
             postgresql_where=sa.text("expires_at IS NOT NULL"),
         ),
-        Index("idx_cached_results_tenant_conversation", "tenant_id", "conversation_id"),
     )
 
 
@@ -5631,7 +5622,6 @@ class ScheduledJobExecution(Base):
         ),
         nullable=False,
     )
-    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
     execution_key: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, server_default=sa.text("'queued'"))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -5641,10 +5631,8 @@ class ScheduledJobExecution(Base):
 
     __table_args__ = (
         UniqueConstraint("execution_key", name="scheduled_job_executions_execution_key_key"),
-        Index("idx_scheduled_job_executions_tenant_id", "tenant_id"),
         Index(
             "idx_scheduled_job_executions_active_started",
-            "tenant_id",
             "status",
             "started_at",
             postgresql_where=sa.text("status IN ('queued', 'running')"),

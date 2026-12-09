@@ -20,7 +20,7 @@ async def finalizing_refresh(source_kb, processing_tenant):
         job_id,
         canonical_test_user_id("refresh-owner"),
         [{"kb_id": kb.id}],
-        job_store.JobMetadata(operation="kb_refresh", tenant_id=processing_tenant, config={"kb_id": kb.id}),
+        job_store.JobMetadata(operation="kb_refresh", config={"kb_id": kb.id}),
     )
     ownership = await job_store.mark_processing(job_id)
     assert ownership is not None

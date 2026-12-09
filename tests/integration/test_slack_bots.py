@@ -715,7 +715,7 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
             {"id": interrupted_id, "expired": datetime.now(timezone.utc) - timedelta(minutes=1)},
         )
         await session.commit()
-    await recover_stale_batch_jobs(tenant_id=processing_tenant)
+    await recover_stale_batch_jobs()
     async with get_async_session() as session:
         status = (
             await session.execute(sa.text("SELECT status FROM batch_jobs WHERE id=:id"), {"id": interrupted_id})

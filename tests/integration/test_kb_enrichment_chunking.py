@@ -119,7 +119,6 @@ async def _ingest(kb, processing_tenant, monkeypatch, tmp_path, files: dict[Sour
             metadata=JobMetadata(
                 operation="kb_ingest",
                 runtime_scope_snapshot=None,
-                tenant_id=processing_tenant,
                 config={"kb_id": kb.id},
                 budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
             ),

@@ -8,6 +8,7 @@ the separate live quality and latency evaluation.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -203,10 +204,10 @@ async def run_creation_job(job_id: str) -> None:
     metadata = job["metadata"]
     payload = dict(metadata["config"])
     if metadata["operation"] == "kb_ingest":
-        await process_kb_ingest_job(job_id, payload, metadata["tenant_id"])
+        await process_kb_ingest_job(job_id, payload, os.environ["TENANT"])
     else:
         await process_kb_index_job(
-            job_id=job_id, request_payload=payload, tenant_id=metadata["tenant_id"], operation=metadata["operation"]
+            job_id=job_id, request_payload=payload, tenant_id=os.environ["TENANT"], operation=metadata["operation"]
         )
 
 

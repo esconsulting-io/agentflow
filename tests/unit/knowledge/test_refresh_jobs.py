@@ -328,20 +328,6 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
     assert response.progress.total == 1
 
 
-def test_submitted_job_readback_rejects_wrong_tenant_job() -> None:
-    kb_id = str(uuid4())
-    job = _job(str(uuid4()), tenant_id="tenant-b", kb_id=kb_id)
-
-    with pytest.raises(ApiError) as exc_info:
-        refresh_endpoint._validated_index_job(
-            job, kb_id=kb_id, tenant_id="tenant-a", kind=refresh_endpoint._REFRESH_KIND
-        )
-
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.code == "refresh_not_found"
-    assert exc_info.value.message == "Refresh job not found"
-
-
 @pytest.mark.asyncio
 async def test_failed_status_response_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     job_id = str(uuid4())

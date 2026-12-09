@@ -69,11 +69,7 @@ async def deliver_to_delegated_manager(
     if source is None:
         raise PermissionError("Background notice source is no longer owned in an editable conversation")
     config = source.metadata["config"]
-    if (
-        source.metadata.get("tenant_id") != tenant_id
-        or config.get("conversation_id") != conversation_id
-        or config.get("tool_call_id") != source_call_id
-    ):
+    if config.get("conversation_id") != conversation_id or config.get("tool_call_id") != source_call_id:
         raise PermissionError("Background notice does not match its source job")
     async with session_scope(db, session) as read_session:
         if await delegated_conversation_is_stopped(

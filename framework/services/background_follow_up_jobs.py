@@ -31,7 +31,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
-from framework.database.connection import get_async_session, get_database, resolved_tenant_name
+from framework.database.connection import get_async_session, get_database
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
@@ -104,7 +104,6 @@ def background_follow_up_job_id(child_job_id: str) -> str:
 async def enqueue_background_follow_up_job(
     *,
     session: Any,
-    tenant_id: str,
     payload: JsonObject,
 ) -> tuple[str, JsonObject]:
     completion = BackgroundCompletion.model_validate(payload)
@@ -128,8 +127,8 @@ async def enqueue_background_follow_up_job(
     user_id = require_trimmed_str(row["created_by_user_id"], "user_id")
     metadata = row["metadata"]
     config = metadata["config"]
-    if metadata["tenant_id"] != tenant_id or config["conversation_id"] != completion.conversation_id:
-        raise ValueError("Background completion does not match the child job tenant/conversation")
+    if config["conversation_id"] != completion.conversation_id:
+        raise ValueError("Background completion does not match the child job conversation")
     operation = metadata["operation"]
     model_policy_overlay = require_runtime_model_policy_overlay(
         metadata,
@@ -169,7 +168,6 @@ async def enqueue_background_follow_up_job(
         items=[{}],
         metadata=JobMetadata(
             operation=BACKGROUND_FOLLOW_UP_OPERATION,
-            tenant_id=tenant_id,
             idempotency_key=identity,
             config=request,
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
@@ -199,9 +197,7 @@ async def _completion_source_in_session(session: AsyncSession, request: Backgrou
         raise PermissionError("Background completion source is no longer owned in an editable conversation")
     config = source.metadata["config"]
     if (
-        source.metadata["tenant_id"] != resolved_tenant_name()
-        or source.metadata["operation"]
-        != ("sub_agent_async" if request.completion.role == "sub-agent" else "tool_async")
+        source.metadata["operation"] != ("sub_agent_async" if request.completion.role == "sub-agent" else "tool_async")
         or config["conversation_id"] != request.conversation_id
         or config["tool_call_id"] != request.completion.tool_call_id
         or config["tool_name"] != request.completion.tool_name

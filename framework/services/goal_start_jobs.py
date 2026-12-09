@@ -40,7 +40,6 @@ async def enqueue_goal_start_follow_up(
     metadata = JobMetadata(
         operation=GOAL_START_FOLLOW_UP_OPERATION,
         config=request_payload,
-        tenant_id=get_current_tenant(),
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         idempotency_key=f"{GOAL_START_FOLLOW_UP_OPERATION}:{goal_id}",
         model_policy_overlay=model_policy_overlay,
@@ -56,7 +55,7 @@ async def enqueue_goal_start_follow_up(
             "job_id": job_id,
             "conversation_id": conversation_id,
             "goal_id": goal_id,
-            "tenant_id": metadata.tenant_id,
+            "tenant_id": get_current_tenant(),
             "user_id": user_id,
         },
     )

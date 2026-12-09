@@ -327,7 +327,7 @@ async def test_restart_preserves_completed_items_and_refuses_to_redispatch_uncer
                 sa.text("UPDATE batch_jobs SET lease_expires_at=now()-interval '1 minute' WHERE id=:id"),
                 {"id": queued.id},
             )
-        assert await job_store.recover_stale_batch_jobs(processing_tenant) == 1
+        assert await job_store.recover_stale_batch_jobs() == 1
         job = await job_store.get_status(queued.id)
         metadata = parse_metadata_dict(job["metadata"])
         await jobs.process_decision_job(

@@ -304,7 +304,6 @@ async def pending_root_child_notices(
     """Current owned receipt input for a running root; two bounded reads, never per-child I/O."""
     from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle, database.connection reaches this module
         get_async_session,  # noqa: PLC0415  # LAYER-1: cycle with connection
-        resolved_tenant_name,  # noqa: PLC0415  # LAYER-1: cycle with connection
     )
     from framework.services.conversation_root_turn_service import fence_current_root_turn
 
@@ -367,7 +366,6 @@ async def pending_root_child_notices(
                 ConversationPart.id.not_in(excluded_part_ids),
                 ConversationPart.extra_metadata["child_call_id"].astext == job_config["tool_call_id"].astext,
                 BatchJob.created_by_user_id == user_id,
-                BatchJob.job_metadata["tenant_id"].astext == resolved_tenant_name(),
                 BatchJob.operation.in_(("sub_agent_async", "tool_async")),
                 job_config["conversation_id"].astext == conversation_id,
                 sa.or_(

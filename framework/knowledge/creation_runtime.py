@@ -198,7 +198,6 @@ def _creation_job_metadata(
     return JobMetadata(
         operation=operation,
         config={"kb_id": kb_id, CREATION_JOB_CONFIG_KEY: True, **config},
-        tenant_id=tenant_id,
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )

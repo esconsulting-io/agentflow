@@ -184,7 +184,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
 
     metadata = json.loads(captured_job["metadata"].to_json())
     assert metadata["operation"] == GOAL_CONTINUATION_FOLLOW_UP_OPERATION
-    assert metadata["tenant_id"] == "tenant_a"
+    assert "tenant_id" not in metadata
     assert metadata["config"] == {
         "background_auth_mode": "internal_proxy",
         "conversation_id": "conv_1",

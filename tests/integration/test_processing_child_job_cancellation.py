@@ -58,7 +58,6 @@ async def test_processing_child_claim_and_request_are_settled_before_runtime_sig
         [],
         job_store.JobMetadata(
             operation="sub_agent_async",
-            tenant_id=processing_tenant,
             config={
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,

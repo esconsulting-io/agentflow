@@ -134,7 +134,7 @@ async def inventory_legacy_extractions(kb_id: str, *, after: str | None = None, 
 
 
 async def _enqueue_extractions(kb_id: str, *, document_id=None, after=None, limit=100) -> dict[str, Any]:
-    tenant = require_resolved_tenant_name()
+    require_resolved_tenant_name()
     async with get_async_session() as session:
         await lock_kb_identity(session, kb_id)
         await session.execute(sa.text("SELECT id FROM knowledge_bases WHERE id=:id FOR UPDATE"), {"id": UUID(kb_id)})
@@ -173,7 +173,6 @@ async def _enqueue_extractions(kb_id: str, *, document_id=None, after=None, limi
                     items=[snapshot.model_dump(mode="json")],
                     metadata=JobMetadata(
                         operation=OPERATION,
-                        tenant_id=tenant,
                         config={"kb_id": kb_id, "document_id": doc_id},
                         runtime_scope_snapshot=None,
                     ),
@@ -468,8 +467,8 @@ async def process_legacy_extraction_job(*, job_id: str, request_payload: dict[st
         )
         if metadata is None:
             return
-        if metadata.get("operation") != OPERATION or metadata.get("tenant_id") != tenant_id:
-            raise ValueError("Legacy extraction job has a different operation or tenant")
+        if metadata.get("operation") != OPERATION:
+            raise ValueError("Legacy extraction job has a different operation")
         ownership = await claim_job_in_session(session, job_id)
         await session.commit()
     if ownership is None:

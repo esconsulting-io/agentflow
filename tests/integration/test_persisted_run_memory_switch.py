@@ -37,7 +37,7 @@ async def _enqueued_follow_up_memory_enabled(state) -> bool:
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         job_id, _dispatch = await background_follow_up_jobs.enqueue_background_follow_up_job(
-            session=session, tenant_id=state.tenant, payload=state.payload
+            session=session, payload=state.payload
         )
     return (await job_store.get_status(job_id))["metadata"]["config"]["request_context"]["memory_enabled"]
 

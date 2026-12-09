@@ -70,7 +70,6 @@ async def request_object_purge_on_connection(
             metadata=JobMetadata(
                 operation=KB_OBJECT_PURGE_OPERATION,
                 config={"deletion_id": str(deletion_id)},
-                tenant_id=require_resolved_tenant_name(),
                 runtime_scope_snapshot=None,
             ),
         )

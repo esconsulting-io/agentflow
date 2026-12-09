@@ -365,7 +365,7 @@ async def save_delegation_turn_budget_checkpoint(
                     SELECT id,metadata FROM batch_jobs WHERE id = :job_id AND status = 'processing'
                   AND claim_token = :claim_token AND claim_generation = :claim_generation
                   AND claim_owner_id = :claim_owner_id AND lease_expires_at > clock_timestamp()
-                  AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
+                  AND created_by_user_id = :user_id
                   AND operation = 'sub_agent_async'
                   AND jsonb_typeof(metadata->'config'->'event_wait') = 'object'
                   AND metadata->'config'->'event_wait'->>'state' IN ('bound', 'parked', 'delivered', 'expired')
@@ -498,9 +498,7 @@ async def _proven_delegation_stop_status(
         inactive = False
         status = "UNKNOWN"
     async with get_async_session() as session:
-        outcomes = await read_subtree_cancellation_results(
-            session, [stop_job_id], tenant_id=tenant_id, user_id=execution_user_id
-        )
+        outcomes = await read_subtree_cancellation_results(session, [stop_job_id], user_id=execution_user_id)
     outcome = outcomes.get(stop_job_id)
     if outcome is None:
         return "UNKNOWN"
@@ -560,7 +558,6 @@ async def _cancel_delegation_event_target(
                 .where(
                     BatchJob.id == stop_job_id,
                     BatchJob.created_by_user_id == execution_user_id,
-                    BatchJob.job_metadata["tenant_id"].astext == tenant_id,
                     BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
                     BatchJob.job_metadata["config"] == expected_stop_config,
                 )

@@ -67,7 +67,7 @@ async def save_delegated_turn_checkpoint(
                     WHERE id=:job_id AND status='processing'
                       AND claim_token=:claim_token AND claim_generation=:claim_generation
                       AND claim_owner_id=:claim_owner_id AND lease_expires_at > clock_timestamp()
-                      AND created_by_user_id=:user_id AND metadata->>'tenant_id'=:tenant_id
+                      AND created_by_user_id=:user_id
                       AND operation='sub_agent_async'
                       AND metadata #>> '{config,conversation_id}'=:conversation_id
                       AND metadata #>> '{config,tool_call_id}'=:call_id
@@ -112,7 +112,7 @@ async def prepare_delegated_turn_resume(claim: BatchJobOwnership) -> DelegationR
                 FROM batch_jobs WHERE id=:job_id AND status='processing'
                   AND claim_token=:claim_token AND claim_generation=:claim_generation
                   AND claim_owner_id=:claim_owner_id AND lease_expires_at > clock_timestamp()
-                  AND created_by_user_id=:user_id AND metadata->>'tenant_id'=:tenant_id
+                  AND created_by_user_id=:user_id
                   AND operation='sub_agent_async'
                   AND NOT (metadata->'config' ? 'event_wait')
                 FOR UPDATE

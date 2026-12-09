@@ -53,7 +53,6 @@ async def _owned_job(job_id: str, principal: AuthenticatedPrincipal):
     active_scope = RuntimeScopeSnapshot.capture(principal)
     if (
         metadata.get("operation") != "decision"
-        or metadata.get("tenant_id") != principal.tenant_name
         or saved_scope is None
         or active_scope is None
         or (
@@ -116,7 +115,6 @@ async def cancel_decision_request(request_id: str, principal: AuthenticatedPrinc
         metadata = store.JobMetadata(
             operation="decision",
             config={"input_digest": None, "request": {"model": None, "questions": {}}},
-            tenant_id=principal.tenant_name,
             budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True)
             if principal.runtime_budget_context is not None
             else None,
@@ -203,7 +201,6 @@ async def submit_decisions(
         metadata = store.JobMetadata(
             operation="decision",
             config=config,
-            tenant_id=principal.tenant_name,
             budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
             model_policy_overlay=capture_runtime_model_policy_overlay(principal),
             runtime_scope_snapshot=RuntimeScopeSnapshot.capture(principal),

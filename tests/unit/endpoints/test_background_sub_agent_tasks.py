@@ -32,7 +32,6 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
                     "error": None,
                     "metadata": {
                         "operation": "sub_agent_async",
-                        "tenant_id": "tenant-a",
                         "config": {
                             "agent_id": "agent-parent",
                             "conversation_id": "conv-123",
@@ -80,7 +79,6 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
     )
 
     assert captured["user_id"] == "auth0|user"
-    assert captured["tenant_id"] == "tenant-a"
     assert captured["operation"] == "sub_agent_async"
     assert captured["conversation_id"] == "conv-123"
     assert response.total == 1

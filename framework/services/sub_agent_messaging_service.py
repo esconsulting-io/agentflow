@@ -53,7 +53,7 @@ from framework.batch.wake_throttle import (
 from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, get_current_tenant, get_database
+from framework.database.connection import get_async_session, get_current_tenant, get_database, resolved_tenant_name
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
@@ -239,7 +239,6 @@ def owned_background_jobs(
             calling_attempt.c.id == runtime.execution.background_task_id,
             calling_attempt.c.created_by_user_id == scope.user_id,
             calling_attempt.c.operation == _SUB_AGENT_OPERATION,
-            calling_attempt.c.metadata["tenant_id"].astext == scope.tenant_id,
             calling_attempt.c.metadata["config"]["conversation_id"].astext == scope.conversation_id,
             calling_attempt.c.metadata["config"]["tool_call_id"].astext == parent,
         )
@@ -248,7 +247,6 @@ def owned_background_jobs(
     parent_calls = sa.select(delegating_attempt.c.metadata["config"]["tool_call_id"].astext).where(
         delegating_attempt.c.created_by_user_id == scope.user_id,
         delegating_attempt.c.operation == _SUB_AGENT_OPERATION,
-        delegating_attempt.c.metadata["tenant_id"].astext == scope.tenant_id,
         delegating_attempt.c.metadata["config"]["conversation_id"].astext == scope.conversation_id,
         sa.func.coalesce(delegating_attempt.c.metadata["config"]["delegation_task_id"].astext, delegating_attempt.c.id)
         == parent_conversation_id,
@@ -279,9 +277,10 @@ def owned_background_jobs(
         )
         .join(Conversation, Conversation.id == config["conversation_id"].astext)
         .where(
+            # The bound database is the tenant: a caller naming another tenant owns nothing here.
+            sa.true() if scope.tenant_id == resolved_tenant_name() else sa.false(),
             BatchJob.created_by_user_id == scope.user_id,
             BatchJob.operation.in_(operations),
-            BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
             config["agent_id"].astext == scope.agent_id,
             Conversation.id == scope.conversation_id,
             Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
@@ -765,9 +764,7 @@ async def delegated_conversation_stop_call_id(session: AsyncSession, task_id: st
         .where(
             anchor.c.id == task_id,
             anchor.c.created_by_user_id == scope.user_id,
-            anchor.c.metadata["tenant_id"].astext == scope.tenant_id,
             BatchJob.created_by_user_id == scope.user_id,
-            BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
             BatchJob.operation == "subtree_cancellation",
             BatchJob.job_metadata["config"]["close_conversation"].as_boolean().is_(True),
             BatchJob.job_metadata["config"]["conversation_id"].astext == scope.conversation_id,

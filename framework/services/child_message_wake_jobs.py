@@ -112,7 +112,6 @@ def child_message_wake_request(
 async def enqueue_child_message_wake_job(
     session: Any,
     *,
-    tenant_id: str,
     user_id: str,
     request: JsonObject,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
@@ -128,7 +127,6 @@ async def enqueue_child_message_wake_job(
         items=[{}],
         metadata=JobMetadata(
             operation=CHILD_MESSAGE_WAKE_OPERATION,
-            tenant_id=tenant_id,
             idempotency_key=f"{CHILD_MESSAGE_WAKE_OPERATION}:{request['child_job_id']}:{request['message_part_id']}",
             config=request,
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
@@ -151,7 +149,7 @@ async def enqueue_child_message_wake_job(
 
 
 async def _wake_source_in_session(
-    session: AsyncSession, request: dict[str, Any], *, tenant_id: str, user_id: str
+    session: AsyncSession, request: dict[str, Any], *, user_id: str
 ) -> tuple[Row[Any], Row[Any]]:
     source = (
         await session.execute(owned_background_source(source_job_id=request["child_job_id"], user_id=user_id))
@@ -188,7 +186,6 @@ async def _wake_source_in_session(
     if (
         not isinstance(config, dict)
         or metadata.get("operation") != "sub_agent_async"
-        or metadata.get("tenant_id") != tenant_id
         or config.get("conversation_id") != request["conversation_id"]
     ):
         raise PermissionError("Child-message source does not match its wake")
@@ -207,12 +204,10 @@ async def _wake_source_in_session(
     return source, part
 
 
-async def _load_wake_source(
-    ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
-) -> tuple[Any, Any]:
+async def _load_wake_source(ownership: BatchJobOwnership, request: dict[str, Any], *, user_id: str) -> tuple[Any, Any]:
     """Match Stop's source-run then delivery-claim order before fencing the new root."""
     async with get_async_session() as session, session.begin():
-        source = await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
+        source = await _wake_source_in_session(session, request, user_id=user_id)
         await lock_processing_claim_in_session(session, ownership)
         await fence_current_root_turn(session, request["conversation_id"])
         return source
@@ -224,7 +219,7 @@ async def _persist_child_message_receipt(
     """A waiting active root can read its child's message before the wake owns a turn."""
     conversation_id = request["conversation_id"]
     async with get_async_session() as session, session.begin():
-        source, part = await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
+        source, part = await _wake_source_in_session(session, request, user_id=user_id)
         if part.replaced_at is not None:
             return False
         await lock_processing_claim_in_session(session, ownership)
@@ -353,7 +348,7 @@ async def wake_parent_with_child_message(
 
     async def prepare_prompt() -> str | None:
         nonlocal agent_message_chain_id
-        source, saved = await _load_wake_source(ownership, request, tenant_id=tenant_id, user_id=user_id)
+        source, saved = await _load_wake_source(ownership, request, user_id=user_id)
         agent_message_chain_id = RuntimeContext.from_payload(
             source.metadata["config"]["request_context"]
         ).agent_message_chain_id

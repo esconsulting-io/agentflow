@@ -74,7 +74,6 @@ async def test_crashed_once_worker_is_not_reexecuted_after_stale_recovery(
         [{}],
         job_store.JobMetadata(
             operation="tool_async",
-            tenant_id=processing_tenant,
             config={
                 "conversation_id": conversation.id,
                 "tool_call_id": call_id,

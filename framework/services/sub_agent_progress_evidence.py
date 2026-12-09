@@ -81,7 +81,7 @@ def _require_parent_task_coordinates(
     return tenant_id, user_id, agent_id
 
 
-def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, tenant_id: str, user_id: str) -> sa.CTE:
+def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, user_id: str) -> sa.CTE:
     """Async tasks of this root the user may inspect, with each one's executing agent."""
     job_config = BatchJob.job_metadata["config"]
     operation = BatchJob.operation
@@ -128,7 +128,6 @@ def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, tenant_id: s
                 _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
             ),
             BatchJob.created_by_user_id == user_id,
-            BatchJob.job_metadata["tenant_id"].astext == tenant_id,
             BatchJob.job_metadata["config"]["root_call_id"].astext == root_call_id,
             BatchJob.operation.in_(("sub_agent_async", "tool_async")),
             *(
@@ -275,9 +274,7 @@ async def closed_task_evidence(
     tenant_id, user_id, agent_id = _require_parent_task_coordinates(
         task_id, (conversation_id, call_id, root_call_id), config, runtime
     )
-    eligible = _eligible_tasks_cte(
-        conversation_id=conversation_id, root_call_id=root_call_id, tenant_id=tenant_id, user_id=user_id
-    )
+    eligible = _eligible_tasks_cte(conversation_id=conversation_id, root_call_id=root_call_id, user_id=user_id)
     anchor, stmt = _descendant_receipts_statements(
         eligible,
         task_id=task_id,

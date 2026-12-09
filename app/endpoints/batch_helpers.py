@@ -76,7 +76,6 @@ async def submit_async_operation(
     if idempotency_key:
         existing = await find_job_by_idempotency_key(
             user_id=user_id,
-            tenant_id=tenant,
             idempotency_key=idempotency_key,
         )
         if existing:
@@ -111,7 +110,6 @@ async def submit_async_operation(
     metadata = JobMetadata(
         operation=request.operation,
         config=request.serialized_config(),
-        tenant_id=tenant,
         idempotency_key=idempotency_key,
         retry_of_job_id=retry_of_job_id,
         retry_item_indexes=retry_item_indexes,
@@ -131,7 +129,6 @@ async def submit_async_operation(
         if idempotency_key:
             existing = await find_job_by_idempotency_key(
                 user_id=user_id,
-                tenant_id=tenant,
                 idempotency_key=idempotency_key,
             )
             if existing:

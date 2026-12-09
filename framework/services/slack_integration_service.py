@@ -703,7 +703,6 @@ class SlackIntegrationService:
                             SlackOAuthState(
                                 bot_id=self.bot_id,
                                 state=state,
-                                tenant_id=tenant,
                                 admin_user_id=admin,
                                 redirect_uri=_resolve_oauth_redirect_uri(redirect_uri),
                                 expires_at=expires_at,
@@ -737,7 +736,6 @@ class SlackIntegrationService:
             oauth_state = result.scalar_one_or_none()
             if oauth_state is None or self._oauth_state_is_invalid(
                 oauth_state,
-                tenant=tenant,
                 admin=admin,
                 expected_redirect_uri=expected_redirect_uri,
                 now=now,
@@ -756,16 +754,15 @@ class SlackIntegrationService:
         self,
         oauth_state: SlackOAuthState | None,
         *,
-        tenant: str,
         admin: str,
         expected_redirect_uri: str | None,
         now: datetime,
     ) -> bool:
         if oauth_state is None:
             return True
+        # The state row lives in the tenant's own database (`_database_for_tenant`), so the tenant is already bound.
         return (
-            oauth_state.tenant_id != tenant
-            or oauth_state.admin_user_id != admin
+            oauth_state.admin_user_id != admin
             or oauth_state.redirect_uri != expected_redirect_uri
             or oauth_state.consumed_at is not None
             or oauth_state.expires_at <= now

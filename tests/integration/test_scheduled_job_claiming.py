@@ -117,10 +117,10 @@ async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_ot
             for name, job_id in ids.items():
                 await session.execute(
                     sa.text("""
-                    INSERT INTO scheduled_job_executions(id, job_id, tenant_id, execution_key, status, started_at)
-                    VALUES (:id, :job_id, :tenant, :key, 'running', now() - interval '2 hours')
+                    INSERT INTO scheduled_job_executions(id, job_id, execution_key, status, started_at)
+                    VALUES (:id, :job_id, :key, 'running', now() - interval '2 hours')
                 """),
-                    {"id": uuid4(), "job_id": job_id, "tenant": processing_tenant, "key": "stale:" + name},
+                    {"id": uuid4(), "job_id": job_id, "key": "stale:" + name},
                 )
             await session.commit()
 
@@ -236,10 +236,7 @@ async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
             executions = (
                 (
                     await session.execute(
-                        sa.text(
-                            "SELECT tenant_id, execution_key, status FROM scheduled_job_executions "
-                            "WHERE job_id = :job_id"
-                        ),
+                        sa.text("SELECT execution_key, status FROM scheduled_job_executions WHERE job_id = :job_id"),
                         {"job_id": own_job_id},
                     )
                 )
@@ -254,7 +251,6 @@ async def test_claim_due_job_is_tenant_scoped_and_duplicate_safe(
         }
         assert [dict(row) for row in executions] == [
             {
-                "tenant_id": processing_tenant,
                 "execution_key": f"{own_job_id}:{scheduled_run_at.isoformat(timespec='seconds')}",
                 "status": "queued",
             }
@@ -289,15 +285,14 @@ async def test_claim_due_job_does_not_duplicate_an_existing_execution(
                 sa.text(
                     """
                     INSERT INTO scheduled_job_executions
-                        (id, job_id, tenant_id, execution_key, status, started_at)
+                        (id, job_id, execution_key, status, started_at)
                     VALUES
-                        (:id, :job_id, :tenant_id, :execution_key, 'queued', now())
+                        (:id, :job_id, :execution_key, 'queued', now())
                     """
                 ),
                 {
                     "id": execution_id,
                     "job_id": job_id,
-                    "tenant_id": processing_tenant,
                     "execution_key": execution_key,
                 },
             )
@@ -342,10 +337,10 @@ async def test_each_lane_reaps_only_its_own_stale_executions(processing_tenant: 
             for name, job_id in ids.items():
                 await session.execute(
                     sa.text("""
-                    INSERT INTO scheduled_job_executions(id, job_id, tenant_id, execution_key, status, started_at)
-                    VALUES (:id, :job_id, :tenant, :key, 'running', now() - interval '2 hours')
+                    INSERT INTO scheduled_job_executions(id, job_id, execution_key, status, started_at)
+                    VALUES (:id, :job_id, :key, 'running', now() - interval '2 hours')
                 """),
-                    {"id": uuid4(), "job_id": job_id, "tenant": processing_tenant, "key": keys[name]},
+                    {"id": uuid4(), "job_id": job_id, "key": keys[name]},
                 )
             await session.commit()
 

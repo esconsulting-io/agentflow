@@ -547,7 +547,6 @@ class BackgroundChildren:
                     "root_call_id": "orch_test_root",
                     "request_context": RuntimeContext(memory_enabled=True, background_task_id=task_id).to_payload(),
                 },
-                tenant_id=self.tenant,
             ),
             run_after=datetime.now(timezone.utc) + timedelta(hours=1),
         )

@@ -64,20 +64,20 @@ def _row(job_id: str, metadata: Any, *, invalid: bool = False, failed_attempts: 
     )
 
 
-def test_parse_keeps_recoverable_jobs_of_the_tenant_and_marks_response_owners() -> None:
+def test_parse_keeps_recoverable_jobs_and_marks_response_owners() -> None:
     rows = [
-        _row("tool", {"operation": "tool_async", "tenant_id": "t1", "config": {"tool_call_id": " call "}}),
-        _row("text", json.dumps({"operation": "sub_agent_async", "tenant_id": "t1", "config": {}})),
+        _row("tool", {"operation": "tool_async", "config": {"tool_call_id": " call "}}),
+        _row("text", json.dumps({"operation": "sub_agent_async", "config": {}})),
         _row("bad-json", "{not json"),
         _row("not-dict", ["x"]),
-        _row("other-op", {"operation": "sentiment", "tenant_id": "t1"}),
-        _row("other-tenant", {"operation": "tool_async", "tenant_id": "t2", "config": {}}),
-        _row("blank-call", {"operation": "tool_async", "tenant_id": "t1", "config": {"tool_call_id": "  "}}),
+        _row("other-op", {"operation": "sentiment"}),
+        _row("legacy-label", {"operation": "tool_async", "tenant_id": "t2", "config": {}}),
+        _row("blank-call", {"operation": "tool_async", "config": {"tool_call_id": "  "}}),
     ]
 
-    parsed, response_ids = _parse_stale_job_metadata(rows, "t1")
+    parsed, response_ids = _parse_stale_job_metadata(rows)
 
-    assert list(parsed) == ["tool", "text", "blank-call"]
+    assert list(parsed) == ["tool", "text", "legacy-label", "blank-call"]
     assert parsed["text"][1] == {}
     assert response_ids == ["tool"]
 

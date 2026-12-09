@@ -85,7 +85,6 @@ async def running_child(state: CompletionIntent) -> tuple[str, job_store.BatchJo
                 [{"message": "Ask the parent which fiscal year to use."}],
                 job_store.JobMetadata(
                     operation="sub_agent_async",
-                    tenant_id=state.tenant,
                     config={
                         "agent_id": state.agent_id,
                         "conversation_id": state.cid,

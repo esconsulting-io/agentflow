@@ -437,7 +437,6 @@ async def _crashed_async_job(
         [{"tool_call_id": call_id, "tool_name": "background_tool", "input": {}}],
         JobMetadata(
             operation="tool_async",
-            tenant_id=get_current_tenant(),
             config={
                 "tool_call_id": call_id,
                 "tool_name": "background_tool",

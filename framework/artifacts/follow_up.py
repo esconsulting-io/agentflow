@@ -109,7 +109,6 @@ async def _enqueue_artifact_goal_job(
         config = {**config, KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY: knowledge_base_scope.to_payload()}
     metadata = JobMetadata(
         operation=operation,
-        tenant_id=tenant_id,
         config=config,
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         model_policy_overlay=model_policy_overlay,

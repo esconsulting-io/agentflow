@@ -171,7 +171,7 @@ async def test_knowledge_base_edit_and_index_job(author, source_kb, operation, s
     assert job["created_by_user_id"] == author.user_id
     metadata = parse_job_metadata(job)
     assert metadata["operation"] == f"kb_{operation}"
-    assert metadata["tenant_id"] == author.tenant_name
+    assert "tenant_id" not in metadata
     assert metadata["config"]["kb_id"] == kb.id
     repeated = await execute_resource_operation("update", "knowledge_base", kb.id, {"index_operation": operation})
     assert repeated["result"]["job_id"] == result["job_id"]

@@ -57,7 +57,6 @@ async def enqueue_goal_progress_follow_up(
     metadata = JobMetadata(
         operation=GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         config=request_payload,
-        tenant_id=get_current_tenant(),
         budget_context=capture_current_runtime_budget_context_payload(),
         idempotency_key=(
             f"{GOAL_PROGRESS_FOLLOW_UP_OPERATION}:{snapshot.goal.id}:{snapshot.goal.version}:{reason_key}"
@@ -77,7 +76,7 @@ async def enqueue_goal_progress_follow_up(
             "goal_id": snapshot.goal.id,
             "goal_version": snapshot.goal.version,
             "reason_key": reason_key,
-            "tenant_id": metadata.tenant_id,
+            "tenant_id": get_current_tenant(),
             "user_id": run_user_id,
         },
     )

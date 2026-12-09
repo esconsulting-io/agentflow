@@ -380,7 +380,7 @@ async def test_worker_crash_mid_creation_is_recovered_by_the_batch_store(cleanup
             {"past": datetime.now(timezone.utc) - timedelta(minutes=5), "id": job_id},
         )
         await session.commit()
-    assert await recover_stale_batch_jobs(tenant_id=cleanup.tenant) == 1
+    assert await recover_stale_batch_jobs() == 1
     assert (await get_status(job_id))["status"] == "queued"
     monkeypatch.setattr(refresh, "_publish_created_files", finish)
 

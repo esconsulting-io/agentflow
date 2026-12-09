@@ -26,7 +26,6 @@ async def enqueue_slide_deck(file_id: str, *, tenant: str, user_id: str | None) 
             [],
             JobMetadata(
                 operation=OPERATION,
-                tenant_id=tenant,
                 idempotency_key=f"{OPERATION}:{file_id}",
                 config={"file_id": file_id},
                 runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),

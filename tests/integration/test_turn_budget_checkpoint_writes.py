@@ -38,7 +38,6 @@ async def test_equal_checkpoints_skip_rewrite_but_changed_budget_and_lost_claim_
         [{}],
         JobMetadata(
             operation="sub_agent_async",
-            tenant_id=processing_tenant,
             config=(
                 {"event_wait": {"state": "bound", "executing_agent_id": "checkpoint-agent", "binding_id": str(uuid4())}}
                 if native_wait

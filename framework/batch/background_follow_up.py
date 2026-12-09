@@ -239,7 +239,6 @@ async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, jo
                     WHERE parent.id = {_PARENT_JOB_ID_SQL}
                       AND parent.created_by_user_id = batch_jobs.created_by_user_id
                       AND parent.status IN ('queued', 'processing')
-                      AND parent.metadata->>'tenant_id' = batch_jobs.metadata->>'tenant_id'
                       AND parent.metadata->'config'->>'conversation_id'
                           = batch_jobs.metadata->'config'->>'conversation_id'
                       AND parent.metadata->'config'->>'tool_call_id' = batch_jobs.metadata->'config'->>'parent_call_id'

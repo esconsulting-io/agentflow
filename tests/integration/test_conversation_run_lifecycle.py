@@ -349,7 +349,6 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     await read_subtree_cancellation_results(
                         session,
                         [job_id],
-                        tenant_id=state.tenant,
                         user_id=state.owner,
                     )
                 )[job_id]
@@ -439,7 +438,6 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                     [],
                                     job_store.JobMetadata(
                                         operation="sub_agent_async",
-                                        tenant_id=state.tenant,
                                         config={
                                             "agent_id": state.agent_id,
                                             "conversation_id": owned_conversation.id,
@@ -486,7 +484,6 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                         [],
                                         job_store.JobMetadata(
                                             operation="sub_agent_async",
-                                            tenant_id=state.tenant,
                                             config={
                                                 "agent_id": state.agent_id,
                                                 "conversation_id": owned_conversation.id,

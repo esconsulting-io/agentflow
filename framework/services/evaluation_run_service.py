@@ -981,7 +981,6 @@ class EvaluationRunService:
     ) -> dict[str, Any] | None:
         job = await find_job_by_idempotency_key(
             user_id=caller.user_id,
-            tenant_id=caller.tenant_name,
             idempotency_key=idempotency_key,
         )
         if job is None:
@@ -1035,7 +1034,6 @@ class EvaluationRunService:
             items=list(work_items),
             metadata=JobMetadata(
                 operation="evaluation_run",
-                tenant_id=execution_principal.tenant_name,
                 idempotency_key=idempotency_key,
                 config={
                     "run_id": run_id,

@@ -2093,7 +2093,6 @@ async def generate_agent_lab_recommendations(
             attempt_id=attempt_id,
             evidence_part_id=evidence_part_id,
             user_id=current_user.user_id,
-            tenant_id=tenant_id,
             budget_context=funding,
             model_policy_overlay=capture_runtime_model_policy_overlay(current_user),
             analyst_model_id=request.analyst_model_id,

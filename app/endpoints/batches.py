@@ -117,14 +117,8 @@ class BackgroundSubAgentTaskListResponse(BaseModel):
 
 
 def _require_batch_owner(job: dict, current_user: AuthenticatedPrincipal) -> None:
-    """Require matching owner and reject cross-tenant rows when tenant metadata is present."""
+    """Require the matching owner; the job was read from the caller's own tenant database."""
     if job.get("created_by_user_id") != current_user.user_id:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
-    metadata = parse_metadata_dict(job.get("metadata"))
-    tenant_id = metadata.get("tenant_id") if metadata else None
-    if tenant_id is None:
-        return
-    if tenant_id != current_user.tenant_name:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
 
 
@@ -424,7 +418,6 @@ async def list_batches(
     normalized_operation = "label" if operation == "classify" else operation
     jobs, total = await list_jobs(
         user_id=current_user.user_id,
-        tenant_id=current_user.tenant_name,
         status=status,
         operation=normalized_operation,
         offset=offset,
@@ -465,7 +458,6 @@ async def list_background_sub_agent_tasks(
         raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id cannot include leading or trailing whitespace")
     jobs, total = await list_jobs(
         user_id=current_user.user_id,
-        tenant_id=current_user.tenant_name,
         operation="sub_agent_async",
         conversation_id=conversation_id,
         offset=offset,

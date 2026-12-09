@@ -906,7 +906,6 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
         await session.execute(
             sa.insert(CACHED_RESULTS_TABLE).values(
                 id=cache_id,
-                tenant_id=os.environ["TENANT"],
                 conversation_id=conversation_id,
                 data=source.output_data,
                 tool_name=source.tool_name,
@@ -1658,7 +1657,6 @@ async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
             [
                 {
                     "id": ref,
-                    "tenant_id": os.environ["TENANT"],
                     "conversation_id": conversation_id,
                     "tool_name": "execute_sql",
                     "tool_call_id": part.call_id,

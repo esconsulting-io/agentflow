@@ -339,7 +339,6 @@ async def create_completed_sub_agent_source(
     request_id = build_execution_part_id(state.cid, call_id)
     metadata = job_store.JobMetadata(
         operation="sub_agent_async",
-        tenant_id=state.tenant,
         config={
             "agent_id": state.agent_id if agent_id is None else agent_id,
             "conversation_id": state.cid,

@@ -78,7 +78,6 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
         [],
         JobMetadata(
             operation=operation,
-            tenant_id=processing_tenant,
             config={
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,
@@ -237,7 +236,7 @@ async def test_lost_dispatch_is_polled_and_duplicate_completion_does_not_repeat_
     async with completion.db.async_session_factory() as session:
         assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
     worker = BatchJobWorker(tenant=completion.tenant)
-    pending = await get_pending_jobs(tenant_id=completion.tenant, include_request_payload=False)
+    pending = await get_pending_jobs(include_request_payload=False)
     job = next(job for job in pending if job["id"] == rows[0]["id"])
     await worker._process_job(job)
     await asyncio.gather(*worker._async_job_tasks.values())
@@ -411,7 +410,7 @@ async def test_retry_after_completed_root_output_reuses_seed_without_running_the
     first = (await follow_up_rows(completion))[0]
     assert first["status"] == "queued"
     assert first["run_after"] is not None
-    assert job["id"] not in {pending["id"] for pending in await get_pending_jobs(completion.tenant)}
+    assert job["id"] not in {pending["id"] for pending in await get_pending_jobs()}
     monkeypatch.setattr(
         "framework.services.goal_follow_up_context.GoalService.get_active_goal",
         AsyncMock(side_effect=RuntimeError("goal state unavailable after delivery")),

@@ -432,7 +432,6 @@ async def resume_root_writer_for_approval_in_session(session: Any, authority: An
         or request.user_id != row["user_id"]
         or request.conversation_id != row["conversation_id"]
         or request.call_id != config.get("tool_call_id")
-        or job["metadata"].get("tenant_id") != authority.tenant_name
         or job["created_by_user_id"] != row["user_id"]
     ):
         raise _lost("Foreground approval recipient or dispatch binding changed")
@@ -511,7 +510,6 @@ async def resume_root_writer_for_continuation_in_session(session: Any, authority
         or fence["revoked_response_root_call_ids"]
         or fence["response_root_call_ids"] != [row["root_call_id"]]
         or job["created_by_user_id"] != row["user_id"]
-        or job["metadata"].get("tenant_id") != authority.tenant_name
         or config.get("run_id") != run_id
         or config.get("conversation_id") != authority.conversation_id
         or config.get("root_call_id") != row["root_call_id"]
@@ -664,7 +662,6 @@ def _require_scheduling_claim(row: Any, claim: BatchJobOwnership, conversation_i
     if (
         not isinstance(metadata, dict)
         or not is_internal_wake_operation(metadata.get("operation"))
-        or metadata.get("tenant_id") != resolved_tenant_name()
         or not isinstance(config, dict)
         or config.get("conversation_id") != conversation_id
         or row["status"] != "processing"
@@ -1272,7 +1269,7 @@ async def load_recovered_job_settlements_in_session(
 
 
 def _reclaimed_sub_agent_scope(
-    row: Mapping[str, Any], *, tenant_name: str, async_job_id: Callable[[str, str, str], str], job_id_prefix: str
+    row: Mapping[str, Any], *, async_job_id: Callable[[str, str, str], str], job_id_prefix: str
 ) -> dict[str, Any]:
     """Validate one reclaimed sub-agent job against its queued recovery evidence and return its request scope."""
     metadata = row["metadata"]
@@ -1288,7 +1285,6 @@ def _reclaimed_sub_agent_scope(
         or row["lease_expires_at"] is not None
         or row["heartbeat_at"] is not None
         or row["abandonment_reason"] != "lease_expired"
-        or metadata.get("tenant_id") != tenant_name
         or not isinstance(config, dict)
     ):
         raise _lost("Reclaimed sub-agent job no longer matches its queued recovery evidence")
@@ -1340,9 +1336,7 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
         return []
 
     scopes = [
-        _reclaimed_sub_agent_scope(
-            row, tenant_name=tenant_name, async_job_id=async_job_id, job_id_prefix=SUB_AGENT_ASYNC_JOB_ID_PREFIX
-        )
+        _reclaimed_sub_agent_scope(row, async_job_id=async_job_id, job_id_prefix=SUB_AGENT_ASYNC_JOB_ID_PREFIX)
         for row in sorted(reclaimed_jobs, key=lambda row: row["id"])
     ]
     conversation_ids = sorted({scope["conversation_id"] for scope in scopes})
@@ -1449,8 +1443,8 @@ async def _terminal_job_settlement_in_session(
         raise _lost("Terminal settlement cannot adopt another transaction or tenant")
     metadata = json.loads(source.metadata_json)
     _identity(source.owner_id)
-    if not isinstance(metadata, dict) or metadata.get("tenant_id") != source.tenant_name:
-        raise _lost("Terminal settlement does not own the job tenant")
+    if not isinstance(metadata, dict):
+        raise _lost("Terminal settlement job has no metadata")
     config = metadata.get("config")
     operation = metadata.get("operation")
     if not isinstance(config, dict) or operation not in {"tool_async", "sub_agent_async"}:
@@ -1617,7 +1611,6 @@ async def reclaimed_sub_agent_nested_request_settlement_in_session(
     if (
         not isinstance(metadata, dict)
         or canonical_json_bytes(metadata) != source.job_metadata_json
-        or metadata.get("tenant_id") != source.tenant_name
         or metadata.get("operation") != "sub_agent_async"
         or not isinstance(config, dict)
         or _identity(config.get("conversation_id")) != source.conversation_id

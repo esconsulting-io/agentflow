@@ -27,7 +27,7 @@ async def test_short_lease_root_wakes_cannot_escape_the_failed_attempt_cap(proce
             job_id,
             canonical_test_user_id("wake-recovery-owner"),
             [],
-            job_store.JobMetadata(operation=operation, tenant_id=processing_tenant, config={}),
+            job_store.JobMetadata(operation=operation, config={}),
         )
 
     async def rows():
@@ -61,7 +61,7 @@ async def test_short_lease_root_wakes_cannot_escape_the_failed_attempt_cap(proce
             )
         # The generic path neither requeues these wakes forever nor consumes the
         # row before the canonical async recovery can count its failed attempt.
-        assert await job_store.recover_stale_batch_jobs(tenant_id=processing_tenant) == 0
+        assert await job_store.recover_stale_batch_jobs() == 0
         assert await async_job_recovery.recover_stale_async_jobs(tenant_id=processing_tenant) == len(jobs)
         recovered = await rows()
         assert all(row["failed_attempts"] == attempt for row in recovered)

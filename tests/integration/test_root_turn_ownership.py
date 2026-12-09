@@ -351,7 +351,6 @@ async def test_async_job_admission_requires_its_live_root_in_the_insertion_trans
                     "root_call_id": grant.root_call_id,
                     "parent_call_id": parent_call_id,
                 },
-                tenant_id=grant.authority.tenant_name,
                 model_policy_overlay=None,
                 runtime_scope_snapshot=None,
             ),

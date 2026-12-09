@@ -180,12 +180,10 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope(recovered):
     ):
         await worker.poll()
 
-    recover_batch_mock.assert_awaited_once_with(tenant_id="tenant_a")
+    recover_batch_mock.assert_awaited_once_with()
     recover_async_mock.assert_awaited_once_with(tenant_id="tenant_a")
-    claim_submitted_provider_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a")
-    get_pending_jobs_mock.assert_awaited_once_with(
-        tenant_id="tenant_a", include_request_payload=False, prefer_interactive=True
-    )
+    claim_submitted_provider_jobs_mock.assert_awaited_once_with()
+    get_pending_jobs_mock.assert_awaited_once_with(include_request_payload=False, prefer_interactive=True)
     recovery_events = [
         event for event in metrics.increment.call_args_list if event.args[0] == "worker.batch.stale_jobs_recovered"
     ]
@@ -300,9 +298,7 @@ async def test_batch_worker_continues_after_provider_poll_failure():
         await worker.poll()
 
     assert poll_provider_mock.await_count == 2
-    get_pending_jobs_mock.assert_awaited_once_with(
-        tenant_id="tenant_a", include_request_payload=False, prefer_interactive=True
-    )
+    get_pending_jobs_mock.assert_awaited_once_with(include_request_payload=False, prefer_interactive=True)
 
 
 async def test_batch_worker_marks_failed_when_dispatch_raises():

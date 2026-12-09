@@ -39,12 +39,6 @@ def _job(owner_id: str | None = canonical_test_user_id("auth0|owner")) -> dict:
     }
 
 
-def _job_with_tenant(tenant_id: str, owner_id: str | None = canonical_test_user_id("auth0|owner")) -> dict:
-    job = _job(owner_id)
-    job["metadata"] = {"tenant_id": tenant_id}
-    return job
-
-
 async def test_get_batch_status_hides_non_owner_job():
     with (
         patch.object(
@@ -80,17 +74,6 @@ async def test_get_batch_status_allows_owner_job_without_tenant_metadata(metadat
     assert response.created_by_user_id == canonical_test_user_id("auth0|owner")
 
 
-async def test_get_batch_status_hides_same_user_job_from_other_tenant():
-    with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job_with_tenant("tenant-b"))),
-        pytest.raises(HTTPException) as exc_info,
-    ):
-        await batches.get_batch_status("batch-1", current_user=_user())
-
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "Job not found"
-
-
 async def test_get_batch_output_hides_non_owner_and_does_not_read_results():
     get_results = AsyncMock(return_value=[{"ok": True}])
     with (
@@ -114,12 +97,10 @@ async def test_get_batch_status_allows_owner():
     assert response.created_by_user_id == canonical_test_user_id("auth0|owner")
 
 
-@pytest.mark.parametrize("owner", ["owner", "other-user", "other-tenant"])
+@pytest.mark.parametrize("owner", ["owner", "other-user"])
 async def test_kb_upload_status_exposes_extraction_outcomes_only_to_owner(owner):
-    job = _job(canonical_test_user_id(f"auth0|{'owner' if owner == 'other-tenant' else owner}"))
+    job = _job(canonical_test_user_id(f"auth0|{owner}"))
     job.update(total_items=3, processed_items=3)
-    if owner == "other-tenant":
-        job["metadata"]["tenant_id"] = "tenant-b"
     job["metadata"]["operation"] = "kb_ingest"
     count_items = AsyncMock(return_value={"indexed_items": 1, "empty_items": 1, "failed_items": 1})
     with (
@@ -197,19 +178,6 @@ async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
         patch.object(
             batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|someone_else")))
         ),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot),
-        pytest.raises(HTTPException) as exc_info,
-    ):
-        await batches.stream_batch_status("batch-1", current_user=_user())
-
-    assert exc_info.value.status_code == 404
-    acquire_slot.assert_not_awaited()
-
-
-async def test_stream_batch_status_hides_other_tenant_before_acquiring_sse_slot():
-    acquire_slot = AsyncMock(return_value=True)
-    with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job_with_tenant("tenant-b"))),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot),
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -403,7 +371,6 @@ async def test_list_batches_filters_to_current_user_and_paginates():
     # the canonical name.
     list_jobs.assert_awaited_once_with(
         user_id=canonical_test_user_id("auth0|owner"),
-        tenant_id="tenant-a",
         status="completed",
         operation="label",
         offset=1,

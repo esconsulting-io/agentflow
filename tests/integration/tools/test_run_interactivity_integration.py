@@ -236,7 +236,6 @@ async def test_async_job_question_returns_at_once_and_is_durable(processing_tena
                 [{"tool_call_id": call_id, "tool_name": "ask_question", "input": {"questions": [_QUESTION]}}],
                 JobMetadata(
                     operation="tool_async",
-                    tenant_id=processing_tenant,
                     config={
                         "tool_call_id": call_id,
                         "tool_name": "ask_question",

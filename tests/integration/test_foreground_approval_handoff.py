@@ -152,7 +152,6 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
                 items=[],
                 metadata=JobMetadata(
                     operation="foreground_approval",
-                    tenant_id=grant.authority.tenant_name,
                     config={
                         "conversation_id": conversation.id,
                         "run_id": run_id,

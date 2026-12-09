@@ -100,9 +100,7 @@ async def queue_teams_turn(*, tenant_id: str, request: TeamsTurnJob) -> str | No
                 job_id=job_id,
                 user_id=None,
                 items=[],
-                metadata=JobMetadata(
-                    operation="teams_turn", tenant_id=tenant_id, config=request.model_dump(mode="json")
-                ),
+                metadata=JobMetadata(operation="teams_turn", config=request.model_dump(mode="json")),
             )
             await session.commit()
     return job_id

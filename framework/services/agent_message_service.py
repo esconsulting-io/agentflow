@@ -155,7 +155,6 @@ async def queue_agent_message(
             items=[{}],
             metadata=JobMetadata(
                 operation=AGENT_MESSAGE_OPERATION,
-                tenant_id=tenant_id,
                 config=request.model_dump(),
                 idempotency_key=job_id,
                 budget_context=budget,
@@ -368,7 +367,6 @@ async def send_task_message(
                     sa.select(
                         sa.exists().where(
                             BatchJob.created_by_user_id == scope.user_id,
-                            BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
                             BatchJob.operation == "sub_agent_async",
                             BatchJob.job_metadata["config"]["conversation_id"].astext == job.conversation_id,
                             BatchJob.job_metadata["config"]["tool_call_id"].astext == existing.parent_call_id,

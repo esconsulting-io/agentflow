@@ -22,7 +22,7 @@ from framework.batch.job_store import (
     lock_processing_claim_in_session,
 )
 from framework.context.tool_context import bind_tool_runtime_scopes, get_auth_principal
-from framework.database.connection import get_async_session, resolved_tenant_name
+from framework.database.connection import get_async_session
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
@@ -485,7 +485,6 @@ async def prepare_foreground_approval(
             items=[],
             metadata=JobMetadata(
                 operation=FOREGROUND_APPROVAL_OPERATION,
-                tenant_id=resolved_tenant_name(),
                 idempotency_key=job_id,
                 budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
                 model_policy_overlay=capture_current_runtime_model_policy_overlay(),

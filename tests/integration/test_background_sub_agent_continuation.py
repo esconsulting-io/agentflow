@@ -142,7 +142,6 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             JobMetadata(
                 operation="sub_agent_async",
                 config=config,
-                tenant_id=tenant,
                 model_policy_overlay=None,
                 runtime_scope_snapshot=None,
             ),
@@ -384,7 +383,6 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
                     "scoped_history": [],
                     "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
                 },
-                tenant_id=tenant,
                 model_policy_overlay=None,
                 runtime_scope_snapshot=None,
             ),
@@ -501,7 +499,6 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
                     "depth": 1,
                     "request_context": RuntimeContext(memory_enabled=True, background_task_id=job_id).to_payload(),
                 },
-                tenant_id=tenant,
                 model_policy_overlay=None,
                 runtime_scope_snapshot=None,
             ),
@@ -617,7 +614,6 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         JobMetadata(
             operation="sub_agent_async",
             config=config,
-            tenant_id=get_current_tenant(),
             model_policy_overlay=None,
             runtime_scope_snapshot=None,
         ),
@@ -682,7 +678,6 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 JobMetadata(
                     operation="sub_agent_async",
                     config=config,
-                    tenant_id=tenant,
                     model_policy_overlay=None,
                     runtime_scope_snapshot=None,
                 ),
@@ -725,7 +720,6 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 JobMetadata(
                     operation="sub_agent_async",
                     config={**config, "tool_call_id": runnable_call},
-                    tenant_id=tenant,
                     model_policy_overlay=None,
                     runtime_scope_snapshot=None,
                 ),
@@ -740,7 +734,6 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                     JobMetadata(
                         operation="sub_agent_async",
                         config={**config, "tool_call_id": malformed_call, field: 123},
-                        tenant_id=tenant,
                         model_policy_overlay=None,
                         runtime_scope_snapshot=None,
                     ),

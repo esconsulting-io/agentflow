@@ -43,7 +43,6 @@ from framework.batch.job_store import (
 )
 from framework.batch.provider_batch_recovery import (
     ProviderBatchRecoveryConflictError,
-    ProviderBatchRecoveryNotFoundError,
     attach_provider_batch_submission,
     list_ambiguous_provider_batch_submissions,
 )
@@ -82,7 +81,6 @@ async def _create_job(job_id: str, *, execution_mode: str = "local") -> None:
         [{"value": "input"}],
         JobMetadata(
             operation="completion",
-            tenant_id=os.environ["TENANT"],
             config=config,
         ),
     )
@@ -101,7 +99,7 @@ async def test_heartbeat_only_allows_its_own_finished_attempt(
     winner = original
     if settlement != "own_completion":
         await _expire(batch_job_id)
-        await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"])
+        await recover_stale_batch_jobs()
         winner = await mark_processing(batch_job_id)
         assert winner is not None
     assert await mark_completed(winner)
@@ -139,7 +137,6 @@ async def test_claimed_creation_translates_idempotency_race_to_domain_error(
     """Simultaneous inserts surface one domain conflict, never a driver error."""
     metadata = JobMetadata(
         operation="conversation_compression",
-        tenant_id=os.environ["TENANT"],
         idempotency_key=f"claim-fencing-idempotency-{batch_job_id}",
         config={"managed_by": "request_task"},
     )
@@ -228,7 +225,7 @@ async def test_reclaimed_job_rejects_every_old_claim_mutation(batch_job_id: str)
     claim_a = await mark_processing(batch_job_id)
     assert claim_a is not None
     await _expire(batch_job_id)
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_batch_jobs() == 1
     assert not await fail_queued_job_if_generation(
         job_id=batch_job_id,
         claim_generation=claim_a.generation - 1,
@@ -258,7 +255,7 @@ async def test_evaluation_run_job_without_run_id_is_rejected_at_enqueue(batch_jo
             batch_job_id,
             _TEST_USER_ID,
             [{"value": "input"}],
-            JobMetadata(operation="evaluation_run", tenant_id=os.environ["TENANT"], config={}),
+            JobMetadata(operation="evaluation_run", config={}),
         )
 
     db = await get_database()
@@ -273,7 +270,6 @@ async def test_failed_goal_wake_requeues_once_for_same_actor_and_fences_previous
         operation="goal_progress_follow_up",
         idempotency_key=batch_job_id,
         config={"reason_key": "deadline_overdue"},
-        tenant_id=os.environ["TENANT"],
     )
 
     async def enqueue(actor: str = _TEST_USER_ID):
@@ -328,7 +324,7 @@ async def test_heartbeat_renews_same_claim_and_prevents_recovery(batch_job_id: s
     row = await _job_row(batch_job_id)
     assert row["heartbeat_at"] is not None
     assert row["lease_expires_at"] - row["heartbeat_at"] == lease_duration
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 0
+    assert await recover_stale_batch_jobs() == 0
     assert (await _job_row(batch_job_id))["claim_token"] == claim.token
 
 
@@ -364,18 +360,17 @@ async def test_skewed_worker_clocks_cannot_shift_queue_deadlines_or_revive_an_ex
         def now(cls, tz=None):
             return datetime.now(tz) + cls.skew
 
-    tenant = os.environ["TENANT"]
     monkeypatch.setattr(job_store, "datetime", WorkerClock)
     await _create_job(batch_job_id)
     claim = await mark_processing(batch_job_id)
     assert claim is not None
     assert abs(claim.lease_expires_at - datetime.now(timezone.utc) - timedelta(minutes=30)) < timedelta(seconds=10)
-    assert await recover_stale_batch_jobs(tenant_id=tenant) == 0
+    assert await recover_stale_batch_jobs() == 0
 
     WorkerClock.skew = -timedelta(days=1)
     assert await job_store.defer_processing_job(claim, "capacity busy", delay_seconds=60)
     WorkerClock.skew = timedelta(days=1)
-    assert all(row["id"] != batch_job_id for row in await job_store.get_pending_jobs(tenant))
+    assert all(row["id"] != batch_job_id for row in await job_store.get_pending_jobs())
     assert await mark_processing(batch_job_id) is None
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
@@ -387,7 +382,7 @@ async def test_skewed_worker_clocks_cannot_shift_queue_deadlines_or_revive_an_ex
     await _expire(batch_job_id)
     WorkerClock.skew = -timedelta(days=1)
     assert await refresh_processing_lease(claim) is None
-    assert await recover_stale_batch_jobs(tenant_id=tenant) == 1
+    assert await recover_stale_batch_jobs() == 1
     assert (await _job_row(batch_job_id))["status"] == "queued"
 
 
@@ -419,7 +414,7 @@ async def test_stale_recovery_skips_locked_candidate(batch_job_id: str) -> None:
     await lock_acquired.wait()
     try:
         recovered = await asyncio.wait_for(
-            recover_stale_batch_jobs(tenant_id=os.environ["TENANT"], limit=1),
+            recover_stale_batch_jobs(limit=1),
             timeout=5,
         )
         assert recovered == 1
@@ -455,7 +450,7 @@ async def test_reclaimed_job_rejects_old_claim_item_writes_atomically(batch_job_
     claim_a = await mark_processing(batch_job_id)
     assert claim_a is not None
     await _expire(batch_job_id)
-    await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"])
+    await recover_stale_batch_jobs()
     claim_b = await mark_processing(batch_job_id)
     assert claim_b is not None
 
@@ -623,7 +618,7 @@ async def test_retry_budget_is_independent_from_claim_generation(batch_job_id: s
     claim_2 = await mark_processing(batch_job_id)
     assert claim_2 is not None
     await _expire(batch_job_id)
-    await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"])
+    await recover_stale_batch_jobs()
     row = await _job_row(batch_job_id)
     assert row["failed_attempts"] == 1
     claim_3 = await mark_processing(batch_job_id)
@@ -644,7 +639,6 @@ async def test_reset_failed_job_restores_retry_budget_without_resetting_attempt_
 
     metadata = JobMetadata(
         operation="completion",
-        tenant_id=os.environ["TENANT"],
         config={"execution_mode": "local"},
     )
     assert await reset_failed_job_to_queued(
@@ -683,7 +677,7 @@ async def test_expired_provider_handoff_is_failed_as_ambiguous_not_resubmitted(b
     )
     await _expire(batch_job_id)
 
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_batch_jobs() == 1
     row = await _job_row(batch_job_id)
     assert row["status"] == "submission_unknown"
     assert row["abandonment_reason"] == "provider_submission_outcome_unknown"
@@ -698,7 +692,7 @@ async def test_provider_job_without_submission_checkpoint_is_safely_requeued(bat
     assert await mark_processing(batch_job_id) is not None
     await _expire(batch_job_id)
 
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_batch_jobs() == 1
     row = await _job_row(batch_job_id)
     assert row["status"] == "queued"
     assert row["abandonment_reason"] == "lease_expired"
@@ -724,10 +718,9 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
         dispatch_attempt=_DISPATCH_ATTEMPT,
     )
     await _expire(batch_job_id)
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_batch_jobs() == 1
 
     pending, total = await list_ambiguous_provider_batch_submissions(
-        tenant_id=os.environ["TENANT"],
         limit=10,
         offset=0,
     )
@@ -770,15 +763,6 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
         )
         == expected
     )
-    with pytest.raises(ProviderBatchRecoveryNotFoundError):
-        await attach_provider_batch_submission(
-            tenant_id="another-tenant",
-            job_id=batch_job_id,
-            provider_batch_id="batch-provider-123",
-            evidence_reference="provider-dashboard/batches/batch-provider-123",
-            actor_user_id=_TEST_USER_ID,
-            actor_principal_kind="human",
-        )
 
     duplicate_job_id = f"{batch_job_id}-duplicate"
     await _create_job(duplicate_job_id, execution_mode="provider_batch")
@@ -794,7 +778,7 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
         dispatch_attempt=_DISPATCH_ATTEMPT,
     )
     await _expire(duplicate_job_id)
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_batch_jobs() == 1
     with pytest.raises(ProviderBatchRecoveryConflictError, match="already attributed"):
         await attach_provider_batch_submission(
             tenant_id=os.environ["TENANT"],
@@ -850,7 +834,6 @@ async def test_async_recovery_requeues_unfinished_attempt_and_fences_old_worker(
         [{"value": "input"}],
         JobMetadata(
             operation="tool_async",
-            tenant_id=os.environ["TENANT"],
             config={"tool_call_id": f"missing-part-{batch_job_id}"},
         ),
     )
@@ -981,7 +964,6 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                     [{"task": "Run nested work"}],
                     JobMetadata(
                         operation="sub_agent_async",
-                        tenant_id=processing_tenant,
                         config={
                             "conversation_id": conversation_id,
                             "tool_call_id": child_call_id,
@@ -1041,7 +1023,6 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                     [{"input": "independent work"}],
                     JobMetadata(
                         operation="tool_async",
-                        tenant_id=processing_tenant,
                         config={
                             "conversation_id": conversation_id,
                             "tool_call_id": async_owned.call_id,
@@ -1181,7 +1162,6 @@ async def test_expired_self_managed_job_is_failed_not_replayed(batch_job_id: str
         [{"value": "input"}],
         JobMetadata(
             operation="conversation_compression",
-            tenant_id=os.environ["TENANT"],
             config={"managed_by": SELF_MANAGED_JOB_MARKER},
         ),
     )
@@ -1189,7 +1169,7 @@ async def test_expired_self_managed_job_is_failed_not_replayed(batch_job_id: str
     assert claim is not None
     await _expire(batch_job_id)
 
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_batch_jobs() == 1
     row = await _job_row(batch_job_id)
     assert row["status"] == "failed"
     assert row["processed_items"] == 1
@@ -1205,7 +1185,6 @@ async def test_expired_fail_policy_job_is_failed_not_replayed(batch_job_id: str)
         [{"force_rebuild": False}],
         JobMetadata(
             operation="system_kb_reindex",
-            tenant_id=os.environ["TENANT"],
             config={"stale_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY},
         ),
     )
@@ -1213,7 +1192,7 @@ async def test_expired_fail_policy_job_is_failed_not_replayed(batch_job_id: str)
     assert claim is not None
     await _expire(batch_job_id)
 
-    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert await recover_stale_batch_jobs() == 1
     row = await _job_row(batch_job_id)
     assert row["status"] == "failed"
     assert row["processed_items"] == 1
@@ -1230,7 +1209,7 @@ async def test_provider_results_require_submitted_authority(batch_job_id: str) -
         claim,
         {"provider": "openai", "provider_batch_id": "external-1"},
     )
-    provider_claims = await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"])
+    provider_claims = await claim_submitted_provider_jobs()
     provider_ownership = next(
         provider_claim.ownership
         for provider_claim in provider_claims
@@ -1309,7 +1288,6 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
         [{"value": "input"}],
         JobMetadata(
             operation=operation,
-            tenant_id=os.environ["TENANT"],
             budget_context=tenant_budget_context(os.environ["TENANT"]).model_dump(mode="json", by_alias=True),
             model_policy_overlay=None,
             runtime_scope_snapshot=RuntimeScopeSnapshot(
@@ -1372,7 +1350,6 @@ async def test_stopped_dispatch_expires_only_its_exact_process_claim_and_preserv
         [{"value": "input"}],
         JobMetadata(
             operation="tool_async",
-            tenant_id=os.environ["TENANT"],
             config={
                 "conversation_id": conversation_id,
                 "tool_call_id": call_id,

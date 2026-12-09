@@ -33,7 +33,6 @@ async def test_reindex_can_repeat_after_legacy_and_new_terminal_jobs(
         [{"force_rebuild": False}],
         JobMetadata(
             operation=SYSTEM_KB_REINDEX_OPERATION,
-            tenant_id=tenant_id,
             idempotency_key=SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY,
         ),
     )
@@ -73,10 +72,9 @@ async def test_reindex_can_repeat_after_legacy_and_new_terminal_jobs(
                 await session.execute(
                     sa.text(
                         "SELECT id, status, metadata->>'idempotency_key' AS key "
-                        "FROM batch_jobs WHERE metadata->>'tenant_id' = :tenant_id "
-                        "AND metadata->>'operation' = :operation"
+                        "FROM batch_jobs WHERE metadata->>'operation' = :operation"
                     ),
-                    {"tenant_id": tenant_id, "operation": SYSTEM_KB_REINDEX_OPERATION},
+                    {"operation": SYSTEM_KB_REINDEX_OPERATION},
                 )
             ).all()
         assert {row.id: row.status for row in rows} == {
@@ -88,10 +86,7 @@ async def test_reindex_can_repeat_after_legacy_and_new_terminal_jobs(
     finally:
         async with db.async_session_factory() as session:
             await session.execute(
-                sa.text(
-                    "DELETE FROM batch_jobs WHERE metadata->>'tenant_id' = :tenant_id "
-                    "AND metadata->>'operation' = :operation"
-                ),
-                {"tenant_id": tenant_id, "operation": SYSTEM_KB_REINDEX_OPERATION},
+                sa.text("DELETE FROM batch_jobs WHERE metadata->>'operation' = :operation"),
+                {"operation": SYSTEM_KB_REINDEX_OPERATION},
             )
             await session.commit()

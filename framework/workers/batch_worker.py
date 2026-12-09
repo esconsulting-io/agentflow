@@ -363,7 +363,7 @@ class BatchJobWorker:
         try:
             self._reap_finished_tasks()
 
-            recovered_batch_jobs = await recover_stale_batch_jobs(tenant_id=self.tenant)
+            recovered_batch_jobs = await recover_stale_batch_jobs()
             recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
             if recovered_batch_jobs or recovered_jobs:
                 _metrics.increment(
@@ -387,7 +387,7 @@ class BatchJobWorker:
             if settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED:
                 await reconcile_foreground_approval_lifecycle()
 
-            submitted_claims = await claim_submitted_provider_jobs(tenant_id=self.tenant)
+            submitted_claims = await claim_submitted_provider_jobs()
             for claim in submitted_claims:
                 try:
                     await self._poll_provider_job(claim)
@@ -404,7 +404,7 @@ class BatchJobWorker:
                     )
 
             pending_jobs = await get_pending_jobs(
-                tenant_id=self.tenant, include_request_payload=False, prefer_interactive=self._prefer_interactive
+                include_request_payload=False, prefer_interactive=self._prefer_interactive
             )
             if pending_jobs:
                 oldest_created_at = min(job["created_at"] for job in pending_jobs)

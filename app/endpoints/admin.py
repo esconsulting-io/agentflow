@@ -120,7 +120,7 @@ async def get_queue_depths(
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for queue diagnostics.")
     outbox, batch_jobs = await asyncio.gather(
         get_outbox_queue_depth(),
-        get_batch_queue_depth(tenant_id=current_user.tenant_name),
+        get_batch_queue_depth(),
     )
     return QueueDepthSnapshotResponse(
         outbox=QueueDepthResponse.model_validate(outbox),
@@ -164,7 +164,6 @@ async def list_admin_provider_batch_recoveries(
         detail="Tenant admin permission required for provider-batch recovery.",
     )
     items, total = await list_ambiguous_provider_batch_submissions(
-        tenant_id=current_user.tenant_name,
         limit=limit,
         offset=offset,
     )

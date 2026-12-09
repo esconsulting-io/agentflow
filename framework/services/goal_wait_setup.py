@@ -11,7 +11,7 @@ from framework.artifacts.json_contract import json_values_equal
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import JobMetadata, create_job_in_session, get_status, lock_processing_claim_in_session
 from framework.context.tool_context import build_internal_proxy_principal, build_service_principal, set_full_context
-from framework.database.connection import get_async_session, get_database, resolved_tenant_name, tenant_context
+from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import BatchJob
 from framework.exceptions import ToolError
 from framework.execution.runtime_budget_snapshot import (
@@ -104,7 +104,6 @@ async def request_durable_goal_wait(payload: GoalContinuationCreate, *, primitiv
             items=[],
             metadata=JobMetadata(
                 operation=GOAL_WAIT_SETUP_OPERATION,
-                tenant_id=resolved_tenant_name(),
                 idempotency_key=job_id,
                 budget_context=capture_current_runtime_budget_context_payload(),
                 model_policy_overlay=capture_current_runtime_model_policy_overlay(),
@@ -169,8 +168,8 @@ async def process_goal_wait_setup_job(
                 await lock_processing_claim_in_session(session, claim)
                 job: Any = await session.get(BatchJob, job_id)
                 config = job.job_metadata["config"]
-                if job.created_by_user_id != user_id or job.job_metadata["tenant_id"] != tenant_id:
-                    raise PermissionError("Goal setup changed actor or tenant")
+                if job.created_by_user_id != user_id:
+                    raise PermissionError("Goal setup changed actor")
                 request = _WORKFLOW_EVENT_WAIT_REQUEST_ADAPTER.validate_python(config["request"])
                 if request.user_id != user_id or job_id != goal_wait_setup_job_id(request.continuation_id):
                     raise PermissionError("Goal setup lost its exact request identity")

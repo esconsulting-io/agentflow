@@ -258,7 +258,7 @@ async def _quarantine_invalid_metadata_jobs(session: Any, stale_jobs: list[Any],
 
 
 def _parse_stale_job_metadata(
-    stale_jobs: list[Any], tenant_id: str | None
+    stale_jobs: list[Any],
 ) -> tuple[dict[str, tuple[dict[str, Any], dict[str, Any]]], list[str]]:
     """Parse recoverable jobs' metadata; return them by id plus the ids that own a tool call response."""
     parsed_jobs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
@@ -278,12 +278,9 @@ def _parse_stale_job_metadata(
             continue
 
         operation = metadata.get("operation")
-        metadata_tenant_id = metadata.get("tenant_id")
         raw_config = metadata.get("config")
         config: dict[str, Any] = raw_config if isinstance(raw_config, dict) else {}
         if operation not in _ASYNC_RECOVERY_OPERATIONS:
-            continue
-        if tenant_id is not None and metadata_tenant_id != tenant_id:
             continue
 
         job_id = str(row.id)
@@ -342,9 +339,7 @@ def _recovery_candidate(
     )
 
 
-async def _load_recovery_candidates(
-    session: Any, stale_jobs: list[Any], tenant_id: str | None
-) -> list[_StaleAsyncRecoveryCandidate]:
+async def _load_recovery_candidates(session: Any, stale_jobs: list[Any]) -> list[_StaleAsyncRecoveryCandidate]:
     """Summarize each valid stale job's items and classify it as requeue or terminal."""
     stale_job_ids = [str(row.id) for row in stale_jobs]
     summary_result = await session.execute(
@@ -352,7 +347,7 @@ async def _load_recovery_candidates(
         {"job_ids": stale_job_ids},
     )
     item_summaries = {str(summary.job_id): summary for summary in summary_result.fetchall()}
-    parsed_jobs, response_job_ids = _parse_stale_job_metadata(stale_jobs, tenant_id)
+    parsed_jobs, response_job_ids = _parse_stale_job_metadata(stale_jobs)
     item_rows_by_job_id = await _load_response_item_rows(session, response_job_ids)
 
     candidates: list[_StaleAsyncRecoveryCandidate] = []
@@ -630,13 +625,7 @@ async def _settle_recovered_request(
         )
     if completed_part is None:
         raise ValueError(f"Background execution part not found: {part_id}")
-    metadata_tenant_id = candidate.metadata.get("tenant_id")
-    changed_conversations.add(
-        (
-            metadata_tenant_id if isinstance(metadata_tenant_id, str) else tenant_id,
-            str(request_row.conversation_id),
-        )
-    )
+    changed_conversations.add((tenant_id, str(request_row.conversation_id)))
     if status in {"completed", "failed"}:
         await _enqueue_recovered_follow_up(
             session,
@@ -755,13 +744,14 @@ async def recover_stale_async_jobs(
         raise ValueError("Stale async recovery limit must be positive")
     if tenant_id is not None and tenant_id != get_current_tenant():
         raise ValueError("Stale recovery must target the active tenant database")
+    tenant_id = get_current_tenant()
     db = await get_database()
     recovered = 0
     changed_conversations: ChangedConversations = set()
     follow_up_outbox_rows: FollowUpOutboxRows = []
     async with db.async_session_factory() as session:
         try:
-            stale_jobs = await _select_stale_async_jobs_in_session(session, tenant_id=tenant_id, limit=limit)
+            stale_jobs = await _select_stale_async_jobs_in_session(session, limit=limit)
             if not stale_jobs:
                 await session.commit()
                 return 0
@@ -772,7 +762,7 @@ async def recover_stale_async_jobs(
             if not stale_jobs:
                 await session.commit()
                 return recovered
-            candidates = await _load_recovery_candidates(session, stale_jobs, tenant_id)
+            candidates = await _load_recovery_candidates(session, stale_jobs)
 
             requeue_candidates = [candidate for candidate in candidates if candidate.status is None]
             terminal_candidates = [candidate for candidate in candidates if candidate.status is not None]

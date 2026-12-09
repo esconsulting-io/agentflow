@@ -197,7 +197,6 @@ async def submit_uploaded_source_job(
             metadata=JobMetadata(
                 operation="kb_ingest",
                 config={"kb_id": str(kb_id)},
-                tenant_id=tenant_id,
                 budget_context=budget_context.model_dump(mode="json", by_alias=True),
                 runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             ),
@@ -246,7 +245,6 @@ async def submit_failed_source_retry_job(
             metadata=JobMetadata(
                 operation="kb_ingest",
                 config={"kb_id": str(kb_id)},
-                tenant_id=tenant_id,
                 budget_context=budget_context.model_dump(mode="json", by_alias=True),
                 runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             ),

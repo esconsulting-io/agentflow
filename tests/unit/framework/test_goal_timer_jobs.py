@@ -85,7 +85,6 @@ async def test_enqueue_goal_timer_persists_branch_identity_and_wake_payload(
 ) -> None:
     create_job = AsyncMock()
     monkeypatch.setattr(goal_timer_jobs, "create_job", create_job)
-    monkeypatch.setattr(goal_timer_jobs, "get_current_tenant", lambda: "tenant_1")
     set_full_context_fixture(None, "tenant_1", "auth0|owner")
     run_after = datetime.fromisoformat("2026-07-30T09:00:00-05:00")
     payload = {"branch_id": "check_in", "purpose": "Reassess"}

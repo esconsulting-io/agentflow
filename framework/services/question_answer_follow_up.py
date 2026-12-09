@@ -66,7 +66,6 @@ async def enqueue_question_answer_follow_up_job(
     job_id = question_answer_follow_up_job_id(request_id)
     metadata = JobMetadata(
         operation=QUESTION_ANSWER_FOLLOW_UP_OPERATION,
-        tenant_id=tenant_id,
         config={"conversation_id": conversation_id, "request_id": request_id},
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         model_policy_overlay=model_policy_overlay,

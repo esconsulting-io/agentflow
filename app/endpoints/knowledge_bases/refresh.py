@@ -122,12 +122,7 @@ def _validated_index_job(job: dict[str, Any], *, kb_id: str, tenant_id: str, kin
     except (TypeError, ValueError) as exc:
         raise ApiError(status.HTTP_404_NOT_FOUND, kind.error_code("not_found"), f"{kind.label} job not found") from exc
     config = metadata.get("config")
-    if (
-        metadata.get("operation") != kind.operation
-        or metadata.get("tenant_id") != tenant_id
-        or not isinstance(config, dict)
-        or config.get("kb_id") != kb_id
-    ):
+    if metadata.get("operation") != kind.operation or not isinstance(config, dict) or config.get("kb_id") != kb_id:
         raise ApiError(status.HTTP_404_NOT_FOUND, kind.error_code("not_found"), f"{kind.label} job not found")
     return job
 

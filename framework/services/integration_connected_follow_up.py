@@ -108,7 +108,6 @@ async def enqueue_integration_connected_follow_up(payload: JsonObject) -> str:
         [],
         JobMetadata(
             operation=INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION,
-            tenant_id=tenant_id,
             config={"conversation_id": payload["conversation_id"], "request_id": request_id},
             budget_context=require_runtime_budget_context(payload, owner="integration-connected follow-up").model_dump(
                 mode="json", by_alias=True

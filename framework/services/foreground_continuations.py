@@ -10,7 +10,7 @@ from config import settings
 from framework.batch.job_store import JobMetadata, create_job_in_session, current_job_claim
 from framework.cancellation import owned_call_cancellation_outcome
 from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_async_session, resolved_tenant_name
+from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart, ForegroundContinuation
 from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_context import RuntimeContext
@@ -150,7 +150,6 @@ async def save_foreground_join(
             items=[],
             metadata=JobMetadata(
                 operation=OPERATION,
-                tenant_id=resolved_tenant_name(),
                 idempotency_key=job_id,
                 budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
                 model_policy_overlay=capture_current_runtime_model_policy_overlay(),

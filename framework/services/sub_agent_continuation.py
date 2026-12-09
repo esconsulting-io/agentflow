@@ -117,7 +117,6 @@ async def continue_sub_agent(
         metadata=JobMetadata(
             operation="sub_agent_async",
             config=resumed_config,
-            tenant_id=runtime.identity.tenant_id,
             budget_context=capture_current_runtime_budget_context_payload(),
             model_policy_overlay=job.model_policy_overlay,
             runtime_scope_snapshot=job.runtime_scope_snapshot,

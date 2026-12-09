@@ -111,7 +111,6 @@ async def _create_submitted_provider_job(job_id: str) -> None:
         [{"content": "Classify this message"}],
         JobMetadata(
             operation="completion",
-            tenant_id=tenant_id,
             config={
                 "execution_mode": "provider_batch",
                 "operation": "sentiment",
@@ -208,8 +207,8 @@ async def test_two_concurrent_pollers_claim_disjoint_submitted_jobs(provider_job
         await _create_submitted_provider_job(job_id)
 
     first, second = await asyncio.gather(
-        claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=2),
-        claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=2),
+        claim_submitted_provider_jobs(limit=2),
+        claim_submitted_provider_jobs(limit=2),
     )
     first_ids = {claim.ownership.job_id for claim in first}
     second_ids = {claim.ownership.job_id for claim in second}
@@ -227,7 +226,7 @@ async def test_expired_poll_is_reclaimed_and_every_stale_owner_write_is_rejected
 ) -> None:
     job_id = provider_job_ids[0]
     await _create_submitted_provider_job(job_id)
-    claim_a = (await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1))[0].ownership
+    claim_a = (await claim_submitted_provider_jobs(limit=1))[0].ownership
 
     class AheadClock(datetime):
         @classmethod
@@ -235,7 +234,7 @@ async def test_expired_poll_is_reclaimed_and_every_stale_owner_write_is_rejected
             return datetime.now(tz) + timedelta(days=1)
 
     monkeypatch.setattr(job_store, "datetime", AheadClock)
-    assert not await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1)
+    assert not await claim_submitted_provider_jobs(limit=1)
     renewed = await refresh_provider_poll_lease(claim_a)
     assert renewed is not None
     assert renewed.lease_expires_at < datetime.now(timezone.utc) + timedelta(hours=1)
@@ -243,7 +242,7 @@ async def test_expired_poll_is_reclaimed_and_every_stale_owner_write_is_rejected
 
     assert await refresh_provider_poll_lease(claim_a) is None
     assert not await verify_provider_poll_ownership(claim_a)
-    claim_b = (await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1))[0].ownership
+    claim_b = (await claim_submitted_provider_jobs(limit=1))[0].ownership
     assert claim_b.token != claim_a.token
     assert claim_b.generation == claim_a.generation + 1
 
@@ -267,7 +266,7 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
     """Accounting-before-finalize survives lease takeover without duplicate spend or results."""
     job_id = provider_job_ids[0]
     await _create_submitted_provider_job(job_id)
-    claim_a_record = (await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1))[0]
+    claim_a_record = (await claim_submitted_provider_jobs(limit=1))[0]
     claim_a = claim_a_record.ownership
     job_created_at = claim_a_record.job["created_at"]
     provider_metadata = {
@@ -307,7 +306,7 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
     # Simulate a hard crash after durable accounting but before result/terminal
     # persistence. The successor replays the same deterministic usage intent.
     await _expire_provider_poll_lease(job_id)
-    claim_b_record = (await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1))[0]
+    claim_b_record = (await claim_submitted_provider_jobs(limit=1))[0]
     claim_b = claim_b_record.ownership
     await _record_provider_batch_usage_event(
         job_id=job_id,
@@ -365,9 +364,7 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
 async def test_user_cancellation_revokes_active_provider_poll_claim(provider_job_ids: list[str]) -> None:
     job_id = provider_job_ids[0]
     await _create_submitted_provider_job(job_id)
-    ownership: ProviderPollOwnership = (await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"], limit=1))[
-        0
-    ].ownership
+    ownership: ProviderPollOwnership = (await claim_submitted_provider_jobs(limit=1))[0].ownership
 
     assert await mark_cancelled(job_id, "Operation cancelled by user request")
     assert not await verify_provider_poll_ownership(ownership)

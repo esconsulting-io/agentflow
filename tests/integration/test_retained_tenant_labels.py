@@ -16,14 +16,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 async def test_label_inventory_reports_wrong_owner_without_mutating_rows(processing_tenant):
     db = await get_database()
-    key = uuid4().hex[:20]
+    key = str(uuid4())
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
             sa.text(
-                "INSERT INTO cached_results (id,conversation_id,data,tenant_id) "
-                "VALUES (:id,'audit-local','{}','foreign-secret-tenant')"
+                "INSERT INTO scheduled_jobs (id,tenant_id,job_type,schedule) "
+                "VALUES (CAST(:id AS uuid),'foreign-secret-tenant',:job_type,'0 * * * *')"
             ),
-            {"id": key},
+            {"id": key, "job_type": f"audit-{key}"},
         )
 
     @contextmanager
@@ -36,13 +36,15 @@ async def test_label_inventory_reports_wrong_owner_without_mutating_rows(process
     report = await asyncio.to_thread(audit_tenant_labels, [processing_tenant], connector=connect)
     assert not report["ok"]
     assert report["tenants"][0]["state"] == "mismatch"
-    (cache,) = [row for row in report["tenants"][0]["tables"] if row["table"] == "cached_results"]
-    assert cache["mismatched"] == 1
+    (jobs,) = [row for row in report["tenants"][0]["tables"] if row["table"] == "scheduled_jobs"]
+    assert jobs["mismatched"] == 1
     assert "foreign-secret-tenant" not in str(report)
     async with db.async_session_factory() as session, session.begin():
         assert (
-            await session.scalar(sa.text("SELECT tenant_id FROM cached_results WHERE id=:id"), {"id": key})
+            await session.scalar(
+                sa.text("SELECT tenant_id FROM scheduled_jobs WHERE id=CAST(:id AS uuid)"), {"id": key}
+            )
             == "foreign-secret-tenant"
         )
-        await session.execute(sa.text("DELETE FROM cached_results WHERE id=:id"), {"id": key})
+        await session.execute(sa.text("DELETE FROM scheduled_jobs WHERE id=CAST(:id AS uuid)"), {"id": key})
     assert not audit_tenant_labels([], connector=connect)["ok"]

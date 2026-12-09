@@ -173,7 +173,6 @@ async def prepare_manual_compression_job(
     idempotency_key = manual_compression_idempotency_key(conversation_id)
     metadata = JobMetadata(
         operation=MANUAL_COMPRESSION_JOB_OPERATION,
-        tenant_id=tenant_id,
         idempotency_key=idempotency_key,
         config={
             "conversation_id": conversation_id,
@@ -200,7 +199,6 @@ async def prepare_manual_compression_job(
     except BatchJobAlreadyExists as exc:
         existing = await find_job_by_idempotency_key(
             user_id=user_id,
-            tenant_id=tenant_id,
             idempotency_key=idempotency_key,
         )
         if not existing:
@@ -221,7 +219,6 @@ async def prepare_manual_compression_job(
             except BatchJobAlreadyExists as retry_exc:
                 retry_existing = await find_job_by_idempotency_key(
                     user_id=user_id,
-                    tenant_id=tenant_id,
                     idempotency_key=idempotency_key,
                 )
                 retry_existing_job_id = str(retry_existing.get("id") or job_id) if retry_existing else job_id

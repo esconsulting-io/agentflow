@@ -36,10 +36,8 @@ from framework.batch.subtree_cancellation import (
     schedule_subtree_cancellation,
 )
 from framework.database.connection import (
-    get_current_tenant,
     get_database,
     require_resolved_tenant_name,
-    resolved_tenant_name,
 )
 from framework.execution import root_turn_authority
 from framework.execution.completion_callback import enqueue_batch_completion
@@ -161,7 +159,6 @@ class JobMetadata:
 
     operation: str | None = None
     config: dict[str, Any] | None = None
-    tenant_id: str | None = None
     idempotency_key: str | None = None
     retry_of_job_id: str | None = None
     retry_item_indexes: list[int] | None = None
@@ -179,7 +176,6 @@ class JobMetadata:
         payload = {
             "operation": self.operation,
             "config": self.config or {},
-            "tenant_id": self.tenant_id,
             "idempotency_key": self.idempotency_key,
         }
         if not isinstance(self.model_policy_overlay, _UnsetModelPolicyOverlay):
@@ -624,9 +620,6 @@ async def create_maintenance_job_on_connection(connection: Any, *, job_id: str, 
     """Create a fresh empty cleanup job inside an owned asyncpg mutation transaction."""
     if metadata.operation != "kb_object_purge":
         raise ValueError("This transaction seam only supports code-owned KB object cleanup")
-
-    if metadata.tenant_id != require_resolved_tenant_name():
-        raise ValueError("Maintenance job tenant differs from its transaction")
     values = {
         "job_id": job_id,
         "user_id": None,
@@ -662,8 +655,6 @@ async def _require_owned_conversation_input_in_session(
     previous_config = previous.metadata["config"]
     if (
         previous.created_by_user_id != user_id
-        or previous.metadata["tenant_id"] != metadata.tenant_id
-        or metadata.tenant_id != get_current_tenant()
         or previous.metadata["operation"] != metadata.operation
         or any(previous_config[key] != config[key] for key in ("agent_id", "conversation_id", "tool_name"))
         or previous_config.get("delegation_task_id", previous.id) != config["delegation_task_id"]
@@ -897,7 +888,6 @@ async def create_claimed_job(
         if metadata.idempotency_key is not None:  # A fresh session: the failed insert aborted this transaction.
             existing = await find_job_by_idempotency_key(
                 user_id=user_id,
-                tenant_id=metadata.tenant_id,
                 idempotency_key=metadata.idempotency_key,
             )
             if existing is not None:
@@ -1112,7 +1102,6 @@ async def get_failed_items(
 async def find_job_by_idempotency_key(
     *,
     user_id: str | None,
-    tenant_id: str | None,
     idempotency_key: str,
     session: AsyncSession | None = None,
 ) -> dict[str, Any] | None:
@@ -1128,13 +1117,12 @@ async def find_job_by_idempotency_key(
                        lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE COALESCE(created_by_user_id, '') = COALESCE(:user_id, '')
-                  AND COALESCE(metadata->>'tenant_id', '') = COALESCE(:tenant_id, '')
                   AND idempotency_key = :idempotency_key
                 ORDER BY created_at ASC
                 LIMIT 1
                 """
             ),
-            {"user_id": user_id, "tenant_id": tenant_id, "idempotency_key": idempotency_key},
+            {"user_id": user_id, "idempotency_key": idempotency_key},
         )
         row = result.first()
         return dict(row._mapping) if row else None
@@ -2277,9 +2265,7 @@ async def cancel_processing_sub_agent(
         config = metadata["config"]
         conversation_id = config["conversation_id"]
         call_id = config["tool_call_id"]
-        if metadata.get("tenant_id") != resolved_tenant_name() or job_id != sub_agent_async_job_id(
-            conversation_id, call_id
-        ):
+        if job_id != sub_agent_async_job_id(conversation_id, call_id):
             raise ValueError("Background task does not match its tenant-scoped sub-agent request")
 
         conversation = await session.scalar(
@@ -2362,19 +2348,18 @@ async def _cancel_background_source_in_session(
     if operation != "sub_agent_async":
         return None
     owner = require_trimmed_str(user_id, "background job owner")
-    tenant_id = require_trimmed_str(metadata.get("tenant_id"), "tenant_id")
+    tenant_id = require_resolved_tenant_name()
     if completed_at is not None:
         await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=owner)
     parent_call_id = config["tool_call_id"]
     if config.get("delegation_task_id") is not None:
         parent_call_id = await session.scalar(
             sa.text("""SELECT metadata->'config'->>'tool_call_id' FROM batch_jobs
-                WHERE id=:task_id AND created_by_user_id=:user_id AND metadata->>'tenant_id'=:tenant_id
+                WHERE id=:task_id AND created_by_user_id=:user_id
                   AND metadata->'config'->>'conversation_id'=:conversation_id"""),
             {
                 "task_id": config["delegation_task_id"],
                 "user_id": owner,
-                "tenant_id": tenant_id,
                 "conversation_id": conversation_id,
             },
         )
@@ -2754,7 +2739,6 @@ _INTERACTIVE_QUEUE_ORDER = (
 
 
 async def get_pending_jobs(
-    tenant_id: str | None = None,
     limit: int = 10,
     include_request_payload: bool = True,
     *,
@@ -2762,10 +2746,9 @@ async def get_pending_jobs(
     session: AsyncSession | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Get pending (queued) jobs, optionally filtered by tenant.
+    Get pending (queued) jobs from the bound tenant database.
 
     Args:
-        tenant_id: Optional tenant scope for queued jobs
         limit: Maximum number of jobs to return
         include_request_payload: Include the serialized item payloads with
             each job. Workers set this false so polling stays cheap for very
@@ -2777,9 +2760,6 @@ async def get_pending_jobs(
     """
     clauses = ["status = 'queued'", "(run_after IS NULL OR run_after <= statement_timestamp())"]
     params: dict[str, Any] = {"limit": limit}
-    if tenant_id is not None:
-        clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
-        params["tenant_id"] = tenant_id
     where_clause = " AND ".join(clauses)
     ordering = f"{_INTERACTIVE_QUEUE_ORDER}, created_at, id" if prefer_interactive else "created_at, id"
 
@@ -2796,7 +2776,7 @@ async def get_pending_jobs(
                 WHERE {where_clause}
                 ORDER BY {ordering}
                 LIMIT :limit
-                """  # noqa: S608  # QRY-5[literal-fragment]: `where_clause` joins literal predicates (tenant binds as :tenant_id); `ordering` is `_INTERACTIVE_QUEUE_ORDER` or a literal
+                """  # noqa: S608  # QRY-5[literal-fragment]: `where_clause` joins literal predicates; `ordering` is `_INTERACTIVE_QUEUE_ORDER` or a literal
             ),
             params,
         )
@@ -2814,27 +2794,20 @@ async def get_pending_jobs(
         return jobs
 
 
-async def get_batch_queue_depth(tenant_id: str | None = None, *, session: AsyncSession | None = None) -> dict[str, Any]:
-    """Return queued batch-job depth for one tenant or the current tenant database."""
-    clauses = ["status = 'queued'"]
-    params: dict[str, Any] = {}
-    if tenant_id is not None:
-        clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
-        params["tenant_id"] = tenant_id
-    where_clause = " AND ".join(clauses)
+async def get_batch_queue_depth(*, session: AsyncSession | None = None) -> dict[str, Any]:
+    """Return queued batch-job depth for the bound tenant database."""
 
     db = await get_database()
     async with session_scope(db, session) as session:
         result = await session.execute(
             sa.text(
-                f"""
+                """
                 SELECT COUNT(*) AS pending,
                        MIN(created_at) AS oldest_pending_at
                 FROM batch_jobs
-                WHERE {where_clause}
-                """  # noqa: S608  # QRY-5[literal-fragment]: `where_clause` joins literal predicates; the tenant binds as :tenant_id
-            ),
-            params,
+                WHERE status = 'queued'
+                """
+            )
         )
         row = result.mappings().one()
         return {
@@ -2844,7 +2817,6 @@ async def get_batch_queue_depth(tenant_id: str | None = None, *, session: AsyncS
 
 
 async def claim_submitted_provider_jobs(
-    tenant_id: str | None = None,
     limit: int = 10,
     *,
     session: AsyncSession | None = None,
@@ -2858,9 +2830,6 @@ async def claim_submitted_provider_jobs(
         "provider_poll_owner_id": PROVIDER_POLL_OWNER_ID,
         "lease_seconds": PROVIDER_POLL_LEASE_SECONDS,
     }
-    if tenant_id is not None:
-        clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
-        params["tenant_id"] = tenant_id
     clauses.append("(provider_poll_token IS NULL OR provider_poll_lease_expires_at <= statement_timestamp())")
     where_clause = " AND ".join(clauses)
 
@@ -2920,7 +2889,6 @@ async def claim_submitted_provider_jobs(
 async def list_jobs(
     *,
     user_id: str | None,
-    tenant_id: str | None,
     status: str | None = None,
     operation: str | None = None,
     conversation_id: str | None = None,
@@ -2931,9 +2899,6 @@ async def list_jobs(
     """List jobs owned by a user with optional filters."""
     clauses = ["created_by_user_id IS NOT DISTINCT FROM :user_id"]
     params: dict[str, Any] = {"user_id": user_id, "offset": offset, "limit": limit}
-    if tenant_id is not None:
-        clauses.append("metadata->>'tenant_id' = :tenant_id")
-        params["tenant_id"] = tenant_id
     if status:
         clauses.append("status = :status")
         params["status"] = status
@@ -3044,7 +3009,6 @@ async def delete_job(job_id: str, *, session: AsyncSession | None = None) -> boo
 
 
 async def recover_stale_batch_jobs(
-    tenant_id: str | None = None,
     limit: int = STALE_RECOVERY_BATCH_SIZE,
     *,
     session: AsyncSession | None = None,
@@ -3063,7 +3027,6 @@ async def recover_stale_batch_jobs(
     provider_unknown_error = "Provider submission outcome is unknown after the processing lease expired"
     db = await get_database()
     async with write_scope(db, session) as session:
-        tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id else ""
         stale_result = await session.execute(
             sa.text(
                 f"""
@@ -3075,16 +3038,12 @@ async def recover_stale_batch_jobs(
                       operation IS NULL
                       OR operation NOT IN {_ASYNC_RECOVERY_OPERATIONS_SQL}
                   )
-                  {tenant_clause}
                 ORDER BY lease_expires_at, id
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED
-                """  # noqa: S608  # QRY-5[literal-fragment]: `_ASYNC_RECOVERY_OPERATIONS_SQL` is built from a fixed operation set; `tenant_clause` is a literal, tenant binds
+                """  # noqa: S608  # QRY-5[literal-fragment]: `_ASYNC_RECOVERY_OPERATIONS_SQL` is built from a fixed operation set
             ),
-            {
-                "limit": limit,
-                **({"tenant_id": tenant_id} if tenant_id else {}),
-            },
+            {"limit": limit},
         )
         stale_job_ids = [str(row.id) for row in stale_result.fetchall()]
         if not stale_job_ids:
@@ -3190,7 +3149,7 @@ async def recover_stale_batch_jobs(
     if recovered or failed_managed or ambiguous_provider_jobs:
         logger.info(
             f"Recovered {recovered} stale batch job(s) and failed {failed_managed} non-replayable "
-            f"background job(s) with {failed_managed_items} item(s) for tenant {tenant_id or 'all'}"
+            f"background job(s) with {failed_managed_items} item(s)"
         )
     return recovered + failed_managed + ambiguous_provider_jobs
 
@@ -3239,15 +3198,13 @@ def _classify_stale_async_items(
     return None, None
 
 
-async def _select_stale_async_jobs_in_session(session: Any, *, tenant_id: str | None, limit: int) -> list[Any]:
+async def _select_stale_async_jobs_in_session(session: Any, *, limit: int) -> list[Any]:
     """Lock one bounded batch of expired async jobs, plus expired jobs whose metadata is corrupt."""
-    tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id is not None else ""
     invalid_metadata_sql = f"""(
                 jsonb_typeof(metadata) IS DISTINCT FROM 'object'
                 OR operation IS NULL
                 OR (operation IN {_ASYNC_RECOVERY_OPERATIONS_SQL} AND (
-                    jsonb_typeof(metadata->'config') IS DISTINCT FROM 'object'
-                    OR jsonb_typeof(metadata->'tenant_id') IS DISTINCT FROM 'string'))
+                    jsonb_typeof(metadata->'config') IS DISTINCT FROM 'object'))
             )"""
     result = await session.execute(
         sa.text(
@@ -3257,17 +3214,14 @@ async def _select_stale_async_jobs_in_session(session: Any, *, tenant_id: str | 
                     FROM batch_jobs
                     WHERE status = 'processing'
                       AND lease_expires_at < statement_timestamp()
-                      AND ((operation IN {_ASYNC_RECOVERY_OPERATIONS_SQL} {tenant_clause})
+                      AND (operation IN {_ASYNC_RECOVERY_OPERATIONS_SQL}
                            OR {invalid_metadata_sql})
                     ORDER BY started_at ASC, id ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
-                    """  # noqa: S608  # QRY-5[literal-fragment]: `invalid_metadata_sql`/`tenant_clause` are literals; `_ASYNC_RECOVERY_OPERATIONS_SQL` is a fixed operation set
+                    """  # noqa: S608  # QRY-5[literal-fragment]: `invalid_metadata_sql` is a literal; `_ASYNC_RECOVERY_OPERATIONS_SQL` is a fixed operation set
         ),
-        {
-            "limit": limit,
-            **({"tenant_id": tenant_id} if tenant_id is not None else {}),
-        },
+        {"limit": limit},
     )
     return result.fetchall()
 

@@ -133,7 +133,6 @@ async def load_original_stop_timestamps(session: Any, job_ids: list[str]) -> dic
             FROM attempts JOIN batch_jobs prior
               ON prior.id=attempts.metadata->>'retry_of_job_id'
              AND prior.created_by_user_id=attempts.created_by_user_id
-             AND prior.metadata->>'tenant_id'=attempts.metadata->>'tenant_id'
              AND prior.operation='subtree_cancellation'
              AND prior.metadata->'config'=attempts.metadata->'config'
              AND prior.created_at <= attempts.created_at
@@ -228,7 +227,6 @@ async def enqueue_retained_root_stops_in_session(
                 "metadata": json.loads(
                     JobMetadata(
                         operation=SUBTREE_CANCELLATION_OPERATION,
-                        tenant_id=tenant_id,
                         config=config,
                         retry_of_job_id=stop.retry_of_job_id,
                         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
@@ -313,7 +311,6 @@ async def enqueue_subtree_cancellation_job_in_session(
         items=[{}],
         metadata=JobMetadata(
             operation=SUBTREE_CANCELLATION_OPERATION,
-            tenant_id=tenant_id,
             config=config,
             retry_of_job_id=retry_of_job_id,
             runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
@@ -408,7 +405,6 @@ async def _response_stop_backlink(
                 sa.text("""
                     SELECT id, status, metadata FROM batch_jobs
                     WHERE id=:job_id AND created_by_user_id=:actor_id
-                      AND metadata->>'tenant_id'=:tenant_id
                       AND operation=:operation
                 """),
                 {
@@ -643,21 +639,19 @@ _SUBTREE_SQL = """
           AND NOT EXISTS (
               SELECT 1 FROM batch_jobs foreign_job
               WHERE foreign_job.id IN ('sub_agent_' || part.id, 'tool_' || part.id)
-                AND (foreign_job.created_by_user_id IS DISTINCT FROM :user_id
-                     OR foreign_job.metadata->>'tenant_id' IS DISTINCT FROM :tenant_id)
+                AND foreign_job.created_by_user_id IS DISTINCT FROM :user_id
           )
         UNION
         SELECT metadata->'config'->>'tool_call_id', metadata->'config'->>'parent_call_id'
         FROM batch_jobs
         WHERE metadata->'config'->>'conversation_id' = :conversation_id
-          AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
+          AND created_by_user_id = :user_id
           AND operation IN ('sub_agent_async', 'tool_async', 'decision')
         UNION
         SELECT successor.metadata->'config'->>'tool_call_id', predecessor.metadata->'config'->>'tool_call_id'
         FROM batch_jobs successor JOIN batch_jobs predecessor
           ON predecessor.id = successor.metadata->'config'->>'continued_from_task_id'
         WHERE successor.created_by_user_id = :user_id AND predecessor.created_by_user_id = :user_id
-          AND successor.metadata->>'tenant_id' = :tenant_id AND predecessor.metadata->>'tenant_id' = :tenant_id
           AND successor.metadata->'config'->>'conversation_id' = :conversation_id
           AND predecessor.metadata->'config'->>'conversation_id' = :conversation_id
           AND successor.operation = 'sub_agent_async'
@@ -671,12 +665,11 @@ _SUBTREE_SQL = """
                status, completed_at FROM batch_jobs
         WHERE metadata->'config'->>'conversation_id' = :conversation_id
           AND metadata->'config'->>'tool_call_id' IN (SELECT call_id FROM execution_descendants)
-          AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
+          AND created_by_user_id = :user_id
           AND operation IN ('sub_agent_async', 'tool_async', 'decision')
     ), deliveries AS (
         SELECT id, 'batch_' || id AS call_id, status, completed_at FROM batch_jobs
-        WHERE metadata->>'tenant_id' = :tenant_id
-          AND metadata->'config'->>'conversation_id' = :conversation_id
+        WHERE metadata->'config'->>'conversation_id' = :conversation_id
           AND metadata->'config'->>'child_job_id' IN (SELECT id FROM descendants)
           AND ((operation = 'child_message_wake' AND created_by_user_id = :user_id)
             OR (operation = 'background_completion_follow_up' AND created_by_user_id IS NULL
@@ -684,7 +677,7 @@ _SUBTREE_SQL = """
         UNION
         SELECT id, 'batch_' || id AS call_id, status, completed_at FROM batch_jobs
         WHERE operation = 'agent_message_wake'
-          AND metadata->>'tenant_id' = :tenant_id AND created_by_user_id = :user_id
+          AND created_by_user_id = :user_id
           AND metadata->'config'->>'source_conversation_id' = :conversation_id
           AND metadata->'config'->>'source_call_id' IN (SELECT call_id FROM execution_descendants)
     )
@@ -972,9 +965,7 @@ async def subtree_cancellation_started_at(job_id: str, *, session: AsyncSession 
     return created_at
 
 
-async def read_subtree_cancellation_results(
-    session: Any, job_ids: list[str], *, tenant_id: str, user_id: str
-) -> dict[str, Any]:
+async def read_subtree_cancellation_results(session: Any, job_ids: list[str], *, user_id: str) -> dict[str, Any]:
     """One bounded bulk read of owned Stop producers and their exact saved outcome.
 
     A generic internal wake can complete by skipping work. Only one successful
@@ -1015,7 +1006,6 @@ async def read_subtree_cancellation_results(
             .where(
                 BatchJob.id.in_(job_ids),
                 BatchJob.created_by_user_id == user_id,
-                BatchJob.job_metadata["tenant_id"].astext == tenant_id,
                 BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
             )
         )
@@ -1150,7 +1140,6 @@ async def _background_stop_started_at(
                     SELECT created_at, metadata->'config'->'event_wait'->>'cancellation_requested_at' AS stop_started_at
                     FROM batch_jobs
                     WHERE id = :task_id AND created_by_user_id = :user_id
-                      AND metadata->>'tenant_id' = :tenant_id
                       AND operation = 'sub_agent_async'
                       AND status IN ('cancelled', 'completed', 'failed')
                       AND metadata->'config'->>'conversation_id' = :conversation_id

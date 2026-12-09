@@ -770,9 +770,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                             job_id=old_job,
                             user_id=harness.user_id,
                             items=[],
-                            metadata=job_store.JobMetadata(
-                                operation="sub_agent_async", tenant_id=harness.tenant, config=old_config
-                            ),
+                            metadata=job_store.JobMetadata(operation="sub_agent_async", config=old_config),
                         )
                         is None
                     )

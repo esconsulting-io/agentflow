@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-import os
 
 import pytest
 import sqlalchemy as sa
@@ -32,9 +31,8 @@ pytestmark = [
 
 async def test_deferred_job_is_hidden_until_its_next_attempt() -> None:
     job_id = RealTestDataFactory.create_unique_id("deferred-job")
-    tenant_id = RealTestDataFactory.create_unique_id("deferred-tenant")
     user_id = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('deferred-user')}")
-    metadata = JobMetadata(operation="goal_check_now", tenant_id=tenant_id)
+    metadata = JobMetadata(operation="goal_check_now")
     db = await get_database()
 
     assert await create_job(job_id, user_id, [], metadata) is None
@@ -48,7 +46,7 @@ async def test_deferred_job_is_hidden_until_its_next_attempt() -> None:
         assert job["status"] == "queued"
         assert job["error"] == "Another goal run is active."
         assert job_id not in {
-            pending["id"] for pending in await get_pending_jobs(tenant_id=tenant_id, include_request_payload=False)
+            pending["id"] for pending in await get_pending_jobs(limit=10_000, include_request_payload=False)
         }
 
         available_at = datetime.now(timezone.utc) - timedelta(seconds=1)
@@ -66,7 +64,7 @@ async def test_deferred_job_is_hidden_until_its_next_attempt() -> None:
             await session.commit()
 
         assert job_id in {
-            pending["id"] for pending in await get_pending_jobs(tenant_id=tenant_id, include_request_payload=False)
+            pending["id"] for pending in await get_pending_jobs(limit=10_000, include_request_payload=False)
         }
     finally:
         async with db.async_session_factory() as session:
@@ -76,11 +74,10 @@ async def test_deferred_job_is_hidden_until_its_next_attempt() -> None:
 
 async def test_stale_claim_cannot_defer_a_replacement_attempt() -> None:
     job_id = RealTestDataFactory.create_unique_id("stale-deferred-job")
-    tenant_id = os.environ["TENANT"]
     user_id = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('stale-deferred-user')}")
     db = await get_database()
 
-    assert await create_job(job_id, user_id, [], JobMetadata(operation="completion", tenant_id=tenant_id)) is None
+    assert await create_job(job_id, user_id, [], JobMetadata(operation="completion")) is None
     try:
         claim_a = await mark_processing(job_id)
         assert claim_a is not None
@@ -91,7 +88,7 @@ async def test_stale_claim_cannot_defer_a_replacement_attempt() -> None:
             )
             await session.commit()
 
-        assert await recover_stale_batch_jobs(tenant_id=tenant_id) == 1
+        assert await recover_stale_batch_jobs() == 1
         claim_b = await mark_processing(job_id)
         assert claim_b is not None
         assert not await defer_processing_job(claim_a, "stale", delay_seconds=60)
@@ -141,7 +138,7 @@ async def test_interactive_wake_passes_full_bulk_page_and_next_slot_goes_to_olde
     monkeypatch.setattr(batch_worker, "process_async_job", finish)
     for index in range(14):
         operation = "completion" if index < 12 else "goal_check_now"
-        await create_job(f"dispatch-{index}", owner, [], JobMetadata(operation=operation, tenant_id=processing_tenant))
+        await create_job(f"dispatch-{index}", owner, [], JobMetadata(operation=operation))
 
     for expected in (["dispatch-12"], ["dispatch-12", "dispatch-0"], ["dispatch-12", "dispatch-0", "dispatch-13"]):
         await worker.poll()

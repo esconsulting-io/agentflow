@@ -41,7 +41,6 @@ EXISTS (
       AND checkpoint.step_recovery->'generations'->3 IS NULL
       AND job.status IN ('queued','processing') AND job.created_by_user_id=run.user_id
       AND job.operation='foreground_approval'
-      AND job.metadata->>'tenant_id'=checkpoint.step_recovery->'issuer'->>'tenant_name'
       AND job.metadata->'config'->>'run_id'=run.id
       AND job.metadata->'config'->>'conversation_id'=run.conversation_id
       AND job.metadata->'config'->>'root_call_id'=run.root_call_id
@@ -62,7 +61,6 @@ OR EXISTS (
       AND jsonb_array_length(checkpoint.generations)<4
       AND job.status IN ('queued','processing') AND job.created_by_user_id=run.user_id
       AND job.operation='foreground_continuation'
-      AND job.metadata->>'tenant_id'=checkpoint.issuer->>'tenant_name'
       AND job.metadata->'config'->>'run_id'=run.id
       AND job.metadata->'config'->>'conversation_id'=run.conversation_id
       AND job.metadata->'config'->>'root_call_id'=run.root_call_id

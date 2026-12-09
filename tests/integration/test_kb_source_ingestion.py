@@ -179,7 +179,6 @@ async def test_retry_job_collision_rolls_back_source_generations(source_kb, proc
                 operation="kb_ingest",
                 runtime_scope_snapshot=None,
                 config={"kb_id": kb.id},
-                tenant_id=processing_tenant,
                 budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
             ),
         )
@@ -508,7 +507,6 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
     metadata = JobMetadata(
         operation="kb_ingest",
         runtime_scope_snapshot=None,
-        tenant_id=processing_tenant,
         config={"kb_id": kb.id},
         budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
     )
@@ -638,7 +636,6 @@ async def test_worker_rejects_invalid_attempt_before_embedding_and_preserves_pub
                 metadata=JobMetadata(
                     operation="kb_ingest",
                     runtime_scope_snapshot=None,
-                    tenant_id=processing_tenant,
                     config={"kb_id": kb.id},
                     budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
                 ),
@@ -698,7 +695,6 @@ async def test_cancelled_claim_cannot_start_sources_or_record_late_failures(sour
                     operation="kb_ingest",
                     runtime_scope_snapshot=None,
                     config={"kb_id": kb.id},
-                    tenant_id=processing_tenant,
                 ),
             )
             await session.commit()

@@ -412,7 +412,6 @@ async def _load_prior_client_stop_jobs(
                     .where(
                         BatchJob.id.in_(prior_ids),
                         BatchJob.created_by_user_id == scope.user_id,
-                        BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
                         BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
                     )
                     .order_by(BatchJob.id)
@@ -669,9 +668,7 @@ async def cancel_client_request_scope(
     unknown = unknown or delivery_unknown
 
     async with get_async_session() as session:
-        outcomes = await read_subtree_cancellation_results(
-            session, list(stop_ids.values()), tenant_id=scope.tenant_id, user_id=scope.user_id
-        )
+        outcomes = await read_subtree_cancellation_results(session, list(stop_ids.values()), user_id=scope.user_id)
         proven, proof_unknown = _proven_client_request_stops(
             rows, inactive_ids, stop_ids=stop_ids, outcomes=outcomes, expected_configs=expected_configs
         )

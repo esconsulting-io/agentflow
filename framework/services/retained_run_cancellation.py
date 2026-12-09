@@ -125,7 +125,6 @@ async def _load_prior_retained_stop(
         sa.select(BatchJob).where(
             BatchJob.id == intent["job_id"],
             BatchJob.created_by_user_id == owner,
-            BatchJob.job_metadata["tenant_id"].astext == actor.tenant_name,
             BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
             BatchJob.job_metadata["config"] == expected_config,
         )
@@ -357,9 +356,7 @@ async def stop_retained_run(
     assert stop_started_at is not None
     attempt_failed = await _attempt_retained_stop(dispatch, actor, owner=owner, run_id=run.id, stop_job_id=stop_job_id)
     async with get_async_session() as session:
-        outcomes = await read_subtree_cancellation_results(
-            session, [stop_job_id], tenant_id=actor.tenant_name, user_id=owner
-        )
+        outcomes = await read_subtree_cancellation_results(session, [stop_job_id], user_id=owner)
     outcome = outcomes.get(stop_job_id)
     if (
         outcome is None

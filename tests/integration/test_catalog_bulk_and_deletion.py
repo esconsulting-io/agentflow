@@ -88,13 +88,8 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
         await session.execute(
             sa.insert(CACHED_RESULTS_TABLE),
             [
-                {"id": cached_id, "tenant_id": processing_tenant, "conversation_id": child, "data": {"owned": True}},
-                {
-                    "id": unrelated_cached_id,
-                    "tenant_id": str(uuid4()),
-                    "conversation_id": child,
-                    "data": {"owned": False},
-                },
+                {"id": cached_id, "conversation_id": child, "data": {"owned": True}},
+                {"id": unrelated_cached_id, "conversation_id": other, "data": {"owned": False}},
             ],
         )
     root_key = f"{processing_tenant}:{child}"
@@ -303,10 +298,7 @@ async def test_deleted_conversation_cache_cleanup_uses_one_sql_statement(process
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
             sa.insert(CACHED_RESULTS_TABLE),
-            [
-                {"id": "cr_" + uuid4().hex[:12], "tenant_id": processing_tenant, "conversation_id": ident, "data": {}}
-                for ident in ids
-            ],
+            [{"id": "cr_" + uuid4().hex[:12], "conversation_id": ident, "data": {}} for ident in ids],
         )
     await outbox_service.enqueue_outbox(
         outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS, {"conversation_ids": ids}, apply_inline=False

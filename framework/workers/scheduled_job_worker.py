@@ -143,9 +143,9 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
                 text(
                     """
                     INSERT INTO scheduled_job_executions
-                        (id, job_id, tenant_id, execution_key, status, started_at)
+                        (id, job_id, execution_key, status, started_at)
                     VALUES
-                        (:id, :job_id, :tenant_id, :execution_key, 'queued', now())
+                        (:id, :job_id, :execution_key, 'queued', now())
                     ON CONFLICT (execution_key) DO NOTHING
                     RETURNING id
                     """
@@ -153,7 +153,6 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
                 {
                     "id": str(uuid4()),
                     "job_id": job_id,
-                    "tenant_id": tenant_id,
                     "execution_key": execution_key,
                 },
             )
@@ -226,8 +225,7 @@ async def reap_stale_executions(
                 SET status = 'failed',
                     completed_at = now(),
                     error = :error
-                WHERE tenant_id = :tenant_id
-                  AND job_id IN (
+                WHERE job_id IN (
                     SELECT id FROM scheduled_jobs
                     WHERE tenant_id = :tenant_id
                       AND (job_type = ANY(CAST(:lane_job_types AS text[]))) = :lane_job_types_member

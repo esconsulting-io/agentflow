@@ -55,7 +55,6 @@ async def enqueue_goal_continuation_follow_up(
     metadata = JobMetadata(
         operation=GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
         config=request_payload,
-        tenant_id=get_current_tenant(),
         budget_context=capture_current_runtime_budget_context_payload(),
         idempotency_key=f"{GOAL_CONTINUATION_FOLLOW_UP_OPERATION}:{record.continuation_id}:{record.idempotency_key}",
         model_policy_overlay=capture_current_runtime_model_policy_overlay(),
@@ -78,7 +77,7 @@ async def enqueue_goal_continuation_follow_up(
             "continuation_id": record.continuation_id,
             "goal_id": record.snapshot.goal.id,
             "idempotency_key": record.idempotency_key,
-            "tenant_id": metadata.tenant_id,
+            "tenant_id": get_current_tenant(),
             "user_id": user_id,
         },
     )

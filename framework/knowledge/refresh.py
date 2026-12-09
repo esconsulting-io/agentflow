@@ -239,8 +239,7 @@ async def _active_index_job(
             """
             SELECT id, status, operation
             FROM batch_jobs
-            WHERE metadata->>'tenant_id' = :tenant_id
-              AND operation IN (:refresh_operation, :reindex_operation)
+            WHERE operation IN (:refresh_operation, :reindex_operation)
               AND metadata->'config'->>'kb_id' = :kb_id
               AND status IN ('queued', 'processing')
             ORDER BY created_at DESC
@@ -286,7 +285,6 @@ async def _submit_index_job(
     metadata = JobMetadata(
         operation=operation,
         config={"kb_id": kb_id},
-        tenant_id=tenant_id,
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
@@ -705,7 +703,6 @@ async def process_kb_reindex_job(
         if (
             metadata is None
             or metadata.get("operation") != KB_REINDEX_OPERATION
-            or metadata.get("tenant_id") != tenant_id
             or not isinstance(config, dict)
             or config.get("kb_id") != kb_id
         ):

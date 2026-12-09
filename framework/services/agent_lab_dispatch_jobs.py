@@ -13,6 +13,7 @@ from framework.batch.job_store import (
     create_job_in_session,
     parse_job_metadata,
 )
+from framework.database.connection import require_resolved_tenant_name
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
@@ -65,7 +66,6 @@ def lane_job_metadata(
     snapshot = lane_principal_snapshot(principal)
     return JobMetadata(
         operation=LAB_LANE_OPERATION,
-        tenant_id=principal.tenant_name,
         idempotency_key=agent_lab_lane_job_id(conversation_id, message_id),
         budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
         model_policy_overlay=capture_runtime_model_policy_overlay(principal),
@@ -139,9 +139,11 @@ async def enqueue_lane_in_session(
 
 
 async def claim_lane_in_session(
-    session: AsyncSession, *, job_id: str, tenant_id: str, request_claims: list[RequestLaneClaim]
+    session: AsyncSession, *, job_id: str, request_claims: list[RequestLaneClaim], tenant_id: str | None = None
 ) -> None:
-    capacity = get_batch_job_background_capacity().try_acquire(tenant=tenant_id, operation=LAB_LANE_OPERATION)
+    """Claim a queued lane job in ``session``; capacity is counted against ``tenant_id`` or the bound tenant."""
+    tenant = tenant_id or require_resolved_tenant_name()
+    capacity = get_batch_job_background_capacity().try_acquire(tenant=tenant, operation=LAB_LANE_OPERATION)
     if capacity is None:
         raise DomainOperationError("capacity", "Agent Lab is at execution capacity. Retry the action shortly.")
     try:

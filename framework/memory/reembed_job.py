@@ -73,7 +73,6 @@ async def enqueue_memory_reembed_in_session(session: AsyncSession, *, tenant_id:
         items=[{}],
         metadata=JobMetadata(
             operation=MEMORY_REEMBED_OPERATION,
-            tenant_id=tenant_id,
             idempotency_key=job_id,
         ),
     )

@@ -79,7 +79,6 @@ async def enqueue_agent_lab_recommendation(
     attempt_id: str,
     evidence_part_id: str,
     user_id: str,
-    tenant_id: str,
     budget_context: BudgetContext,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
     analyst_model_id: str | None = None,
@@ -98,7 +97,6 @@ async def enqueue_agent_lab_recommendation(
         JobMetadata(
             operation=RECOMMENDATION_OPERATION,
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
-            tenant_id=tenant_id,
             idempotency_key=f"{RECOMMENDATION_OPERATION}:{attempt_id}",
             model_policy_overlay=model_policy_overlay,
             runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),

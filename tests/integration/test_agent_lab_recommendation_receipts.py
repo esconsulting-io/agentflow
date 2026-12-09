@@ -107,7 +107,6 @@ async def test_worker_retains_proposals_and_exact_evidence_after_new_recommendat
         attempt_id=attempt_id,
         evidence_part_id=evidence_id,
         user_id=owner.user_id,
-        tenant_id=processing_tenant,
         budget_context=funding,
         model_policy_overlay=None,
         analyst_model_id="openai/gpt-5.4",

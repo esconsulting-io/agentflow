@@ -1071,12 +1071,9 @@ class PostgreSQLDatabase(
                 if request_claims is not None:
                     from framework.services.agent_lab_dispatch_jobs import claim_lane_in_session
 
-                    if lane_dispatch.tenant_id is None:
-                        raise ValueError("Lab approval dispatch requires its tenant")
                     await claim_lane_in_session(
                         session,
                         job_id=lane_dispatch.idempotency_key,
-                        tenant_id=lane_dispatch.tenant_id,
                         request_claims=request_claims,
                     )
 

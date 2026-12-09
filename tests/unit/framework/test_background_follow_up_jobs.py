@@ -55,7 +55,6 @@ async def test_background_follow_up_dispatch_payload_restores_job_model_policy(e
 
     job_id, request_payload = await background_follow_up_jobs.enqueue_background_follow_up_job(
         session=Session(),
-        tenant_id="tenant-a",
         payload={
             "job_id": "child-a",
             "conversation_id": "conversation-a",

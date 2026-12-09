@@ -124,7 +124,7 @@ async def test_list_provider_batch_recoveries_is_tenant_scoped(monkeypatch: pyte
 
     response = await admin.list_admin_provider_batch_recoveries(limit=25, offset=5, current_user=principal)
 
-    listed.assert_awaited_once_with(tenant_id="tenant_a", limit=25, offset=5)
+    listed.assert_awaited_once_with(limit=25, offset=5)
     assert response.total == 1
     assert response.recoveries[0].correlation_id == "job-1"
 

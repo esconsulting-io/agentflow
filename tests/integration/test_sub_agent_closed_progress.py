@@ -273,32 +273,6 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
                     tool_name="PRIVATE FOREIGN BRIDGE",
                 )
             )
-            session.add(
-                job(
-                    "foreign-tenant",
-                    manager,
-                    job_metadata={
-                        "operation": "sub_agent_async",
-                        "tenant_id": "other-tenant",
-                        "config": {
-                            **config,
-                            "tool_call_id": "foreign-tenant",
-                            "parent_call_id": manager,
-                            "agent_id": research,
-                            "tool_name": analyst,
-                        },
-                    },
-                )
-            )
-            session.add(
-                part(
-                    352,
-                    parent_call_id="foreign-tenant",
-                    call_id="foreign-tenant-effect",
-                    part_type="tool_response",
-                    tool_name="PRIVATE FOREIGN TENANT",
-                )
-            )
         async with get_async_session() as session, session.begin():
             # Both forged dispatchers/targets exist and own valid catalog links;
             # tenant, actor, conversation and root alone cannot prove the edge.

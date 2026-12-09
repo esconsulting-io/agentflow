@@ -170,15 +170,9 @@ async def _cleanup_deleted_conversations(payload: dict[str, Any], *, session: As
     ids = payload["conversation_ids"]
     if not isinstance(ids, list) or not ids or any(not isinstance(value, str) or not value for value in ids):
         raise ValueError("conversation_ids must be a non-empty list of conversation identifiers")
-    tenant_id = get_current_tenant()
-    if tenant_id is None:
+    if get_current_tenant() is None:
         raise RuntimeError("Deleted conversation cleanup requires the worker's tenant database scope")
-    await session.execute(
-        sa.delete(CACHED_RESULTS_TABLE).where(
-            CACHED_RESULTS_TABLE.c.tenant_id == tenant_id,
-            CACHED_RESULTS_TABLE.c.conversation_id.in_(ids),
-        )
-    )
+    await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.conversation_id.in_(ids)))
     for conversation_id in ids:
         await invalidate_history_caches(conversation_id)
 
@@ -631,7 +625,6 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
     try:
         job_id, request_payload = await enqueue_background_follow_up_job(
             session=session,
-            tenant_id=tenant_id,
             payload=payload,
         )
     except (ValueError, TypeError, KeyError) as exc:
@@ -660,7 +653,6 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
     )
     wake_job_id = await enqueue_child_message_wake_job(
         session,
-        tenant_id=tenant_id,
         user_id=user_id,
         request=request,
         model_policy_overlay=model_policy_overlay,

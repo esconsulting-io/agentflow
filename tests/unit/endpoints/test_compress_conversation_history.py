@@ -287,7 +287,6 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     assert create_args[1] == canonical_test_user_id("auth0|test")
     assert create_args[2] == [{"conversation_id": "conv-manual", "agent_id": "MainAgent"}]
     assert create_args[3].operation == jobs_mod.MANUAL_COMPRESSION_JOB_OPERATION
-    assert create_args[3].tenant_id == "test-tenant"
     assert create_args[3].idempotency_key == "conversation_compression:conv-manual"
     assert create_args[3].config["managed_by"] == jobs_mod.SELF_MANAGED_JOB_MARKER
     assert completed_jobs == [terminal.content["result"]["background_job_id"]]
