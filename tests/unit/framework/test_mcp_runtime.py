@@ -2369,15 +2369,15 @@ def _oauth_credential(
 ) -> McpCredentialRecord:
     from datetime import timedelta
 
-    from framework.utils.datetime_utils import utc_now_naive
+    from framework.utils.datetime_utils import utc_now_aware
 
-    expiry = utc_now_naive() + timedelta(seconds=expires_in_seconds)
+    expiry = utc_now_aware() + timedelta(seconds=expires_in_seconds)
     payload = {
         "tokens": {
             "access_token": "access-token-value",
             "token_type": "Bearer",
             "refresh_token": "refresh-token-value",
-            "expires_at": expiry.replace(microsecond=0).isoformat() + "+00:00",
+            "expires_at": expiry.replace(microsecond=0).isoformat(),
         },
         "client_info": {"client_id": "client-abc", "redirect_uris": ["https://app.example.com/cb"]},
         "authorization_server": "https://auth.test/",

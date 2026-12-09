@@ -58,7 +58,7 @@ from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.tool_service import ToolData, ToolService
 from framework.tools.tool import reject_reserved_tool_parameters
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 
 @asynccontextmanager
@@ -176,7 +176,7 @@ def _row_to_credential_summary(row: Any) -> McpCredentialSummaryRecord:
 
 
 def _oauth_token_expires_at(*, auth_type: str, payload: dict[str, Any] | None) -> Any:
-    """Return a naive UTC datetime for the queryable ``token_expires_at`` column.
+    """Return the aware UTC datetime for the queryable ``token_expires_at`` column.
 
     For oauth payloads, parses ``tokens.expires_at`` (strict ISO-8601 UTC). All
     other auth types persist NULL.
@@ -193,7 +193,7 @@ def _oauth_token_expires_at(*, auth_type: str, payload: dict[str, Any] | None) -
         parsed = parse_oauth_expires_at(raw_expires_at)
     except ValueError as exc:
         raise McpServiceError(str(exc)) from exc
-    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed.astimezone(timezone.utc)
 
 
 def _validated_catalog_tools(
@@ -421,7 +421,7 @@ def _oauth_client_setup_changed(
 
 async def _require_reconnect_after_oauth_client_change(server_id: str, *, session: AsyncSession) -> None:
     """Stop every user grant and pending connect flow that was issued for the previous client."""
-    now = utc_now_naive()
+    now = utc_now_aware()
     await session.execute(
         sa.text("""
             UPDATE mcp_credentials
@@ -569,7 +569,7 @@ class McpService:
                     {
                         "credential_id": _require_uuid(credential_id, field_name="credential_id"),
                         "server_id": server_id,
-                        "notified_at": utc_now_naive(),
+                        "notified_at": utc_now_aware(),
                     },
                 )
             else:
@@ -592,7 +592,7 @@ class McpService:
                     "SELECT id FROM mcp_servers WHERE available = true AND auth_type != 'oauth' "
                     "AND (last_catalog ? 'notification_token' OR (last_catalog ? 'cache_ttl_ms' "
                     "AND last_discovered_at + interval '1 millisecond' * LEAST("
-                    "CAST(last_catalog->>'cache_ttl_ms' AS numeric), :max_cache_ms) <= timezone('utc', now()))) "
+                    "CAST(last_catalog->>'cache_ttl_ms' AS numeric), :max_cache_ms) <= now())) "
                     "ORDER BY last_discovered_at ASC NULLS FIRST, id LIMIT :limit"
                 ),
                 {"limit": limit, "max_cache_ms": MCP_CATALOG_MAX_CACHE_SECONDS * 1000},
@@ -625,7 +625,7 @@ class McpService:
             raise McpServiceError("user_id must be a non-empty unpadded string")
 
         server_ids = sorted({_require_uuid(config.server_id, field_name="server_id") for _name, config in imported})
-        projection_valid_after = utc_now_naive() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS)
+        projection_valid_after = utc_now_aware() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS)
 
         async def fetch(read_session: AsyncSession) -> set[str]:
             result = await read_session.execute(
@@ -707,7 +707,7 @@ class McpService:
                     "server_id": _require_uuid(server_id, field_name="server_id"),
                     "user_id": user_id,
                     "grant_id": _require_uuid(credential_grant_id, field_name="credential_grant_id"),
-                    "valid_after": utc_now_naive() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS),
+                    "valid_after": utc_now_aware() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS),
                 },
             )
             return frozenset((row.remote_tool_name, row.tool_digest) for row in rows)
@@ -743,7 +743,7 @@ class McpService:
         server_uuid = _require_uuid(server_id, field_name="server_id")
         if not isinstance(user_id, str) or not user_id or user_id != user_id.strip():
             raise McpServiceError("user_id must be a non-empty unpadded string")
-        discovered_at = utc_now_naive()
+        discovered_at = utc_now_aware()
         refresh_after = (
             discovered_at + timedelta(milliseconds=min(discovery.cache_ttl_ms, MCP_CATALOG_MAX_CACHE_SECONDS * 1000))
             if discovery.cache_ttl_ms is not None
@@ -768,8 +768,8 @@ class McpService:
                       AND auth_type = 'oauth'
                       AND status IN ('active', 'pending_projection')
                       AND oauth_grant_id = CAST(:credential_grant_id AS uuid)
-                      AND (CAST(:expected_credential_updated_at AS timestamp) IS NULL
-                           OR updated_at = CAST(:expected_credential_updated_at AS timestamp))
+                      AND (CAST(:expected_credential_updated_at AS timestamptz) IS NULL
+                           OR updated_at = CAST(:expected_credential_updated_at AS timestamptz))
                     FOR SHARE
                 """),
                 {
@@ -967,8 +967,8 @@ class McpService:
                     "oauth_client_secret_encrypted": oauth_client_secret_encrypted,
                     "oauth_scopes": server.oauth_scopes,
                     "oauth_resource": server.oauth_resource,
-                    "created_at": utc_now_naive(),
-                    "updated_at": utc_now_naive(),
+                    "created_at": utc_now_aware(),
+                    "updated_at": utc_now_aware(),
                 },
             )
             created = _row_to_server(inserted.fetchone())
@@ -1457,7 +1457,7 @@ class McpService:
                           )
                         RETURNING server.id
                     """),
-                    {"server_id": server_uuid, "updated_at": utc_now_naive()},
+                    {"server_id": server_uuid, "updated_at": utc_now_aware()},
                 )
                 if transition.scalar_one_or_none() is None:
                     raise McpServiceError(
@@ -1498,8 +1498,8 @@ class McpService:
                     "refreshable": refreshable,
                     "token_expires_at": token_expires_at,
                     "oauth_grant_id": resolved_oauth_grant_id,
-                    "created_at": utc_now_naive(),
-                    "updated_at": utc_now_naive(),
+                    "created_at": utc_now_aware(),
+                    "updated_at": utc_now_aware(),
                 },
             )
             return _row_to_credential(result.fetchone())
@@ -1573,7 +1573,7 @@ class McpService:
                 "AND refreshable IS FALSE AND token_expires_at <= :now "
                 "THEN 'needs_reauth' ELSE status END AS status"
             )
-            params["now"] = utc_now_naive()
+            params["now"] = utc_now_aware()
         else:
             status_projection = "status"
 
@@ -1729,7 +1729,7 @@ class McpService:
                     "refreshable": current.refreshable if refreshable is None else refreshable,
                     "token_expires_at": token_expires_at,
                     "expected_oauth_grant_id": expected_oauth_grant_id,
-                    "updated_at": utc_now_naive(),
+                    "updated_at": utc_now_aware(),
                 },
             )
             row = result.fetchone()
@@ -1767,7 +1767,7 @@ class McpService:
                     "server_id": server_uuid,
                     "credential_id": credential_uuid,
                     "oauth_grant_id": grant_uuid,
-                    "updated_at": utc_now_naive(),
+                    "updated_at": utc_now_aware(),
                 },
             )
             return result.scalar_one_or_none() is not None
@@ -1799,7 +1799,7 @@ class McpService:
                 "server_id": _require_uuid(server_id, field_name="server_id"),
                 "credential_id": _require_uuid(credential_id, field_name="credential_id"),
                 "oauth_grant_id": _require_uuid(oauth_grant_id, field_name="oauth_grant_id"),
-                "updated_at": utc_now_naive(),
+                "updated_at": utc_now_aware(),
             },
         )
         row = result.fetchone()
@@ -1817,11 +1817,11 @@ class McpService:
 
         Used by the background refresh worker. Filters to oauth rows that are
         Active refreshable grants use the lead window; nonrefreshable grants
-        become candidates only at actual expiry (naive UTC comparison).
+        become candidates only at actual expiry.
         """
         if not isinstance(within_seconds, int) or isinstance(within_seconds, bool) or within_seconds < 0:
             raise McpServiceError("within_seconds must be a non-negative integer")
-        threshold = utc_now_naive() + timedelta(seconds=within_seconds)
+        threshold = utc_now_aware() + timedelta(seconds=within_seconds)
 
         async def fetch(read_session: AsyncSession) -> list[McpCredentialRecord]:
             result = await read_session.execute(
@@ -1835,7 +1835,7 @@ class McpService:
                            OR (refreshable IS FALSE AND token_expires_at <= :now))
                     ORDER BY token_expires_at ASC
                 """),
-                {"threshold": threshold, "now": utc_now_naive()},
+                {"threshold": threshold, "now": utc_now_aware()},
             )
             return [_row_to_credential(row) for row in result.fetchall()]
 
@@ -1863,7 +1863,7 @@ class McpService:
             resolved_server_ids = [_require_uuid(server_id, field_name="server_ids") for server_id in server_ids]
             if not resolved_server_ids:
                 return []
-        threshold = utc_now_naive() - timedelta(seconds=stale_after_seconds)
+        threshold = utc_now_aware() - timedelta(seconds=stale_after_seconds)
 
         async def fetch(read_session: AsyncSession) -> list[McpCredentialRecord]:
             predicates = [
@@ -1874,7 +1874,7 @@ class McpService:
                 "server.available",
                 "(credential.tool_projection_refreshed_at IS NULL "
                 "OR (credential.tool_projection_refresh_after IS NOT NULL "
-                "AND credential.tool_projection_refresh_after <= timezone('utc', now())) "
+                "AND credential.tool_projection_refresh_after <= now()) "
                 "OR (credential.tool_projection_refresh_after IS NULL "
                 "AND credential.tool_projection_refreshed_at <= :threshold))",
             ]
@@ -2198,8 +2198,8 @@ class McpService:
                     "server_id": server_uuid,
                     "last_catalog": json.dumps(payload),
                     "catalog_digest": discovery.catalog_digest,
-                    "last_discovered_at": utc_now_naive(),
-                    "updated_at": utc_now_naive(),
+                    "last_discovered_at": utc_now_aware(),
+                    "updated_at": utc_now_aware(),
                 },
             )
             await _reconcile_imported_catalog(
@@ -2266,7 +2266,7 @@ class McpService:
                 "server_version": discovery.server_version,
                 "tools": merged_entries,
             }
-            now = utc_now_naive()
+            now = utc_now_aware()
             await write_session.execute(
                 sa.text("""
                     UPDATE mcp_servers

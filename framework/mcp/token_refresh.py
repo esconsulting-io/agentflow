@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import timedelta, timezone
+from datetime import timedelta
 from typing import Any, NoReturn
 
 import httpx
@@ -29,7 +29,7 @@ from framework.oauth.protocol import (
 from framework.security.redaction import redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.execution_locks import acquire_locks
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 
@@ -69,16 +69,14 @@ def oauth_token_needs_refresh(
 ) -> bool:
     """Return True when an oauth credential's access token is at/near expiry.
 
-    ``token_expires_at`` is a naive UTC datetime mirroring ``tokens.expires_at``.
+    ``token_expires_at`` is the aware UTC datetime mirroring ``tokens.expires_at``.
     A credential without a recorded expiry is used as-is (tokens that never
     expire), so this returns False for them.
     """
     expires_at = credential.token_expires_at
     if expires_at is None:
         return False
-    if expires_at.tzinfo is not None:
-        expires_at = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
-    threshold = utc_now_naive() + timedelta(seconds=skew_seconds)
+    threshold = utc_now_aware() + timedelta(seconds=skew_seconds)
     return expires_at <= threshold
 
 

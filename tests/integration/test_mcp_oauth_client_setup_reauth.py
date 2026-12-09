@@ -30,7 +30,7 @@ from framework.mcp.service import (
     McpService,
     McpServiceError,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -81,7 +81,7 @@ async def _seed_credentials_and_flows(server_id: str) -> dict[str, str]:
     """One user credential per status, plus one pending and one consumed connect flow."""
     db = await get_database()
     grant_ids: dict[str, str] = {}
-    now = utc_now_naive()
+    now = utc_now_aware()
     async with db.async_session_factory() as session:
         for status in CREDENTIAL_STATUSES:
             grant_id = str(uuid.uuid4())

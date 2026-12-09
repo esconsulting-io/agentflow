@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 if TYPE_CHECKING:
     # Type-only: importing framework.mcp at runtime would run the package __init__ and join its import cycle.
@@ -66,7 +66,7 @@ async def write_server_update(
             "rewrite_secret": rewrite_secret,
             "oauth_client_secret_encrypted": secret_ciphertext,
             "endpoint_changed": endpoint_changed,
-            "updated_at": utc_now_naive(),
+            "updated_at": utc_now_aware(),
         },
     )
 
@@ -97,7 +97,7 @@ async def retire_credentials_after_server_update(
             {
                 "server_id": server_id,
                 "auth_type": next_server.auth_type,
-                "updated_at": utc_now_naive(),
+                "updated_at": utc_now_aware(),
             },
         )
     if oauth_resource_changed:
@@ -108,5 +108,5 @@ async def retire_credentials_after_server_update(
                         WHERE server_id = :server_id
                           AND auth_type = 'oauth' AND status IN ('active', 'pending_projection')
                     """),
-            {"server_id": server_id, "updated_at": utc_now_naive()},
+            {"server_id": server_id, "updated_at": utc_now_aware()},
         )

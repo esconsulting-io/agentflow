@@ -17,7 +17,7 @@ from framework.integrations.oauth_continuation import _mint_oauth_continuation_a
 from framework.mcp.runtime_tool import _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.mcp.service import McpService
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_integration_action_completion import card as card
@@ -56,8 +56,8 @@ async def test_owned_oauth_continuation_is_exact_and_never_restored_from_payload
                     "server": server_id,
                     "user": card.user_id,
                     "grant": grant_id,
-                    "now": utc_now_naive(),
-                    "expires": utc_now_naive() - timedelta(minutes=10),
+                    "now": utc_now_aware(),
+                    "expires": utc_now_aware() - timedelta(minutes=10),
                 },
             )
             await session.execute(
@@ -96,7 +96,7 @@ async def test_owned_oauth_continuation_is_exact_and_never_restored_from_payload
         # A delayed outbox delivery must remain authorized after the next OAuth start prunes expired flows.
         async with card.db.async_session_factory() as session, session.begin():
             deleted = await session.execute(
-                sa.text("DELETE FROM mcp_oauth_states WHERE expires_at < :now"), {"now": utc_now_naive()}
+                sa.text("DELETE FROM mcp_oauth_states WHERE expires_at < :now"), {"now": utc_now_aware()}
             )
             assert deleted.rowcount == 1
         authority = await mint()

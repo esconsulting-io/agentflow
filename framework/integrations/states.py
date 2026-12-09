@@ -296,7 +296,7 @@ async def resolve_integration_states(
                 sa.text("""
         SELECT server_id, credential_scope,
           CASE WHEN auth_type = 'oauth' AND status = 'active' AND refreshable IS FALSE
-                    AND token_expires_at <= (now() AT TIME ZONE 'UTC')
+                    AND token_expires_at <= now()
                THEN 'needs_reauth' ELSE status END AS status
         FROM mcp_credentials
         WHERE server_id = ANY(CAST(:ids AS uuid[]))

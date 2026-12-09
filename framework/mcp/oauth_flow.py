@@ -79,7 +79,7 @@ from framework.oauth.state import derive_signing_key, sign_state, verify_state
 from framework.security.redaction import redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.utils.async_tasks import bounded_gather
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 
@@ -669,7 +669,7 @@ async def revoke_oauth_credentials(
     return "revoked" if "revoked" in outcomes else "not_supported"
 
 
-async def _delete_expired_states(session: AsyncSession, *, now_naive: datetime) -> None:
+async def _delete_expired_states(session: AsyncSession, *, now: datetime) -> None:
     current_pending_grant = sa.exists().where(
         McpCredential.server_id == McpOauthState.server_id,
         McpCredential.user_id == McpOauthState.user_id,
@@ -680,7 +680,7 @@ async def _delete_expired_states(session: AsyncSession, *, now_naive: datetime) 
     )
     await session.execute(
         sa.delete(McpOauthState).where(
-            McpOauthState.expires_at < now_naive,
+            McpOauthState.expires_at < now,
             ~sa.and_(
                 McpOauthState.consumed_at.is_not(None), McpOauthState.flow_status == "pending", current_pending_grant
             ),
@@ -836,9 +836,8 @@ async def start_authorization(
     if encrypted_payload is None:  # pragma: no cover - payload is never None here
         raise _redacted("Failed to encrypt MCP OAuth state payload")
 
-    now_naive = utc_now_naive()
-    expires_at_aware = utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
-    expires_at_naive = now_naive + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
+    now = utc_now_aware()
+    expires_at = now + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
 
     def authorization_url_for_state(state: str) -> str:
         return build_authorization_url(
@@ -852,7 +851,7 @@ async def start_authorization(
         )
 
     async def persist(session: AsyncSession) -> tuple[str, str]:
-        await _delete_expired_states(session, now_naive=now_naive)
+        await _delete_expired_states(session, now=now)
         for _attempt in range(_STATE_INSERT_ATTEMPTS):
             state = (
                 build_direct_callback_state(tenant_id=direct_callback_tenant)
@@ -868,8 +867,8 @@ async def start_authorization(
                     user_id=user_id,
                     redirect_uri=redirect_uri,
                     encrypted_payload=encrypted_payload,
-                    expires_at=expires_at_naive,
-                    created_at=now_naive,
+                    expires_at=expires_at,
+                    created_at=now,
                 )
             )
             try:
@@ -887,7 +886,7 @@ async def start_authorization(
     return StartAuthorizationResult(
         authorization_url=authorization_url,
         state=state,
-        expires_at=expires_at_aware,
+        expires_at=expires_at,
     )
 
 
@@ -910,14 +909,14 @@ async def _read_oauth_state_binding(
 ) -> OauthStateBinding | None:
     if not isinstance(state, str) or not state:
         return None
-    now_naive = utc_now_naive()
+    now = utc_now_aware()
 
     async def fetch(read_session: AsyncSession) -> OauthStateBinding | None:
         result = await read_session.execute(sa.select(McpOauthState).where(McpOauthState.state == state))
         row: Any = result.scalar_one_or_none()
         if row is None or (not include_consumed and row.consumed_at is not None):
             return None
-        if row.expires_at <= now_naive:
+        if row.expires_at <= now:
             if not (
                 include_consumed
                 and row.consumed_at is not None
@@ -962,13 +961,13 @@ async def peek_oauth_completion_url(*, state: str) -> str | None:
     """Return the app completion URL of an unconsumed, unexpired flow."""
     if not isinstance(state, str) or not state:
         return None
-    now_naive = utc_now_naive()
+    now = utc_now_aware()
     async with (await get_database()).async_session_factory() as raw_session:
         result = await cast(AsyncSession, raw_session).execute(
             sa.select(McpOauthState).where(McpOauthState.state == state)
         )
         row: Any = result.scalar_one_or_none()
-    if row is None or row.expires_at <= now_naive or row.consumed_at is not None:
+    if row is None or row.expires_at <= now or row.consumed_at is not None:
         return None
     payload = decrypt_mcp_credential_payload(row.encrypted_payload)
     if not isinstance(payload, dict):
@@ -986,7 +985,7 @@ async def validate_authorization_response_issuer(*, state: str, issuer: str | No
         row: Any = (
             await session.execute(sa.select(McpOauthState).where(McpOauthState.state == state).with_for_update())
         ).scalar_one_or_none()
-        if row is None or row.consumed_at is not None or row.expires_at <= utc_now_naive():
+        if row is None or row.consumed_at is not None or row.expires_at <= utc_now_aware():
             raise _redacted("Invalid or expired MCP OAuth state")
         payload = decrypt_mcp_credential_payload(row.encrypted_payload)
         if not isinstance(payload, dict):
@@ -1032,7 +1031,7 @@ async def _consume_state(
     state: str,
     redirect_uri: str,
 ) -> _ConsumedState:
-    now_naive = utc_now_naive()
+    now = utc_now_aware()
     result = await session.execute(sa.select(McpOauthState).where(McpOauthState.state == state).with_for_update())
     row: Any = result.scalar_one_or_none()
     if (
@@ -1042,7 +1041,7 @@ async def _consume_state(
         or row.user_id != user_id
         or row.redirect_uri != redirect_uri
         or row.consumed_at is not None
-        or row.expires_at <= now_naive
+        or row.expires_at <= now
     ):
         raise _redacted("Invalid or expired MCP OAuth state")
     payload = decrypt_mcp_credential_payload(row.encrypted_payload)
@@ -1066,9 +1065,9 @@ async def _consume_state(
     if payload.get("authorization_response_iss_parameter_supported") is True and not payload.get("issuer_validated"):
         raise _redacted("OAuth authorization response issuer has not been validated")
     client_setup_fingerprint = payload.get("client_setup_fingerprint")
-    row.consumed_at = now_naive
+    row.consumed_at = now
     # Authorization has ended; the same bounded TTL now covers processing, never a second code claim.
-    row.expires_at = now_naive + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
+    row.expires_at = now + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
     return _ConsumedState(
         server_id=server_id,
         credential_scope=credential_scope,
@@ -1232,7 +1231,7 @@ async def exchange_authorization_pending_completion(
             # Only this exchange owns the consumed claim; a rejected replay must never fail it.
             consumed.state_row.flow_status = "failed"
             consumed.state_row.failure_reason = reason
-            consumed.state_row.expires_at = utc_now_naive() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
+            consumed.state_row.expires_at = utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
             await active_session.commit()
 
         owns_client = client is None
@@ -1356,8 +1355,8 @@ async def mark_oauth_flow_failed(
             .values(
                 flow_status="failed",
                 failure_reason=safe_reason,
-                consumed_at=utc_now_naive(),
-                expires_at=utc_now_naive() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
+                consumed_at=utc_now_aware(),
+                expires_at=utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
             )
         )
 
@@ -1384,7 +1383,7 @@ async def mark_oauth_flow_completed(*, state: str, session: AsyncSession | None 
             .values(
                 flow_status="completed",
                 failure_reason=None,
-                expires_at=utc_now_naive() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
+                expires_at=utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
             )
         )
         if result.rowcount != 1:

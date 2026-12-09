@@ -87,7 +87,7 @@ async def test_mcp_server_list_and_detail_report_expired_oauth_credential_as_nee
                 text(
                     "UPDATE mcp_credentials SET auth_type='oauth', status='active', refreshable=false, "
                     "encrypted_payload=CAST('{\"fixture\": true}' AS jsonb), "
-                    "token_expires_at=now() AT TIME ZONE 'utc' - interval '1 hour' WHERE server_id=:id"
+                    "token_expires_at=now() - interval '1 hour' WHERE server_id=:id"
                 ),
                 {"id": ids[0]},
             )

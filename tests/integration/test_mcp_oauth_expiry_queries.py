@@ -14,7 +14,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from framework.mcp.service import McpService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -31,13 +31,13 @@ async def test_expired_nonrefreshable_summary_and_worker_candidates_are_consiste
                         credential_scope text NOT NULL DEFAULT 'user', user_id text NOT NULL,
                         auth_type text NOT NULL DEFAULT 'oauth', status text NOT NULL DEFAULT 'active',
                         background_safe bool NOT NULL DEFAULT false, refreshable bool NOT NULL,
-                        token_expires_at timestamp, created_at timestamp NOT NULL DEFAULT now(),
+                        token_expires_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
                         encrypted_payload jsonb DEFAULT '{"ciphertext":"isolated-query-fixture"}'::jsonb,
-                        oauth_grant_id uuid, tool_projection_refresh_after timestamp
+                        oauth_grant_id uuid, tool_projection_refresh_after timestamptz
                     ) ON COMMIT DROP
                 """)
             )
-            now = utc_now_naive()
+            now = utc_now_aware()
             server_id = str(uuid.uuid4())
             fixtures = [
                 ("expired", False, now - timedelta(seconds=1)),

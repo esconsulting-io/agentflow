@@ -1556,8 +1556,8 @@ def _runtime_oauth_credential(server_id: str, *, status: str = "active", expirin
     token_expires_at = None
     expires_at_iso = None
     if expiring:
-        token_expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=30)
-        expires_at_iso = token_expires_at.replace(microsecond=0).isoformat() + "+00:00"
+        token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=30)
+        expires_at_iso = token_expires_at.replace(microsecond=0).isoformat()
     payload: dict[str, Any] = {
         "tokens": {"access_token": "access-token-value", "token_type": "Bearer", "refresh_token": "refresh-value"},
         "client_info": {"client_id": "client-abc", "redirect_uris": ["https://app.example.com/cb"]},

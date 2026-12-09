@@ -36,7 +36,7 @@ from framework.mcp.token_refresh import (
     oauth_token_needs_refresh,
     refresh_oauth_credential,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
 TOKEN_ENDPOINT = "https://auth.example.com/token"
@@ -167,9 +167,9 @@ def _credential(
     token_expires_at = None
     expires_at_iso = None
     if expires_in_seconds is not None:
-        expiry = utc_now_naive() + timedelta(seconds=expires_in_seconds)
+        expiry = utc_now_aware() + timedelta(seconds=expires_in_seconds)
         token_expires_at = expiry
-        expires_at_iso = expiry.replace(microsecond=0).isoformat() + "+00:00"
+        expires_at_iso = expiry.replace(microsecond=0).isoformat()
     payload = payload or _oauth_payload(expires_at=expires_at_iso)
     return McpCredentialRecord(
         id=str(uuid.uuid4()),
@@ -221,7 +221,7 @@ class _FakeStore:
             if "expires_at" in tokens:
                 from framework.mcp.models import parse_oauth_expires_at
 
-                expires_at = parse_oauth_expires_at(tokens["expires_at"]).replace(tzinfo=None)
+                expires_at = parse_oauth_expires_at(tokens["expires_at"])
             record = McpCredentialRecord(
                 id=current.id,
                 server_id=kwargs["server_id"],
@@ -483,7 +483,7 @@ async def test_nonrefreshable_grant_expires_without_post_or_early_reauth(monkeyp
 )
 async def test_legacy_grant_resolves_metadata_once_before_refresh(monkeypatch, grants):
     server = _server()
-    payload = _oauth_payload(expires_at=(utc_now_naive() - timedelta(seconds=10)).isoformat() + "+00:00")
+    payload = _oauth_payload(expires_at=(utc_now_aware() - timedelta(seconds=10)).isoformat())
     payload.pop("grant_types_supported")
     credential = _credential(server_id=server.id, payload=payload)
     store = _FakeStore()

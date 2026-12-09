@@ -164,7 +164,7 @@ async def _load_active_agent_tool_rows(
                 SELECT COALESCE(jsonb_agg(jsonb_build_array(
                     s.id, s.updated_at, s.available, c.id, c.updated_at, c.status,
                     c.oauth_grant_id, c.tool_projection_refreshed_at,
-                    c.tool_projection_refreshed_at > (statement_timestamp() AT TIME ZONE 'UTC')
+                    c.tool_projection_refreshed_at > statement_timestamp()
                         - make_interval(secs => :projection_max_stale)
                 ) ORDER BY s.id, c.id), '[]'::jsonb)
                 FROM mcp_servers s

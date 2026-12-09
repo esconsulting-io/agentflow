@@ -196,7 +196,7 @@ async def activate_projected_oauth_grant(
     states = await session.execute(
         sa.text(
             "WITH completed AS (UPDATE mcp_oauth_states SET flow_status = 'completed', failure_reason = NULL, "
-            "expires_at=timezone('utc',clock_timestamp())+make_interval(secs=>:result_ttl) "
+            "expires_at=clock_timestamp()+make_interval(secs=>:result_ttl) "
             "WHERE server_id = CAST(:server_id AS uuid) AND user_id = :user_id "
             "AND credential_grant_id = CAST(:grant_id AS uuid) AND consumed_at IS NOT NULL "
             "AND flow_status = 'pending' RETURNING state) SELECT state FROM completed "

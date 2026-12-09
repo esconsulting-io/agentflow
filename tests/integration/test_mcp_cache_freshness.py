@@ -10,7 +10,7 @@ from sqlalchemy import event, text
 from config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.service import McpService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -127,7 +127,7 @@ async def test_refresh_hint_is_per_grant_and_bounded_while_stale_authority_still
                 {
                     "id": server_id,
                     "user": users[0],
-                    "expired": utc_now_naive() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS + 1),
+                    "expired": utc_now_aware() - timedelta(seconds=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS + 1),
                 },
             )
             await session.commit()
@@ -141,7 +141,7 @@ async def test_refresh_hint_is_per_grant_and_bounded_while_stale_authority_still
 
 async def test_non_oauth_freshness_and_notifications_share_bounded_worker_queue(monkeypatch):
     async with catalog_fixture(monkeypatch, 3) as (db, ids, _body, _principal, _suffix):
-        now = utc_now_naive()
+        now = utc_now_aware()
         async with db.async_session_factory() as session:
             for server_id, catalog in zip(
                 ids,

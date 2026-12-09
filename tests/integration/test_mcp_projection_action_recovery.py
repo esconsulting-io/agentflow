@@ -12,7 +12,7 @@ from framework.integrations.action_requests import parse_action_request_id
 from framework.mcp import client as mcp_client
 from framework.mcp.projection_refresh import refresh_user_projection
 from framework.mcp.service import McpService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.integration.test_integration_action_completion import card as card
 
@@ -68,13 +68,13 @@ async def test_first_projection_recovers_only_current_bound_card_after_flow_clea
                     "server": server.id,
                     "user": card.user_id,
                     "grant": binding_grant,
-                    "expires": utc_now_naive() - timedelta(minutes=1),
-                    "consumed": utc_now_naive() - timedelta(minutes=2),
+                    "expires": utc_now_aware() - timedelta(minutes=1),
+                    "consumed": utc_now_aware() - timedelta(minutes=2),
                 },
             )
             # Flow state is ephemeral: older cleanup or restoration may already have pruned it.
             await session.execute(
-                sa.text("DELETE FROM mcp_oauth_states WHERE expires_at<:now"), {"now": utc_now_naive()}
+                sa.text("DELETE FROM mcp_oauth_states WHERE expires_at<:now"), {"now": utc_now_aware()}
             )
             assert (
                 await session.scalar(sa.text("SELECT count(*) FROM mcp_oauth_states WHERE state=:id"), {"id": flow_id})

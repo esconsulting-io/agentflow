@@ -42,7 +42,7 @@ from framework.mcp.oauth_flow import (
 )
 from framework.mcp.service import McpService
 from framework.oauth.protocol import apply_client_authentication
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
 REDIRECT_URI = "https://app.example.com/mcp/oauth/callback"
@@ -216,7 +216,7 @@ class _FakeSession:
                 return _FakeResult([row] if row is not None else [])
             return _FakeResult(list(self.store.values()))
         if isinstance(statement, Delete):
-            now = utc_now_naive()
+            now = utc_now_aware()
             expired = [key for key, row in self.store.items() if row.expires_at < now]
             for key in expired:
                 del self.store[key]
@@ -623,8 +623,8 @@ async def test_start_authorization_persists_state_and_builds_url(configured_reso
     assert row.credential_scope == "user"
     assert row.user_id == "auth0|owner"
     assert row.redirect_uri == REDIRECT_URI
-    assert row.expires_at > utc_now_naive()
-    assert row.expires_at <= utc_now_naive() + timedelta(seconds=oauth_flow.OAUTH_STATE_TTL_SECONDS + 5)
+    assert row.expires_at > utc_now_aware()
+    assert row.expires_at <= utc_now_aware() + timedelta(seconds=oauth_flow.OAUTH_STATE_TTL_SECONDS + 5)
 
     # Encrypted payload round-trips to the PKCE verifier + client info.
     decrypted = decrypt_mcp_credential_payload(row.encrypted_payload)
@@ -707,7 +707,7 @@ def _seed_state(
             ),
         }
     )
-    now = utc_now_naive()
+    now = utc_now_aware()
     row = _FakeState(
         state=state,
         server=server,

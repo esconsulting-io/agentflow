@@ -36,7 +36,7 @@ async def list_user_connections(principal: AuthenticatedPrincipal) -> list[McpUs
                             WHEN credential.id IS NULL THEN 'not_connected'
                             WHEN credential.status = 'pending_projection' THEN 'connecting'
                             WHEN credential.status = 'active' AND NOT credential.refreshable
-                                 AND credential.token_expires_at <= timezone('utc', now())
+                                 AND credential.token_expires_at <= now()
                             THEN 'needs_reauth' ELSE credential.status END AS status
                 FROM mcp_servers AS s
                 LEFT JOIN mcp_credentials AS credential

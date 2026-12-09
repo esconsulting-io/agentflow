@@ -3498,10 +3498,10 @@ class McpServer(Base):
     catalog_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_catalog: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     catalog_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    last_discovered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    last_discovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
     __table_args__ = (
@@ -3546,13 +3546,13 @@ class McpCredential(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="active")
     background_safe: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
     refreshable: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
-    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     oauth_grant_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
-    tool_projection_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    tool_projection_refresh_after: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    tool_projection_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tool_projection_refresh_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
     __table_args__ = (
@@ -3602,7 +3602,7 @@ class McpUserToolAccess(Base):
     remote_tool_name: Mapped[str] = mapped_column(String(255), primary_key=True)
     tool_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     credential_grant_id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
-    discovered_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -3627,7 +3627,7 @@ class McpRegisteredOauthClient(Base):
     issuer: Mapped[str] = mapped_column(Text, nullable=False)
     redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
     encrypted_payload: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (
         CheckConstraint("client_key ~ '^[0-9a-f]{64}$'", name="check_mcp_registered_oauth_client_key"),
         CheckConstraint("jsonb_typeof(encrypted_payload) = 'object'", name="check_mcp_registered_oauth_client_payload"),
@@ -3649,11 +3649,11 @@ class McpOauthState(Base):
     user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
     encrypted_payload: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     flow_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     failure_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("credential_scope IN ('tenant', 'user')", name="check_mcp_oauth_states_scope"),
