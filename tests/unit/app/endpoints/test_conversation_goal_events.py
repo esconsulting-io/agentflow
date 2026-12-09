@@ -61,7 +61,7 @@ def _event(sequence: int) -> GoalEventData:
 
 
 @pytest.fixture
-def client() -> Iterator[TestClient]:
+def goal_events_client() -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = _viewer
@@ -126,18 +126,18 @@ def _enable_goal_events(monkeypatch: pytest.MonkeyPatch, events: list[GoalEventD
 
 
 def test_goal_events_pages_newest_first_and_overview_reports_total(
-    client: TestClient,
+    goal_events_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events = [_event(sequence) for sequence in range(1, 61)]
     require_access = _enable_goal_events(monkeypatch, events)
 
-    first_page = client.get("/api/v1/conversations/conv_1/goal/events")
-    second_page = client.get(
+    first_page = goal_events_client.get("/api/v1/conversations/conv_1/goal/events")
+    second_page = goal_events_client.get(
         "/api/v1/conversations/conv_1/goal/events",
         params={"before_sequence": 11},
     )
-    overview = client.get("/api/v1/conversations/conv_1/goal")
+    overview = goal_events_client.get("/api/v1/conversations/conv_1/goal")
 
     assert first_page.status_code == 200
     assert [event["sequence"] for event in first_page.json()["events"]] == list(range(60, 10, -1))
@@ -157,12 +157,12 @@ def test_goal_events_pages_newest_first_and_overview_reports_total(
 
 
 def test_goal_events_rejects_limit_above_100(
-    client: TestClient,
+    goal_events_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _enable_goal_events(monkeypatch, [])
 
-    response = client.get(
+    response = goal_events_client.get(
         "/api/v1/conversations/conv_1/goal/events",
         params={"limit": 200},
     )
@@ -171,12 +171,12 @@ def test_goal_events_rejects_limit_above_100(
 
 
 def test_goal_events_rejects_cursor_above_database_range(
-    client: TestClient,
+    goal_events_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _enable_goal_events(monkeypatch, [])
 
-    response = client.get(
+    response = goal_events_client.get(
         "/api/v1/conversations/conv_1/goal/events",
         params={"before_sequence": 9_223_372_036_854_775_808},
     )
@@ -185,7 +185,7 @@ def test_goal_events_rejects_cursor_above_database_range(
 
 
 def test_goal_events_returns_404_when_conversation_has_no_goal(
-    client: TestClient,
+    goal_events_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _enable_goal_events(monkeypatch, [])
@@ -195,14 +195,14 @@ def test_goal_events_returns_404_when_conversation_has_no_goal(
         AsyncMock(return_value=None),
     )
 
-    response = client.get("/api/v1/conversations/conv_1/goal/events")
+    response = goal_events_client.get("/api/v1/conversations/conv_1/goal/events")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Conversation conv_1 has no goal"
 
 
 def test_goal_events_returns_403_when_feature_is_disabled(
-    client: TestClient,
+    goal_events_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     require_access = _enable_goal_events(monkeypatch, [])
@@ -212,14 +212,14 @@ def test_goal_events_returns_403_when_feature_is_disabled(
 
     monkeypatch.setattr(conversations, "require_goal_feature_enabled", _disabled)
 
-    response = client.get("/api/v1/conversations/conv_1/goal/events")
+    response = goal_events_client.get("/api/v1/conversations/conv_1/goal/events")
 
     assert response.status_code == 403
     require_access.assert_not_awaited()
 
 
 def test_goal_events_resolve_waits_across_page_boundaries(
-    client: TestClient,
+    goal_events_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     wait_event = GoalEventData(
@@ -266,7 +266,7 @@ def test_goal_events_resolve_waits_across_page_boundaries(
     )
     _enable_goal_events(monkeypatch, [wait_event, non_status_event, resolver_event])
 
-    response = client.get(
+    response = goal_events_client.get(
         "/api/v1/conversations/conv_1/goal/events",
         params={"before_sequence": 51},
     )

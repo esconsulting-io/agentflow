@@ -96,12 +96,12 @@ def _build_stacked_app(*, max_body_bytes: int = 16 * 1024 * 1024) -> Starlette:
 
 
 @pytest.fixture
-def client() -> TestClient:
+def tracing_client() -> TestClient:
     return TestClient(_build_stacked_app(max_body_bytes=8))
 
 
-def test_response_carries_request_id_header(client: TestClient):
-    response = client.post("/echo", content=b"{}")
+def test_response_carries_request_id_header(tracing_client: TestClient):
+    response = tracing_client.post("/echo", content=b"{}")
 
     assert response.status_code == 200
     rid = response.headers["X-Request-ID"]
@@ -110,25 +110,25 @@ def test_response_carries_request_id_header(client: TestClient):
     assert response.json() == {"request_id": rid}
 
 
-def test_incoming_request_id_header_is_honored(client: TestClient):
-    response = client.post("/echo", content=b"{}", headers={"X-Request-ID": "trace-abc"})
+def test_incoming_request_id_header_is_honored(tracing_client: TestClient):
+    response = tracing_client.post("/echo", content=b"{}", headers={"X-Request-ID": "trace-abc"})
 
     assert response.status_code == 200
     assert response.headers["X-Request-ID"] == "trace-abc"
     assert response.json() == {"request_id": "trace-abc"}
 
 
-def test_413_and_normal_response_share_one_request_id_source(client: TestClient):
+def test_413_and_normal_response_share_one_request_id_source(tracing_client: TestClient):
     """A 413 from the size guard and a 200 must report the SAME id the
     client supplied — request-id creation is single-source (audit H18).
     """
-    too_big = client.post("/echo", content=b"way too large", headers={"X-Request-ID": "rid-1"})
+    too_big = tracing_client.post("/echo", content=b"way too large", headers={"X-Request-ID": "rid-1"})
     assert too_big.status_code == 413
     body = too_big.json()
     assert body["request_id"] == "rid-1"
     assert too_big.headers["X-Request-ID"] == "rid-1"
 
-    ok = client.post("/echo", content=b"{}", headers={"X-Request-ID": "rid-1"})
+    ok = tracing_client.post("/echo", content=b"{}", headers={"X-Request-ID": "rid-1"})
     assert ok.status_code == 200
     assert ok.json() == {"request_id": "rid-1"}
     assert ok.headers["X-Request-ID"] == "rid-1"

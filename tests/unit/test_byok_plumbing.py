@@ -71,7 +71,7 @@ class TestResolveLiteLLMCredentials:
     """Test provider-specific LiteLLM credential parameters."""
 
     @pytest.fixture
-    def service(self, monkeypatch):
+    def tenant_llm_service(self, monkeypatch):
         from config import settings as config
         from framework.services.tenant_llm_service import TenantLLMService
 
@@ -80,29 +80,31 @@ class TestResolveLiteLLMCredentials:
         svc.secrets_manager = MagicMock()
         return svc
 
-    async def test_platform_openai_without_managed_secret_defers_to_litellm_environment(self, service, monkeypatch):
+    async def test_platform_openai_without_managed_secret_defers_to_litellm_environment(
+        self, tenant_llm_service, monkeypatch
+    ):
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value=None)
 
-        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        resolved = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
 
         assert resolved.params == {}
 
-    async def test_platform_openai_managed_secret_is_explicit_litellm_key(self, service):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
+    async def test_platform_openai_managed_secret_is_explicit_litellm_key(self, tenant_llm_service):
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
 
-        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        resolved = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
 
         assert resolved.params == {"api_key": "sk-managed-platform"}
 
-    async def test_platform_mode_ignores_active_byo_setting(self, service):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._fetch_active_provider_config = AsyncMock()
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
+    async def test_platform_mode_ignores_active_byo_setting(self, tenant_llm_service):
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        tenant_llm_service._fetch_active_provider_config = AsyncMock()
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
 
-        resolved = await service.resolve_litellm_credentials(
+        resolved = await tenant_llm_service.resolve_litellm_credentials(
             "tenant-a",
             "openai/gpt-5.4-mini",
             credential_mode="platform",
@@ -110,23 +112,23 @@ class TestResolveLiteLLMCredentials:
 
         assert resolved.params == {"api_key": "sk-managed-platform"}
         assert resolved.billing_scope_kind == "platform"
-        service._tenant_uses_custom_keys.assert_not_awaited()
-        service._fetch_active_provider_config.assert_not_awaited()
+        tenant_llm_service._tenant_uses_custom_keys.assert_not_awaited()
+        tenant_llm_service._fetch_active_provider_config.assert_not_awaited()
 
-    async def test_byo_mode_ignores_active_platform_setting(self, service):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service._fetch_active_provider_config = AsyncMock(
+    async def test_byo_mode_ignores_active_platform_setting(self, tenant_llm_service):
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service._fetch_active_provider_config = AsyncMock(
             return_value=SimpleNamespace(
                 uuid="7697b263-59c6-498e-9130-b5ad9897202c",
                 encrypted_api_key="encrypted",
                 pricing_authorization="standard_list",
             )
         )
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.decrypt.return_value = "sk-byo"
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
+        tenant_llm_service._get_encryption = MagicMock()
+        tenant_llm_service._get_encryption.return_value.decrypt.return_value = "sk-byo"
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
 
-        resolved = await service.resolve_litellm_credentials(
+        resolved = await tenant_llm_service.resolve_litellm_credentials(
             "tenant-a",
             "openai/gpt-5.4-mini",
             credential_mode="byo",
@@ -134,21 +136,21 @@ class TestResolveLiteLLMCredentials:
 
         assert resolved.params == {"api_key": "sk-byo"}
         assert resolved.billing_scope_kind == "byo"
-        service._tenant_uses_custom_keys.assert_not_awaited()
-        service.secrets_manager.get_api_key.assert_not_awaited()
+        tenant_llm_service._tenant_uses_custom_keys.assert_not_awaited()
+        tenant_llm_service.secrets_manager.get_api_key.assert_not_awaited()
 
     async def test_platform_billing_scope_is_shared_across_tenants_and_version_tracks_rotation(
-        self, service, monkeypatch
+        self, tenant_llm_service, monkeypatch
     ):
 
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform-old")
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform-old")
 
-        tenant_a = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
-        tenant_b = await service.resolve_litellm_credentials("tenant-b", "openai/gpt-5.4-mini")
+        tenant_a = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        tenant_b = await tenant_llm_service.resolve_litellm_credentials("tenant-b", "openai/gpt-5.4-mini")
 
-        service.secrets_manager.get_api_key.return_value = "sk-platform-rotated"
-        rotated = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        tenant_llm_service.secrets_manager.get_api_key.return_value = "sk-platform-rotated"
+        rotated = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
 
         assert tenant_a.billing_scope_id != tenant_b.billing_scope_id
         assert tenant_a.credential_version_id != tenant_b.credential_version_id
@@ -157,19 +159,19 @@ class TestResolveLiteLLMCredentials:
         assert "sk-platform" not in tenant_a.credential_version_id
         assert "sk-platform" not in rotated.credential_version_id
 
-    async def test_deployed_resolution_needs_no_installation_identity(self, service, monkeypatch):
+    async def test_deployed_resolution_needs_no_installation_identity(self, tenant_llm_service, monkeypatch):
         from config import settings as config_settings
 
         monkeypatch.setattr(config_settings.settings, "ENVIRONMENT", "production")
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
-        credentials = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform")
+        credentials = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
         assert credentials.billing_scope_id.startswith("pbs_")
         assert credentials.credential_version_id.startswith("pcv_")
 
-    async def test_byo_scope_survives_key_rotation_while_credential_version_changes(self, service):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._fetch_active_provider_config = AsyncMock(
+    async def test_byo_scope_survives_key_rotation_while_credential_version_changes(self, tenant_llm_service):
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        tenant_llm_service._fetch_active_provider_config = AsyncMock(
             side_effect=[
                 SimpleNamespace(
                     uuid="7697b263-59c6-498e-9130-b5ad9897202c",
@@ -183,11 +185,11 @@ class TestResolveLiteLLMCredentials:
                 ),
             ]
         )
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.decrypt.side_effect = ["sk-byo-old", "sk-byo-rotated"]
+        tenant_llm_service._get_encryption = MagicMock()
+        tenant_llm_service._get_encryption.return_value.decrypt.side_effect = ["sk-byo-old", "sk-byo-rotated"]
 
-        original = await service.resolve_litellm_credentials("tenant-a", "anthropic/claude-sonnet-4-5")
-        rotated = await service.resolve_litellm_credentials("tenant-a", "anthropic/claude-sonnet-4-5")
+        original = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "anthropic/claude-sonnet-4-5")
+        rotated = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "anthropic/claude-sonnet-4-5")
 
         assert original.params == {"api_key": "sk-byo-old"}
         assert rotated.params == {"api_key": "sk-byo-rotated"}
@@ -195,16 +197,16 @@ class TestResolveLiteLLMCredentials:
         assert original.credential_version_id != rotated.credential_version_id
         assert "tenant-a" not in original.billing_scope_id
         assert "sk-byo" not in original.credential_version_id
-        assert service._fetch_active_provider_config.await_count == 2
+        assert tenant_llm_service._fetch_active_provider_config.await_count == 2
 
-    async def test_platform_openrouter_uses_canonical_key_and_request_metadata(self, service, monkeypatch):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-openrouter")
+    async def test_platform_openrouter_uses_canonical_key_and_request_metadata(self, tenant_llm_service, monkeypatch):
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-openrouter")
         monkeypatch.setenv("OPENROUTER_API_BASE", "https://openrouter.example/api/v1")
         monkeypatch.setenv("OR_SITE_URL", "https://agentflow.example")
         monkeypatch.setenv("OR_APP_NAME", "AgentFlow")
 
-        resolved = await service.resolve_litellm_credentials(
+        resolved = await tenant_llm_service.resolve_litellm_credentials(
             "tenant-a",
             "openrouter/openai/gpt-oss-safeguard-20b",
         )
@@ -219,18 +221,18 @@ class TestResolveLiteLLMCredentials:
         }
         assert resolved.pricing_authorization == "standard_list"
 
-    async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, service):
+    async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, tenant_llm_service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
 
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._fetch_active_provider_config = AsyncMock(
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        tenant_llm_service._fetch_active_provider_config = AsyncMock(
             return_value=SimpleNamespace(
                 uuid="bedrock-config",
                 encrypted_api_key="encrypted",
                 pricing_authorization="standard_list",
             )
         )
-        service._decode_tenant_bedrock_credentials = MagicMock(
+        tenant_llm_service._decode_tenant_bedrock_credentials = MagicMock(
             return_value=BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_API_KEY,
                 aws_region="us-east-1",
@@ -238,28 +240,28 @@ class TestResolveLiteLLMCredentials:
             )
         )
 
-        resolved = await service.resolve_litellm_credentials(
+        resolved = await tenant_llm_service.resolve_litellm_credentials(
             "tenant-a",
             "bedrock/anthropic.claude-sonnet-5-5",
         )
 
         assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
 
-    async def test_bedrock_byo_aws_credentials_return_aws_fields(self, service):
+    async def test_bedrock_byo_aws_credentials_return_aws_fields(self, tenant_llm_service):
         from framework.services.tenant_llm_service import (
             BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
             BedrockCredentialPayload,
         )
 
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._fetch_active_provider_config = AsyncMock(
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        tenant_llm_service._fetch_active_provider_config = AsyncMock(
             return_value=SimpleNamespace(
                 uuid="bedrock-config",
                 encrypted_api_key="encrypted",
                 pricing_authorization="standard_list",
             )
         )
-        service._decode_tenant_bedrock_credentials = MagicMock(
+        tenant_llm_service._decode_tenant_bedrock_credentials = MagicMock(
             return_value=BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                 aws_region="us-west-2",
@@ -269,7 +271,7 @@ class TestResolveLiteLLMCredentials:
             )
         )
 
-        resolved = await service.resolve_litellm_credentials(
+        resolved = await tenant_llm_service.resolve_litellm_credentials(
             "tenant-a",
             "bedrock/anthropic.claude-sonnet-5-5",
         )
@@ -281,14 +283,14 @@ class TestResolveLiteLLMCredentials:
             "aws_session_token": "session-test",
         }
 
-    async def test_bedrock_byo_rotation_preserves_scope_and_changes_credential_version(self, service):
+    async def test_bedrock_byo_rotation_preserves_scope_and_changes_credential_version(self, tenant_llm_service):
         from framework.services.tenant_llm_service import (
             BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
             BedrockCredentialPayload,
         )
 
-        service._tenant_uses_custom_keys = AsyncMock(return_value=True)
-        service._fetch_active_provider_config = AsyncMock(
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
+        tenant_llm_service._fetch_active_provider_config = AsyncMock(
             side_effect=[
                 SimpleNamespace(
                     uuid="e06640ba-18b4-4d1f-a8c3-24f78be34968",
@@ -302,7 +304,7 @@ class TestResolveLiteLLMCredentials:
                 ),
             ]
         )
-        service._decode_tenant_bedrock_credentials = MagicMock(
+        tenant_llm_service._decode_tenant_bedrock_credentials = MagicMock(
             side_effect=[
                 BedrockCredentialPayload(
                     auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
@@ -321,11 +323,11 @@ class TestResolveLiteLLMCredentials:
             ]
         )
 
-        original = await service.resolve_litellm_credentials(
+        original = await tenant_llm_service.resolve_litellm_credentials(
             "tenant-a",
             "bedrock/anthropic.claude-sonnet-5-5",
         )
-        rotated = await service.resolve_litellm_credentials(
+        rotated = await tenant_llm_service.resolve_litellm_credentials(
             "tenant-a",
             "bedrock/anthropic.claude-sonnet-5-5",
         )
@@ -335,9 +337,11 @@ class TestResolveLiteLLMCredentials:
         for secret in ("AKIAOLD", "secret-old", "session-old", "us-west-2"):
             assert secret not in original.credential_version_id
 
-    async def test_platform_bedrock_session_rotation_changes_version_not_billing_scope(self, service, monkeypatch):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+    async def test_platform_bedrock_session_rotation_changes_version_not_billing_scope(
+        self, tenant_llm_service, monkeypatch
+    ):
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value=None)
         monkeypatch.setenv("AWS_REGION", "us-west-2")
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-test")
@@ -371,17 +375,17 @@ class TestResolveLiteLLMCredentials:
             payer_components,
         )
 
-        first = await service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
+        first = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
         monkeypatch.setenv("AWS_SESSION_TOKEN", "session-two")
-        rotated = await service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
+        rotated = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
 
         assert first.billing_scope_id == rotated.billing_scope_id
         assert first.credential_version_id != rotated.credential_version_id
         assert payer_components.call_count == 2
 
-    async def test_platform_bedrock_default_chain_observes_payer_identity(self, service, monkeypatch):
-        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+    async def test_platform_bedrock_default_chain_observes_payer_identity(self, tenant_llm_service, monkeypatch):
+        tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        tenant_llm_service.secrets_manager.get_api_key = AsyncMock(return_value=None)
         for env_name in (
             "AWS_ACCESS_KEY_ID",
             "AWS_SECRET_ACCESS_KEY",
@@ -421,8 +425,8 @@ class TestResolveLiteLLMCredentials:
             payer_components,
         )
 
-        first = await service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
-        second = await service.resolve_litellm_credentials("tenant-b", "bedrock/amazon.nova-lite-v1:0")
+        first = await tenant_llm_service.resolve_litellm_credentials("tenant-a", "bedrock/amazon.nova-lite-v1:0")
+        second = await tenant_llm_service.resolve_litellm_credentials("tenant-b", "bedrock/amazon.nova-lite-v1:0")
 
         assert first.billing_scope_id != second.billing_scope_id
         assert first.credential_version_id != second.credential_version_id
@@ -495,7 +499,7 @@ class TestResolveLiteLLMCredentials:
             ("get_credentials", None),
         ]
 
-    def test_bedrock_foundation_model_discovery_filters_and_prefixes_model_ids(self, service, monkeypatch):
+    def test_bedrock_foundation_model_discovery_filters_and_prefixes_model_ids(self, tenant_llm_service, monkeypatch):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         captured_client_kwargs = {}
@@ -575,7 +579,7 @@ class TestResolveLiteLLMCredentials:
 
         monkeypatch.setattr("boto3.client", fake_boto3_client)
 
-        models = service._bedrock_discovery._discover_bedrock_foundation_models_sync(
+        models = tenant_llm_service._bedrock_discovery._discover_bedrock_foundation_models_sync(
             BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                 aws_region="us-west-2",
@@ -595,7 +599,7 @@ class TestResolveLiteLLMCredentials:
         }
         assert [model.id for model in models] == ["bedrock/anthropic.claude-sonnet-5-5"]
 
-    def test_bedrock_foundation_model_discovery_rejects_malformed_modalities(self, service, monkeypatch):
+    def test_bedrock_foundation_model_discovery_rejects_malformed_modalities(self, tenant_llm_service, monkeypatch):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         class FakeBedrockClient:
@@ -630,7 +634,7 @@ class TestResolveLiteLLMCredentials:
         )
 
         with pytest.raises(ValueError, match="outputModalities must be a list"):
-            service._bedrock_discovery._discover_bedrock_foundation_models_sync(
+            tenant_llm_service._bedrock_discovery._discover_bedrock_foundation_models_sync(
                 BedrockCredentialPayload(
                     auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                     aws_region="us-west-2",
@@ -643,7 +647,7 @@ class TestResolveLiteLLMCredentials:
 
     def test_bedrock_discovery_includes_exact_active_inference_profiles_with_pagination(
         self,
-        service,
+        tenant_llm_service,
         monkeypatch,
     ):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
@@ -696,7 +700,7 @@ class TestResolveLiteLLMCredentials:
             ),
         )
 
-        models = service._bedrock_discovery._discover_bedrock_foundation_models_sync(
+        models = tenant_llm_service._bedrock_discovery._discover_bedrock_foundation_models_sync(
             BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                 aws_region="us-west-2",
@@ -713,7 +717,7 @@ class TestResolveLiteLLMCredentials:
 
     def test_bedrock_target_verification_uses_exact_apis_without_scanning_inventory(
         self,
-        service,
+        tenant_llm_service,
         monkeypatch,
     ):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
@@ -764,7 +768,7 @@ class TestResolveLiteLLMCredentials:
             lambda model_id: model_id in target_ids,
         )
 
-        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+        models = tenant_llm_service._bedrock_discovery._discover_bedrock_model_targets_sync(
             BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                 aws_region="us-west-2",
@@ -785,7 +789,7 @@ class TestResolveLiteLLMCredentials:
 
     def test_bedrock_foundation_target_verification_bounds_remote_concurrency(
         self,
-        service,
+        tenant_llm_service,
         monkeypatch,
     ):
         import threading
@@ -818,12 +822,12 @@ class TestResolveLiteLLMCredentials:
             "framework.llm.providers.bedrock_access._is_supported_bedrock_model", lambda _model_id: True
         )
         monkeypatch.setattr(
-            service._bedrock_discovery,
+            tenant_llm_service._bedrock_discovery,
             "_bedrock_foundation_model_is_available",
             verify_foundation,
         )
 
-        models = service._bedrock_discovery._discover_bedrock_model_targets_sync(
+        models = tenant_llm_service._bedrock_discovery._discover_bedrock_model_targets_sync(
             BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                 aws_region="us-west-2",
@@ -837,21 +841,21 @@ class TestResolveLiteLLMCredentials:
         assert calls == 16
         assert max_active == 8
 
-    async def test_discover_tenant_bedrock_models_requires_saved_credentials(self, service):
-        service._get_tenant_bedrock_credentials = AsyncMock(return_value=None)
+    async def test_discover_tenant_bedrock_models_requires_saved_credentials(self, tenant_llm_service):
+        tenant_llm_service._get_tenant_bedrock_credentials = AsyncMock(return_value=None)
 
         with pytest.raises(ValueError, match="Stored Bedrock credentials are required"):
-            await service.discover_tenant_bedrock_models("tenant-a", refresh=True)
+            await tenant_llm_service.discover_tenant_bedrock_models("tenant-a", refresh=True)
 
-    async def test_save_bedrock_credentials_requires_successful_model_discovery(self, service):
+    async def test_save_bedrock_credentials_requires_successful_model_discovery(self, tenant_llm_service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS
 
-        service.discover_bedrock_models_from_payload = AsyncMock(
+        tenant_llm_service.discover_bedrock_models_from_payload = AsyncMock(
             side_effect=ValueError("Bedrock model discovery failed for AWS credentials.")
         )
 
         with pytest.raises(ValueError, match="Bedrock model discovery failed"):
-            await service.save_bedrock_credentials(
+            await tenant_llm_service.save_bedrock_credentials(
                 "tenant-a",
                 auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
                 aws_region="us-west-2",
@@ -861,13 +865,13 @@ class TestResolveLiteLLMCredentials:
                 allowed_models=["bedrock/anthropic.claude-sonnet-5-5"],
             )
 
-    async def test_save_bedrock_credentials_rejects_whitespace_structured_fields(self, service):
+    async def test_save_bedrock_credentials_rejects_whitespace_structured_fields(self, tenant_llm_service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY
 
-        service.discover_bedrock_models_from_payload = AsyncMock(return_value=[])
+        tenant_llm_service.discover_bedrock_models_from_payload = AsyncMock(return_value=[])
 
         with pytest.raises(ValueError, match="auth_mode cannot include"):
-            await service.save_bedrock_credentials(
+            await tenant_llm_service.save_bedrock_credentials(
                 "tenant-a",
                 auth_mode=f" {BEDROCK_AUTH_MODE_API_KEY}",
                 aws_region="us-east-1",
@@ -876,7 +880,7 @@ class TestResolveLiteLLMCredentials:
             )
 
         with pytest.raises(ValueError, match="api_key cannot include"):
-            await service.save_bedrock_credentials(
+            await tenant_llm_service.save_bedrock_credentials(
                 "tenant-a",
                 auth_mode=BEDROCK_AUTH_MODE_API_KEY,
                 aws_region="us-east-1",
@@ -884,7 +888,7 @@ class TestResolveLiteLLMCredentials:
                 user_id="auth0|user",
             )
 
-        service.discover_bedrock_models_from_payload.assert_not_awaited()
+        tenant_llm_service.discover_bedrock_models_from_payload.assert_not_awaited()
 
 
 # ============================================================================
@@ -927,46 +931,46 @@ class TestKeyCaching:
     """Verify _get_tenant_key caching behaviour (TTL, invalidation, None caching)."""
 
     @pytest.fixture
-    def service(self):
+    def tenant_llm_service(self):
         from framework.services.tenant_llm_service import TenantLLMService
 
         svc = TenantLLMService()
         svc.secrets_manager = MagicMock()
         return svc
 
-    async def test_first_call_hits_db_second_returns_cached(self, service):
+    async def test_first_call_hits_db_second_returns_cached(self, tenant_llm_service):
         """First _get_tenant_key call delegates to DB; second call returns cache."""
-        service._fetch_and_decrypt_tenant_key = AsyncMock(return_value="sk-decrypted")
+        tenant_llm_service._fetch_and_decrypt_tenant_key = AsyncMock(return_value="sk-decrypted")
 
-        first = await service._get_tenant_key("t1", "openai")
-        second = await service._get_tenant_key("t1", "openai")
+        first = await tenant_llm_service._get_tenant_key("t1", "openai")
+        second = await tenant_llm_service._get_tenant_key("t1", "openai")
 
         assert first == "sk-decrypted"
         assert second == "sk-decrypted"
         # Only one DB call
-        assert service._fetch_and_decrypt_tenant_key.await_count == 1
+        assert tenant_llm_service._fetch_and_decrypt_tenant_key.await_count == 1
 
-    async def test_cache_expires_after_ttl(self, service):
+    async def test_cache_expires_after_ttl(self, tenant_llm_service):
         """After TTL, _get_tenant_key re-fetches from DB."""
-        service._fetch_and_decrypt_tenant_key = AsyncMock(return_value="sk-v1")
+        tenant_llm_service._fetch_and_decrypt_tenant_key = AsyncMock(return_value="sk-v1")
 
-        await service._get_tenant_key("t1", "openai")
-        assert service._fetch_and_decrypt_tenant_key.await_count == 1
+        await tenant_llm_service._get_tenant_key("t1", "openai")
+        assert tenant_llm_service._fetch_and_decrypt_tenant_key.await_count == 1
 
         # Expire the cache by backdating the expiry timestamp
         cache_key = ("t1", "openai")
-        value, _ = service._key_cache[cache_key]
-        service._key_cache[cache_key] = (value, time.monotonic() - 1)
+        value, _ = tenant_llm_service._key_cache[cache_key]
+        tenant_llm_service._key_cache[cache_key] = (value, time.monotonic() - 1)
 
-        service._fetch_and_decrypt_tenant_key.return_value = "sk-v2"
-        result = await service._get_tenant_key("t1", "openai")
+        tenant_llm_service._fetch_and_decrypt_tenant_key.return_value = "sk-v2"
+        result = await tenant_llm_service._get_tenant_key("t1", "openai")
         assert result == "sk-v2"
-        assert service._fetch_and_decrypt_tenant_key.await_count == 2
+        assert tenant_llm_service._fetch_and_decrypt_tenant_key.await_count == 2
 
-    async def test_save_tenant_key_invalidates_cache(self, service):
+    async def test_save_tenant_key_invalidates_cache(self, tenant_llm_service):
         """save_tenant_key pops the cached entry for (tenant_id, provider)."""
         # Pre-populate the cache
-        service._key_cache[("t1", "openai")] = ("sk-old", time.monotonic() + 999)
+        tenant_llm_service._key_cache[("t1", "openai")] = ("sk-old", time.monotonic() + 999)
 
         # Build an async context manager that yields mock_session
         mock_session = MagicMock()
@@ -984,9 +988,9 @@ class TestKeyCaching:
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
 
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
-        service._lock_model_policy_state_in_session = AsyncMock(
+        tenant_llm_service._get_encryption = MagicMock()
+        tenant_llm_service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        tenant_llm_service._lock_model_policy_state_in_session = AsyncMock(
             return_value=_TenantModelPolicyState(
                 mode="platform",
                 disabled_providers=frozenset(),
@@ -997,7 +1001,7 @@ class TestKeyCaching:
         )
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
-            await service.save_tenant_key(
+            await tenant_llm_service.save_tenant_key(
                 "t1",
                 "openai",
                 "sk-new",
@@ -1005,9 +1009,9 @@ class TestKeyCaching:
             )
 
         # The decrypted key cache should be invalidated.
-        assert ("t1", "openai") not in service._key_cache
+        assert ("t1", "openai") not in tenant_llm_service._key_cache
 
-    async def test_key_rotation_without_allowed_models_preserves_existing_unavailable_id(self, service):
+    async def test_key_rotation_without_allowed_models_preserves_existing_unavailable_id(self, tenant_llm_service):
         retained = "openai/model-no-longer-returned-by-provider"
         existing = SimpleNamespace(
             uuid="openai-config",
@@ -1016,7 +1020,7 @@ class TestKeyCaching:
             encrypted_api_key="encrypted-old-key",
             allowed_models=[retained],
             model_preferences=None,
-            key_fingerprint=service._key_metadata("sk-old")[1],
+            key_fingerprint=tenant_llm_service._key_metadata("sk-old")[1],
             pricing_authorization="standard_list",
         )
         result = MagicMock()
@@ -1033,20 +1037,24 @@ class TestKeyCaching:
         async def database_for_tenant(_tenant_id: str):
             yield database
 
-        service._database_for_tenant = database_for_tenant
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
-        service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-        service._validate_active_byo_policy_in_session = AsyncMock()
-        service._validate_model_list = MagicMock(side_effect=AssertionError("omitted allowlist must not validate"))
+        tenant_llm_service._database_for_tenant = database_for_tenant
+        tenant_llm_service._get_encryption = MagicMock()
+        tenant_llm_service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        tenant_llm_service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(mode="platform")
+        )
+        tenant_llm_service._validate_active_byo_policy_in_session = AsyncMock()
+        tenant_llm_service._validate_model_list = MagicMock(
+            side_effect=AssertionError("omitted allowlist must not validate")
+        )
 
-        saved = await service.save_tenant_key("tenant-a", "openai", "sk-new", "user-1", allowed_models=None)
+        saved = await tenant_llm_service.save_tenant_key("tenant-a", "openai", "sk-new", "user-1", allowed_models=None)
 
         assert saved.allowed_models == [retained]
         assert saved.pricing_authorization == "standard_list"
-        service._validate_model_list.assert_not_called()
+        tenant_llm_service._validate_model_list.assert_not_called()
 
-    async def test_bedrock_rotation_without_allowed_models_preserves_existing_unavailable_id(self, service):
+    async def test_bedrock_rotation_without_allowed_models_preserves_existing_unavailable_id(self, tenant_llm_service):
         from framework.llm.providers.bedrock_access import (
             BEDROCK_AUTH_MODE_API_KEY,
             BedrockCredentialPayload,
@@ -1078,24 +1086,28 @@ class TestKeyCaching:
         async def database_for_tenant(_tenant_id: str):
             yield database
 
-        service._database_for_tenant = database_for_tenant
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
-        service._decode_tenant_bedrock_credentials = MagicMock(
+        tenant_llm_service._database_for_tenant = database_for_tenant
+        tenant_llm_service._get_encryption = MagicMock()
+        tenant_llm_service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        tenant_llm_service._decode_tenant_bedrock_credentials = MagicMock(
             return_value=BedrockCredentialPayload(
                 auth_mode=BEDROCK_AUTH_MODE_API_KEY,
                 aws_region="us-east-1",
                 api_key="bedrock-key",
             )
         )
-        service.discover_bedrock_models_from_payload = AsyncMock(
+        tenant_llm_service.discover_bedrock_models_from_payload = AsyncMock(
             return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-sonnet-5-5")]
         )
-        service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-        service._validate_active_byo_policy_in_session = AsyncMock()
-        service._validate_model_list = MagicMock(side_effect=AssertionError("omitted allowlist must not validate"))
+        tenant_llm_service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(mode="platform")
+        )
+        tenant_llm_service._validate_active_byo_policy_in_session = AsyncMock()
+        tenant_llm_service._validate_model_list = MagicMock(
+            side_effect=AssertionError("omitted allowlist must not validate")
+        )
 
-        saved = await service.save_bedrock_credentials(
+        saved = await tenant_llm_service.save_bedrock_credentials(
             "tenant-a",
             auth_mode=BEDROCK_AUTH_MODE_API_KEY,
             aws_region="us-east-1",
@@ -1106,9 +1118,9 @@ class TestKeyCaching:
 
         assert saved.allowed_models == [retained]
         assert saved.pricing_authorization == "standard_list"
-        service._validate_model_list.assert_not_called()
+        tenant_llm_service._validate_model_list.assert_not_called()
 
-    async def test_save_tenant_key_integrity_retry_preserves_models_and_uses_byo_policy_gate(self, service):
+    async def test_save_tenant_key_integrity_retry_preserves_models_and_uses_byo_policy_gate(self, tenant_llm_service):
         """Concurrent insert recovery keeps the winner's selections and readiness gate."""
         retained = "openai/model-no-longer-returned-by-provider"
         mock_session = MagicMock()
@@ -1119,7 +1131,7 @@ class TestKeyCaching:
             uuid="openai-config",
             provider="openai",
             encrypted_api_key="encrypted-value",
-            key_fingerprint=service._key_metadata("sk-new")[1],
+            key_fingerprint=tenant_llm_service._key_metadata("sk-new")[1],
             pricing_authorization="standard_list",
             allowed_models=[retained],
         )
@@ -1133,9 +1145,9 @@ class TestKeyCaching:
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
-        service._get_encryption = MagicMock()
-        service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
-        service._lock_model_policy_state_in_session = AsyncMock(
+        tenant_llm_service._get_encryption = MagicMock()
+        tenant_llm_service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        tenant_llm_service._lock_model_policy_state_in_session = AsyncMock(
             return_value=SimpleNamespace(
                 mode="platform",
                 disabled_providers=frozenset(),
@@ -1144,10 +1156,10 @@ class TestKeyCaching:
                 enabled_embedding_models=frozenset(),
             )
         )
-        service._validate_active_byo_policy_in_session = AsyncMock()
+        tenant_llm_service._validate_active_byo_policy_in_session = AsyncMock()
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
-            saved = await service.save_tenant_key(
+            saved = await tenant_llm_service.save_tenant_key(
                 "t1",
                 "openai",
                 "sk-new",
@@ -1155,12 +1167,12 @@ class TestKeyCaching:
             )
 
         assert saved.allowed_models == [retained]
-        assert service._validate_active_byo_policy_in_session.await_count == 2
-        assert service._lock_model_policy_state_in_session.await_count == 2
+        assert tenant_llm_service._validate_active_byo_policy_in_session.await_count == 2
+        assert tenant_llm_service._lock_model_policy_state_in_session.await_count == 2
 
-    async def test_delete_tenant_key_invalidates_cache(self, service):
+    async def test_delete_tenant_key_invalidates_cache(self, tenant_llm_service):
         """delete_tenant_key pops cached entries for the deleted config's tenant+provider."""
-        service._key_cache[("t1", "openai")] = ("sk-cached", time.monotonic() + 999)
+        tenant_llm_service._key_cache[("t1", "openai")] = ("sk-cached", time.monotonic() + 999)
 
         mock_config = MagicMock()
         mock_config.provider = "openai"
@@ -1176,7 +1188,7 @@ class TestKeyCaching:
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
-        service._lock_model_policy_state_in_session = AsyncMock(
+        tenant_llm_service._lock_model_policy_state_in_session = AsyncMock(
             return_value=SimpleNamespace(
                 mode="platform",
                 disabled_providers=frozenset(),
@@ -1187,23 +1199,23 @@ class TestKeyCaching:
         )
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
-            deleted = await service.delete_tenant_key("t1", "cfg-uuid", "user-1")
+            deleted = await tenant_llm_service.delete_tenant_key("t1", "cfg-uuid", "user-1")
 
         assert deleted is True
-        service._lock_model_policy_state_in_session.assert_awaited_once_with(mock_session)
-        assert ("t1", "openai") not in service._key_cache
+        tenant_llm_service._lock_model_policy_state_in_session.assert_awaited_once_with(mock_session)
+        assert ("t1", "openai") not in tenant_llm_service._key_cache
 
-    async def test_none_result_is_cached(self, service):
+    async def test_none_result_is_cached(self, tenant_llm_service):
         """Unconfigured providers (None) are also cached to avoid repeated DB hits."""
-        service._fetch_and_decrypt_tenant_key = AsyncMock(return_value=None)
+        tenant_llm_service._fetch_and_decrypt_tenant_key = AsyncMock(return_value=None)
 
-        first = await service._get_tenant_key("t1", "xai")
-        second = await service._get_tenant_key("t1", "xai")
+        first = await tenant_llm_service._get_tenant_key("t1", "xai")
+        second = await tenant_llm_service._get_tenant_key("t1", "xai")
 
         assert first is None
         assert second is None
         # Only one DB call despite two _get_tenant_key calls
-        assert service._fetch_and_decrypt_tenant_key.await_count == 1
+        assert tenant_llm_service._fetch_and_decrypt_tenant_key.await_count == 1
 
 
 # ============================================================================

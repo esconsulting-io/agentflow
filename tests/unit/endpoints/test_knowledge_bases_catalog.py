@@ -279,7 +279,7 @@ async def test_agent_kb_assignment_409_leaves_caches_untouched(monkeypatch):
 
 
 @pytest.fixture
-def client(monkeypatch) -> TestClient:
+def catalog_client(monkeypatch) -> TestClient:
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(catalog.router, prefix="/api/v1")
@@ -288,7 +288,7 @@ def client(monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-def test_routes_hand_the_request_to_the_kb_callables_and_unassign_is_idempotent(monkeypatch, client) -> None:
+def test_routes_hand_the_request_to_the_kb_callables_and_unassign_is_idempotent(monkeypatch, catalog_client) -> None:
     authorize = AsyncMock()
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
     monkeypatch.setattr(
@@ -297,18 +297,18 @@ def test_routes_hand_the_request_to_the_kb_callables_and_unassign_is_idempotent(
         AsyncMock(return_value=SimpleNamespace(unassign_knowledge_base=AsyncMock(return_value=False))),
     )
 
-    response = client.delete(f"/api/v1/agents/MainAgent/knowledge-bases/{KB_ID}")
+    response = catalog_client.delete(f"/api/v1/agents/MainAgent/knowledge-bases/{KB_ID}")
 
     assert response.status_code == 204
     assert isinstance(authorize.await_args.kwargs["request"], Request)
 
 
-def test_non_admin_cannot_change_assignments(monkeypatch, client) -> None:
-    client.app.dependency_overrides[get_current_user] = lambda: _user()
+def test_non_admin_cannot_change_assignments(monkeypatch, catalog_client) -> None:
+    catalog_client.app.dependency_overrides[get_current_user] = lambda: _user()
     authorize = AsyncMock()
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
 
-    response = client.put(f"/api/v1/agents/MainAgent/knowledge-bases/{KB_ID}")
+    response = catalog_client.put(f"/api/v1/agents/MainAgent/knowledge-bases/{KB_ID}")
 
     assert response.status_code == 403
     assert response.json()["code"] == "permission_denied"

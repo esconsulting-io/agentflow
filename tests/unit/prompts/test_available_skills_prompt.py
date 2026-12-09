@@ -18,7 +18,7 @@ from tests.fixtures.skills import build_skill
 
 
 @pytest.fixture(autouse=True)
-def _clean_context():
+def _bind_skills_prompt_context():
     clear_context()
     set_full_context_fixture(
         bearer_token=None,

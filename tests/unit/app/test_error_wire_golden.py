@@ -45,7 +45,7 @@ def _rest(response) -> dict[str, Any]:
 
 
 @pytest.fixture
-def client():
+def error_wire_client():
     paths: list[str] = []
 
     def route(path: str, exc: Exception) -> str:
@@ -87,15 +87,15 @@ def client():
         ("rest_unhandled_exception", RuntimeError("secret internal detail")),
     ],
 )
-def test_rest_error_wire_matches_golden(client, name, exc):
-    test_client, route = client
+def test_rest_error_wire_matches_golden(error_wire_client, name, exc):
+    test_client, route = error_wire_client
     response = test_client.get(route(f"/_test/error-wire/{name}", exc), headers={"X-Request-ID": "req-golden"})
 
     _assert_golden(name, _rest(response))
 
 
-def test_request_validation_wire_matches_golden(client):
-    test_client, _ = client
+def test_request_validation_wire_matches_golden(error_wire_client):
+    test_client, _ = error_wire_client
     response = test_client.post("/_test/error-wire/validation", json={}, headers={"X-Request-ID": "req-golden"})
 
     _assert_golden("rest_request_validation", _rest(response))

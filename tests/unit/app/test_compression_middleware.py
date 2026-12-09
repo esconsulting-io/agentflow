@@ -64,33 +64,33 @@ def _build_app() -> Starlette:
 
 
 @pytest.fixture
-def client() -> TestClient:
+def compression_client() -> TestClient:
     return TestClient(_build_app())
 
 
-def test_large_json_is_gzipped(client: TestClient):
-    response = client.get("/large", headers={"Accept-Encoding": "gzip"})
+def test_large_json_is_gzipped(compression_client: TestClient):
+    response = compression_client.get("/large", headers={"Accept-Encoding": "gzip"})
     assert response.status_code == 200
     assert response.headers.get("content-encoding") == "gzip"
     # requests auto-decodes; just verify the payload is intact.
     assert response.json() == _LARGE_PAYLOAD
 
 
-def test_large_json_passes_through_when_client_lacks_accept_encoding(client: TestClient):
-    response = client.get("/large", headers={"Accept-Encoding": "identity"})
+def test_large_json_passes_through_when_client_lacks_accept_encoding(compression_client: TestClient):
+    response = compression_client.get("/large", headers={"Accept-Encoding": "identity"})
     assert response.status_code == 200
     assert "content-encoding" not in {k.lower(): v for k, v in response.headers.items()}
 
 
-def test_tiny_json_is_not_compressed(client: TestClient):
-    response = client.get("/tiny", headers={"Accept-Encoding": "gzip"})
+def test_tiny_json_is_not_compressed(compression_client: TestClient):
+    response = compression_client.get("/tiny", headers={"Accept-Encoding": "gzip"})
     assert response.status_code == 200
     # Below the 1KB threshold — don't bother compressing.
     assert "content-encoding" not in {k.lower(): v for k, v in response.headers.items()}
 
 
-def test_sse_is_never_compressed(client: TestClient):
-    response = client.get("/sse", headers={"Accept-Encoding": "gzip"})
+def test_sse_is_never_compressed(compression_client: TestClient):
+    response = compression_client.get("/sse", headers={"Accept-Encoding": "gzip"})
     assert response.status_code == 200
     # Must NOT be compressed even though the client advertised gzip
     # support — compressing SSE adds buffering and ruins TTFT.
@@ -134,16 +134,16 @@ async def test_streamed_chunk_is_forwarded_before_the_producer_finishes(content_
     assert [message.get("body") for message in sent[1:]] == [b"first-chunk\n", b"final-chunk\n"]
 
 
-def test_already_encoded_response_is_not_recompressed(client: TestClient):
-    response = client.get("/preencoded", headers={"Accept-Encoding": "gzip"})
+def test_already_encoded_response_is_not_recompressed(compression_client: TestClient):
+    response = compression_client.get("/preencoded", headers={"Accept-Encoding": "gzip"})
     assert response.status_code == 200
     # The responder pre-set content-encoding: gzip — middleware must
     # leave it alone (requests still decodes the original gzip body).
     assert response.headers.get("content-encoding") == "gzip"
 
 
-def test_non_compressible_content_type_passes_through(client: TestClient):
-    response = client.get("/binary", headers={"Accept-Encoding": "gzip"})
+def test_non_compressible_content_type_passes_through(compression_client: TestClient):
+    response = compression_client.get("/binary", headers={"Accept-Encoding": "gzip"})
     assert response.status_code == 200
     # application/octet-stream is not in the compressible list.
     assert "content-encoding" not in {k.lower(): v for k, v in response.headers.items()}

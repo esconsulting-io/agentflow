@@ -36,7 +36,7 @@ class _Provider:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch):
+def event_provider(monkeypatch: pytest.MonkeyPatch):
     previous = workflow_event_provider_registry.snapshot()
     provider = _Provider()
     workflow_event_provider_registry.restore(provider)
@@ -52,7 +52,7 @@ def provider(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize("readers", [1, 10])
-async def test_catalog_reads_single_flight_and_expire(provider, monkeypatch, readers) -> None:
+async def test_catalog_reads_single_flight_and_expire(event_provider, monkeypatch, readers) -> None:
     clock = [100.0]
     monkeypatch.setattr(events, "monotonic", lambda: clock[0])
     pending = [
@@ -63,14 +63,14 @@ async def test_catalog_reads_single_flight_and_expire(provider, monkeypatch, rea
         )
         for index in range(readers)
     ]
-    await provider.started.wait()
-    provider.release.set()
+    await event_provider.started.wait()
+    event_provider.release.set()
     assert await asyncio.gather(*pending) == [{"event_ids": [], "events": []}] * readers
-    assert provider.reads == 1
+    assert event_provider.reads == 1
 
     clock[0] += 60
     assert await events.load_workflow_event_catalog("goal_wait", tool_name="wait_until") == {
         "event_ids": [],
         "events": [],
     }
-    assert provider.reads == 2
+    assert event_provider.reads == 2
