@@ -8,13 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.slack_turn_handler import (
-    UNMAPPED_SLACK_USER_MESSAGE,
-    SlackAgentTurnHandler,
-    _assistant_context_ref,
-    _binding_route,
-    _replace_assistant_context_refs,
-)
+from app.channel_runtime import AgentFlowChannelRuntimeService
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT
 from framework.identity.principal import PrincipalRef
 from framework.slack.events import SlackAssistantContext, normalize_slack_event
@@ -28,6 +22,13 @@ from framework.slack.interactive import (
     SlackRegenerateRequest,
 )
 from framework.slack.stream_sink import SlackStreamError
+from framework.slack.turn_handler import (
+    UNMAPPED_SLACK_USER_MESSAGE,
+    SlackAgentTurnHandler,
+    _assistant_context_ref,
+    _binding_route,
+    _replace_assistant_context_refs,
+)
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -45,11 +46,13 @@ def _default_agent_resolver(monkeypatch) -> None:
         assert agent_ref == "agent-db-main"
         return "agent-db-main"
 
-    monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
-    monkeypatch.setattr("app.slack_turn_handler.get_slack_integration_service", lambda: FakeIntegrationService())
-    monkeypatch.setattr("app.slack_turn_handler.SlackWorkspaceAccessService.enabled", AsyncMock(return_value=False))
+    monkeypatch.setattr("framework.slack.turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("framework.slack.turn_handler.get_slack_integration_service", lambda: FakeIntegrationService())
     monkeypatch.setattr(
-        "app.slack_turn_handler.ConversationService.get_conversation",
+        "framework.slack.turn_handler.SlackWorkspaceAccessService.enabled", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        "framework.slack.turn_handler.ConversationService.get_conversation",
         AsyncMock(return_value=SimpleNamespace(agent_id="agent-db-main")),
     )
 
@@ -81,7 +84,9 @@ class FakeSlackClient:
 
 
 async def test_slack_turn_rejects_too_many_files_before_download():
-    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=FakeSlackClient())
+    handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService, tenant_id="tenant-a", slack_client=FakeSlackClient()
+    )
     turn = replace(_message_turn(), file_ids=tuple(f"F{index}" for index in range(MAX_ATTACHMENT_FILE_COUNT + 1)))
 
     with pytest.raises(SlackFileIngestError, match=f"at most {MAX_ATTACHMENT_FILE_COUNT} attachments"):
@@ -100,9 +105,11 @@ async def test_slack_turn_ingestion_forwards_canonical_attachment_ids(monkeypatc
     async def _ingest_slack_file(*_args, **_kwargs):
         return {"file_id": attachment_id}
 
-    monkeypatch.setattr("app.slack_turn_handler.ingest_slack_file", _ingest_slack_file)
+    monkeypatch.setattr("framework.slack.turn_handler.ingest_slack_file", _ingest_slack_file)
 
-    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=FakeSlackClient())
+    handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService, tenant_id="tenant-a", slack_client=FakeSlackClient()
+    )
 
     result = await handler._ingest_files(
         replace(_message_turn(), file_ids=("F123",)),
@@ -119,9 +126,11 @@ async def test_slack_turn_ingestion_rejects_noncanonical_ingestion_result(monkey
     async def _ingest_slack_file(*_args, **_kwargs):
         return {"attachment_id": "legacy-id"}
 
-    monkeypatch.setattr("app.slack_turn_handler.ingest_slack_file", _ingest_slack_file)
+    monkeypatch.setattr("framework.slack.turn_handler.ingest_slack_file", _ingest_slack_file)
 
-    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=FakeSlackClient())
+    handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService, tenant_id="tenant-a", slack_client=FakeSlackClient()
+    )
 
     with pytest.raises(SlackFileIngestError, match="returned no file_id"):
         await handler._ingest_files(
@@ -268,6 +277,7 @@ async def test_slack_turn_handler_posts_setup_message_for_unmapped_user() -> Non
     turn = _message_turn()
     slack_client = FakeSlackClient()
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=FakeIntegrationService(),
@@ -288,9 +298,10 @@ async def test_slack_thread_editor_grant_skips_existing_owner_grant(monkeypatch)
     async def upsert_grant(**_kwargs):
         raise ValueError("Owner grants cannot be changed through conversation grant upserts")
 
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
         integration_service=FakeIntegrationService(),
@@ -334,12 +345,11 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
         return SimpleNamespace()
 
     monkeypatch.setattr(
-        "app.slack_turn_handler.build_slack_follow_up_messages",
+        "framework.slack.turn_handler.build_slack_follow_up_messages",
         AsyncMock(side_effect=AssertionError("Unsupported Slack surfaces must not generate invisible follow-ups")),
     )
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     turn = normalize_slack_event(
         {
@@ -357,6 +367,7 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
         }
     )
     handler = SlackAgentTurnHandler(
+        runtime_factory=Runtime,
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
         integration_service=LinkedIntegrationService(),
@@ -437,13 +448,13 @@ async def test_slack_turn_handler_sets_follow_up_prompts_after_response(monkeypa
             }
         ]
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
-    monkeypatch.setattr("app.slack_turn_handler.build_slack_follow_up_messages", build_follow_up_messages)
-    monkeypatch.setattr("app.slack_turn_handler.generate_slack_follow_up_prompts", generate_follow_up_prompts)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.build_slack_follow_up_messages", build_follow_up_messages)
+    monkeypatch.setattr("framework.slack.turn_handler.generate_slack_follow_up_prompts", generate_follow_up_prompts)
 
     handler = SlackAgentTurnHandler(
+        runtime_factory=Runtime,
         tenant_id="tenant-a",
         slack_client=AssistantSlackClient(),
         integration_service=LinkedIntegrationService(),
@@ -528,14 +539,15 @@ async def test_slack_turn_handler_does_not_claim_blank_lifecycle_turn(monkeypatc
         captured["grant"] = kwargs
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
     monkeypatch.setattr(
-        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        "framework.slack.turn_handler.ConversationService.get_or_create_conversation_by_origin",
         get_or_create_conversation_by_origin,
     )
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
         integration_service=LinkedIntegrationService(),
@@ -584,16 +596,18 @@ async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn
         captured["grant"] = kwargs
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
     monkeypatch.setattr(
-        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        "framework.slack.turn_handler.ConversationService.get_or_create_conversation_by_origin",
         get_or_create_conversation_by_origin,
     )
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     slack_client = FakeSlackClient()
-    monkeypatch.setattr("app.slack_turn_handler.deployment_settings.WEB_BASE_URL", "https://{tenant}.example.test")
+    monkeypatch.setattr(
+        "framework.slack.turn_handler.deployment_settings.WEB_BASE_URL", "https://{tenant}.example.test"
+    )
     if link_failure:
         from slack_sdk.errors import SlackApiError
         from slack_sdk.web.slack_response import SlackResponse
@@ -615,6 +629,7 @@ async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn
 
         slack_client.chat_postMessage = fail_link
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -695,15 +710,16 @@ async def test_slack_turn_handler_patches_assistant_context_after_binding_claim_
     async def resolve_agent(_agent_ref):
         return "agent-main"
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
     monkeypatch.setattr(
-        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        "framework.slack.turn_handler.ConversationService.get_or_create_conversation_by_origin",
         get_or_create_conversation_by_origin,
     )
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
         integration_service=LinkedIntegrationService(),
@@ -759,13 +775,13 @@ async def test_slack_turn_handler_rehydrates_stored_assistant_context_for_messag
     async def upsert_grant(**kwargs):
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     slack_client = FakeSlackClient()
     handler = SlackAgentTurnHandler(
+        runtime_factory=Runtime,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -827,15 +843,15 @@ async def test_slack_turn_handler_clears_inaccessible_stored_assistant_context(m
     def log_info(message, *, event=None, data=None):
         logs.append({"message": message, "event": event, "data": data})
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
-    monkeypatch.setattr("app.slack_turn_handler.logger.info", log_info)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.logger.info", log_info)
 
     slack_client = FakeSlackClient()
     slack_client.conversations = {}
     handler = SlackAgentTurnHandler(
+        runtime_factory=Runtime,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -889,12 +905,13 @@ async def test_slack_turn_handler_does_not_sync_context_refs_when_binding_contex
     async def upsert_grant(**kwargs):
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     slack_client = FakeSlackClient()
     slack_client.conversations = {}
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -926,11 +943,12 @@ async def test_slack_turn_handler_rejects_malformed_stored_assistant_context_bef
     async def upsert_grant(**kwargs):
         raise AssertionError("malformed assistant context must fail before thread grants")
 
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     slack_client = FakeSlackClient()
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -994,14 +1012,13 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(
         captured["grant"] = kwargs
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.AgentFlowChannelRuntimeService", Runtime)
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
     monkeypatch.setattr(
-        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        "framework.slack.turn_handler.ConversationService.get_or_create_conversation_by_origin",
         get_or_create_conversation_by_origin,
     )
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     normalized_turn = normalize_slack_event(
         {
@@ -1029,6 +1046,7 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(
         },
     )
     handler = SlackAgentTurnHandler(
+        runtime_factory=Runtime,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -1096,12 +1114,13 @@ async def test_slack_regenerate_redispatches_with_marker(monkeypatch) -> None:
         captured["grant"] = kwargs
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.get_conversation_part", get_conversation_part)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.get_conversation_part", get_conversation_part)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     slack_client = FakeSlackClient()
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -1169,9 +1188,9 @@ async def test_slack_second_regenerate_off_override_part_succeeds(monkeypatch) -
     async def upsert_grant(**kwargs):
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.get_conversation_part", get_conversation_part)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.get_conversation_part", get_conversation_part)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     action = SlackRegenerateAction(
         target=SlackRegenerateRequest(
@@ -1185,6 +1204,7 @@ async def test_slack_second_regenerate_off_override_part_succeeds(monkeypatch) -
         notice_channel_id="D123",
     )
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
         integration_service=LinkedIntegrationService(),
@@ -1236,11 +1256,12 @@ async def test_slack_regenerate_proceeds_when_notice_disable_fails(monkeypatch) 
     async def upsert_grant(**kwargs):
         return SimpleNamespace()
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.get_conversation_part", get_conversation_part)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.get_conversation_part", get_conversation_part)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=FailingUpdateClient(),
         integration_service=LinkedIntegrationService(),
@@ -1286,12 +1307,13 @@ async def test_slack_regenerate_restores_interrupted_notice_on_pre_stream_failur
     async def failing_grant(**kwargs):
         raise RuntimeError("grant boom")
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.get_conversation_part", get_conversation_part)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", failing_grant)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.get_conversation_part", get_conversation_part)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.upsert_grant", failing_grant)
 
     slack_client = FakeSlackClient()
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -1345,11 +1367,12 @@ async def test_slack_regenerate_no_ops_on_already_replaced_part(monkeypatch) -> 
             content="stale",
         )
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.get_conversation_part", get_conversation_part)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.get_conversation_part", get_conversation_part)
 
     slack_client = FakeSlackClient()
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -1375,11 +1398,12 @@ async def test_slack_regenerate_handles_missing_thread_binding(monkeypatch) -> N
     async def fail_fetch(_part_id):
         raise AssertionError("part fetch must not run without a thread binding")
 
-    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
-    monkeypatch.setattr("app.slack_turn_handler.ConversationService.get_conversation_part", fail_fetch)
+    monkeypatch.setattr("framework.slack.turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("framework.slack.turn_handler.ConversationService.get_conversation_part", fail_fetch)
 
     slack_client = FakeSlackClient()
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
@@ -1392,11 +1416,12 @@ async def test_slack_regenerate_handles_missing_thread_binding(monkeypatch) -> N
 
 async def test_slack_turn_handler_rejects_mismatched_origin_id_before_claim(monkeypatch) -> None:
     monkeypatch.setattr(
-        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        "framework.slack.turn_handler.ConversationService.get_or_create_conversation_by_origin",
         _unexpected_conversation_create,
     )
 
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
         integration_service=FakeIntegrationService(),
@@ -1411,11 +1436,12 @@ async def test_slack_turn_handler_rejects_mismatched_origin_id_before_claim(monk
 
 async def test_slack_turn_handler_rejects_invalid_route_before_claim(monkeypatch) -> None:
     monkeypatch.setattr(
-        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        "framework.slack.turn_handler.ConversationService.get_or_create_conversation_by_origin",
         _unexpected_conversation_create,
     )
 
     handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
         integration_service=FakeIntegrationService(),
@@ -1454,7 +1480,9 @@ async def test_command_creates_a_thread_anchor_without_republishing_private_comm
 
     client = SimpleNamespace(chat_postMessage=AsyncMock(return_value={"ok": True, "ts": "1700000000.000001"}))
     context = SimpleNamespace(is_mapped=True, slack_client=client)
-    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=client)
+    handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService, tenant_id="tenant-a", slack_client=client
+    )
     handler._resolve_turn_context = AsyncMock(return_value=context)
     handler._handle_thread_turn = AsyncMock()
     turn = SlackCommand(
@@ -1515,7 +1543,10 @@ async def test_workspace_access_refuses_unverified_or_ineligible_members(monkeyp
     monkeypatch.setattr(SlackWorkspaceAccessService, "enabled", AsyncMock(return_value=True))
     slack = MemberSlack()
     handler = SlackAgentTurnHandler(
-        tenant_id="tenant-a", slack_client=slack, integration_service=FakeIntegrationService()
+        runtime_factory=AgentFlowChannelRuntimeService,
+        tenant_id="tenant-a",
+        slack_client=slack,
+        integration_service=FakeIntegrationService(),
     )
     await handler.handle_turn(_message_turn())
     assert len(slack.messages) == 1
@@ -1554,7 +1585,10 @@ async def test_thread_reply_gate_ignores_unclaimed_disabled_and_duplicate_mentio
         get_installation=AsyncMock(return_value=SimpleNamespace(bot_user_id="UBOT")),
     )
     handler = SlackAgentTurnHandler(
-        tenant_id="tenant-a", slack_client=FakeSlackClient(), integration_service=integration
+        runtime_factory=AgentFlowChannelRuntimeService,
+        tenant_id="tenant-a",
+        slack_client=FakeSlackClient(),
+        integration_service=integration,
     )
     handler._resolve_turn_context = AsyncMock(return_value=SimpleNamespace())
     handler._handle_thread_turn = AsyncMock()

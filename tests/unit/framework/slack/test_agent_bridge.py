@@ -667,8 +667,8 @@ async def test_regenerate_rerun_failure_notice_targets_override_part_not_origina
     Otherwise a retry-of-a-retry decodes to the original part id, which the cascade has
     marked replaced, and the new Regenerate button is permanently dead.
     """
-    from app.slack_turn_handler import _regenerate_turn
     from framework.slack.interactive import SlackRegenerateRequest, decode_regenerate_value
+    from framework.slack.turn_handler import _regenerate_turn
 
     override_id = "slack_msg_override_rerun"
     original_user_part_id = "slack_msg_user_original"

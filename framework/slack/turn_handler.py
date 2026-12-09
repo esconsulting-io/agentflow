@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Literal, cast, get_args, overload
+from typing import Any, Literal, Protocol, cast, get_args, overload
 
 import httpx
 from slack_sdk.errors import SlackApiError
 
-from app.channel_runtime import AgentFlowChannelRuntimeService
 from config import settings as deployment_settings
 from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.markers import iter_artifact_markers
 from framework.attachments import collect_file_ids_from_artifact_content
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
+from framework.channels.runtime import ChannelRuntimeService
 from framework.database.migration_models import SlackThreadBinding
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -142,6 +142,28 @@ class _ResolvedAssistantContext:
     should_persist: bool
 
 
+class SlackChannelRuntime(ChannelRuntimeService, Protocol):
+    """The channel runtime a Slack turn streams through; it records the conversation the turn ran in."""
+
+    last_conversation_id: str | None
+
+
+class SlackChannelRuntimeFactory(Protocol):
+    """Builds the app-owned channel runtime for one verified Slack actor (``AgentFlowChannelRuntimeService``)."""
+
+    def __call__(
+        self,
+        *,
+        bot_provider: str,
+        budget_source_version: str,
+        tenant_id: str,
+        principal_user_id: str,
+        email: str | None,
+        name: str | None,
+        charged_principal_id: str | None,
+    ) -> SlackChannelRuntime: ...
+
+
 class SlackAgentTurnHandler:
     """Resolve Slack installation/user state, ingest files, and run an AgentFlow turn."""
 
@@ -150,12 +172,14 @@ class SlackAgentTurnHandler:
         *,
         tenant_id: str,
         slack_client: Any,
+        runtime_factory: SlackChannelRuntimeFactory,
         agent_ref: str | None = None,
         integration_service: SlackIntegrationService | None = None,
         slack_client_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self._tenant_id = tenant_id
         self._slack_client = slack_client
+        self._runtime_factory = runtime_factory
         self._slack_client_factory = slack_client_factory
         self._agent_ref = agent_ref
         self._integration_service = integration_service or get_slack_integration_service()
@@ -243,8 +267,8 @@ class SlackAgentTurnHandler:
             charged_principal_id=charged_principal_id,
         )
 
-    def _build_runtime(self, context: _ResolvedTurnContext) -> AgentFlowChannelRuntimeService:
-        return AgentFlowChannelRuntimeService(
+    def _build_runtime(self, context: _ResolvedTurnContext) -> SlackChannelRuntime:
+        return self._runtime_factory(
             bot_provider=SLACK_BOT_PROVIDER,
             budget_source_version="slack-workspace-access/v1",
             tenant_id=self._tenant_id,
@@ -438,7 +462,7 @@ class SlackAgentTurnHandler:
         self,
         turn: SlackTurn,
         context: _ResolvedTurnContext,
-        runtime: AgentFlowChannelRuntimeService,
+        runtime: SlackChannelRuntime,
         *,
         progress_ts: str | None = None,
     ):

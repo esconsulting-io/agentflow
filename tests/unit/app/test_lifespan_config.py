@@ -131,7 +131,7 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
     monkeypatch.setattr(http_dispatcher.slack_turn_handler_factory_slot, "value", None)
 
     async def initialize_tenants():
-        from app.slack_turn_handler import SlackAgentTurnHandler
+        from framework.slack.turn_handler import SlackAgentTurnHandler
 
         factory = http_dispatcher.slack_turn_handler_factory_slot.value
         assert factory is not None

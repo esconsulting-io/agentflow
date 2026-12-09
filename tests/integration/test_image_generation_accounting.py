@@ -136,7 +136,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
 
 
 async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(processing_tenant, monkeypatch):
-    from app.slack_turn_handler import SlackAgentTurnHandler
+    from app.channel_runtime import AgentFlowChannelRuntimeService
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.attachments import get_attachment_metadata
     from framework.bootstrap.resource_catalog import sync_resource_defaults
@@ -144,6 +144,7 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
     from framework.database.migration_models import Agent, Conversation, PersistenceOutbox
     from framework.models.executable import EventType
     from framework.services.artifact_service import ArtifactService
+    from framework.slack.turn_handler import SlackAgentTurnHandler
     from framework.tools.runtime_context import build_tool_runtime_context
     from tests.fixtures.principals import canonical_test_user_id
     from tools.internal import generate_image as image_tool
@@ -205,7 +206,9 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
     assert attachment["conversation_id"] == conversation_id
     assert attachment["agent_id"] == agent_id
     assert attachment["uploaded_by_user_id"] == user_id
-    handler = SlackAgentTurnHandler(tenant_id=processing_tenant, slack_client=None)
+    handler = SlackAgentTurnHandler(
+        tenant_id=processing_tenant, slack_client=None, runtime_factory=AgentFlowChannelRuntimeService
+    )
     deliver = handler._artifact_delivery_callback(
         SimpleNamespace(team_id="TIMAGE", channel_id="CIMAGE", thread_ts=None, user_id="UIMAGE"),
         SimpleNamespace(principal_user_id=user_id),

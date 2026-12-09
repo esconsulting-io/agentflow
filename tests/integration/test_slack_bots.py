@@ -623,7 +623,7 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        "app.slack_turn_handler.AgentFlowChannelRuntimeService",
+        "app.slack_http_dispatcher.AgentFlowChannelRuntimeService",
         lambda **kwargs: AgentFlowChannelRuntimeService(**kwargs, agent_chat_func=chat),
     )
     monkeypatch.setattr(http_dispatcher, "_slack_client_factory", client)
@@ -738,12 +738,13 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
     import httpx
     import sqlalchemy as sa
 
+    from app.channel_runtime import AgentFlowChannelRuntimeService
     from app.endpoints import budget, slack_admin
-    from app.slack_turn_handler import SlackAgentTurnHandler
     from framework.context.tool_context import current_auth_principal, get_effective_user_subject
     from framework.database.migration_models import SlackUserLink, UserBudgetConfig
     from framework.identity.principal import AuthenticatedPrincipal
     from framework.slack.identity import slack_bot_identity, slack_member_identity
+    from framework.slack.turn_handler import SlackAgentTurnHandler
     from framework.slack.workspace_access import SlackWorkspaceAccessService
     from framework.tools.auth import require_tool_runtime_policy
     from tests.fixtures.principals import authenticated_principal_fixture
@@ -845,7 +846,12 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
         )
     )
     for i, service in enumerate(services):
-        handler = SlackAgentTurnHandler(tenant_id=processing_tenant, slack_client=slack, integration_service=service)
+        handler = SlackAgentTurnHandler(
+            tenant_id=processing_tenant,
+            slack_client=slack,
+            runtime_factory=AgentFlowChannelRuntimeService,
+            integration_service=service,
+        )
         resolved = await handler._resolve_turn_context(slack_team_id=team, slack_user_id=member_id)
         assert resolved.principal_user_id == slack_member_identity(team, member_id).user_id
         assert resolved.charged_principal_id == bot_ids[i]

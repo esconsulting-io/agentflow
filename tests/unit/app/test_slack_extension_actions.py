@@ -6,10 +6,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.slack_turn_handler import SlackAgentTurnHandler
+from app.channel_runtime import AgentFlowChannelRuntimeService
 from framework.slack import actions, http_dispatcher, jobs
 from framework.slack.actions import normalize_registered_action, register_slack_action
 from framework.slack.http_dispatcher import SlackHttpDispatcher
+from framework.slack.turn_handler import SlackAgentTurnHandler
 
 
 @pytest.fixture(autouse=True)
@@ -106,7 +107,10 @@ async def test_action_handler_requires_bot_owned_thread_and_original_bot_message
         access_error="Link your account first.",
     )
     handler = SlackAgentTurnHandler(
-        tenant_id="tenant_a", slack_client=context.slack_client, integration_service=service
+        runtime_factory=AgentFlowChannelRuntimeService,
+        tenant_id="tenant_a",
+        slack_client=context.slack_client,
+        integration_service=service,
     )
     monkeypatch.setattr(handler, "_resolve_turn_context", AsyncMock(return_value=context))
     monkeypatch.setattr(handler, "_grant_thread_editor", AsyncMock())
