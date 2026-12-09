@@ -255,7 +255,7 @@ from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.redis_pool import get_shared_redis
+from framework.utils.redis_pool import get_blocking_redis
 from framework.utils.validation import exact_str_or_none, is_exact_str, is_unpadded_str
 
 logger = get_logger()
@@ -3846,7 +3846,7 @@ async def create_run_event_stream(
     root = run.root_call_id
     if after is not None and last_event_id is not None and after != last_event_id:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Run event cursors disagree")
-    redis = await get_shared_redis()
+    redis = await get_blocking_redis()  # the reader blocks in XREAD
     if redis is None:
         raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Run event storage is unavailable")
     journal = RunEventJournal(redis, current_user.tenant_name, conversation_id, root)

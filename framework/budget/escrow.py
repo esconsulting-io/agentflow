@@ -2,7 +2,7 @@
 
 from typing import Any
 
-import redis.asyncio as aioredis
+from framework.utils.redis_pool import RedisClientLimits, build_redis_client
 
 
 def create_budget_redis_client(
@@ -19,12 +19,13 @@ def create_budget_redis_client(
     if max_connections <= 0 or pool_wait_seconds <= 0 or socket_timeout_seconds <= 0:
         raise ValueError("Budget Redis pool and timeout settings must be positive")
 
-    pool = aioredis.BlockingConnectionPool.from_url(
+    return build_redis_client(
         redis_url,
-        max_connections=max_connections,
-        timeout=pool_wait_seconds,
-        socket_connect_timeout=socket_timeout_seconds,
-        socket_timeout=socket_timeout_seconds,
-        decode_responses=True,
+        RedisClientLimits(
+            max_connections=max_connections,
+            pool_timeout=pool_wait_seconds,
+            socket_timeout=socket_timeout_seconds,
+            socket_connect_timeout=socket_timeout_seconds,
+            health_check_interval=0,
+        ),
     )
-    return aioredis.Redis(connection_pool=pool)

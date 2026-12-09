@@ -980,7 +980,6 @@ async def test_production_readiness_recovers_when_redis_returns(monkeypatch):
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
     redis = SimpleNamespace(ping=AsyncMock(side_effect=[RedisConnectionError(), True]))
     monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", AsyncMock(return_value=redis))
-    monkeypatch.setattr("app.endpoints.conversations.get_shared_redis", AsyncMock(return_value=redis))
     monkeypatch.setattr("app.asgi.get_shared_redis", AsyncMock(return_value=redis))
 
     unavailable = await readiness_check()

@@ -23,6 +23,7 @@ async def view_storage(monkeypatch):
         return client
 
     monkeypatch.setattr(views, "get_shared_redis", redis_client)
+    monkeypatch.setattr(views, "get_blocking_redis", redis_client)
     tenant = f"view-test-{uuid4()}"
     try:
         yield tenant

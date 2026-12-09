@@ -1,9 +1,12 @@
-"""Shared async Redis clients built lazily from ``REDIS_URL``.
+"""Process-wide async Redis clients built lazily from ``REDIS_URL``.
 
-``get_shared_redis`` returns one cached ``redis.asyncio`` client per event loop,
-or None when ``REDIS_URL`` is unset or invalid. ``shared_redis`` owns those
-clients. The module also provides ``redis_key_segment`` for key namespaces and
-helpers to close clients.
+``get_shared_redis`` returns one cached ``redis.asyncio`` client per event loop for ordinary commands, or None when
+``REDIS_URL`` is unset or invalid. ``get_blocking_redis`` returns a second client, on its own pool, for commands that
+wait server-side (BLPOP, XREAD BLOCK, pub/sub waits): a wait holds its connection for the whole wait, so it must
+neither starve the shared pool nor trip the shared socket timeout.
+
+``build_redis_client`` is the only place a Redis client or pool is constructed (rule CONN-2/redis-client). Every
+client it builds has a bounded ``BlockingConnectionPool`` and socket, connect and health-check timeouts.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import contextlib
+from dataclasses import dataclass
 import inspect
 from typing import Any
 
@@ -21,6 +25,68 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
+
+# The longest server-side wait any caller of ``get_blocking_redis`` may request (BLPOP/XREAD ``timeout``/``block``).
+# The blocking client's read timeout is this plus REDIS_SOCKET_TIMEOUT_MS, so a legitimate wait never times out
+# client-side while a dead connection still fails.
+BLOCKING_COMMAND_MAX_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class RedisClientLimits:
+    """Connection bounds and timeouts for one Redis client; all values are seconds except ``max_connections``."""
+
+    max_connections: int
+    pool_timeout: float
+    socket_timeout: float
+    socket_connect_timeout: float
+    health_check_interval: float
+
+    def __post_init__(self) -> None:
+        if self.max_connections <= 0:
+            raise ValueError("Redis max_connections must be positive")
+        if min(self.pool_timeout, self.socket_timeout, self.socket_connect_timeout) <= 0:
+            raise ValueError("Redis pool, socket and connect timeouts must be positive")
+        if self.health_check_interval < 0:
+            raise ValueError("Redis health_check_interval must not be negative")
+
+
+def shared_client_limits() -> RedisClientLimits:
+    """Limits for the shared client, from Settings."""
+    return RedisClientLimits(
+        max_connections=settings.REDIS_MAX_CONNECTIONS,
+        pool_timeout=settings.REDIS_POOL_TIMEOUT_MS / 1000,
+        socket_timeout=settings.REDIS_SOCKET_TIMEOUT_MS / 1000,
+        socket_connect_timeout=settings.REDIS_SOCKET_CONNECT_TIMEOUT_MS / 1000,
+        health_check_interval=settings.REDIS_HEALTH_CHECK_INTERVAL_SECONDS,
+    )
+
+
+def blocking_client_limits() -> RedisClientLimits:
+    """Limits for the blocking-command client: its read timeout outlasts the longest allowed server-side wait."""
+    return RedisClientLimits(
+        max_connections=settings.REDIS_BLOCKING_MAX_CONNECTIONS,
+        pool_timeout=settings.REDIS_POOL_TIMEOUT_MS / 1000,
+        socket_timeout=BLOCKING_COMMAND_MAX_SECONDS + settings.REDIS_SOCKET_TIMEOUT_MS / 1000,
+        socket_connect_timeout=settings.REDIS_SOCKET_CONNECT_TIMEOUT_MS / 1000,
+        health_check_interval=settings.REDIS_HEALTH_CHECK_INTERVAL_SECONDS,
+    )
+
+
+def build_redis_client(url: str, limits: RedisClientLimits) -> aioredis.Redis:
+    """Build a ``decode_responses`` client over a bounded pool; closing the client closes its pool."""
+    if not url:
+        raise ValueError("Redis URL is required")
+    pool = aioredis.BlockingConnectionPool.from_url(
+        url,
+        max_connections=limits.max_connections,
+        timeout=limits.pool_timeout,
+        socket_timeout=limits.socket_timeout,
+        socket_connect_timeout=limits.socket_connect_timeout,
+        health_check_interval=limits.health_check_interval,
+        decode_responses=True,
+    )
+    return aioredis.Redis.from_pool(pool)
 
 
 def redis_key_segment(value: str) -> str:
@@ -124,20 +190,30 @@ class SharedRedis:
                 _close_redis_client_sync(entry.client)
 
 
-def _build_client() -> Any | None:
+def _build_from_settings(name: str, limits: Callable[[], RedisClientLimits]) -> Any | None:
     redis_url = settings.REDIS_URL
     if not redis_url:
         return None
     try:
-        client = aioredis.from_url(redis_url, decode_responses=True)
+        client = build_redis_client(redis_url, limits())
     except ValueError as e:
-        logger.warning(f"REDIS_URL is invalid, shared Redis client disabled: {e}", event="redis.url_invalid")
+        logger.warning(f"REDIS_URL is invalid, {name} Redis client disabled: {e}", event="redis.url_invalid")
         return None
-    logger.info(f"Redis client configured ({redis_url.split('@')[-1]})")
+    logger.info(f"Redis {name} client configured ({redis_url.split('@')[-1]})")
     return client
 
 
+def _build_client() -> Any | None:
+    return _build_from_settings("shared", shared_client_limits)
+
+
+def _build_blocking_client() -> Any | None:
+    return _build_from_settings("blocking", blocking_client_limits)
+
+
 shared_redis = SharedRedis()
+# Server-side waits (BLPOP, XREAD BLOCK, pub/sub) hold a connection for the whole wait, so they get their own pool.
+blocking_redis = SharedRedis(build=_build_blocking_client)
 
 
 async def get_shared_redis() -> Any | None:
@@ -145,9 +221,15 @@ async def get_shared_redis() -> Any | None:
     return await shared_redis.get()
 
 
+async def get_blocking_redis() -> Any | None:
+    """Return the running loop's client for server-side waits up to ``BLOCKING_COMMAND_MAX_SECONDS``, or None."""
+    return await blocking_redis.get()
+
+
 async def close_shared_redis() -> None:
-    """Close and drop the running loop's cached Redis client."""
+    """Close and drop the running loop's cached Redis clients."""
     await shared_redis.close()
+    await blocking_redis.close()
 
 
 def reset_shared_redis() -> None:
@@ -159,3 +241,4 @@ def reset_shared_redis() -> None:
     closes the clients of earlier loops.
     """
     shared_redis.reset()
+    blocking_redis.reset()

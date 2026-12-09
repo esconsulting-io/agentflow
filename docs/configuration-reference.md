@@ -233,6 +233,12 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED` | bool | `True` | operational | run the MCP tool projection refresh worker in this process |
 | `MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS` | positive int | `"60"` |  |  |
 | `MCP_TOOL_PROJECTION_TTL_SECONDS` | positive int | `"900"` |  | Per-user MCP tool projections are refreshed independently from OAuth tokens. Worker replicas refresh stored snapshots; conversation startup performs no remote I/O. |
+| `REDIS_BLOCKING_MAX_CONNECTIONS` | positive int | `"512"` |  | Separate per-process pool for commands that wait server-side (BLPOP, XREAD BLOCK, pub/sub waits). Each waiting stream or tool call holds one connection for the whole wait; its read timeout is the longest allowed wait plus REDIS_SOCKET_TIMEOUT_MS. |
+| `REDIS_HEALTH_CHECK_INTERVAL_SECONDS` | positive int | `"30"` |  | An idle pooled connection is PINGed before reuse once it has been idle this many seconds, so a connection the server or a load balancer dropped is replaced instead of failing the next command. |
+| `REDIS_MAX_CONNECTIONS` | positive int | `"256"` |  | The shared Redis client (framework/utils/redis_pool.py) keeps at most this many connections per process. A caller that finds them all busy waits up to REDIS_POOL_TIMEOUT_MS for one, then fails with a Redis ConnectionError. |
+| `REDIS_POOL_TIMEOUT_MS` | positive int | `"2000"` |  | How long, in milliseconds, a caller waits for a free connection from a full Redis pool before failing with a Redis ConnectionError. |
+| `REDIS_SOCKET_CONNECT_TIMEOUT_MS` | positive int | `"2000"` |  | Opening a new Redis connection fails after this many milliseconds instead of waiting on an unreachable server. |
+| `REDIS_SOCKET_TIMEOUT_MS` | positive int | `"5000"` |  | A Redis command that gets no reply within this many milliseconds fails with a Redis TimeoutError instead of hanging its request. |
 | `REDIS_URL` | string | `unset` |  |  |
 | `RETRIEVAL_QUERY_CAPTION_MAX_CHARS` | int (>= 1) | `600` |  |  |
 | `RETRIEVAL_QUERY_CAPTION_MAX_IMAGES` | int (>= 0) | `4` |  | Caption-first retrieval: when a chat turn carries image attachments, the KB search query text is enriched with a short vision-model caption of each image (instead of dropping the image). These bound the per-turn captioning cost. |

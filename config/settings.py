@@ -476,6 +476,28 @@ REDIS_URL: str | None = os.getenv("REDIS_URL")
 DB_MAX_CONNECTIONS_PER_PROCESS: int | None = (
     _positive_int_env("DB_MAX_CONNECTIONS_PER_PROCESS", "1") if os.getenv("DB_MAX_CONNECTIONS_PER_PROCESS") else None
 )
+# The shared Redis client (framework/utils/redis_pool.py) keeps at most this
+# many connections per process. A caller that finds them all busy waits up to
+# REDIS_POOL_TIMEOUT_MS for one, then fails with a Redis ConnectionError.
+REDIS_MAX_CONNECTIONS = _positive_int_env("REDIS_MAX_CONNECTIONS", "256")
+# How long, in milliseconds, a caller waits for a free connection from a full
+# Redis pool before failing with a Redis ConnectionError.
+REDIS_POOL_TIMEOUT_MS = _positive_int_env("REDIS_POOL_TIMEOUT_MS", "2000")
+# A Redis command that gets no reply within this many milliseconds fails with a
+# Redis TimeoutError instead of hanging its request.
+REDIS_SOCKET_TIMEOUT_MS = _positive_int_env("REDIS_SOCKET_TIMEOUT_MS", "5000")
+# Opening a new Redis connection fails after this many milliseconds instead of
+# waiting on an unreachable server.
+REDIS_SOCKET_CONNECT_TIMEOUT_MS = _positive_int_env("REDIS_SOCKET_CONNECT_TIMEOUT_MS", "2000")
+# An idle pooled connection is PINGed before reuse once it has been idle this
+# many seconds, so a connection the server or a load balancer dropped is
+# replaced instead of failing the next command.
+REDIS_HEALTH_CHECK_INTERVAL_SECONDS = _positive_int_env("REDIS_HEALTH_CHECK_INTERVAL_SECONDS", "30")
+# Separate per-process pool for commands that wait server-side (BLPOP, XREAD
+# BLOCK, pub/sub waits). Each waiting stream or tool call holds one connection
+# for the whole wait; its read timeout is the longest allowed wait plus
+# REDIS_SOCKET_TIMEOUT_MS.
+REDIS_BLOCKING_MAX_CONNECTIONS = _positive_int_env("REDIS_BLOCKING_MAX_CONNECTIONS", "512")
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============
 # Compaction threshold as a percentage of the model's context window. Before

@@ -17,6 +17,8 @@ from framework.utils.serialization import safe_json_serialize
 # Retain an hour after the last append. An explicit gap tells clients to load the durable conversation.
 _MAX_FRAMES = 8192
 _TTL = 3600
+# One XREAD BLOCK wait; must stay within redis_pool.BLOCKING_COMMAND_MAX_SECONDS (readers use get_blocking_redis).
+_READ_BLOCK_MS = 10_000
 
 # The stream itself retains the producer epoch. One key keeps replay and its
 # ownership/expiry atomic, including installations using Redis Cluster.
@@ -257,7 +259,7 @@ class RunEventJournal:
     ) -> AsyncIterator[dict[str, Any]]:
         last_refresh = time.monotonic()
         while True:
-            batches = await self.redis.xread({self.key: f"{after}-0"}, count=64, block=10000)
+            batches = await self.redis.xread({self.key: f"{after}-0"}, count=64, block=_READ_BLOCK_MS)
             if not batches and await self.check_cursor(after):
                 return
             # A subscription can outlive its conversation grant. Authorize the page

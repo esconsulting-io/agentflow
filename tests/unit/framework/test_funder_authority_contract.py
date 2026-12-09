@@ -51,15 +51,13 @@ def test_money_retains_all_eight_places():
     ],
 )
 async def test_startup_rejects_unsupported_policy_before_loading_scripts(monkeypatch, memory_info):
-    pool = MagicMock(aclose=AsyncMock())
     client = MagicMock(
         execute_command=AsyncMock(return_value=True),
         info=AsyncMock(return_value=memory_info),
         script_load=AsyncMock(),
         aclose=AsyncMock(),
     )
-    monkeypatch.setattr("redis.asyncio.BlockingConnectionPool.from_url", lambda *_args, **_kwargs: pool)
-    monkeypatch.setattr("redis.asyncio.Redis", lambda **_kwargs: client)
+    monkeypatch.setattr("framework.budget.funder_authority.build_redis_client", lambda *_args: client)
 
     with pytest.raises(AuthorityUnavailable, match="Budget Redis startup failed") as error:
         async with FunderRedisAuthority.connect("redis://unused:6379"):
@@ -67,20 +65,17 @@ async def test_startup_rejects_unsupported_policy_before_loading_scripts(monkeyp
     assert str(error.value.__cause__) == "Budget authority requires noeviction or volatile-lru Redis"
     client.script_load.assert_not_awaited()
     client.aclose.assert_awaited_once()
-    pool.aclose.assert_awaited_once()
 
 
 async def test_startup_info_permission_failure_is_not_a_policy_bypass(monkeypatch):
     denied = NoPermissionError("INFO denied")
-    pool = MagicMock(aclose=AsyncMock())
     client = MagicMock(
         execute_command=AsyncMock(return_value=True),
         info=AsyncMock(side_effect=denied),
         script_load=AsyncMock(),
         aclose=AsyncMock(),
     )
-    monkeypatch.setattr("redis.asyncio.BlockingConnectionPool.from_url", lambda *_args, **_kwargs: pool)
-    monkeypatch.setattr("redis.asyncio.Redis", lambda **_kwargs: client)
+    monkeypatch.setattr("framework.budget.funder_authority.build_redis_client", lambda *_args: client)
 
     with pytest.raises(AuthorityUnavailable, match="Budget Redis startup failed") as error:
         async with FunderRedisAuthority.connect("redis://unused:6379"):
@@ -88,4 +83,3 @@ async def test_startup_info_permission_failure_is_not_a_policy_bypass(monkeypatc
     assert error.value.__cause__ is denied
     client.script_load.assert_not_awaited()
     client.aclose.assert_awaited_once()
-    pool.aclose.assert_awaited_once()

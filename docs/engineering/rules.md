@@ -29,7 +29,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside config/env_types.py | block | visitor |
 | [CFG-2/env-numeric-parse](#cfg_2_env_numeric_parse) | environment value converted with bare int()/float(), without bounds | block | visitor |
 | [CFG-3/master-key-read](#cfg_3_master_key_read) | ENCRYPTION_KEY read outside config/master_key.py | block | visitor |
-| [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | block | visitor |
+| [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factory | block | visitor |
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
@@ -1526,14 +1526,23 @@ MESSAGE = "ENCRYPTION_KEY environment variable must be set to store Slack instal
 
 <a id="conn_2_redis_client"></a>
 
-## CONN-2/redis-client: Redis client or pool built outside the factories
+## CONN-2/redis-client: Redis client or pool built outside the factory
 
 - Mode: block
 - Detector: visitor in `rules/conn_2_redis_client.py`
-- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/redis_pool.py, framework/budget/**
-- Waiver: `# allow[CONN-2/redis-client:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Get the client from framework.utils.redis_pool (bounded pool, socket timeouts). Only framework/budget/ builds its own dedicated pools.
-- Good example in the tree: `framework/utils/redis_pool.py:74`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/redis_pool.py
+- Waiver: none
+- Why: redis.asyncio defaults to an unbounded pool with no socket timeout: one stalled Redis hangs every request that touches it and a burst opens connections without limit.
+- Fix: Use get_shared_redis() for ordinary commands and get_blocking_redis() for BLPOP / XREAD BLOCK / pub-sub waits. A dedicated pool (the budget clients) calls build_redis_client(url, RedisClientLimits(...)), which always sets a bounded BlockingConnectionPool and socket, connect and health-check timeouts.
+- Good example in the tree: `framework/budget/escrow.py:22`
+
+Violation (`framework/budget/escrow.py`):
+
+```python
+import redis.asyncio as aioredis
+
+pool = aioredis.BlockingConnectionPool.from_url("redis://localhost", max_connections=8)
+```
 
 Violation (`framework/rules_fixture.py`):
 
@@ -1542,16 +1551,29 @@ import redis.asyncio as redis
 
 client = redis.Redis(host="localhost")
 other = redis.from_url("redis://localhost")
+pool = redis.BlockingConnectionPool.from_url("redis://localhost")
+wrapped = redis.Redis.from_pool(pool)
 ```
 
 Compliant (`framework/rules_fixture.py`):
 
 ```python
-from framework.utils.redis_pool import get_redis_client
+from framework.utils.redis_pool import RedisClientLimits, build_redis_client, get_blocking_redis, get_shared_redis
 
 
-async def client():
-    return await get_redis_client()
+async def shared():
+    return await get_shared_redis()
+
+
+async def blocking():
+    return await get_blocking_redis()
+
+
+def dedicated(url: str):
+    limits = RedisClientLimits(
+        max_connections=8, pool_timeout=1, socket_timeout=1, socket_connect_timeout=1, health_check_interval=0
+    )
+    return build_redis_client(url, limits)
 ```
 
 Compliant (`framework/utils/redis_pool.py`):
@@ -1560,6 +1582,7 @@ Compliant (`framework/utils/redis_pool.py`):
 import redis.asyncio as redis
 
 POOL = redis.BlockingConnectionPool.from_url("redis://localhost", max_connections=20)
+CLIENT = redis.Redis.from_pool(POOL)
 ```
 
 <a id="conn_2_redis_eval"></a>

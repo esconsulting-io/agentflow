@@ -12,7 +12,7 @@ from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.loop_local import LoopLocal
-from framework.utils.redis_pool import get_shared_redis, redis_key_segment
+from framework.utils.redis_pool import get_blocking_redis, get_shared_redis, redis_key_segment
 
 logger = get_logger()
 _MAX_LOCAL_WAKE_STATES = 10_000
@@ -229,7 +229,8 @@ async def _wait_local(cursor: ConversationStreamWakeCursor, timeout_seconds: flo
 
 
 async def _wait_redis(cursor: ConversationStreamWakeCursor, timeout_seconds: float) -> bool:
-    redis = await get_shared_redis()
+    # The subscription holds its connection for the whole wait, so it uses the blocking-command pool.
+    redis = await get_blocking_redis()
     if redis is None:
         return False
 

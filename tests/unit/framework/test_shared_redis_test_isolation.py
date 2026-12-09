@@ -31,8 +31,9 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.streaming import artifact_parsers
                 _dirty_loop = asyncio.new_event_loop()
                 _dirty_loop.run_until_complete(redis_pool.get_shared_redis())
+                _dirty_loop.run_until_complete(redis_pool.get_blocking_redis())
                 _KEEP.append(_dirty_loop)
-                assert len(redis_pool.shared_redis) == 1
+                assert len(redis_pool.shared_redis) == 1 and len(redis_pool.blocking_redis) == 1
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
                 shared_registry.set_agent_registry(object())
                 ServiceRegistry._services['fixture-probe'] = object()
@@ -53,7 +54,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.skills.defaults import _discover_skill_layers
                 from framework.artifacts.defaults import _DEFAULTS
                 from framework.streaming import artifact_parsers
-                assert len(redis_pool.shared_redis) == 0
+                assert len(redis_pool.shared_redis) == 0 and len(redis_pool.blocking_redis) == 0
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
                 assert shared_registry.agent_registry_slot.value is None
                 assert ServiceRegistry._services == {}

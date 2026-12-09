@@ -14,9 +14,8 @@ import hashlib
 from typing import Any, AsyncIterator, Literal
 import uuid
 
-import redis.asyncio as aioredis
-
 from framework.budget.identity import TenantShardIdentity, require_sha256_digest
+from framework.utils.redis_pool import RedisClientLimits, build_redis_client
 
 # Integers within Lua's exact range, with the ledger's eight decimal places.
 # Reject rather than round. All intermediate arithmetic is checked BEFORE writes.
@@ -257,15 +256,16 @@ class FunderRedisAuthority:
         if not url or type(max_connections) is not int or not 1 <= max_connections <= 64:
             raise ValueError("Redis URL and a connection bound of 1..64 are required")
 
-        pool = aioredis.BlockingConnectionPool.from_url(
+        redis = build_redis_client(
             url,
-            max_connections=max_connections,
-            timeout=2,
-            socket_connect_timeout=2,
-            socket_timeout=2,
-            decode_responses=True,
+            RedisClientLimits(
+                max_connections=max_connections,
+                pool_timeout=2,
+                socket_timeout=2,
+                socket_connect_timeout=2,
+                health_check_interval=0,
+            ),
         )
-        redis = aioredis.Redis(connection_pool=pool)
         try:
             try:
                 async with asyncio.timeout(5):
@@ -287,7 +287,6 @@ class FunderRedisAuthority:
             yield cls(redis)
         finally:
             await redis.aclose()
-            await pool.aclose()
 
     async def _execute(
         self,

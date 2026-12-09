@@ -13,7 +13,11 @@ from pydantic import JsonValue
 
 from framework.artifacts.view_models import ViewCredential, ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
 from framework.json_types import JsonObject
-from framework.utils.redis_pool import get_shared_redis
+from framework.utils.redis_pool import get_blocking_redis, get_shared_redis
+
+# The viewer has this long to answer; the request itself expires after the same 25 seconds. A BLPOP wait must stay
+# within redis_pool.BLOCKING_COMMAND_MAX_SECONDS.
+_VIEW_RESPONSE_WAIT_SECONDS = 25
 
 
 class ArtifactViewerRecord(TypedDict):
@@ -150,8 +154,10 @@ async def create_view_request(
 
 
 async def wait_view_response(tenant: str, command_id: str) -> ViewOutcome:
-    redis = await view_redis()
-    response = await redis.blpop(_key(tenant, "response", command_id), timeout=25)
+    redis = await get_blocking_redis()
+    if redis is None:
+        raise RuntimeError("Artifact view coordination is unavailable.")
+    response = await redis.blpop(_key(tenant, "response", command_id), timeout=_VIEW_RESPONSE_WAIT_SECONDS)
     if response is None:
         return ViewOutcome(status="unavailable")
     return ViewOutcome.model_validate_json(response[1])

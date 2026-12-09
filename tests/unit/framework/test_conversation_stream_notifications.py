@@ -13,6 +13,7 @@ from framework.streaming import conversation_stream_notifications as notificatio
 def no_shared_redis(monkeypatch: pytest.MonkeyPatch):
     # Wake states are per event loop, so each async test starts with none.
     monkeypatch.setattr(notifications, "get_shared_redis", _no_redis)
+    monkeypatch.setattr(notifications, "get_blocking_redis", _no_redis)
 
 
 async def _no_redis():
@@ -137,6 +138,7 @@ async def test_conversation_stream_notification_uses_explicit_tenant_scope(
         return redis
 
     monkeypatch.setattr(notifications, "get_shared_redis", _redis)
+    monkeypatch.setattr(notifications, "get_blocking_redis", _redis)
 
     cursor = await notifications.capture_conversation_stream_wake_cursor("conv_tenant", tenant_id="tenant_a")
 
@@ -172,6 +174,7 @@ async def test_conversation_stream_notification_is_one_redis_round_trip(
         return redis
 
     monkeypatch.setattr(notifications, "get_shared_redis", _redis)
+    monkeypatch.setattr(notifications, "get_blocking_redis", _redis)
 
     await notifications.notify_conversation_stream_changed("conv_single_trip", tenant_id="tenant_a")
 
