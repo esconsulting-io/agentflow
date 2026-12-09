@@ -90,7 +90,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-3/whole-run-embedding-retry](#qry_3_whole_run_embedding_retry) | retry around a whole multi-batch embedding call | block | visitor |
 | [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | ratchet | visitor |
 | [QRY-4/offset](#qry_4_offset) | OFFSET pagination | ratchet | visitor |
-| [QRY-4/per-item-await](#qry_4_per_item_await) | per-item service read in a loop | ratchet | visitor |
+| [QRY-4/per-item-await](#qry_4_per_item_await) | per-item service read in a loop | block | visitor |
 | [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
 | [QRY-5/formatted-sql](#qry_5_formatted_sql) | formatted SQL reaches text()/execute() (shapes S608 misses) | block | visitor |
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | block | ruff |
@@ -4306,10 +4306,10 @@ SQL = "SELECT * FROM a WHERE (created_at, id) < (:at, :id) ORDER BY created_at D
 
 ## QRY-4/per-item-await: per-item service read in a loop
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_4_per_item_await.py`
 - Scope: app/**, framework/streaming/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/per-item-await:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-4/per-item-await:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: N awaits are N round trips and often N checkouts; asyncio.gather does not fix an N+1.
 - Fix: Read all items with one bulk call on one session (`get_many(ids, session=...)`), then map the results.
 - Good example in the tree: `framework/utils/db_session.py:1`
@@ -4331,6 +4331,21 @@ async def stream(ids, artifact_service):
     bulk = await artifact_service.get_artifacts_by_ids(ids)
     for item in bulk:
         await emit(item)
+```
+
+Compliant (`app/endpoints/stop.py`):
+
+```python
+import asyncio
+
+
+async def wait_for_terminal(run_id, ConversationService):
+    for _ in range(4):
+        run = await ConversationService.get_run(run_id)
+        if run is not None and run.status == "cancelled":
+            return run
+        await asyncio.sleep(0.25)
+    return None
 ```
 
 <a id="qry_4_python_pagination"></a>

@@ -220,7 +220,9 @@ def per_item_awaits(file: SourceFile) -> list[Hit]:
     """QRY-4: ``await <x>Service.get_*`` per item in a loop or comprehension; batch it with a bulk read."""
     tree = file.tree
     found: dict[int, Hit] = {}
-    for _loop, body in _loop_bodies(tree):
+    for loop, body in _loop_bodies(tree):
+        if _is_retry_loop(loop):
+            continue
         for root in body:
             stack = [root]
             while stack:
@@ -234,6 +236,18 @@ def per_item_awaits(file: SourceFile) -> list[Hit]:
                     )
                 stack.extend(ast.iter_child_nodes(node))
     return sorted(found.values())
+
+
+def _is_retry_loop(loop: ast.AST) -> bool:
+    """``for _ in range(n)`` discards its index: it re-reads the same thing up to n times, not once per item."""
+    return (
+        isinstance(loop, (ast.For, ast.AsyncFor))
+        and isinstance(loop.target, ast.Name)
+        and loop.target.id == "_"
+        and isinstance(loop.iter, ast.Call)
+        and isinstance(loop.iter.func, ast.Name)
+        and loop.iter.func.id == "range"
+    )
 
 
 def _page_name(node: ast.expr | None) -> bool:

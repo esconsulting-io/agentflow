@@ -439,8 +439,8 @@ async def evaluate_lab_configurations(
             ]
             if len(questions) % previous_trials or any(
                 any(identity != group[0] for identity in group)
-                for offset in range(0, len(questions), previous_trials)
-                if (group := identities[offset : offset + previous_trials])
+                for first in range(0, len(questions), previous_trials)
+                if (group := identities[first : first + previous_trials])
             ):
                 raise ApiError(409, ErrorCode.CONFLICT, "The original repeated-question layout is inconsistent")
             questions = questions[::previous_trials]

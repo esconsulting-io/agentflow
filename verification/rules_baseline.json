@@ -1495,13 +1495,8 @@
       "framework/services/tool_service.py": 2
     },
     "QRY-4/offset-waived": {},
-    "QRY-4/per-item-await": {
-      "app/endpoints/cancellation.py": 1
-    },
-    "QRY-4/per-item-await-waived": {},
     "QRY-4/python-pagination": {
       "app/endpoints/agent_lab.py": 1,
-      "app/endpoints/agent_lab_evaluations.py": 1,
       "app/endpoints/approval.py": 1
     },
     "QRY-4/python-pagination-waived": {},

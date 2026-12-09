@@ -8,7 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Scope, Visitor
 RULE = Rule(
     id="QRY-4/per-item-await",
     title="per-item service read in a loop",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(_qry.per_item_awaits),
     scope=Scope(include=("app/**", "framework/streaming/**"), exclude=PRODUCTION.exclude),
     fix=("Read all items with one bulk call on one session (`get_many(ids, session=...)`), then map the results."),
