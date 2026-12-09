@@ -45,7 +45,11 @@ async def snapshot(entry_id):
 async def due(entry_id):
     async with get_async_session() as session:
         await session.execute(
-            sa.text("UPDATE persistence_outbox SET next_retry_at=now() WHERE id=:id"), {"id": entry_id}
+            sa.text(
+                "UPDATE persistence_outbox SET next_retry_at=now(), "
+                "state=CASE WHEN state='claimed' THEN state ELSE 'pending' END WHERE id=:id"
+            ),
+            {"id": entry_id},
         )
         await session.commit()
 

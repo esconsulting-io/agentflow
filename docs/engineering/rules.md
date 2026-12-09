@@ -34,6 +34,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-6/unreferenced-table](#data_6_unreferenced_table) | declared table that no code reads or writes | block | script |
+| [DATA-7/outbox-overload](#data_7_outbox_overload) | outbox state read from last_error, or usage columns on persistence_outbox | block | visitor |
+| [DATA-7/raw-skip-locked](#data_7_raw_skip_locked) | SKIP LOCKED claim outside the queue_claim helpers | block | visitor |
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
 | [DATA-1/closed-vocabulary](#data_1_closed_vocabulary) | string status/type/kind column without a closed vocabulary | ratchet | script |
 | [DATA-2/naive-timestamp](#data_2_naive_timestamp) | DateTime without a time zone | ratchet | script |
@@ -1625,6 +1627,95 @@ QUERY_TABLE = Job.__table__
 - Why: Dead tables ship in every tenant database, cost migrations and backups, and read as live: a reader of a dead table silently returns nothing (CQ-011).
 - Fix: Delete the table (ORM model or Table() and a DROP migration). If it must stay until a DROP migration, list it in RETIRED_TABLES; if it is kept as evidence, list it in RETAINED_EVIDENCE_TABLES; if database triggers maintain it, list it in UNREFERENCED_TABLE_ALLOWLIST. All three live in framework/database/sql_managed_schema.py and need a reason.
 - Good example in the tree: `framework/database/sql_managed_schema.py`
+
+<a id="data_7_outbox_overload"></a>
+
+## DATA-7/outbox-overload: outbox state read from last_error, or usage columns on persistence_outbox
+
+- Mode: block
+- Detector: visitor in `rules/data_7_outbox_overload.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[DATA-7/outbox-overload:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: One text column that is at once a diagnostic, a lease token and an operator flag cannot be constrained, and a LIKE over it is a protocol nobody can see in the schema (CQ-033).
+- Fix: Read and write persistence_outbox.state ('pending'|'claimed'|'retry_exhausted'|'terminal'), claim_token/claimed_at for the LLM-usage lease and operator_retried_at for an operator retry; keep last_error as the redacted diagnostic. Put handler-specific typed columns on persistence_outbox_llm_usage (or a sibling table).
+- Good example in the tree: `framework/services/outbox_recovery.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+PARKED = sa.text("SELECT id FROM persistence_outbox WHERE last_error LIKE 'retry_exhausted:%'")
+RELEASE = sa.text("DELETE FROM persistence_outbox WHERE id = :id AND last_error = :claim_token")
+
+
+def operator_retried(row) -> bool:
+    return row["last_error"].startswith("operator_retry:")
+
+
+class PersistenceOutbox:
+    usage_event_key: str | None = None
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+PARKED = sa.text("SELECT id, last_error FROM persistence_outbox WHERE state = 'retry_exhausted'")
+FAIL = sa.text("UPDATE persistence_outbox SET last_error = :error, state = 'pending' WHERE id = :id")
+RELEASE = sa.text("DELETE FROM persistence_outbox WHERE id = :id AND claim_token = :claim_token")
+
+
+class PersistenceOutboxLlmUsage:
+    usage_event_key: str | None = None
+```
+
+<a id="data_7_raw_skip_locked"></a>
+
+## DATA-7/raw-skip-locked: SKIP LOCKED claim outside the queue_claim helpers
+
+- Mode: block
+- Detector: visitor in `rules/data_7_raw_skip_locked.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/queue_claim.py
+- Waiver: `# allow[DATA-7/raw-skip-locked:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A hand-written SKIP LOCKED claim without ORDER BY starves old rows, one without LIMIT locks a whole backlog in one transaction, and one over a join without OF locks rows it does not own (CQ-033).
+- Fix: Wrap the SQL in `skip_locked_claim(...)` (`by_key=True` for a claim of one row by its key), or lock a SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in framework/database/queue_claim.py.
+- Good example in the tree: `framework/services/outbox_service.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+CLAIM = sa.text("SELECT id FROM jobs ORDER BY due LIMIT 10 FOR UPDATE SKIP LOCKED")
+
+
+def claim(model, table: str):
+    query = f"SELECT id FROM {table} ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED"
+    stmt = sa.select(model).order_by(model.due).limit(5).with_for_update(skip_locked=True)
+    return query, stmt
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+"""A docstring may mention FOR UPDATE SKIP LOCKED."""
+
+import sqlalchemy as sa
+
+from framework.database.queue_claim import skip_locked_claim, skip_locked_select
+
+CLAIM = skip_locked_claim("SELECT id FROM jobs ORDER BY due LIMIT :limit FOR UPDATE SKIP LOCKED")
+ONE = skip_locked_claim("SELECT id FROM jobs WHERE id = :id FOR UPDATE SKIP LOCKED", by_key=True)
+
+
+def claim(model, table: str):
+    query = skip_locked_claim(f"SELECT id FROM {table} ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED")
+    stmt = skip_locked_select(sa.select(model).order_by(model.due).limit(5))
+    locked = sa.select(model).with_for_update(skip_locked=False)
+    return query, stmt, locked
+```
 
 <a id="data_7_reaper_batch"></a>
 

@@ -16,6 +16,7 @@ from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.database.connection import get_async_session, require_resolved_tenant_name
 from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
+from framework.database.queue_claim import skip_locked_select
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -956,7 +957,7 @@ async def ensure_dispatch_approval_card(
 async def queue_resolved_dispatch_waits(*, approval_id: str | None = None) -> int:
     """Recover a decision/queue crash gap in one bounded, locked database operation."""
     async with get_async_session() as session:
-        ready = (
+        ready = skip_locked_select(
             sa.select(BatchJob.id)
             .join(ApprovalDispatchWait, ApprovalDispatchWait.job_id == BatchJob.id)
             .join(ArtifactInstance, ArtifactInstance.id == ApprovalDispatchWait.approval_id)
@@ -971,8 +972,8 @@ async def queue_resolved_dispatch_waits(*, approval_id: str | None = None) -> in
                 sa.or_(BatchJob.run_after.is_(None), BatchJob.run_after > sa.func.now()),
             )
             .order_by(ApprovalDispatchWait.parked_at, BatchJob.id)
-            .limit(100)
-            .with_for_update(of=BatchJob, skip_locked=True)
+            .limit(100),
+            of=BatchJob,
         )
         if approval_id is not None:
             ready = ready.where(ApprovalDispatchWait.approval_id == approval_id)

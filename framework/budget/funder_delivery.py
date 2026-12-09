@@ -25,6 +25,7 @@ from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant
+from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[Any]]
@@ -420,7 +421,7 @@ async def _claim_due_events(
     return (
         (
             await session.execute(
-                sa.text("""
+                skip_locked_claim("""
             WITH due AS (
                 SELECT e.event_id FROM funder_delivery_events e
                 JOIN funder_attempt_bindings b USING(attempt_id)
@@ -530,7 +531,7 @@ async def recover_funder_reservations(sessions: SessionFactory, *, tenant_id: st
     rejection = {"reason": "admission_expired_before_dispatch"}
     async with bounded_session(sessions) as session:
         result = await session.execute(
-            sa.text("""
+            skip_locked_claim("""
             WITH candidates AS (
                 SELECT p.attempt_id, p.phase, b.subject_key, b.period_start FROM provider_attempt_evidence p
                 JOIN funder_attempt_bindings b USING(attempt_id)
@@ -586,7 +587,7 @@ async def expire_unknown_holds(
         rows = (
             (
                 await session.execute(
-                    sa.text("""
+                    skip_locked_claim("""
             SELECT p.attempt_id, b.ceiling_usd, held.seconds AS hold_seconds
             FROM provider_attempt_evidence p
             JOIN funder_attempt_bindings b USING(attempt_id)

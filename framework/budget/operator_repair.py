@@ -511,6 +511,7 @@ async def repair_budget(
         )
         pending = await session.scalar(
             sa.text("""SELECT EXISTS(SELECT 1 FROM persistence_outbox
+            LEFT JOIN persistence_outbox_llm_usage llm_usage ON llm_usage.outbox_id = persistence_outbox.id
             WHERE handler='record_llm_usage' AND (usage_budget_subject_key=:subject
             OR (:unscoped AND usage_budget_subject_key IS NULL)))"""),
             {"subject": subject, "unscoped": unscoped},

@@ -44,12 +44,13 @@ _MONTH_SPEND_CTE = """
                 outbox.usage_user_id,
                 outbox.usage_principal_type,
                 outbox.usage_total_cost_usd
-            FROM persistence_outbox outbox
-            WHERE outbox.handler = :usage_handler
+            FROM persistence_outbox outbox_row
+            JOIN persistence_outbox_llm_usage outbox ON outbox.outbox_id = outbox_row.id
+            WHERE outbox_row.handler = :usage_handler
               AND outbox.usage_created_at >= :month_since
               AND outbox.usage_tenant_name = :tenant
               AND outbox.usage_event_key IS NOT NULL
-            ORDER BY outbox.usage_event_key, outbox.created_at, outbox.id
+            ORDER BY outbox.usage_event_key, outbox_row.created_at, outbox_row.id
         ) candidate
         WHERE NOT EXISTS (
             SELECT 1

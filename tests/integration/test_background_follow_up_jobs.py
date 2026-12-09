@@ -280,12 +280,12 @@ async def test_failed_handoff_rolls_back_job_and_retains_outbox_intent(completio
     async with completion.db.async_session_factory() as session:
         row = (
             await session.execute(
-                sa.text("SELECT attempts,last_error FROM persistence_outbox WHERE id=CAST(:id AS uuid)"),
+                sa.text("SELECT attempts,state,last_error FROM persistence_outbox WHERE id=CAST(:id AS uuid)"),
                 {"id": outbox_id},
             )
         ).one()
     assert row.attempts == 1
-    assert row.last_error == "retryable: handoff interrupted"
+    assert (row.state, row.last_error) == ("pending", "handoff interrupted")
     assert completion.runs == []
 
 
@@ -694,10 +694,13 @@ async def test_undeliverable_completion_is_parked_for_operators_instead_of_retry
     async with completion.db.async_session_factory() as session:
         row = (
             await session.execute(
-                sa.text("SELECT attempts,last_error,next_retry_at FROM persistence_outbox WHERE id=CAST(:id AS uuid)"),
+                sa.text(
+                    "SELECT attempts,state,last_error,next_retry_at FROM persistence_outbox WHERE id=CAST(:id AS uuid)"
+                ),
                 {"id": outbox_id},
             )
         ).one()
     assert row.attempts == 1
-    assert row.last_error.startswith("terminal: Invalid background completion:")
+    assert row.state == "terminal"
+    assert row.last_error.startswith("Invalid background completion:")
     assert row.next_retry_at.year == 9999

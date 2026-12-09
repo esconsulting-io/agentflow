@@ -70,7 +70,7 @@ _COUNTER_REVISION = "0208_tenant_month_spend_counter"
 # (tenant_name, month ISO date, user_id, principal_type) -- the counter's key.
 _CounterKey = tuple[str, str, str, str]
 
-# The month-to-date read the budget preflight ran before 0208. Kept verbatim as
+# The month-to-date read the budget preflight ran before 0208, with pending usage now joined from its 0477 table, as
 # the parity oracle so the counter can be compared against the ledger itself.
 _LEDGER_SCAN_ORACLE = sa.text(
     """
@@ -92,7 +92,10 @@ _LEDGER_SCAN_ORACLE = sa.text(
                     outbox.usage_event_key,
                     outbox.usage_total_cost_usd,
                     outbox.usage_user_id
-                FROM persistence_outbox outbox
+                FROM (
+                    SELECT o.id, o.handler, o.created_at, u.*
+                    FROM persistence_outbox o JOIN persistence_outbox_llm_usage u ON u.outbox_id = o.id
+                ) outbox
                 WHERE outbox.handler = :usage_handler
                   AND outbox.usage_created_at >= :month_since
                   AND outbox.usage_tenant_name = :tenant
@@ -137,7 +140,10 @@ _USAGE_DIAGNOSTICS_ORACLE = sa.text(
             outbox.usage_user_id AS user_id,
             COALESCE(outbox.usage_principal_type, 'system') AS principal_type,
             outbox.usage_total_cost_usd AS cost_usd
-        FROM persistence_outbox outbox
+        FROM (
+            SELECT o.id, o.handler, o.created_at, u.*
+            FROM persistence_outbox o JOIN persistence_outbox_llm_usage u ON u.outbox_id = o.id
+        ) outbox
         WHERE outbox.handler = :usage_handler
           AND outbox.usage_created_at >= :month_since
           AND outbox.usage_tenant_name = :tenant

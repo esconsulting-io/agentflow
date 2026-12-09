@@ -7,7 +7,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.budget.deployment_activation import pending_usage_diagnostics
-from framework.database.migration_models import PersistenceOutbox
+from framework.database.migration_models import PersistenceOutbox, PersistenceOutboxLlmUsage
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -30,6 +30,7 @@ async def test_blocked_enrollment_logs_counts_without_mutating_accounting(monkey
                     handler="record_llm_usage",
                     payload={"private": "do-not-log"},
                     attempts=3,
+                    state="terminal",
                     next_retry_at=sa.text("'infinity'::timestamptz"),
                 )
             )
@@ -57,10 +58,13 @@ async def test_blocker_shapes_are_safe_read_only_and_scope_filtered(monkeypatch)
         async with sessions() as session:
             for payload in payloads:
                 await session.execute(sa.insert(PersistenceOutbox).values(handler="record_llm_usage", payload=payload))
+            other_id = await session.scalar(
+                sa.insert(PersistenceOutbox)
+                .values(handler="record_llm_usage", payload={})
+                .returning(PersistenceOutbox.id)
+            )
             await session.execute(
-                sa.insert(PersistenceOutbox).values(
-                    handler="record_llm_usage", payload={}, usage_budget_subject_key="other"
-                )
+                sa.insert(PersistenceOutboxLlmUsage).values(outbox_id=other_id, usage_budget_subject_key="other")
             )
             await session.execute(sa.insert(PersistenceOutbox).values(handler="unrelated", payload={}))
             await session.commit()

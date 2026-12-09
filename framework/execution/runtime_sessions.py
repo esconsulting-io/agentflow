@@ -11,6 +11,7 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.database.queue_claim import skip_locked_claim
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.principal_adapter import plugin_principal_type
 
@@ -351,7 +352,7 @@ async def delete_expired_runtime_sessions_in_session(
     if batch_size < 1 or batch_size > 5_000:
         raise ValueError("runtime session cleanup batch_size must be between 1 and 5000")
     snapshot_result = await session.execute(
-        sa.text(
+        skip_locked_claim(
             """
             WITH expired AS (
                 SELECT id
@@ -371,7 +372,7 @@ async def delete_expired_runtime_sessions_in_session(
     )
     snapshots = len(snapshot_result.all())
     generation_result = await session.execute(
-        sa.text(
+        skip_locked_claim(
             """
             WITH expired AS (
                 SELECT principal_key, session_family

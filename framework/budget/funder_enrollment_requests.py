@@ -23,6 +23,7 @@ from framework.budget.funder_rebuild import require_recovery_role
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
+from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
@@ -85,7 +86,7 @@ async def reconcile_requested_funders(sessions: SessionFactory, authority: Funde
         rows = (
             (
                 await session.execute(
-                    sa.text("""
+                    skip_locked_claim("""
                 WITH due AS (
                     SELECT tenant_name,subject_key,period_start FROM funder_enrollment_requests
                     WHERE tenant_name=:tenant AND environment=:environment AND next_run_at<=clock_timestamp()

@@ -571,10 +571,10 @@ async def test_enqueue_index_and_handler_use_identical_codec_projections(monkeyp
     )
     await outbox_handlers._record_llm_usage(payload, session=handler_session)
 
-    enqueue_params = enqueue_session.calls[0][1]
-    persisted_payload = json.loads(enqueue_params["payload"])
+    persisted_payload = json.loads(enqueue_session.calls[0][1]["payload"])
+    usage_params = enqueue_session.calls[1][1]
     for key, value in usage_event.indexed_column_projection().items():
-        assert enqueue_params[key] == value
+        assert usage_params[key] == value
     assert persisted_payload == usage_event.to_payload()
     assert handler_session.calls[0][1] == usage_event.sql_bind_projection()
 

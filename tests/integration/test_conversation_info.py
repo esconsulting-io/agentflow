@@ -220,27 +220,42 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
         await session.execute(
             sa.text(
                 """
-                INSERT INTO persistence_outbox (
-                    handler, payload, usage_event_key, usage_tenant_name,
-                    usage_principal_type, usage_created_at, usage_total_cost_usd,
-                    usage_budget_subject_key, usage_attribution_subject_key,
-                    usage_budget_period_start
-                ) VALUES
-                    (
-                        'record_llm_usage', CAST(:exact_payload AS jsonb), 'usage_conversation_info_pending',
-                        :tenant_name, 'human', :created_at, :exact_cost,
-                        :budget_subject_key, :attribution_subject_key, :budget_period_start
-                    ),
-                    (
-                        'record_llm_usage', CAST(:legacy_payload AS jsonb), 'usage_conversation_info_legacy',
-                        :tenant_name, 'human', :created_at, 88,
-                        :budget_subject_key, :attribution_subject_key, :budget_period_start
-                    ),
-                    (
-                        'record_llm_usage', CAST(:duplicate_payload AS jsonb), 'usage_conversation_info_landed',
-                        :tenant_name, 'human', :created_at, :landed_cost,
-                        :budget_subject_key, :attribution_subject_key, :budget_period_start
+                WITH exact AS (
+                    INSERT INTO persistence_outbox (handler, payload)
+                    VALUES ('record_llm_usage', CAST(:exact_payload AS jsonb)) RETURNING id
+                ), exact_usage AS (
+                    INSERT INTO persistence_outbox_llm_usage (
+                        outbox_id, usage_event_key, usage_tenant_name, usage_principal_type, usage_created_at,
+                        usage_total_cost_usd, usage_budget_subject_key, usage_attribution_subject_key,
+                        usage_budget_period_start
                     )
+                    SELECT id, 'usage_conversation_info_pending', :tenant_name, 'human', :created_at, :exact_cost,
+                        :budget_subject_key, :attribution_subject_key, :budget_period_start
+                    FROM exact
+                ), legacy AS (
+                    INSERT INTO persistence_outbox (handler, payload)
+                    VALUES ('record_llm_usage', CAST(:legacy_payload AS jsonb)) RETURNING id
+                ), legacy_usage AS (
+                    INSERT INTO persistence_outbox_llm_usage (
+                        outbox_id, usage_event_key, usage_tenant_name, usage_principal_type, usage_created_at,
+                        usage_total_cost_usd, usage_budget_subject_key, usage_attribution_subject_key,
+                        usage_budget_period_start
+                    )
+                    SELECT id, 'usage_conversation_info_legacy', :tenant_name, 'human', :created_at, 88,
+                        :budget_subject_key, :attribution_subject_key, :budget_period_start
+                    FROM legacy
+                ), duplicate AS (
+                    INSERT INTO persistence_outbox (handler, payload)
+                    VALUES ('record_llm_usage', CAST(:duplicate_payload AS jsonb)) RETURNING id
+                )
+                INSERT INTO persistence_outbox_llm_usage (
+                    outbox_id, usage_event_key, usage_tenant_name, usage_principal_type, usage_created_at,
+                    usage_total_cost_usd, usage_budget_subject_key, usage_attribution_subject_key,
+                    usage_budget_period_start
+                )
+                SELECT id, 'usage_conversation_info_landed', :tenant_name, 'human', :created_at, :landed_cost,
+                    :budget_subject_key, :attribution_subject_key, :budget_period_start
+                FROM duplicate
                 """
             ),
             {

@@ -11,7 +11,7 @@ How each table in a tenant database stops growing, for sizing storage on a self-
 - **kept**: rows grow with use and are kept on purpose; the note says why.
 - **unbounded**: rows grow with traffic and nothing deletes them yet. Plan storage for these.
 
-Totals: bounded 67, cascade 62, kept 34, retention 14, unbounded 6.
+Totals: bounded 67, cascade 63, kept 34, retention 14, unbounded 6.
 
 | Table | Lifecycle | Notes |
 | --- | --- | --- |
@@ -149,6 +149,7 @@ Totals: bounded 67, cascade 62, kept 34, retention 14, unbounded 6.
 | `mention_types` | bounded | mention type catalog entries |
 | `nonblocking_questions` | cascade | Deleted with its `conversations` row. |
 | `persistence_outbox` | bounded | pending intents; deleted on apply. Parked/exhausted rows are kept for operators |
+| `persistence_outbox_llm_usage` | cascade | Deleted with its `persistence_outbox` row. |
 | `principal_display_profiles` | bounded | one row per principal per scope partition (upserted) |
 | `prompt_block_definition_versions` | cascade | Deleted with its `prompt_blocks` row. |
 | `prompt_blocks` | bounded | prompt block catalog (shared + agent-owned; agent-owned cascade from agents) |

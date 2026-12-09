@@ -107,9 +107,11 @@ async def test_blocked_history_retains_request_without_resetting_spend(monkeypat
             await conn.run_sync(upgrade_opening_ledger)
         async with sessions() as session:
             await session.execute(
-                sa.text("""INSERT INTO persistence_outbox
-                    (handler,payload,usage_budget_subject_key,usage_budget_period_start)
-                    VALUES('record_llm_usage','{}',:subject,:period)"""),
+                sa.text("""WITH outbox AS (
+                    INSERT INTO persistence_outbox (handler,payload) VALUES ('record_llm_usage','{}') RETURNING id
+                )
+                INSERT INTO persistence_outbox_llm_usage (outbox_id,usage_budget_subject_key,usage_budget_period_start)
+                SELECT id,:subject,:period FROM outbox"""),
                 {"subject": subject, "period": original.period_start},
             )
             await session.commit()
@@ -255,9 +257,11 @@ async def test_one_blocked_scope_does_not_starve_another_funder(monkeypatch):
             await conn.run_sync(upgrade_opening_ledger)
         async with sessions() as session:
             await session.execute(
-                sa.text("""INSERT INTO persistence_outbox
-                    (handler,payload,usage_budget_subject_key,usage_budget_period_start)
-                    VALUES ('record_llm_usage','{}',:subject,:period)"""),
+                sa.text("""WITH outbox AS (
+                    INSERT INTO persistence_outbox (handler,payload) VALUES ('record_llm_usage','{}') RETURNING id
+                )
+                INSERT INTO persistence_outbox_llm_usage (outbox_id,usage_budget_subject_key,usage_budget_period_start)
+                SELECT id,:subject,:period FROM outbox"""),
                 {"subject": canonical_budget_subject_key(context), "period": original.period_start},
             )
             await session.commit()

@@ -18,7 +18,6 @@ from framework.budget.funder_delivery import fence_from_row
 from framework.budget.funder_runtime import load_runtime_fence
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
-from framework.database.migration_models import PersistenceOutbox
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.workers import funder_recovery_worker as worker
@@ -242,31 +241,19 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             # Reproduce terminal evidence whose usage receipt never persisted.
             async with sessions() as session:
                 await session.execute(
-                    sa.text("DELETE FROM persistence_outbox WHERE usage_event_key=:key"),
+                    sa.text(
+                        "DELETE FROM persistence_outbox WHERE id IN "
+                        "(SELECT outbox_id FROM persistence_outbox_llm_usage WHERE usage_event_key=:key)"
+                    ),
                     {"key": historical_attempt.usage_event_key},
                 )
                 await session.commit()
-        # Terminal pre-contract receipts used to block activation forever. Their
-        # untrusted amounts must not become spend or reset recorded history.
-        async with sessions() as session:
-            await session.execute(
-                sa.insert(PersistenceOutbox).values(
-                    handler="record_llm_usage",
-                    payload={"usage_event_key": uuid.uuid4().hex, "total_cost_usd": "999"},
-                    attempts=376,
-                    last_error="terminal: Legacy LLM usage requires operator reconciliation",
-                    next_retry_at=sa.text("'infinity'::timestamptz"),
-                )
-            )
-            await session.commit()
-            original = await session.scalar(sa.text("SELECT to_jsonb(o) FROM persistence_outbox o"))
         # Normal migration, not a separate activation/provisioning script.
         async with database.begin() as conn:
 
             def upgrade(sync):
                 with Operations.context(MigrationContext.configure(sync)):
                     importlib.import_module("migrations.versions.0227_reconciliation_recovery_role").upgrade()
-                    importlib.import_module("migrations.versions.0230_archive_legacy_usage").upgrade()
 
             await conn.run_sync(upgrade)
             await conn.run_sync(upgrade)
@@ -282,7 +269,6 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             before = await session.scalar(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u"))
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
             assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
-            assert await session.scalar(sa.text("SELECT source_row FROM legacy_usage_outbox_archive")) == original
             assert await session.scalar(sa.text("SELECT attempt_id FROM legacy_attempt_cutoff")) == uuid.UUID(
                 str(historical_attempt.attempt_id)
             )

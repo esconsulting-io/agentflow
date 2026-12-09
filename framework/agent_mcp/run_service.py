@@ -19,6 +19,7 @@ import uuid
 from sqlalchemy import text as sa_text
 
 from framework.database.connection import get_async_session
+from framework.database.queue_claim import skip_locked_claim
 
 RunStatus = Literal["running", "completed", "failed"]
 
@@ -198,7 +199,7 @@ async def maintain_runs(*, limit: int = MAINTENANCE_BATCH_SIZE) -> tuple[int, in
         raise ValueError("limit must be an integer between 1 and 5000")
     async with get_async_session() as session, session.begin():
         expired = await session.execute(
-            sa_text("""
+            skip_locked_claim("""
             WITH expired AS (
                 SELECT id FROM agent_mcp_runs WHERE status='running' AND lease_expires_at<=now()
                 ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT :limit
@@ -212,7 +213,7 @@ async def maintain_runs(*, limit: int = MAINTENANCE_BATCH_SIZE) -> tuple[int, in
         )
         expired_count = len(expired.all())
         deleted = await session.execute(
-            sa_text("""
+            skip_locked_claim("""
             WITH retained AS (
                 SELECT run.id FROM agent_mcp_runs run JOIN agent_mcp_grants grant_row ON grant_row.id=run.grant_id
                 WHERE run.status<>'running' AND run.updated_at<now()-make_interval(days=>:days)

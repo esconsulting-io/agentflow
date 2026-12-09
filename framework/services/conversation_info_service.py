@@ -43,14 +43,15 @@ async def get_conversation_info(conversation_id: str) -> ConversationInfo | None
                         queued.usage_event_key,
                         queued.usage_tenant_name,
                         queued.usage_total_cost_usd
-                    FROM persistence_outbox queued
-                    WHERE queued.handler = 'record_llm_usage'
+                    FROM persistence_outbox queued_row
+                    JOIN persistence_outbox_llm_usage queued ON queued.outbox_id = queued_row.id
+                    WHERE queued_row.handler = 'record_llm_usage'
                       AND queued.usage_event_key IS NOT NULL
                       AND queued.usage_total_cost_usd IS NOT NULL
-                      AND queued.payload ->> 'conversation_id' = conversation.id
-                      AND queued.payload ->> 'accounting_contract_version'
+                      AND queued_row.payload ->> 'conversation_id' = conversation.id
+                      AND queued_row.payload ->> 'accounting_contract_version'
                           = CAST(:accounting_contract_version AS text)
-                    ORDER BY queued.usage_event_key, queued.created_at, queued.id
+                    ORDER BY queued.usage_event_key, queued_row.created_at, queued_row.id
                 ) pending
                 WHERE pending.usage_total_cost_usd IS NOT NULL
                   AND NOT EXISTS (

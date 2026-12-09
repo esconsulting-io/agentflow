@@ -1321,9 +1321,13 @@ async def _insert_pending_usage_outbox(
         await session.execute(
             sa.text(
                 """
-                INSERT INTO persistence_outbox (
-                    handler,
-                    payload,
+                WITH outbox AS (
+                    INSERT INTO persistence_outbox (handler, payload)
+                    VALUES (:handler, CAST(:payload AS JSONB))
+                    RETURNING id
+                )
+                INSERT INTO persistence_outbox_llm_usage (
+                    outbox_id,
                     usage_event_key,
                     usage_tenant_name,
                     usage_user_id,
@@ -1334,9 +1338,8 @@ async def _insert_pending_usage_outbox(
                     usage_attribution_subject_key,
                     usage_budget_period_start
                 )
-                VALUES (
-                    :handler,
-                    CAST(:payload AS JSONB),
+                SELECT
+                    id,
                     :usage_event_key,
                     :tenant_name,
                     :user_id,
@@ -1346,7 +1349,7 @@ async def _insert_pending_usage_outbox(
                     :budget_subject_key,
                     :attribution_subject_key,
                     :budget_period_start
-                )
+                FROM outbox
                 """
             ),
             {

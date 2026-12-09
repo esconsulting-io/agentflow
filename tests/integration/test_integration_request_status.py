@@ -215,9 +215,10 @@ async def test_bulk_status_scans_pending_outbox_once_and_ignores_parked_intents(
         await session.execute(sa.text("DELETE FROM conversation_runs WHERE root_call_id=:root"), {"root": root})
         await session.execute(
             sa.text("""
-            INSERT INTO persistence_outbox(handler,payload,next_retry_at)
+            INSERT INTO persistence_outbox(handler,payload,next_retry_at,state)
             SELECT 'integration_connected_follow_up', jsonb_build_object('request_id','unrelated_'||i),
-                   CASE WHEN i%2=0 THEN 'infinity'::timestamptz ELSE now() END
+                   CASE WHEN i%2=0 THEN 'infinity'::timestamptz ELSE now() END,
+                   CASE WHEN i%2=0 THEN 'terminal' ELSE 'pending' END
             FROM generate_series(1,1000) AS i
         """)
         )
@@ -257,7 +258,7 @@ async def test_bulk_status_scans_pending_outbox_once_and_ignores_parked_intents(
     async with card.db.async_session_factory() as session, session.begin():
         await session.execute(
             sa.text("""
-            UPDATE persistence_outbox SET next_retry_at='infinity'::timestamptz
+            UPDATE persistence_outbox SET next_retry_at='infinity'::timestamptz, state='terminal'
             WHERE handler='integration_connected_follow_up' AND payload->>'request_id'=:id
         """),
             {"id": card.request_id},

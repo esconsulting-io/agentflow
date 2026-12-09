@@ -167,7 +167,10 @@ async def _make_attempt_stale(outbox_id: str) -> str | None:
             {"id": outbox_id},
         )
         await session.execute(
-            sa.text("UPDATE persistence_outbox SET next_retry_at = NOW() WHERE id = :id"),
+            sa.text(
+                "UPDATE persistence_outbox SET next_retry_at = NOW(), "
+                "state = CASE WHEN state = 'claimed' THEN state ELSE 'pending' END WHERE id = :id"
+            ),
             {"id": outbox_id},
         )
         await session.commit()
@@ -183,7 +186,8 @@ async def _cleanup(usage_event_key: str) -> None:
         )
         await session.execute(
             sa.text(
-                "DELETE FROM persistence_outbox WHERE COALESCE(  payload->>'usage_event_key', usage_event_key) = :key"
+                "DELETE FROM persistence_outbox WHERE payload->>'usage_event_key' = :key OR id IN "
+                "(SELECT outbox_id FROM persistence_outbox_llm_usage WHERE usage_event_key = :key)"
             ),
             {"key": usage_event_key},
         )
@@ -204,7 +208,8 @@ async def _assert_uncertain_attempt_parked(outbox_id: str, usage_event_key: str)
             await session.scalar(
                 sa.text("""
                 SELECT count(*) FROM persistence_outbox WHERE handler=:handler
-                AND COALESCE(payload->>'usage_event_key', usage_event_key)=:key
+                AND (payload->>'usage_event_key'=:key OR id IN
+                    (SELECT outbox_id FROM persistence_outbox_llm_usage WHERE usage_event_key=:key))
             """),
                 {"handler": HANDLER_RECORD_LLM_USAGE, "key": usage_event_key},
             )

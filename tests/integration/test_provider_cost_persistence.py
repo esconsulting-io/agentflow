@@ -221,7 +221,7 @@ async def _assert_runtime_cost_persisted(
             {"conversation_id": conversation_id},
         )
         pending_count = await session.scalar(
-            sa.text("SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :usage_event_key"),
+            sa.text("SELECT count(*) FROM persistence_outbox_llm_usage WHERE usage_event_key = :usage_event_key"),
             {"usage_event_key": usage_event_key},
         )
 
@@ -386,8 +386,10 @@ async def test_provider_reported_cost_roundtrips_exactly_and_is_idempotent(proce
             (
                 await session.execute(
                     sa.text(
-                        "SELECT usage_total_cost_usd, payload -> 'pricing_basis' AS pricing_basis "
-                        "FROM persistence_outbox WHERE usage_event_key = :usage_event_key"
+                        "SELECT llm_usage.usage_total_cost_usd, outbox.payload -> 'pricing_basis' AS pricing_basis "
+                        "FROM persistence_outbox outbox "
+                        "JOIN persistence_outbox_llm_usage llm_usage ON llm_usage.outbox_id = outbox.id "
+                        "WHERE llm_usage.usage_event_key = :usage_event_key"
                     ),
                     {"usage_event_key": usage_event_key},
                 )
@@ -421,7 +423,7 @@ async def test_provider_reported_cost_roundtrips_exactly_and_is_idempotent(proce
             {"conversation_id": conversation_id},
         )
         pending_count = await session.scalar(
-            sa.text("SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :usage_event_key"),
+            sa.text("SELECT count(*) FROM persistence_outbox_llm_usage WHERE usage_event_key = :usage_event_key"),
             {"usage_event_key": usage_event_key},
         )
 
@@ -1215,7 +1217,7 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
         )
         usage_payloads = await session.scalar(
             sa.text(
-                "SELECT (SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :key)"
+                "SELECT (SELECT count(*) FROM persistence_outbox_llm_usage WHERE usage_event_key = :key)"
                 " + (SELECT count(*) FROM llm_usage_events WHERE usage_event_key = :key)"
             ),
             {"key": usage_event_key},
@@ -1365,7 +1367,7 @@ async def test_recorded_openrouter_stream_that_stalls_before_its_receipt_stays_u
         )
         usage_payloads = await session.scalar(
             sa.text(
-                "SELECT (SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :key)"
+                "SELECT (SELECT count(*) FROM persistence_outbox_llm_usage WHERE usage_event_key = :key)"
                 " + (SELECT count(*) FROM llm_usage_events WHERE usage_event_key = :key)"
             ),
             {"key": usage_event_key},

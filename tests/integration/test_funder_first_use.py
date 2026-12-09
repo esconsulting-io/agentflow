@@ -88,9 +88,12 @@ async def test_first_use_outbox_guard_respects_accounting_period(monkeypatch, pe
         subject = canonical_budget_subject_key(context)
         async with sessions() as session:
             await session.execute(
-                sa.text("""INSERT INTO persistence_outbox
-                    (handler, payload, usage_budget_subject_key, usage_budget_period_start, usage_created_at)
-                    VALUES ('record_llm_usage', '{}', :subject, :period, :created)"""),
+                sa.text("""WITH outbox AS (
+                    INSERT INTO persistence_outbox (handler, payload) VALUES ('record_llm_usage', '{}') RETURNING id
+                )
+                INSERT INTO persistence_outbox_llm_usage
+                    (outbox_id, usage_budget_subject_key, usage_budget_period_start, usage_created_at)
+                SELECT id, :subject, :period, :created FROM outbox"""),
                 {"subject": subject, "period": period, "created": usage_time},
             )
             await session.commit()

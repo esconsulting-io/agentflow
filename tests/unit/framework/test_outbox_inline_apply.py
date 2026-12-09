@@ -37,7 +37,13 @@ class _FakeSession:
         self.statements.append(sql)
         if sql.startswith("SELECT id, handler, payload, attempts") and "FROM persistence_outbox" in sql:
             return _FakeMappingResult(
-                {"id": "row_1", "handler": "lease_test", "payload": {"ok": True}, "attempts": 0, "last_error": None}
+                {
+                    "id": "row_1",
+                    "handler": "lease_test",
+                    "payload": {"ok": True},
+                    "attempts": 0,
+                    "operator_retried_at": None,
+                }
             )
         return _FakeMappingResult(None)
 

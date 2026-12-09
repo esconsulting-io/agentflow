@@ -5439,7 +5439,12 @@ class TenantMonthSpend(Base):
 
 
 class PersistenceOutbox(Base):
-    """Durable retry intent for asynchronous persistence handlers."""
+    """Durable retry intent for asynchronous persistence handlers.
+
+    ``state`` is the row's queue state (CQ-033): ``claimed`` while an LLM-usage lease (``claim_token``) is held,
+    ``retry_exhausted``/``terminal`` once parked at ``next_retry_at = 'infinity'``. ``last_error`` is diagnostic text
+    only. ``record_llm_usage`` rows carry their typed usage projection in ``persistence_outbox_llm_usage``.
+    """
 
     __tablename__ = "persistence_outbox"
 
@@ -5454,19 +5459,23 @@ class PersistenceOutbox(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    usage_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    usage_tenant_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    usage_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    usage_principal_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    usage_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    usage_total_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(), nullable=True)
-    usage_budget_period_start: Mapped[date | None] = mapped_column(sa.Date, nullable=True)
-    usage_budget_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    usage_attribution_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    usage_budget_operation_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
-    usage_budget_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    state: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa.text("'pending'"))
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    operator_retried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
+        CheckConstraint(
+            "state IN ('pending', 'claimed', 'retry_exhausted', 'terminal')", name="ck_persistence_outbox_state"
+        ),
+        CheckConstraint(
+            "(state = 'claimed') = (claim_token IS NOT NULL) AND (claim_token IS NULL) = (claimed_at IS NULL)",
+            name="ck_persistence_outbox_claim",
+        ),
+        CheckConstraint(
+            "(state IN ('retry_exhausted', 'terminal')) = (next_retry_at = 'infinity'::timestamptz)",
+            name="ck_persistence_outbox_parked",
+        ),
         Index(
             "idx_persistence_outbox_financial_projection",
             "next_retry_at",
@@ -5487,34 +5496,56 @@ class PersistenceOutbox(Base):
                 "AND next_retry_at < 'infinity'::timestamptz"
             ),
         ),
-        Index(
-            "persistence_outbox_usage_pending_idx",
-            "usage_created_at",
-            "usage_user_id",
-            postgresql_include=("usage_event_key", "usage_principal_type", "usage_total_cost_usd"),
-            postgresql_where=sa.text("handler = 'record_llm_usage' AND usage_event_key IS NOT NULL"),
+    )
+
+
+class PersistenceOutboxLlmUsage(Base):
+    """Typed projection of a queued ``record_llm_usage`` outbox row, deleted with it (CQ-033)."""
+
+    __tablename__ = "persistence_outbox_llm_usage"
+
+    outbox_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("persistence_outbox.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    usage_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_tenant_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_principal_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    usage_total_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(), nullable=True)
+    usage_budget_period_start: Mapped[date | None] = mapped_column(sa.Date, nullable=True)
+    usage_budget_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_attribution_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_budget_operation_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    usage_budget_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "usage_principal_type IN ('human', 'service', 'system')", name="ck_persistence_outbox_llm_usage_principal"
         ),
         Index(
-            "uq_persistence_outbox_usage_event",
-            "handler",
+            "uq_persistence_outbox_llm_usage_event",
             "usage_tenant_name",
             "usage_event_key",
             unique=True,
-            postgresql_where=sa.text("handler = 'record_llm_usage' AND usage_event_key IS NOT NULL"),
+            postgresql_where=sa.text("usage_event_key IS NOT NULL"),
         ),
         Index(
-            "persistence_outbox_budget_recovery_idx",
+            "persistence_outbox_llm_usage_pending_idx",
+            "usage_created_at",
+            "usage_user_id",
+            postgresql_include=("usage_event_key", "usage_principal_type", "usage_total_cost_usd"),
+            postgresql_where=sa.text("usage_event_key IS NOT NULL"),
+        ),
+        Index(
+            "persistence_outbox_llm_usage_budget_recovery_idx",
             "usage_budget_period_start",
             "usage_budget_operation_id",
-            "created_at",
-            postgresql_where=sa.text("handler = 'record_llm_usage' AND usage_budget_operation_id IS NOT NULL"),
+            postgresql_where=sa.text("usage_budget_operation_id IS NOT NULL"),
         ),
-        Index(
-            "persistence_outbox_budget_activation_idx",
-            "created_at",
-            "id",
-            postgresql_where=sa.text("handler = 'record_llm_usage' AND usage_budget_subject_key IS NULL"),
-        ),
+        Index("persistence_outbox_llm_usage_budget_subject_idx", "usage_budget_subject_key"),
     )
 
 

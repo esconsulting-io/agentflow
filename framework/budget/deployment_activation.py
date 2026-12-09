@@ -38,7 +38,9 @@ async def pending_usage_diagnostics(
                 'charge_currency', 'charge_source_reference'] AS charge_evidence_field,
             attempts > 0 AS retrying,
             next_retry_at = 'infinity'::timestamptz AS parked
-        FROM persistence_outbox WHERE handler='record_llm_usage'
+        FROM persistence_outbox
+            LEFT JOIN persistence_outbox_llm_usage llm_usage ON llm_usage.outbox_id = persistence_outbox.id
+        WHERE handler='record_llm_usage'
             AND (usage_budget_subject_key=:subject
                 OR (:unscoped AND usage_budget_subject_key IS NULL))
         LIMIT 51

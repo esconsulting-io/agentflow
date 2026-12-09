@@ -528,7 +528,7 @@ class TestRecordLlmUsageHandler:
                 (
                     await session.execute(
                         sa.text(
-                            "SELECT id, payload, attempts, last_error, "
+                            "SELECT id, payload, attempts, state, last_error, "
                             "next_retry_at = 'infinity'::timestamptz AS parked "
                             "FROM persistence_outbox"
                         )
@@ -541,7 +541,7 @@ class TestRecordLlmUsageHandler:
         assert parked["payload"] == legacy
         assert parked["attempts"] == 374
         assert parked["parked"] is True
-        assert parked["last_error"].startswith("terminal:")
+        assert parked["state"] == "terminal"
         assert "accounting_contract_version=1" in parked["last_error"]
         rows = await _fetch_all_rows()
         assert [row["usage_event_key"] for row in rows] == [current["usage_event_key"]]
@@ -608,18 +608,34 @@ class TestRecordLlmUsageHandler:
             await session.execute(
                 sa.text(
                     """
-                    INSERT INTO persistence_outbox (
-                        handler, payload, created_at, next_retry_at,
-                        usage_event_key, usage_tenant_name, usage_user_id,
+                    WITH landed AS (
+                        INSERT INTO persistence_outbox (handler, payload, created_at, next_retry_at)
+                        VALUES (:handler, CAST(:landed_payload AS jsonb), NOW(), NOW()) RETURNING id
+                    ), landed_usage AS (
+                        INSERT INTO persistence_outbox_llm_usage (
+                            outbox_id, usage_event_key, usage_tenant_name, usage_user_id,
+                            usage_created_at, usage_total_cost_usd
+                        )
+                        SELECT id, 'usage_deduped', :tenant, 'auth0|user-1', :now, 1.25 FROM landed
+                    ), old_pending AS (
+                        INSERT INTO persistence_outbox (handler, payload, created_at, next_retry_at)
+                        VALUES (:handler, CAST(:old_pending_payload AS jsonb), NOW(), NOW()) RETURNING id
+                    ), old_pending_usage AS (
+                        INSERT INTO persistence_outbox_llm_usage (
+                            outbox_id, usage_event_key, usage_tenant_name, usage_user_id,
+                            usage_created_at, usage_total_cost_usd
+                        )
+                        SELECT id, 'usage_previous_month_pending', :tenant, 'auth0|user-1', :previous_month, 99.0
+                        FROM old_pending
+                    ), legacy_pending AS (
+                        INSERT INTO persistence_outbox (handler, payload, created_at, next_retry_at)
+                        VALUES (:handler, CAST(:legacy_pending_payload AS jsonb), NOW(), NOW()) RETURNING id
+                    )
+                    INSERT INTO persistence_outbox_llm_usage (
+                        outbox_id, usage_event_key, usage_tenant_name, usage_user_id,
                         usage_created_at, usage_total_cost_usd
                     )
-                    VALUES
-                        (:handler, CAST(:landed_payload AS jsonb), NOW(), NOW(),
-                         'usage_deduped', :tenant, 'auth0|user-1', :now, 1.25),
-                        (:handler, CAST(:old_pending_payload AS jsonb), NOW(), NOW(),
-                         'usage_previous_month_pending', :tenant, 'auth0|user-1', :previous_month, 99.0),
-                        (:handler, CAST(:legacy_pending_payload AS jsonb), NOW(), NOW(),
-                         'usage_legacy_pending', :tenant, 'auth0|user-1', :now, 88.0)
+                    SELECT id, 'usage_legacy_pending', :tenant, 'auth0|user-1', :now, 88.0 FROM legacy_pending
                     """
                 ),
                 {

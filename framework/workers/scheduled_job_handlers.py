@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import TextClause, text
+from sqlalchemy import TextClause
 
 from config import settings as config_settings
 from config.settings import (
@@ -43,6 +43,7 @@ from framework.conversation_topics.runner import run as run_conversation_topics
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.batched_reaper import ReapResult, reap_in_batches
 from framework.database.connection import get_async_session, get_database
+from framework.database.queue_claim import skip_locked_claim
 from framework.extensions.contributions import (
     ExtensionContributionError,
     ExtensionScheduledJobContribution,
@@ -161,14 +162,14 @@ async def _reap(statement: TextClause, params: dict[str, Any], config: dict[str,
     )
 
 
-_EXPIRED_LLM_REQUEST_SNAPSHOTS = text(
+_EXPIRED_LLM_REQUEST_SNAPSHOTS = skip_locked_claim(
     "WITH expired AS ("
     "SELECT usage_event_key FROM llm_request_snapshots "
     "WHERE created_at < now() - (:days * interval '1 day') "
     "ORDER BY created_at, usage_event_key LIMIT :limit FOR UPDATE SKIP LOCKED"
     ") DELETE FROM llm_request_snapshots s USING expired e WHERE s.usage_event_key = e.usage_event_key"
 )
-_ORPHAN_LLM_REQUEST_BLOBS = text(
+_ORPHAN_LLM_REQUEST_BLOBS = skip_locked_claim(
     "WITH orphan AS ("
     "SELECT b.hash FROM llm_request_blobs b "
     "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
@@ -176,7 +177,8 @@ _ORPHAN_LLM_REQUEST_BLOBS = text(
     "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash) "
     "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.provider_request_hash = b.hash) "
     "LIMIT :limit FOR UPDATE OF b SKIP LOCKED"
-    ") DELETE FROM llm_request_blobs b USING orphan o WHERE b.hash = o.hash"
+    ") DELETE FROM llm_request_blobs b USING orphan o WHERE b.hash = o.hash",
+    any_order=True,
 )
 
 
@@ -205,7 +207,7 @@ async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, A
     }
 
 
-_EXPIRED_TRACE_PHASE_PARTS = text(
+_EXPIRED_TRACE_PHASE_PARTS = skip_locked_claim(
     "WITH expired AS ("
     "SELECT id FROM conversation_parts "
     "WHERE part_type IN ('phase_request', 'phase_response') "
@@ -213,19 +215,21 @@ _EXPIRED_TRACE_PHASE_PARTS = text(
     "ORDER BY started_at, id LIMIT :limit FOR UPDATE SKIP LOCKED"
     ") DELETE FROM conversation_parts cp USING expired e WHERE cp.id = e.id"
 )
-_ORPHAN_TRACE_PHASE_PAYLOADS = text(
+_ORPHAN_TRACE_PHASE_PAYLOADS = skip_locked_claim(
     "WITH orphan AS ("
     "SELECT p.part_id FROM agent_lab_trace_phase_payloads p "
     "WHERE NOT EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.id = p.part_id) "
     "LIMIT :limit FOR UPDATE OF p SKIP LOCKED"
-    ") DELETE FROM agent_lab_trace_phase_payloads p USING orphan o WHERE p.part_id = o.part_id"
+    ") DELETE FROM agent_lab_trace_phase_payloads p USING orphan o WHERE p.part_id = o.part_id",
+    any_order=True,
 )
-_ORPHAN_TRACE_PHASE_BLOBS = text(
+_ORPHAN_TRACE_PHASE_BLOBS = skip_locked_claim(
     "WITH orphan AS ("
     "SELECT b.hash FROM agent_lab_trace_phase_blobs b "
     "WHERE NOT EXISTS (SELECT 1 FROM agent_lab_trace_phase_payloads p WHERE p.content_hash = b.hash) "
     "LIMIT :limit FOR UPDATE OF b SKIP LOCKED"
-    ") DELETE FROM agent_lab_trace_phase_blobs b USING orphan o WHERE b.hash = o.hash"
+    ") DELETE FROM agent_lab_trace_phase_blobs b USING orphan o WHERE b.hash = o.hash",
+    any_order=True,
 )
 
 
@@ -289,7 +293,7 @@ async def handle_conversation_wake_budget_reaper(_tenant_id: str, _config: dict[
     """Remove expired fan-out counters without blocking active publishers."""
     async with get_async_session() as session, session.begin():
         deleted = await session.execute(
-            text("""
+            skip_locked_claim("""
             WITH expired AS (
                 SELECT conversation_id,chain_id FROM conversation_wake_budgets
                 WHERE expires_at<=statement_timestamp()
@@ -317,7 +321,7 @@ async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]
 
 # Operational journals (CQ-030, CQ-031). These deletes take any expired row rather than the oldest first: the tables
 # have no index on their clock, and an unordered ``LIMIT`` stops scanning as soon as it has a batch.
-_EXPIRED_SCHEDULED_JOB_EXECUTIONS = text(
+_EXPIRED_SCHEDULED_JOB_EXECUTIONS = skip_locked_claim(
     "WITH latest_failure AS ("
     "SELECT DISTINCT ON (job_id) id FROM scheduled_job_executions "
     "WHERE status = 'failed' "
@@ -328,7 +332,8 @@ _EXPIRED_SCHEDULED_JOB_EXECUTIONS = text(
     "AND x.completed_at < now() - (:days * interval '1 day') "
     "AND x.id NOT IN (SELECT id FROM latest_failure) "
     "LIMIT :limit FOR UPDATE OF x SKIP LOCKED"
-    ") DELETE FROM scheduled_job_executions x USING expired e WHERE x.id = e.id"
+    ") DELETE FROM scheduled_job_executions x USING expired e WHERE x.id = e.id",
+    any_order=True,
 )
 
 
@@ -351,13 +356,14 @@ async def handle_scheduled_job_execution_reaper(tenant_id: str, config: dict[str
     }
 
 
-_EXPIRED_SLACK_EVENT_RECEIPTS = text(
+_EXPIRED_SLACK_EVENT_RECEIPTS = skip_locked_claim(
     "WITH expired AS ("
     "SELECT id FROM slack_event_receipts "
     "WHERE processing_status IN ('processed', 'failed', 'ignored') "
     "AND received_at < now() - (:days * interval '1 day') "
     "LIMIT :limit FOR UPDATE SKIP LOCKED"
-    ") DELETE FROM slack_event_receipts r USING expired e WHERE r.id = e.id"
+    ") DELETE FROM slack_event_receipts r USING expired e WHERE r.id = e.id",
+    any_order=True,
 )
 
 
@@ -382,7 +388,7 @@ async def handle_slack_event_receipt_reaper(tenant_id: str, config: dict[str, An
 
 # An admission is closed once its producer drained or was recovered and, when its fence was stopped, the stop was
 # confirmed. Age alone never closes one (see begin_client_request_execution), so an open admission and its fence stay.
-_CLOSED_CLIENT_REQUEST_ADMISSIONS = text(
+_CLOSED_CLIENT_REQUEST_ADMISSIONS = skip_locked_claim(
     "WITH closed AS ("
     "SELECT a.id FROM client_request_execution_admissions a "
     "JOIN client_request_cancellation_fences f ON f.id = a.fence_id "
@@ -391,15 +397,17 @@ _CLOSED_CLIENT_REQUEST_ADMISSIONS = text(
     "AND GREATEST(a.created_at, a.drained_at, a.producer_recovered_at, a.stop_confirmed_at) "
     "< now() - (:days * interval '1 day') "
     "LIMIT :limit FOR UPDATE OF a SKIP LOCKED"
-    ") DELETE FROM client_request_execution_admissions a USING closed c WHERE a.id = c.id"
+    ") DELETE FROM client_request_execution_admissions a USING closed c WHERE a.id = c.id",
+    any_order=True,
 )
-_IDLE_CLIENT_REQUEST_FENCES = text(
+_IDLE_CLIENT_REQUEST_FENCES = skip_locked_claim(
     "WITH idle AS ("
     "SELECT f.id FROM client_request_cancellation_fences f "
     "WHERE GREATEST(f.created_at, f.stop_requested_at) < now() - (:days * interval '1 day') "
     "AND NOT EXISTS (SELECT 1 FROM client_request_execution_admissions a WHERE a.fence_id = f.id) "
     "LIMIT :limit FOR UPDATE OF f SKIP LOCKED"
-    ") DELETE FROM client_request_cancellation_fences f USING idle i WHERE f.id = i.id"
+    ") DELETE FROM client_request_cancellation_fences f USING idle i WHERE f.id = i.id",
+    any_order=True,
 )
 
 

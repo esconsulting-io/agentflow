@@ -266,7 +266,9 @@ async def _create_empty_pool(
             OR EXISTS(SELECT 1 FROM llm_usage_events WHERE tenant_name=:tenant
                 AND (budget_subject_key=:subject OR (:unscoped AND budget_subject_key IS NULL))
                 AND coalesce(budget_period_start,date_trunc('month',created_at AT TIME ZONE 'UTC')::date)=:period)
-            OR EXISTS(SELECT 1 FROM persistence_outbox WHERE handler='record_llm_usage'
+            OR EXISTS(SELECT 1 FROM persistence_outbox
+                LEFT JOIN persistence_outbox_llm_usage llm_usage ON llm_usage.outbox_id = persistence_outbox.id
+                WHERE handler='record_llm_usage'
                 AND (usage_budget_subject_key=:subject OR (:unscoped AND usage_budget_subject_key IS NULL))
                 AND (coalesce(usage_budget_period_start,
                     date_trunc('month',usage_created_at AT TIME ZONE 'UTC')::date)=:period

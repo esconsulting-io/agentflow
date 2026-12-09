@@ -144,6 +144,7 @@ from framework.database.migration_models import (
     foreground_run_filter,
 )
 from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
+from framework.database.queue_claim import skip_locked_claim
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDERS_METADATA_KEY,
@@ -2164,16 +2165,14 @@ class PostgreSQLDatabase(
     ) -> list[str]:
         """Fail every orphaned in-flight run whose last liveness stamp predates *stale_before*.
 
-        Same orphan predicate as ``fail_orphaned_conversation_run``'s heartbeat
-        branch: the run stopped stamping and no live root-turn owner holds its
-        generation. One statement regardless of how many rows match, so sweep
-        cost stays flat as run volume grows. Returns the distinct conversation
-        ids that changed so the caller can wake their streams; that list is
-        empty on a healthy deployment, which is the normal case.
+        Same orphan predicate as ``fail_orphaned_conversation_run``'s heartbeat branch: the run stopped stamping
+        and no live root-turn owner holds its generation. One statement regardless of how many rows match, so sweep
+        cost stays flat as run volume grows. Returns the distinct conversation ids that changed so the caller can
+        wake their streams; that list is empty on a healthy deployment, which is the normal case.
         """
         async with self.async_session_factory() as session:
             result = await session.execute(
-                text(
+                skip_locked_claim(
                     f"""
                     UPDATE conversation_runs AS run
                     SET status = 'failed',

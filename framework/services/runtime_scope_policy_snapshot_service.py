@@ -11,6 +11,7 @@ from sqlalchemy.engine import CursorResult
 from config.settings import RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import RuntimeSessionSnapshot
+from framework.database.queue_claim import skip_locked_claim
 
 # Re-exported for host installations' snapshot verification scripts.
 from framework.execution.runtime_scope_keys import canonical_scope_partition as canonical_scope_partition
@@ -57,7 +58,7 @@ class RuntimeScopePolicySnapshotService:
                 # its rows. Retire expired families with nothing left pointing at
                 # them, bounded by the same batch limit.
                 await session.execute(
-                    sa.text(
+                    skip_locked_claim(
                         """
                         DELETE FROM runtime_session_generations AS family
                         WHERE (family.principal_key, family.session_family) IN (

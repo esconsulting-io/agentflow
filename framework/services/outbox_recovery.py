@@ -22,12 +22,11 @@ class OutboxRecoveryConflict(ValueError):
     pass
 
 
-def _retry_allowed(handler: str, error: str | None) -> bool:
+def _retry_allowed(handler: str, state: str) -> bool:
     return (
         handler in get_registered_handlers()
         and get_outbox_retry_policy(handler).operator_retry
-        and isinstance(error, str)
-        and error.startswith("retry_exhausted:")
+        and state == "retry_exhausted"
     )
 
 
@@ -58,9 +57,7 @@ async def list_parked_outbox(*, limit: int = 50, after: UUID | None = None) -> P
             (
                 await session.execute(
                     sa.text(f"""
-            SELECT id,handler,attempts,created_at,
-                CASE WHEN last_error LIKE 'retry_exhausted:%' THEN 'retry_exhausted' ELSE 'terminal' END AS reason,
-                last_error LIKE 'retry_exhausted:%' AS exhausted
+            SELECT id,handler,attempts,created_at,state
             FROM persistence_outbox WHERE next_retry_at='infinity'::timestamptz
                 {cursor_clause} ORDER BY id LIMIT :limit
         """),  # noqa: S608  # QRY-5[literal-fragment]: cursor_clause is a fixed clause literal; the cursor value is bound
@@ -77,9 +74,9 @@ async def list_parked_outbox(*, limit: int = 50, after: UUID | None = None) -> P
                 "handler": r["handler"],
                 "attempts": r["attempts"],
                 "created_at": r["created_at"],
-                "reason": r["reason"],
+                "reason": r["state"],
                 "max_attempts": get_outbox_retry_policy(r["handler"]).max_attempts,
-                "retry_allowed": _retry_allowed(r["handler"], "retry_exhausted:" if r["exhausted"] else None),
+                "retry_allowed": _retry_allowed(r["handler"], r["state"]),
             }
             for r in rows
         ],
@@ -106,7 +103,7 @@ async def retry_parked_outbox(
             (
                 await session.execute(
                     sa.text("""
-            SELECT handler,attempts,last_error,next_retry_at='infinity'::timestamptz AS parked
+            SELECT handler,attempts,state
             FROM persistence_outbox WHERE id=:id FOR UPDATE
         """),
                     {"id": entry_id},
@@ -117,17 +114,13 @@ async def retry_parked_outbox(
         )
         if row is None:
             raise OutboxRecoveryNotFound("Outbox entry not found")
-        if (
-            not row["parked"]
-            or row["attempts"] != expected_attempts
-            or not _retry_allowed(row["handler"], row["last_error"])
-        ):
+        if row["attempts"] != expected_attempts or not _retry_allowed(row["handler"], row["state"]):
             raise OutboxRecoveryConflict("Entry changed or does not permit operator retry")
         # Keep payload, issuer and lifetime attempts. A failed operator retry
         # parks immediately again; it does not grant a fresh automatic budget.
         await session.execute(
-            sa.text("""UPDATE persistence_outbox SET next_retry_at=now(),
-                    last_error='operator_retry: '||left(last_error,980) WHERE id=:id"""),
+            sa.text("""UPDATE persistence_outbox SET next_retry_at=now(),state='pending',
+                    operator_retried_at=now() WHERE id=:id"""),
             {"id": entry_id},
         )
         await record_audit_event_in_session(

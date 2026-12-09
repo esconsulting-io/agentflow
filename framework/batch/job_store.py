@@ -39,6 +39,7 @@ from framework.database.connection import (
     get_database,
     require_resolved_tenant_name,
 )
+from framework.database.queue_claim import skip_locked_claim
 from framework.execution import root_turn_authority
 from framework.execution.completion_callback import enqueue_batch_completion
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
@@ -2837,7 +2838,7 @@ async def claim_submitted_provider_jobs(
     db = await get_database()
     async with write_scope(db, session) as session:
         result = await session.execute(
-            sa.text(
+            skip_locked_claim(
                 f"""
                 WITH candidates AS (
                     SELECT id
@@ -3015,11 +3016,10 @@ async def recover_stale_batch_jobs(
 ) -> int:
     """Recover non-async batch jobs whose persisted processing lease expired.
 
-    Covers the case where a worker crashes after mark_processing but before
-    completing the job. Self-managed request-task jobs are terminally failed
-    because the batch worker cannot safely replay them; worker-owned jobs are
-    reset to 'queued'. Async jobs and shared short-lease root wakes have their
-    own bounded recovery path in recover_stale_async_jobs.
+    Covers the case where a worker crashes after mark_processing but before completing the job. Self-managed
+    request-task jobs are terminally failed because the batch worker cannot safely replay them; worker-owned jobs
+    are reset to 'queued'. Async jobs and shared short-lease root wakes have their own bounded recovery path in
+    recover_stale_async_jobs.
     """
     if limit <= 0:
         raise ValueError("Stale recovery limit must be positive")
@@ -3028,7 +3028,7 @@ async def recover_stale_batch_jobs(
     db = await get_database()
     async with write_scope(db, session) as session:
         stale_result = await session.execute(
-            sa.text(
+            skip_locked_claim(
                 f"""
                 SELECT id
                 FROM batch_jobs
@@ -3207,7 +3207,7 @@ async def _select_stale_async_jobs_in_session(session: Any, *, limit: int) -> li
                     jsonb_typeof(metadata->'config') IS DISTINCT FROM 'object'))
             )"""
     result = await session.execute(
-        sa.text(
+        skip_locked_claim(
             f"""
                     SELECT id, total_items, metadata, started_at, failed_attempts, statement_timestamp() AS observed_at,
                            {invalid_metadata_sql} AS invalid_metadata

@@ -322,6 +322,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "nonblocking_questions": Cascade(parent="conversations"),
     # framework/services/outbox_service.py:261; docs/outbox-recovery.md:56
     "persistence_outbox": Bounded(by="pending intents; deleted on apply. Parked/exhausted rows are kept for operators"),
+    "persistence_outbox_llm_usage": Cascade(parent="persistence_outbox"),  # usage columns of one outbox row
     "principal_display_profiles": Bounded(by="one row per principal per scope partition (upserted)"),
     "prompt_block_definition_versions": Cascade(parent="prompt_blocks"),
     "prompt_blocks": Bounded(by="prompt block catalog (shared + agent-owned; agent-owned cascade from agents)"),

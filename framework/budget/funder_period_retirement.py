@@ -17,6 +17,7 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, fe
 from framework.budget.funder_rebuild import _run_script, require_recovery_role
 from framework.budget.user_reconciliation import reconcile_users
 from framework.database.connection import get_current_tenant
+from framework.database.queue_claim import skip_locked_claim
 
 _CLOSE = """
 for i=1,2 do
@@ -55,7 +56,7 @@ async def _stage(sessions: SessionFactory) -> str:
         row = (
             (
                 await session.execute(
-                    sa.text("""
+                    skip_locked_claim("""
             SELECT a.*,r.run_id,r.epoch AS certified_epoch,r.completed_at,
                 r.enrollment_cutoff,r.event_cutoff,r.settled_usd,
                 r.reserved_usd,r.active_attempts,r.opening_revision AS certified_opening_revision
@@ -204,7 +205,7 @@ async def retire_closed_funder_receipts(sessions: SessionFactory, authority: Fun
 
 async def _reopen_late_evidence_authority(session: Any, *, tenant: str | None) -> Any:
     return await session.scalar(
-        sa.text("""
+        skip_locked_claim("""
             WITH due AS (
                 SELECT a.subject_key,a.period_start FROM funder_authorities a
                 JOIN funder_rebuild_runs r ON r.run_id=a.lease_token

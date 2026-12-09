@@ -56,9 +56,11 @@ class _DrainedConflictSession:
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _FakeResult:
         sql = str(stmt)
         self.statements.append(sql)
-        if "INSERT INTO persistence_outbox" in sql:
+        if "INSERT INTO persistence_outbox_llm_usage" in sql:
             return _FakeResult(scalar=None)
-        if "SELECT id, payload = CAST" in sql:
+        if "INSERT INTO persistence_outbox" in sql:
+            return _FakeResult(scalar="00000000-0000-0000-0000-000000000001")
+        if "SELECT outbox.id, outbox.payload = CAST" in sql:
             return _FakeResult(mapping=None)
         if "SELECT usage_event_digest FROM llm_usage_events" in sql:
             mapping = {"usage_event_digest": self.durable_digest} if self.durable_digest is not None else None
@@ -131,7 +133,7 @@ async def test_enqueue_conflict_row_drained_accepts_matching_durable_event() -> 
     returned = await outbox_service.enqueue_outbox_in_session(session, outbox_service._LLM_USAGE_HANDLER, payload)
 
     assert isinstance(returned, str) and returned
-    assert any("SELECT id, payload = CAST" in stmt for stmt in session.statements)
+    assert any("SELECT outbox.id, outbox.payload = CAST" in stmt for stmt in session.statements)
     assert any("SELECT usage_event_digest FROM llm_usage_events" in stmt for stmt in session.statements)
 
 

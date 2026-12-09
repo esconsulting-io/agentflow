@@ -97,7 +97,7 @@ async def _get_row(outbox_id: str) -> dict | None:
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                "SELECT id, handler, payload, attempts, last_error, next_retry_at "
+                "SELECT id, handler, payload, attempts, state, last_error, next_retry_at "
                 "FROM persistence_outbox WHERE id = CAST(:id AS uuid)"
             ),
             {"id": outbox_id},
@@ -262,7 +262,8 @@ class TestDrainOutbox:
         row = await _get_row(outbox_id)
         assert row is not None
         assert row["attempts"] == 1
-        assert row["last_error"] == "terminal: exact rate-card snapshot is corrupt"
+        assert row["state"] == "terminal"
+        assert row["last_error"] == "exact rate-card snapshot is corrupt"
         assert row["next_retry_at"].year == 9999
         assert (await get_outbox_queue_depth())["terminal"] == 1
 

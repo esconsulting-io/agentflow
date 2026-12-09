@@ -19,6 +19,7 @@ from sqlalchemy import CursorResult, text
 
 from framework.context.tool_context import service_principal_context
 from framework.database.connection import get_async_session, tenant_context
+from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.utils.scheduled_job_time import calculate_next_run
@@ -111,7 +112,7 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
 
     async with get_async_session() as session:
         result = await session.execute(
-            text(
+            skip_locked_claim(
                 """
                 SELECT id, job_type, schedule, timezone, config_json, next_run_at AS scheduled_run_at
                 FROM scheduled_jobs

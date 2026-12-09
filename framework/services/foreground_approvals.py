@@ -30,6 +30,7 @@ from framework.database.migration_models import (
     ForegroundApprovalCheckpoint,
     ForegroundContinuation,
 )
+from framework.database.queue_claim import skip_locked_select
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.root_turn_authority import RootTurnLease, current_root_turn
@@ -639,33 +640,35 @@ async def reconcile_foreground_approval_lifecycle() -> int:
     async with get_async_session() as session:
         rows = (
             await session.execute(
-                sa.select(
-                    BatchJob.id,
-                    BatchJob.status,
-                    ConversationRun.id,
-                    ConversationRun.status,
-                    ConversationRun.conversation_id,
-                )
-                .join(ForegroundApprovalCheckpoint, ForegroundApprovalCheckpoint.job_id == BatchJob.id)
-                .join(ApprovalDispatchWait, ApprovalDispatchWait.job_id == BatchJob.id)
-                .join(ConversationRun, ConversationRun.id == ForegroundApprovalCheckpoint.run_id)
-                .where(
-                    ApprovalDispatchWait.protocol == "foreground_v1",
-                    ~sa.exists(foreground_successor_query(BatchJob.id, ConversationRun.id)),
-                    sa.or_(
-                        sa.and_(
-                            BatchJob.status == "queued",
-                            ConversationRun.status.in_(("completed", "failed", "cancelled")),
+                skip_locked_select(
+                    sa.select(
+                        BatchJob.id,
+                        BatchJob.status,
+                        ConversationRun.id,
+                        ConversationRun.status,
+                        ConversationRun.conversation_id,
+                    )
+                    .join(ForegroundApprovalCheckpoint, ForegroundApprovalCheckpoint.job_id == BatchJob.id)
+                    .join(ApprovalDispatchWait, ApprovalDispatchWait.job_id == BatchJob.id)
+                    .join(ConversationRun, ConversationRun.id == ForegroundApprovalCheckpoint.run_id)
+                    .where(
+                        ApprovalDispatchWait.protocol == "foreground_v1",
+                        ~sa.exists(foreground_successor_query(BatchJob.id, ConversationRun.id)),
+                        sa.or_(
+                            sa.and_(
+                                BatchJob.status == "queued",
+                                ConversationRun.status.in_(("completed", "failed", "cancelled")),
+                            ),
+                            sa.and_(
+                                BatchJob.status.in_(("completed", "failed", "cancelled", "submission_unknown")),
+                                ConversationRun.status.in_(("running", "waiting_for_user")),
+                            ),
                         ),
-                        sa.and_(
-                            BatchJob.status.in_(("completed", "failed", "cancelled", "submission_unknown")),
-                            ConversationRun.status.in_(("running", "waiting_for_user")),
-                        ),
-                    ),
+                    )
+                    .order_by(BatchJob.id)
+                    .limit(100),
+                    of=(BatchJob, ConversationRun),
                 )
-                .order_by(BatchJob.id)
-                .limit(100)
-                .with_for_update(of=(BatchJob, ConversationRun), skip_locked=True)
             )
         ).all()
         cancelled_jobs = [job_id for job_id, job_status, *_ in rows if job_status == "queued"]

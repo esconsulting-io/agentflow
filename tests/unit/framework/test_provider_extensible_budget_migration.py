@@ -166,7 +166,7 @@ def test_budget_migration_installs_staged_activation_without_rewriting_history()
 
 
 def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
-    from framework.database.migration_models import Base, LLMUsageEvent, PersistenceOutbox
+    from framework.database.migration_models import Base, LLMUsageEvent, PersistenceOutboxLlmUsage
 
     # The 0195 tables are retired (no ORM class); their physical metadata stays until the DROP migration.
     tables = Base.metadata.tables
@@ -244,9 +244,10 @@ def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
     assert usage_indexes["llm_usage_events_attempt_idx"] == ("provider_attempt_id",)
 
     outbox_indexes = {
-        index.name: tuple(column.name for column in index.columns) for index in PersistenceOutbox.__table__.indexes
+        index.name: tuple(column.name for column in index.columns)
+        for index in PersistenceOutboxLlmUsage.__table__.indexes
     }
-    assert outbox_indexes["persistence_outbox_usage_pending_idx"] == (
+    assert outbox_indexes["persistence_outbox_llm_usage_pending_idx"] == (
         "usage_created_at",
         "usage_user_id",
     )

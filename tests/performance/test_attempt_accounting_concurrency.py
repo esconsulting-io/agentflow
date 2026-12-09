@@ -42,7 +42,10 @@ async def test_accounting_concurrency(monkeypatch, record_property, concurrency,
                 assert await record(attempt)
                 async with sessions() as session:
                     payload = await session.scalar(
-                        sa.text("SELECT payload FROM persistence_outbox WHERE usage_event_key = :key"),
+                        sa.text(
+                            "SELECT payload FROM persistence_outbox WHERE id = "
+                            "(SELECT outbox_id FROM persistence_outbox_llm_usage WHERE usage_event_key = :key)"
+                        ),
                         {"key": attempt.usage_event_key},
                     )
                     event = LlmUsageOutboxPayload.decode(payload)

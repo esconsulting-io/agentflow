@@ -27,7 +27,12 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
 from framework.database import connection
-from framework.database.migration_models import LLMUsageAdjustment, LLMUsageEvent, PersistenceOutbox
+from framework.database.migration_models import (
+    LLMUsageAdjustment,
+    LLMUsageEvent,
+    PersistenceOutbox,
+    PersistenceOutboxLlmUsage,
+)
 from framework.llm import litellm_service as llm
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.outbox_service import enqueue_outbox_in_session
@@ -78,7 +83,12 @@ async def isolated_attempts(
                 "PRIMARY KEY(period_start, operation_id))"
             )
         )
-        for table in (LLMUsageEvent.__table__, PersistenceOutbox.__table__, LLMUsageAdjustment.__table__):
+        for table in (
+            LLMUsageEvent.__table__,
+            PersistenceOutbox.__table__,
+            PersistenceOutboxLlmUsage.__table__,
+            LLMUsageAdjustment.__table__,
+        ):
             await conn.run_sync(lambda sync, table=table: table.create(sync))
         migration = importlib.import_module("migrations.versions.0218_durable_attempt_evidence")
 

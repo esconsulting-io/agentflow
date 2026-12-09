@@ -14,7 +14,7 @@ from enum import Enum
 from inspect import Parameter, signature
 import json
 import time
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 import uuid
 
 import sqlalchemy as sa
@@ -23,6 +23,7 @@ from framework.artifacts.json_contract import json_values_equal
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
+from framework.database.queue_claim import skip_locked_claim
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
@@ -202,13 +203,15 @@ async def _apply_llm_usage_with_lease(
     source: str,
 ) -> bool:
     """Run provider reconciliation outside the row-lock transaction."""
-    claim_token = f"llm-usage-claim:{uuid.uuid4()}"
+    claim_token = uuid.uuid4()
     await session.execute(
         sa.text(
             """
             UPDATE persistence_outbox
             SET next_retry_at = NOW() + make_interval(secs => :lease_seconds),
-                last_error = :claim_token
+                state = 'claimed',
+                claim_token = :claim_token,
+                claimed_at = NOW()
             WHERE id = :id
             """
         ),
@@ -226,17 +229,19 @@ async def _apply_llm_usage_with_lease(
         attempts = prev_attempts + 1
         exhausted = attempts >= get_outbox_retry_policy(_LLM_USAGE_HANDLER).max_attempts
         reason = "terminal" if isinstance(exc, TerminalOutboxError) else "retry_exhausted" if exhausted else None
-        error = (f"{reason}: " if reason else "") + redact_text(str(exc))
+        error = redact_text(str(exc))
         parked = await session.execute(
             sa.text("""
             UPDATE persistence_outbox SET attempts=:attempts,last_error=:error,
+                state=:state,claim_token=NULL,claimed_at=NULL,
                 next_retry_at=CASE WHEN :terminal THEN 'infinity'::timestamptz
                     ELSE now()+make_interval(secs=>:backoff) END
-            WHERE id=:id AND last_error=:claim_token RETURNING id
+            WHERE id=:id AND claim_token=:claim_token RETURNING id
         """),
             {
                 "attempts": attempts,
                 "error": error[:_LAST_ERROR_MAX_CHARS],
+                "state": reason or "pending",
                 "terminal": reason is not None,
                 "backoff": min(2 ** min(attempts, 12), _BACKOFF_CAP_SECONDS),
                 "id": row_id,
@@ -262,7 +267,7 @@ async def _apply_llm_usage_with_lease(
         return False
 
     deleted = await session.execute(
-        sa.text("DELETE FROM persistence_outbox WHERE id = :id AND last_error = :claim_token RETURNING id"),
+        sa.text("DELETE FROM persistence_outbox WHERE id = :id AND claim_token = :claim_token RETURNING id"),
         {"id": row_id, "claim_token": claim_token},
     )
     owns_claim = deleted.scalar_one_or_none() is not None
@@ -276,6 +281,25 @@ def _schedule_post_commit(action: OutboxPostCommit | None) -> None:
     if action is None:
         return
     fire_and_forget(action.callback(), description=action.description)
+
+
+class _UsageEventAlreadyQueued(Exception):
+    """Rolls back the enqueue savepoint when the LLM-usage event already has an outbox row."""
+
+
+_USAGE_COLUMNS = (
+    "usage_event_key, usage_tenant_name, usage_user_id, usage_principal_type, usage_created_at, "
+    "usage_total_cost_usd, usage_budget_period_start, usage_budget_subject_key, usage_attribution_subject_key, "
+    "usage_budget_operation_id, usage_budget_event_key"
+)
+_INSERT_LLM_USAGE = sa.text(
+    f"INSERT INTO persistence_outbox_llm_usage (outbox_id, {_USAGE_COLUMNS}) "  # noqa: S608  # QRY-5[module-constant]: _USAGE_COLUMNS is a fixed column list
+    "VALUES (:outbox_id, :usage_event_key, :usage_tenant_name, :usage_user_id, :usage_principal_type, "
+    ":usage_created_at, :usage_total_cost_usd, :usage_budget_period_start, :usage_budget_subject_key, "
+    ":usage_attribution_subject_key, :usage_budget_operation_id, :usage_budget_event_key) "
+    "ON CONFLICT (usage_tenant_name, usage_event_key) WHERE usage_event_key IS NOT NULL DO NOTHING "
+    "RETURNING outbox_id"
+)
 
 
 def _handler_transaction_scope(session: Any) -> Any:
@@ -336,30 +360,11 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: Js
     target = _protected_target(handler_name, payload)
     issuer = await capture_current_writer_in_session(session, target) if target is not None else None
 
-    usage_columns = ""
-    usage_values = ""
     usage_params: dict[str, Any] = {}
-    conflict_sql = ""
     if handler_name == _LLM_USAGE_HANDLER:
         usage_event = LlmUsageOutboxPayload.decode(payload)
         payload = usage_event.to_payload()
         usage_params = usage_event.indexed_column_projection()
-        usage_columns = (
-            ", usage_event_key, usage_tenant_name, usage_user_id, usage_principal_type, "
-            "usage_created_at, usage_total_cost_usd, usage_budget_period_start, "
-            "usage_budget_subject_key, usage_attribution_subject_key, "
-            "usage_budget_operation_id, usage_budget_event_key"
-        )
-        usage_values = (
-            ", :usage_event_key, :usage_tenant_name, :usage_user_id, :usage_principal_type, "
-            ":usage_created_at, :usage_total_cost_usd, :usage_budget_period_start, "
-            ":usage_budget_subject_key, :usage_attribution_subject_key, "
-            ":usage_budget_operation_id, :usage_budget_event_key"
-        )
-        conflict_sql = (
-            " ON CONFLICT (handler, usage_tenant_name, usage_event_key) "
-            "WHERE handler = 'record_llm_usage' AND usage_event_key IS NOT NULL DO NOTHING"
-        )
     # Tool results and model text ride in these payloads; jsonb rejects NUL.
     payload, nul_count = replace_nul_characters(payload)
     if nul_count:
@@ -367,28 +372,34 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: Js
     if issuer is not None:
         payload = {"version": 1, "writer": issuer.to_payload(), "intent": payload}
     payload_json = json.dumps(payload)
-    row = await session.execute(
-        sa.text(
-            "INSERT INTO persistence_outbox (handler, payload"  # noqa: S608  # QRY-5[literal-fragment]: usage_columns/usage_values/conflict_sql are fixed literals
-            f"{usage_columns}) VALUES (:handler, CAST(:payload AS jsonb)"
-            f"{usage_values}){conflict_sql} RETURNING id"
-        ),
-        {"handler": handler_name, "payload": payload_json, **usage_params},
+    insert_outbox = sa.text(
+        "INSERT INTO persistence_outbox (handler, payload) VALUES (:handler, CAST(:payload AS jsonb)) RETURNING id"
     )
     if handler_name != _LLM_USAGE_HANDLER:
+        row = await session.execute(insert_outbox, {"handler": handler_name, "payload": payload_json})
         inserted_id = str(row.scalar_one())
         if issuer is not None:
             await register_writer_intent_in_session(session, issuer, inserted_id)
         return inserted_id
-    inserted_id = row.scalar_one_or_none()
-    if inserted_id is not None:
-        return str(inserted_id)
+    try:
+        async with _handler_transaction_scope(session):
+            row = await session.execute(insert_outbox, {"handler": handler_name, "payload": payload_json})
+            outbox_id = row.scalar_one()
+            usage_row = await session.execute(_INSERT_LLM_USAGE, {"outbox_id": outbox_id, **usage_params})
+            if usage_row.scalar_one_or_none() is None:
+                # The usage event is already queued: undo this row with the savepoint and reuse that one.
+                raise _UsageEventAlreadyQueued
+        return str(outbox_id)
+    except _UsageEventAlreadyQueued:
+        pass
     existing = await session.execute(
         sa.text(
-            "SELECT id, payload = CAST(:payload AS jsonb) AS payload_matches FROM persistence_outbox "
-            "WHERE handler = :handler AND usage_tenant_name = :usage_tenant_name "
-            "AND usage_event_key = :usage_event_key "
-            "ORDER BY created_at ASC LIMIT 1"
+            "SELECT outbox.id, outbox.payload = CAST(:payload AS jsonb) AS payload_matches "
+            "FROM persistence_outbox outbox "
+            "JOIN persistence_outbox_llm_usage llm_usage ON llm_usage.outbox_id = outbox.id "
+            "WHERE outbox.handler = :handler AND llm_usage.usage_tenant_name = :usage_tenant_name "
+            "AND llm_usage.usage_event_key = :usage_event_key "
+            "ORDER BY outbox.created_at ASC LIMIT 1"
         ),
         {
             "handler": handler_name,
@@ -468,9 +479,10 @@ async def enqueue_outbox_and_apply(handler_name: str, payload: JsonObject) -> st
 async def _claim_matching_hint(session: Any, hint: Any) -> Any:
     """Claim only the exact durable row whose authority was just validated."""
     result = await session.execute(
-        sa.text(
-            "SELECT id, handler, payload, attempts, last_error FROM persistence_outbox "
-            "WHERE id = CAST(:id AS uuid) AND next_retry_at <= NOW() FOR UPDATE SKIP LOCKED"
+        skip_locked_claim(
+            "SELECT id, handler, payload, attempts, operator_retried_at FROM persistence_outbox "
+            "WHERE id = CAST(:id AS uuid) AND next_retry_at <= NOW() FOR UPDATE SKIP LOCKED",
+            by_key=True,
         ),
         {"id": hint["id"]},
     )
@@ -501,7 +513,7 @@ async def _park_hint(session: Any, hint: Any, error: str, *, terminal: bool = Fa
             error=error,
             exponential=exponential,
             handler_name=row["handler"],
-            operator_retry=isinstance(row["last_error"], str) and row["last_error"].startswith("operator_retry:"),
+            operator_retry=row["operator_retried_at"] is not None,
         )
 
 
@@ -739,7 +751,7 @@ async def _park_terminal_and_commit(
     row_id: Any,
     prev_attempts: int,
     error: str,
-    reason: str = "terminal",
+    reason: Literal["terminal", "retry_exhausted"] = "terminal",
 ) -> int:
     attempts = prev_attempts + 1
     await session.execute(
@@ -748,13 +760,17 @@ async def _park_terminal_and_commit(
             UPDATE persistence_outbox
             SET attempts = :attempts,
                 last_error = :error,
+                state = :state,
+                claim_token = NULL,
+                claimed_at = NULL,
                 next_retry_at = 'infinity'::timestamptz
             WHERE id = :id
             """
         ),
         {
             "attempts": attempts,
-            "error": f"{reason}: {redact_text(error)}"[:_LAST_ERROR_MAX_CHARS],
+            "error": redact_text(error)[:_LAST_ERROR_MAX_CHARS],
+            "state": reason,
             "id": row_id,
         },
     )
@@ -783,13 +799,16 @@ async def _park_row_with_error(
             UPDATE persistence_outbox
             SET attempts = :attempts,
                 last_error = :error,
+                state = 'pending',
+                claim_token = NULL,
+                claimed_at = NULL,
                 next_retry_at = NOW() + make_interval(secs => :backoff)
             WHERE id = :id
             """
         ),
         {
             "attempts": attempts,
-            "error": ("retryable: " + redact_text(error))[:_LAST_ERROR_MAX_CHARS],
+            "error": redact_text(error)[:_LAST_ERROR_MAX_CHARS],
             "backoff": backoff_seconds,
             "id": row_id,
         },
