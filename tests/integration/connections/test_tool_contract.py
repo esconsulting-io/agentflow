@@ -6,7 +6,6 @@ HTTP endpoints are faked.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import dataclasses
 import json
 from typing import Any
@@ -19,13 +18,11 @@ from framework.connections.manifest import ConnectionCapability
 from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, Connection
 from framework.connections.runtime import CONNECTION_EGRESS_DENIED_ERROR_TYPE
 from framework.connections.store import OAuthTokenSecret, save_user_oauth_connection
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import tool
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
 from framework.models.executable import EventType
-from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import API_BASE, AUTH_HOST, FakeProvider, provider_manifest
@@ -33,27 +30,13 @@ from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context() -> Iterator[None]:
-    set_current_tenant(session_tenant())
-    try:
-        yield
-    finally:
-        clear_context()
-        set_current_tenant(None)
-
-
-@pytest.fixture
-def registered_tools() -> Iterator[list[str]]:
-    names: list[str] = []
-    yield names
-    for name in names:
-        registered = tool_registry._tools_by_name.pop(name, None)
-        if registered is not None:
-            tool_registry._tools_by_id.pop(registered.id, None)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("bound_connection_tenant"),
+]
 
 
 def _member() -> str:

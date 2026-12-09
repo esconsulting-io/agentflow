@@ -32,8 +32,7 @@ from framework.connections.providers import (
     load_connection_providers,
 )
 from framework.connections.store import get_connection
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.integrations.manifests import CONNECTION_PROVIDERS
 from framework.models.executable import EventType
 from framework.tools.registry import tool_registry
@@ -43,7 +42,13 @@ from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("bound_connection_tenant"),
+]
 
 PROVIDER_IDS = ("google_drive", "github", "notion")
 PROVIDER_SETTINGS = {
@@ -93,16 +98,6 @@ def _form(request: httpx.Request) -> dict[str, str]:
     return {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
 
 
-@pytest.fixture(autouse=True)
-def _tenant_context() -> Iterator[None]:
-    set_current_tenant(session_tenant())
-    try:
-        yield
-    finally:
-        clear_context()
-        set_current_tenant(None)
-
-
 def _unload(provider_ids: tuple[str, ...]) -> None:
     for provider_id in provider_ids:
         CONNECTION_PROVIDERS.pop(provider_id, None)
@@ -128,7 +123,7 @@ def providers(connection_environment: None, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.fixture
-def api(providers: None, monkeypatch: pytest.MonkeyPatch) -> ProviderApi:
+def fake_provider_api(providers: None, monkeypatch: pytest.MonkeyPatch) -> ProviderApi:
     del providers
     provider_api = ProviderApi()
     transport = httpx.MockTransport(provider_api.handle)
@@ -147,8 +142,8 @@ class Member:
 
 
 @pytest_asyncio.fixture
-async def member(api: ProviderApi) -> AsyncIterator[Member]:
-    del api
+async def member(fake_provider_api: ProviderApi) -> AsyncIterator[Member]:
+    del fake_provider_api
     principal = authenticated_principal_fixture(
         user_id=RealTestDataFactory.create_unique_id("bundled-provider-member"), tenant_name=session_tenant()
     )
@@ -177,7 +172,7 @@ async def _connect(member: Member, provider_id: str, capability: str) -> tuple[d
     return completed.json(), query
 
 
-def _route_google_oauth(api: ProviderApi) -> None:
+def _route_google_oauth(fake_provider_api: ProviderApi) -> None:
     def token(request: httpx.Request) -> httpx.Response:
         form = _form(request)
         assert form["client_id"] == PROVIDER_SETTINGS["CONNECTIONS_GOOGLE_DRIVE_CLIENT_ID"]
@@ -195,15 +190,15 @@ def _route_google_oauth(api: ProviderApi) -> None:
             },
         )
 
-    api.route("POST", "https://oauth2.googleapis.com/token", token)
-    api.route(
+    fake_provider_api.route("POST", "https://oauth2.googleapis.com/token", token)
+    fake_provider_api.route(
         "GET",
         "https://openidconnect.googleapis.com/v1/userinfo",
         httpx.Response(200, json={"sub": "110248495921238986420", "email": "member@example.com"}),
     )
 
 
-def _route_github_oauth(api: ProviderApi, *, refresh: httpx.Response | None = None) -> None:
+def _route_github_oauth(fake_provider_api: ProviderApi, *, refresh: httpx.Response | None = None) -> None:
     def token(request: httpx.Request) -> httpx.Response:
         form = _form(request)
         assert form["client_secret"] == PROVIDER_SETTINGS["CONNECTIONS_GITHUB_CLIENT_SECRET"]
@@ -227,11 +222,11 @@ def _route_github_oauth(api: ProviderApi, *, refresh: httpx.Response | None = No
         assert request.headers["X-GitHub-Api-Version"] == "2022-11-28"
         return httpx.Response(200, json={"id": 583231, "login": "octocat"})
 
-    api.route("POST", "https://github.com/login/oauth/access_token", token)
-    api.route("GET", "https://api.github.com/user", user)
+    fake_provider_api.route("POST", "https://github.com/login/oauth/access_token", token)
+    fake_provider_api.route("GET", "https://api.github.com/user", user)
 
 
-def _route_notion_oauth(api: ProviderApi) -> None:
+def _route_notion_oauth(fake_provider_api: ProviderApi) -> None:
     def token(request: httpx.Request) -> httpx.Response:
         assert request.headers["Content-Type"] == "application/json"
         expected = base64.b64encode(b"notion-client:notion-client-secret").decode()
@@ -264,8 +259,8 @@ def _route_notion_oauth(api: ProviderApi) -> None:
             },
         )
 
-    api.route("POST", "https://api.notion.com/v1/oauth/token", token)
-    api.route("GET", "https://api.notion.com/v1/users/me", me)
+    fake_provider_api.route("POST", "https://api.notion.com/v1/oauth/token", token)
+    fake_provider_api.route("GET", "https://api.notion.com/v1/users/me", me)
 
 
 async def _run_tool(name: str, arguments: dict[str, Any], *, user_id: str) -> tuple[Any, dict[str, Any] | None]:
@@ -301,9 +296,9 @@ async def test_members_see_the_enabled_providers_with_the_google_picker_settings
 
 
 async def test_google_drive_connects_with_only_the_drive_file_scope_and_reads_picked_files(
-    api: ProviderApi, member: Member
+    fake_provider_api: ProviderApi, member: Member
 ) -> None:
-    _route_google_oauth(api)
+    _route_google_oauth(fake_provider_api)
     summary, authorize = await _connect(member, "google_drive", "drive.files.read")
 
     assert authorize["scope"] == [f"openid https://www.googleapis.com/auth/userinfo.email {DRIVE_FILE_SCOPE}"]
@@ -322,15 +317,19 @@ async def test_google_drive_connects_with_only_the_drive_file_scope_and_reads_pi
         "webViewLink": "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit",
         "owners": [{"displayName": "Member", "emailAddress": "member@example.com"}],
     }
-    api.route("GET", f"{drive}/files", httpx.Response(200, json={"files": [picked], "nextPageToken": "page-2"}))
-    api.route("GET", f"{drive}/files/{picked['id']}", httpx.Response(200, json=picked))
-    api.route("GET", f"{drive}/files/{picked['id']}/export", httpx.Response(200, text="Ship the connections work."))
+    fake_provider_api.route(
+        "GET", f"{drive}/files", httpx.Response(200, json={"files": [picked], "nextPageToken": "page-2"})
+    )
+    fake_provider_api.route("GET", f"{drive}/files/{picked['id']}", httpx.Response(200, json=picked))
+    fake_provider_api.route(
+        "GET", f"{drive}/files/{picked['id']}/export", httpx.Response(200, text="Ship the connections work.")
+    )
 
     found, error = await _run_tool("search_google_drive_files", {"query": "Q3 'plan'"}, user_id=member.user_id)
     assert error is None, error
     assert found["files"] == [{**picked, "size": None}]
     assert found["next_page_token"] == "page-2"
-    [search] = api.sent("GET", f"{drive}/files")
+    [search] = fake_provider_api.sent("GET", f"{drive}/files")
     assert search.headers["Authorization"] == "Bearer ya29.drive-access"
     assert search.url.params["q"] == (
         "trashed = false and (name contains 'Q3 \\'plan\\'' or fullText contains 'Q3 \\'plan\\'')"
@@ -341,15 +340,15 @@ async def test_google_drive_connects_with_only_the_drive_file_scope_and_reads_pi
     assert error is None, error
     assert read["content"] == "Ship the connections work."
     assert read["content_trust"] == "untrusted_web"
-    [export] = api.sent("GET", f"{drive}/files/{picked['id']}/export")
+    [export] = fake_provider_api.sent("GET", f"{drive}/files/{picked['id']}/export")
     assert export.url.params["mimeType"] == "text/plain"
 
 
-async def test_google_drive_refuses_binary_files(api: ProviderApi, member: Member) -> None:
-    _route_google_oauth(api)
+async def test_google_drive_refuses_binary_files(fake_provider_api: ProviderApi, member: Member) -> None:
+    _route_google_oauth(fake_provider_api)
     await _connect(member, "google_drive", "drive.files.read")
     file_id = "1PdfFileIdentifier0000"
-    api.route(
+    fake_provider_api.route(
         "GET",
         f"https://www.googleapis.com/drive/v3/files/{file_id}",
         httpx.Response(
@@ -371,8 +370,10 @@ async def test_google_drive_refuses_binary_files(api: ProviderApi, member: Membe
     assert error["error_type"] == "UNSUPPORTED_FILE_TYPE"
 
 
-async def test_github_connects_through_the_app_without_scopes_and_reads_code(api: ProviderApi, member: Member) -> None:
-    _route_github_oauth(api)
+async def test_github_connects_through_the_app_without_scopes_and_reads_code(
+    fake_provider_api: ProviderApi, member: Member
+) -> None:
+    _route_github_oauth(fake_provider_api)
     summary, authorize = await _connect(member, "github", "repos.read")
 
     assert "scope" not in authorize
@@ -380,7 +381,7 @@ async def test_github_connects_through_the_app_without_scopes_and_reads_code(api
     assert summary["granted_capabilities"] == ["repos.read"] and summary["granted_scopes"] == []
 
     content = base64.b64encode(b"def parse_config():\n    return {}\n").decode()
-    api.route(
+    fake_provider_api.route(
         "GET",
         "https://api.github.com/repos/octo-org/octo-repo/contents/src/config%20loader.py",
         httpx.Response(
@@ -388,7 +389,7 @@ async def test_github_connects_through_the_app_without_scopes_and_reads_code(api
             json={"type": "file", "encoding": "base64", "content": content, "size": 33, "path": "src/config loader.py"},
         ),
     )
-    api.route(
+    fake_provider_api.route(
         "GET",
         "https://api.github.com/search/code",
         httpx.Response(
@@ -422,7 +423,9 @@ async def test_github_connects_through_the_app_without_scopes_and_reads_code(api
     )
     assert error is None, error
     assert read["content"] == "def parse_config():\n    return {}\n"
-    [request] = api.sent("GET", "https://api.github.com/repos/octo-org/octo-repo/contents/src/config%20loader.py")
+    [request] = fake_provider_api.sent(
+        "GET", "https://api.github.com/repos/octo-org/octo-repo/contents/src/config%20loader.py"
+    )
     assert request.url.params["ref"] == "main"
     assert request.headers["Accept"] == "application/vnd.github+json"
     assert request.headers["Authorization"] == "Bearer ghu_member"
@@ -433,8 +436,8 @@ async def test_github_connects_through_the_app_without_scopes_and_reads_code(api
     assert escaped is None and error is not None and error["error_type"] == "VALIDATION_ERROR"
 
 
-async def test_github_reads_issues_and_pull_requests(api: ProviderApi, member: Member) -> None:
-    _route_github_oauth(api)
+async def test_github_reads_issues_and_pull_requests(fake_provider_api: ProviderApi, member: Member) -> None:
+    _route_github_oauth(fake_provider_api)
     await _connect(member, "github", "repos.read")
     repo = "https://api.github.com/repos/octo-org/octo-repo"
     issue = {
@@ -451,13 +454,13 @@ async def test_github_reads_issues_and_pull_requests(api: ProviderApi, member: M
         "updated_at": "2026-11-02T00:00:00Z",
         "body": "Adds the picker.",
     }
-    api.route("GET", f"{repo}/issues/7", httpx.Response(200, json=issue))
-    api.route(
+    fake_provider_api.route("GET", f"{repo}/issues/7", httpx.Response(200, json=issue))
+    fake_provider_api.route(
         "GET",
         f"{repo}/issues/7/comments",
         httpx.Response(200, json=[{"user": None, "created_at": "2026-11-02T00:00:00Z", "body": "Looks good."}]),
     )
-    api.route(
+    fake_provider_api.route(
         "GET",
         f"{repo}/pulls/7",
         httpx.Response(
@@ -479,7 +482,7 @@ async def test_github_reads_issues_and_pull_requests(api: ProviderApi, member: M
             },
         ),
     )
-    api.route(
+    fake_provider_api.route(
         "GET",
         f"{repo}/pulls/7/files",
         httpx.Response(
@@ -503,9 +506,9 @@ async def test_github_reads_issues_and_pull_requests(api: ProviderApi, member: M
 
 
 async def test_github_reports_a_dead_refresh_token_with_http_200_and_needs_reauth(
-    api: ProviderApi, member: Member
+    fake_provider_api: ProviderApi, member: Member
 ) -> None:
-    _route_github_oauth(api, refresh=httpx.Response(200, json={"error": "bad_refresh_token"}))
+    _route_github_oauth(fake_provider_api, refresh=httpx.Response(200, json={"error": "bad_refresh_token"}))
     summary, _ = await _connect(member, "github", "repos.read")
     async with (await get_database()).async_session_factory() as session:
         record = await get_connection(session, connection_id=summary["id"])
@@ -520,8 +523,10 @@ async def test_github_reports_a_dead_refresh_token_with_http_200_and_needs_reaut
     assert flagged.status == "needs_reauth" and flagged.last_error_code == "bad_refresh_token"
 
 
-async def test_notion_connects_with_a_json_token_request_and_reads_pages(api: ProviderApi, member: Member) -> None:
-    _route_notion_oauth(api)
+async def test_notion_connects_with_a_json_token_request_and_reads_pages(
+    fake_provider_api: ProviderApi, member: Member
+) -> None:
+    _route_notion_oauth(fake_provider_api)
     summary, authorize = await _connect(member, "notion", "content.read")
 
     assert "scope" not in authorize and authorize["owner"] == ["user"]
@@ -532,7 +537,7 @@ async def test_notion_connects_with_a_json_token_request_and_reads_pages(api: Pr
     notion = "https://api.notion.com/v1"
     page_id = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
     title = [{"plain_text": "Launch plan"}]
-    api.route(
+    fake_provider_api.route(
         "POST",
         f"{notion}/search",
         httpx.Response(
@@ -551,7 +556,7 @@ async def test_notion_connects_with_a_json_token_request_and_reads_pages(api: Pr
             },
         ),
     )
-    api.route(
+    fake_provider_api.route(
         "GET",
         f"{notion}/blocks/{NOTION_PAGE_ID}/children",
         httpx.Response(
@@ -576,10 +581,10 @@ async def test_notion_connects_with_a_json_token_request_and_reads_pages(api: Pr
             },
         ),
     )
-    api.route(
+    fake_provider_api.route(
         "GET", f"{notion}/blocks/{NOTION_PAGE_ID}", httpx.Response(200, json={"id": page_id, "type": "child_page"})
     )
-    api.route(
+    fake_provider_api.route(
         "GET",
         f"{notion}/pages/{NOTION_PAGE_ID}",
         httpx.Response(
@@ -601,7 +606,7 @@ async def test_notion_connects_with_a_json_token_request_and_reads_pages(api: Pr
     found, error = await _run_tool("search_notion", {"query": "launch", "object_type": "page"}, user_id=member.user_id)
     assert error is None, error
     assert found["results"][0]["title"] == "Launch plan"
-    [search] = api.sent("POST", f"{notion}/search")
+    [search] = fake_provider_api.sent("POST", f"{notion}/search")
     assert search.headers["Notion-Version"] == "2022-06-28"
     assert json.loads(search.content)["filter"] == {"property": "object", "value": "page"}
 
@@ -617,10 +622,10 @@ async def test_notion_connects_with_a_json_token_request_and_reads_pages(api: Pr
     assert page["next_cursor"] == "cursor-2"
 
 
-async def test_notion_queries_database_rows(api: ProviderApi, member: Member) -> None:
-    _route_notion_oauth(api)
+async def test_notion_queries_database_rows(fake_provider_api: ProviderApi, member: Member) -> None:
+    _route_notion_oauth(fake_provider_api)
     await _connect(member, "notion", "content.read")
-    api.route(
+    fake_provider_api.route(
         "POST",
         f"https://api.notion.com/v1/databases/{NOTION_PAGE_ID}/query",
         httpx.Response(
@@ -653,8 +658,10 @@ async def test_notion_queries_database_rows(api: ProviderApi, member: Member) ->
     }
 
 
-async def test_a_provider_tool_without_a_connection_asks_to_connect(api: ProviderApi, member: Member) -> None:
-    del api
+async def test_a_provider_tool_without_a_connection_asks_to_connect(
+    fake_provider_api: ProviderApi, member: Member
+) -> None:
+    del fake_provider_api
     result, error = await _run_tool("search_notion", {}, user_id=member.user_id)
 
     assert result is None and error is not None
@@ -663,10 +670,12 @@ async def test_a_provider_tool_without_a_connection_asks_to_connect(api: Provide
     assert missing["provider_id"] == "notion" and missing["reason"] == "not_connected"
 
 
-async def test_provider_api_errors_are_reported_with_the_providers_message(api: ProviderApi, member: Member) -> None:
-    _route_google_oauth(api)
+async def test_provider_api_errors_are_reported_with_the_providers_message(
+    fake_provider_api: ProviderApi, member: Member
+) -> None:
+    _route_google_oauth(fake_provider_api)
     await _connect(member, "google_drive", "drive.files.read")
-    api.route(
+    fake_provider_api.route(
         "GET",
         "https://www.googleapis.com/drive/v3/files/1MissingFileIdentifier",
         httpx.Response(404, json={"error": {"code": 404, "message": "File not found: 1MissingFileIdentifier."}}),

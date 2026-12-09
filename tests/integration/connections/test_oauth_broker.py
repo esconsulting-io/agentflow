@@ -35,16 +35,13 @@ from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(session_tenant())
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("bound_connection_tenant"),
+]
 
 
 class _Browser:

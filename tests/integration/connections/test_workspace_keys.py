@@ -29,7 +29,6 @@ from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import tool
 from framework.integrations.probes import ProbeResult
 from framework.models.executable import EventType
-from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -70,16 +69,6 @@ async def clean_keys() -> Any:
     await remove()
     yield
     await remove()
-
-
-@pytest.fixture
-def registered_tools() -> Iterator[list[str]]:
-    names: list[str] = []
-    yield names
-    for name in names:
-        registered = tool_registry._tools_by_name.pop(name, None)
-        if registered is not None:
-            tool_registry._tools_by_id.pop(registered.id, None)
 
 
 async def _resolve(provider_id: str) -> tuple[str, dict[str, str]]:

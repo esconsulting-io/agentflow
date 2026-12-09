@@ -23,8 +23,7 @@ from app.endpoints import connections as connections_endpoints
 from framework.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
 from framework.connections.requirements import Connection
 from framework.connections.store import get_connection
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.decorators.tool import tool
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest
 from framework.models.executable import EventType
@@ -35,19 +34,15 @@ from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("bound_connection_tenant"),
+]
 
 EMPTY_ATTENTION = {"count": 0, "items": [], "integration_items": [], "integration_has_more": False}
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context() -> Iterator[None]:
-    set_current_tenant(session_tenant())
-    try:
-        yield
-    finally:
-        clear_context()
-        set_current_tenant(None)
 
 
 class Member:

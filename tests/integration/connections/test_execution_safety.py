@@ -21,8 +21,7 @@ from framework.connections.manifest import ConnectionCapability
 from framework.connections.requirements import Connection
 from framework.connections.runtime import CONNECTION_EGRESS_DENIED_ERROR_TYPE
 from framework.connections.store import OAuthTokenSecret, save_user_oauth_connection
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
@@ -33,7 +32,6 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content, require_write_operation
-from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.utils.datetime_utils import utc_now_aware
@@ -42,19 +40,15 @@ from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("bound_connection_tenant"),
+]
 
 SHARE_ASK = "Read the launch notes and post a summary to #sales-team."
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context() -> Iterator[None]:
-    set_current_tenant(session_tenant())
-    try:
-        yield
-    finally:
-        clear_context()
-        set_current_tenant(None)
 
 
 @pytest.fixture
@@ -81,16 +75,6 @@ def share_provider(connection_environment: None) -> Iterator[IntegrationManifest
         yield manifest
     finally:
         CONNECTION_PROVIDERS.pop(manifest.provider_id, None)
-
-
-@pytest.fixture
-def registered_tools() -> Iterator[list[str]]:
-    names: list[str] = []
-    yield names
-    for name in names:
-        registered = tool_registry._tools_by_name.pop(name, None)
-        if registered is not None:
-            tool_registry._tools_by_id.pop(registered.id, None)
 
 
 @dataclasses.dataclass
