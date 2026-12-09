@@ -470,12 +470,12 @@ class GoalService:
                 raise ActiveGoalConflictError(
                     f"Conversation {payload.conversation_id} already has an open goal"
                 ) from exc
-            logger.error(f"Failed to create goal for conversation {payload.conversation_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to create goal for conversation {payload.conversation_id}")
             raise
         except (ActiveGoalConflictError, GoalServiceError, GoalNotFoundError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to create goal for conversation {payload.conversation_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to create goal for conversation {payload.conversation_id}")
             raise
 
     @staticmethod
@@ -674,7 +674,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to archive goal for conversation {conversation_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to archive goal for conversation {conversation_id}")
             raise
 
     @staticmethod
@@ -768,7 +768,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to reopen goal for conversation {conversation_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to reopen goal for conversation {conversation_id}")
             raise
 
     @staticmethod
@@ -912,7 +912,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to update criteria for goal {goal_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to update criteria for goal {goal_id}")
             raise
 
     @staticmethod
@@ -1045,7 +1045,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to update details for goal {goal_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to update details for goal {goal_id}")
             raise
 
     @staticmethod
@@ -1162,7 +1162,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to update journal for goal {goal_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to update journal for goal {goal_id}")
             raise
 
     @staticmethod
@@ -1264,10 +1264,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(
-                f"Failed to {event_type} goal for conversation {conversation_id}: {exc}",
-                exc_info=True,
-            )
+            exc.add_note(f"Failed to {event_type} goal for conversation {conversation_id}")
             raise
 
     @staticmethod
@@ -1282,7 +1279,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to create continuation for goal {payload.goal_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to create continuation for goal {payload.goal_id}")
             raise
 
     @staticmethod
@@ -1577,7 +1574,7 @@ class GoalService:
         except GoalServiceError:
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to close goal continuation {continuation_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to close goal continuation {continuation_id}")
             raise
 
     @staticmethod
@@ -1656,7 +1653,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to record request for goal continuation {continuation_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to record request for goal continuation {continuation_id}")
             raise
         await GoalService._publish_continuation_request_commit(mutation)
         if mutation.closed_continuation is not None:
@@ -1725,10 +1722,7 @@ class GoalService:
         except (GoalContinuationFollowUpEnqueueError, GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(
-                f"Failed to record request for goal continuation {continuation_id}: {exc}",
-                exc_info=True,
-            )
+            exc.add_note(f"Failed to record request for goal continuation {continuation_id}")
             raise
         await GoalService._publish_continuation_request_commit(mutation)
         if mutation.closed_continuation is not None:
@@ -1949,10 +1943,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(
-                f"Failed to fetch request for goal continuation {continuation_id}: {exc}",
-                exc_info=True,
-            )
+            exc.add_note(f"Failed to fetch request for goal continuation {continuation_id}")
             raise
 
         event_payload = event.payload
@@ -2038,7 +2029,7 @@ class GoalService:
                     await notify_conversation_stream_changed(continuation.conversation_id)
                 return continuation
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to complete goal continuation {continuation_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to complete goal continuation {continuation_id}")
             raise
 
     @staticmethod
@@ -2063,7 +2054,7 @@ class GoalService:
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to checkpoint goal {goal_id}: {exc}", exc_info=True)
+            exc.add_note(f"Failed to checkpoint goal {goal_id}")
             raise
 
     @staticmethod

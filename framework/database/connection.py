@@ -343,7 +343,7 @@ async def get_database() -> PostgreSQLDatabase:
             PostgreSQLDatabase, await acquire_with_retry(lambda: _tenant_database_registry.get_or_create(tenant_name))
         )
     except Exception as e:
-        logger.error(f"Failed to initialize database for tenant {tenant_name}: {e}")
+        e.add_note(f"Failed to initialize database for tenant {tenant_name}")
         raise
 
 

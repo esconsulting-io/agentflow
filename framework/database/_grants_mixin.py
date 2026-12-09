@@ -226,7 +226,7 @@ class _GrantsMixin(GrantsHost):
                 result = await scoped.execute(stmt)
                 return [self._conversation_grant_to_data(grant) for grant in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list conversation grants for {conversation_id}: {e}")
+            e.add_note(f"Failed to list conversation grants for {conversation_id}")
             raise
 
     async def upsert_conversation_grant(
@@ -279,7 +279,7 @@ class _GrantsMixin(GrantsHost):
                     db_grant.updated_at = now
                 return self._conversation_grant_to_data(db_grant)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert conversation grant for {grant.conversation_id}: {e}")
+            e.add_note(f"Failed to upsert conversation grant for {grant.conversation_id}")
             raise
 
     async def revoke_conversation_grant(
@@ -296,7 +296,7 @@ class _GrantsMixin(GrantsHost):
                 db_grant.updated_at = now
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to revoke conversation grant {grant_id} for {conversation_id}: {e}")
+            e.add_note(f"Failed to revoke conversation grant {grant_id} for {conversation_id}")
             raise
 
     async def reconcile_managed_conversation_grants(
@@ -361,7 +361,7 @@ class _GrantsMixin(GrantsHost):
                     },
                 )
         except SQLAlchemyError as e:
-            logger.error(f"Failed to reconcile managed conversation grants for {conversation_id}: {e}")
+            e.add_note(f"Failed to reconcile managed conversation grants for {conversation_id}")
             raise
 
     async def conversation_exists(self, conversation_id: str, *, session: AsyncSession | None = None) -> bool:
@@ -371,7 +371,7 @@ class _GrantsMixin(GrantsHost):
                 result = await scoped.execute(select(Conversation.id).where(Conversation.id == conversation_id))
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to check conversation existence conversation_id={conversation_id} error={e}")
+            e.add_note(f"Failed to check conversation existence conversation_id={conversation_id}")
             raise
 
     async def verify_conversation_access(
@@ -404,9 +404,8 @@ class _GrantsMixin(GrantsHost):
                 result = await scoped.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
-            logger.error(
-                f"Failed to verify conversation access "
-                f"conversation_id={conversation_id} user_id={validated_user_id} error={e}"
+            e.add_note(
+                f"Failed to verify conversation access conversation_id={conversation_id} user_id={validated_user_id}"
             )
             raise
 
@@ -475,9 +474,9 @@ class _GrantsMixin(GrantsHost):
                 result = await scoped.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to verify artifact mutation access "
-                f"conversation_id={conversation_id} artifact_id={artifact_id} user_id={user_id} error={e}"
+            e.add_note(
+                f"Failed to verify artifact mutation access conversation_id={conversation_id} "
+                f"artifact_id={artifact_id} user_id={user_id}"
             )
             raise
 
@@ -501,10 +500,7 @@ class _GrantsMixin(GrantsHost):
                 result = await scoped.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to verify attachment upload access "
-                f"conversation_id={conversation_id} user_id={user_id} error={e}"
-            )
+            e.add_note(f"Failed to verify attachment upload access conversation_id={conversation_id} user_id={user_id}")
             raise
 
     async def mark_conversation_read(
@@ -549,9 +545,7 @@ class _GrantsMixin(GrantsHost):
 
                 return now
         except SQLAlchemyError as e:
-            logger.error(
-                f"Failed to mark conversation read conversation_id={conversation_id} user_id={user_id} error={e}"
-            )
+            e.add_note(f"Failed to mark conversation read conversation_id={conversation_id} user_id={user_id}")
             raise
 
     async def _conversation_access_levels(

@@ -190,13 +190,13 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     }
 
 
-async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_failure():
+async def test_enqueue_artifact_action_follow_up_job_notes_and_propagates_create_failure():
     error = RuntimeError("database unavailable")
     with (
         patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
         patch("framework.artifacts.follow_up.create_job", new=AsyncMock(side_effect=error)),
         patch("framework.artifacts.follow_up.logger.error") as logger_error_mock,
-        pytest.raises(RuntimeError, match="database unavailable"),
+        pytest.raises(RuntimeError, match="database unavailable") as raised,
     ):
         await enqueue_artifact_action_follow_up_job(
             conversation_id="conv_123",
@@ -214,7 +214,10 @@ async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_
             budget_context=tenant_budget_context("tenant_1"),
         )
 
-    logger_error_mock.assert_called_once()
+    # Logged once by whoever handles it (OBS-1); here the failure only gains context.
+    logger_error_mock.assert_not_called()
+    assert raised.value is error
+    assert any("Failed to enqueue artifact goal batch job" in note for note in error.__notes__)
 
 
 def test_build_artifact_action_follow_up_prompt_is_self_contained():

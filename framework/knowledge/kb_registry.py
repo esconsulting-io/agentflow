@@ -51,11 +51,10 @@ async def _initialize_for_registry(knowledge_base: KnowledgeBase) -> None:
     try:
         async with asyncio.timeout(_INITIALIZE_TIMEOUT_SEC):
             await knowledge_base.initialize()
-    except TimeoutError:
-        logger.error(
-            f"KB initialize() timed out after {_INITIALIZE_TIMEOUT_SEC}s "
-            f"(kb_id={knowledge_base.id}, name={knowledge_base.name}). "
-            "KB not added to registry."
+    except TimeoutError as exc:
+        exc.add_note(
+            f"KB initialize() timed out after {_INITIALIZE_TIMEOUT_SEC}s (kb_id={knowledge_base.id}, "
+            f"name={knowledge_base.name}). KB not added to registry."
         )
         raise
 

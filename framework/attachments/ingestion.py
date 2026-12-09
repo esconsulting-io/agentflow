@@ -240,9 +240,9 @@ async def _save_metadata_or_rollback_s3(
             except Exception:  # noqa: BLE001 - cleanup must not mask cancellation
                 logger.warning(f"Failed to clean up S3 object {s3_key} after cancelled DB write", exc_info=True)
         raise
-    except BaseException:  # noqa: BLE001 - cleanup must run before cancellation propagates
+    except BaseException as exc:  # noqa: BLE001 - cleanup must run before cancellation propagates
         file_id = metadata.get("file_id")
-        logger.error(f"Attachment metadata insert failed for {file_id}; deleting orphaned S3 object {s3_key}")
+        exc.add_note(f"Attachment metadata insert failed for {file_id}; deleting orphaned S3 object {s3_key}")
         try:
             await s3_service.delete_file(s3_key)
         except Exception:  # noqa: BLE001 - cleanup must not mask the primary DB failure

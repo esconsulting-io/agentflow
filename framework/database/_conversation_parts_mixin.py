@@ -384,7 +384,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             if conversations:
                 await notify_conversation_streams_changed(conversations)
         except SQLAlchemyError as exc:
-            logger.error(f"Failed to persist compressed trace phase payloads: {exc}")
+            exc.add_note("Failed to persist compressed trace phase payloads")
             raise
 
     async def _get_trace_phase_payload_rows(
@@ -623,7 +623,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             logger.debug(f"Integrity error creating conversation part {part.id}: {e}")
             raise
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create conversation part {part.id}: {e}")
+            e.add_note(f"Failed to create conversation part {part.id}")
             raise
 
     async def create_conversation_part_with_attachments(
@@ -684,7 +684,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         except AttachmentLinkingError:
             raise
         except SQLAlchemyError as e:
-            logger.error(f"Failed to create conversation part {part.id} with attachments: {e}")
+            e.add_note(f"Failed to create conversation part {part.id} with attachments")
             raise
 
     async def update_conversation_part(
@@ -810,7 +810,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 await notify_conversation_stream_changed(updated.conversation_id)
             return updated
         except SQLAlchemyError as e:
-            logger.error(f"Failed to update conversation part {part_id}: {e}")
+            e.add_note(f"Failed to update conversation part {part_id}")
             raise
 
     async def complete_execution_part_atomic(
@@ -954,9 +954,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 await notify_conversation_stream_changed(completed.conversation_id)
             return completed
         except SQLAlchemyError as e:
-            logger.error(
-                f"Failed to atomically complete execution part "
-                f"request={request_part_id} response={response_part_id}: {e}"
+            e.add_note(
+                f"Failed to atomically complete execution part request={request_part_id} response={response_part_id}"
             )
             raise
 
@@ -1180,7 +1179,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             async with self.async_session_factory() as owned_session:
                 return await _load_parts(owned_session)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
+            e.add_note(f"Failed to get conversation parts for {conversation_id}")
             raise
 
     async def count_scope_execution_requests_by_status(
@@ -1304,14 +1303,9 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 part_data = [self._conversation_part_to_data(part) for part in parts]
                 return await self._hydrate_trace_phase_payloads(session, part_data)
         except SQLAlchemyError as e:
-            logger.error(
-                "Failed to load bounded conversation windows",
-                event="conversation_recall.window_query_failed",
-                data={
-                    "conversation_id": conversation_id,
-                    "anchor_count": len(anchor_seqs),
-                    "error_type": type(e).__name__,
-                },
+            e.add_note(
+                f"Failed to load bounded conversation windows conversation_id={conversation_id} "
+                f"anchor_count={len(anchor_seqs)}"
             )
             raise
 
@@ -1342,7 +1336,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 hydrated = await self._hydrate_trace_phase_payloads(session, [self._conversation_part_to_data(db_part)])
                 return hydrated[0]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get latest root user part before seq {before_seq} in {conversation_id}: {e}")
+            e.add_note(f"Failed to get latest root user part before seq {before_seq} in {conversation_id}")
             raise
 
     async def list_conversation_message_parts(
@@ -1371,7 +1365,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(part) for part in parts], int(total or 0)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list conversation messages for {conversation_id}: {e}")
+            e.add_note(f"Failed to list conversation messages for {conversation_id}")
             raise
 
     async def count_visible_root_message_parts(self, conversation_id: str) -> int:
@@ -1385,7 +1379,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 total = await session.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
                 return int(total or 0)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count visible conversation messages for {conversation_id}: {e}")
+            e.add_note(f"Failed to count visible conversation messages for {conversation_id}")
             raise
 
     async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
@@ -1543,7 +1537,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     "pending_collaboration": row["pending_collaboration"],
                 }
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")
+            e.add_note(f"Failed to get conversation parts stats for {conversation_id}")
             raise
 
     async def has_pending_root_wake(self, conversation_id: str) -> bool:
@@ -1589,7 +1583,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 )
                 return dict(row) if row is not None else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation stream change token for {conversation_id}: {e}")
+            e.add_note(f"Failed to get conversation stream change token for {conversation_id}")
             raise
 
     async def get_pending_conversation_inputs(
@@ -1626,7 +1620,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     parts = [p for p in parts if p.id not in exclude_part_ids]
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
+            e.add_note(f"Failed to get pending injections for {parent_call_id} in {conversation_id}")
             raise
 
     async def get_root_deliverable_system_event_parts_after_seq(
@@ -1671,7 +1665,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     parts = [p for p in parts if p.id not in exclude_part_ids]
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get deliverable system events after seq {after_seq} in {conversation_id}: {e}")
+            e.add_note(f"Failed to get deliverable system events after seq {after_seq} in {conversation_id}")
             raise
 
     async def get_latest_conversation_part_by_id_prefix(
@@ -1700,7 +1694,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             async with self.async_session_factory() as session:
                 db_part = (await session.execute(statement)).scalars().first()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to read latest conversation part with prefix {id_prefix!r}: {e}")
+            e.add_note(f"Failed to read latest conversation part with prefix {id_prefix!r}")
             raise
         return self._conversation_part_to_data(db_part) if db_part is not None else None
 
@@ -1764,7 +1758,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 )
                 return hydrated[0]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get conversation part {part_id}: {e}")
+            e.add_note(f"Failed to get conversation part {part_id}")
             raise
 
     async def mark_conversation_parts_replaced(
@@ -1936,8 +1930,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 await notify_conversation_stream_changed(conversation_id)
             return replaced_parts
         except SQLAlchemyError as e:
-            logger.error(
-                f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"
+            e.add_note(
+                f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}"
             )
             raise
 
@@ -1981,7 +1975,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 await notify_conversation_stream_changed(conversation_id)
             return replaced
         except SQLAlchemyError as e:
-            logger.error(f"Failed to mark conversation part replaced part_id={part_id}: {e}")
+            e.add_note(f"Failed to mark conversation part replaced part_id={part_id}")
             raise
 
     async def list_conversation_root_call_ids_with_prefix(
@@ -2065,9 +2059,9 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 await notify_conversation_stream_changed(conversation_id)
             return replaced_parts
         except SQLAlchemyError as e:
-            logger.error(
-                f"Failed to mark conversation parts replaced by root_call_ids "
-                f"conversation_id={conversation_id} root_call_ids={list(root_call_ids)}: {e}"
+            e.add_note(
+                "Failed to mark conversation parts replaced by root_call_ids "
+                f"conversation_id={conversation_id} root_call_ids={list(root_call_ids)}"
             )
             raise
 

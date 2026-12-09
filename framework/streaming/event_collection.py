@@ -73,6 +73,6 @@ async def collect_events_to_json(
                 events.append({"content": safe_json_serialize(event), "seq": seq_fallback})
                 seq_fallback += 1
     except (KeyError, TypeError, ValueError) as e:
-        logger.error(f"Error collecting events: {e}", event="stream.event_collection_failed")
+        e.add_note("Error collecting events")
         raise
     return events

@@ -2641,11 +2641,11 @@ class Agent(PromptMixin, Executable):
                                         0.0,
                                         time.perf_counter() - artifact_processing_started,
                                     )
-                            except (ValueError, TypeError, RuntimeError):
+                            except (ValueError, TypeError, RuntimeError) as exc:
                                 # Validation feedback is handled by the middleware. An unexpected
                                 # processing failure must terminate through the structured error path;
                                 # replaying its chunk would publish rejected XML or exception text.
-                                logger.error("Artifact stream processing failed", exc_info=True)
+                                exc.add_note("Artifact stream processing failed")
                                 raise
                             if processed_content:  # may be empty while middleware buffers a tag
                                 async for processed_event in _emit_processed_artifact_content(processed_content):
@@ -7099,11 +7099,9 @@ class Agent(PromptMixin, Executable):
                 completed_at=completed_at,
             )
         except Exception as e:
-            logger.error(
-                f"record_agent_reasoning_segment ({phase}) failed: {e} | "
-                f"conv={context.conversation_id} call={context.call_id} "
-                f"seq={reasoning_seq} len={len(content)}",
-                exc_info=True,
+            e.add_note(
+                f"record_agent_reasoning_segment ({phase}) failed | conv={context.conversation_id} "
+                f"call={context.call_id} seq={reasoning_seq} len={len(content)}"
             )
             raise
 

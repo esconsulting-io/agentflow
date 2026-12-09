@@ -3781,12 +3781,12 @@ class LiteLLMService:
             # other stream failures. Cleanup still runs in ``finally``.
             stream_error_type = type(exc).__name__
             stream_exception = exc
-            logger.error(f"Streaming stalled for model '{model}': {_redact_provider_diagnostic(exc)}")
+            exc.add_note(f"Streaming stalled for model '{model}'")
             raise
         except Exception as stream_error:
             stream_error_type = type(stream_error).__name__
             stream_exception = stream_error
-            logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
+            stream_error.add_note(f"Streaming failed for model '{model}'")
             raise
         finally:
             if preserve_terminal_billing:
@@ -4478,9 +4478,7 @@ class LiteLLMService:
                             "reasoning_effort": _sent_reasoning_effort(litellm_params),
                         },
                     )
-                logger.error(
-                    f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
-                )
+                e.add_note(f"LiteLLM {operation_type} failed with model '{target_model}'")
                 raise
         else:
             with _redacted_provider_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
@@ -4643,9 +4641,7 @@ class LiteLLMService:
                         provider_dispatch_attempt=provider_dispatch_attempt,
                         reasoning_effort=_sent_reasoning_effort(litellm_params),
                     )
-                    logger.error(
-                        f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
-                    )
+                    e.add_note(f"LiteLLM {operation_type} failed with model '{target_model}'")
                     raise
 
     def _record_context_metrics(
@@ -5825,8 +5821,7 @@ class LiteLLMService:
                         provider_dispatch_attempt=provider_dispatch_attempt,
                         reasoning_effort=sent_reasoning_effort,
                     )
-                    redacted_error = _redact_provider_diagnostic(e)
-                    logger.error(f"Responses API non-stream request failed for '{target_model}': {redacted_error}")
+                    e.add_note(f"Responses API non-stream request failed for '{target_model}'")
                     raise
 
         provider_attempt_number = 0
@@ -5995,7 +5990,7 @@ class LiteLLMService:
                     no_spend_proven=provider_rejection_proves_no_spend(e),
                     provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
                 )
-            logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")
+            e.add_note(f"Responses API request failed for '{target_model}'")
             raise
 
     async def create_batch_completion(

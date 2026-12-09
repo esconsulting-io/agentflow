@@ -117,12 +117,7 @@ async def _enqueue_artifact_goal_job(
     try:
         await create_job(job_id, user_id, [], metadata)
     except Exception as exc:
-        logger.error(
-            f"Failed to enqueue artifact goal batch job {job_id}: {redact_text(str(exc))}",
-            exc_info=True,
-            event="artifact.follow_up.enqueue_failed",
-            data={"job_id": job_id, "operation": operation},
-        )
+        exc.add_note(f"Failed to enqueue artifact goal batch job {job_id} (operation={operation})")
         raise
     return job_id
 

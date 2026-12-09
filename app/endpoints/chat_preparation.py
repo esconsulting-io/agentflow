@@ -600,10 +600,8 @@ async def _persist_user_message(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(
-            f"Failed to persist {log_label} user message conversation_id={conversation_id} "
-            f"message_id={message_id} error={e}",
-            exc_info=True,
+        e.add_note(
+            f"Failed to persist {log_label} user message conversation_id={conversation_id} message_id={message_id}"
         )
         raise
 

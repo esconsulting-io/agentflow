@@ -539,7 +539,7 @@ class AgentFactory:
                 logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{parent_agent.name}'")
 
         except Exception as e:
-            logger.error(f"Could not load sub-agents for agent {parent_id}: {e}")
+            e.add_note(f"Could not load sub-agents for agent {parent_id}")
             raise
 
     @classmethod

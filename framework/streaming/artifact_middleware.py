@@ -2429,10 +2429,8 @@ class ArtifactMiddleware:
                     output = await self._create_artifact_from_tag(synthetic)
                 except _GENERATED_ARTIFACT_ERRORS as exc:
                     return await self._reject_generated_artifact(exc, written)
-                except (ValueError, TypeError, RuntimeError, SQLAlchemyError):
-                    logger.error(
-                        f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason})", exc_info=True
-                    )
+                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
+                    exc.add_note(f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason})")
                     raise
             else:
                 output = error_marker

@@ -279,7 +279,7 @@ class _ConversationSearchMixin(ConversationSearchHost):
                 return matches
 
         except SQLAlchemyError as e:
-            logger.error(f"Failed to recall conversations for {user_id}/{agent_id}: {e}")
+            e.add_note(f"Failed to recall conversations for {user_id}/{agent_id}")
             raise
 
     async def _fts_rank_conversation_parts(

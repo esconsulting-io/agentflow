@@ -21,7 +21,7 @@ from framework.execution.request_preparation import load_follow_up_memory_capabi
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import error_payload_from_exception, redact_text
+from framework.security.redaction import error_payload_from_exception
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import (
@@ -74,12 +74,7 @@ async def enqueue_question_answer_follow_up_job(
     try:
         await create_job(job_id, user_id, [], metadata)
     except Exception as exc:
-        logger.error(
-            f"Failed to enqueue question answer follow-up job {job_id}: {redact_text(str(exc))}",
-            exc_info=True,
-            data={"job_id": job_id, "operation": metadata.operation},
-            event="question.follow_up.enqueue_failed",
-        )
+        exc.add_note(f"Failed to enqueue question answer follow-up job {job_id} (operation={metadata.operation})")
         raise
     return job_id
 

@@ -74,7 +74,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [MIG-5/retired-helper](#mig_5_retired_helper) | revision imports a frozen helper retired before it | block | script |
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
-| [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | ratchet | visitor |
+| [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | block | visitor |
 | [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside framework/logging | block | visitor |
 | [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | ratchet | visitor |
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | ratchet | ruff |
@@ -3244,10 +3244,10 @@ def invalidate() -> None:
 
 ## OBS-1/log-and-reraise: except block logs at ERROR and re-raises
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/obs_1_log_and_reraise.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[OBS-1/log-and-reraise:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[OBS-1/log-and-reraise:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Log an exception once, where it is handled. Code that re-raises adds context to the exception (`raise DomainError(...) from exc`, or `exc.add_note(...)`) instead of logging; the handler that finally catches it logs it with the traceback.
 - Good example in the tree: `framework/database/postgresql.py:724`
 

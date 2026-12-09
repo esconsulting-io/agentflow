@@ -178,7 +178,7 @@ class TenantToolState:
                 assignment_count = self.active_tool_assignment_count()
                 logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
             except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-                logger.error(f"Failed to load tool assignments: {e}")
+                e.add_note("Failed to load tool assignments")
                 raise
 
             # Load user-created tools from tools table
