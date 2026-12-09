@@ -11,6 +11,7 @@ import inspect
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()
@@ -44,7 +45,8 @@ class _LocalWakeState:
         self.generation = 0
 
 
-_local_wakes: OrderedDict[str, _LocalWakeState] = OrderedDict()
+# Per loop (``asyncio.Condition`` is loop-bound): the most recently used wake states, at most _MAX_LOCAL_WAKE_STATES.
+_local_wakes: LoopLocal[OrderedDict[str, _LocalWakeState]] = LoopLocal(OrderedDict)
 
 
 def _tenant_segment(tenant_id: str | None = None) -> str:
@@ -76,15 +78,16 @@ def _redis_channel(key: str) -> str:
 
 
 def _local_state(key: str) -> _LocalWakeState:
-    state = _local_wakes.get(key)
+    wakes = _local_wakes.get()
+    state = wakes.get(key)
     if state is not None:
-        _local_wakes.move_to_end(key)
+        wakes.move_to_end(key)
         return state
 
-    while len(_local_wakes) >= _MAX_LOCAL_WAKE_STATES:
-        _local_wakes.popitem(last=False)
+    while len(wakes) >= _MAX_LOCAL_WAKE_STATES:
+        wakes.popitem(last=False)
     state = _LocalWakeState()
-    _local_wakes[key] = state
+    wakes[key] = state
     return state
 
 
@@ -271,10 +274,6 @@ async def _close_pubsub(pubsub: Any, channel: str) -> None:
         result = close()
         if inspect.isawaitable(result):
             await result
-
-
-def _reset_for_testing() -> None:
-    _local_wakes.clear()
 
 
 __all__ = [

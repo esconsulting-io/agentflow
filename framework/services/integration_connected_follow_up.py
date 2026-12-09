@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
@@ -33,12 +35,36 @@ from framework.utils.db_session import session_scope
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-_running_stops: dict[tuple[str | None, str], set[asyncio.Event]] = {}
+
+class _RunningFollowUps:
+    """The stop events of this worker's running follow-ups, by (tenant, request); an entry lives while one runs."""
+
+    __slots__ = ("_stops",)
+
+    def __init__(self) -> None:
+        self._stops: dict[tuple[str | None, str], set[asyncio.Event]] = {}
+
+    def stop(self, key: tuple[str | None, str]) -> None:
+        for token in self._stops.get(key, ()):
+            token.set()
+
+    @contextmanager
+    def running(self, key: tuple[str | None, str]) -> Iterator[asyncio.Event]:
+        stop = asyncio.Event()
+        self._stops.setdefault(key, set()).add(stop)
+        try:
+            yield stop
+        finally:
+            self._stops[key].discard(stop)
+            if not self._stops[key]:
+                del self._stops[key]
+
+
+_running_follow_ups = _RunningFollowUps()
 
 
 def stop_local_integration_follow_up(request_id: str) -> None:
-    for token in _running_stops.get((get_current_tenant(), request_id), ()):
-        token.set()
+    _running_follow_ups.stop((get_current_tenant(), request_id))
 
 
 async def _completion_prompt(
@@ -106,10 +132,7 @@ async def trigger_integration_connected_follow_up(
     if prompt is None:
         await settle_conversation_run(run_id=run_id, status="completed")
         return None
-    key = (get_current_tenant(), request_id)
-    stop = asyncio.Event()
-    _running_stops.setdefault(key, set()).add(stop)
-    try:
+    with _running_follow_ups.running((get_current_tenant(), request_id)) as stop:
         await ensure_goal_background_run_slot(conversation_id=conversation_id, root_call_id=root_id)
 
         async def prepare_prompt() -> str | None:
@@ -141,10 +164,6 @@ async def trigger_integration_connected_follow_up(
                 },
                 conversation_run_id=run_id,
             )
-    finally:
-        _running_stops[key].discard(stop)
-        if not _running_stops[key]:
-            del _running_stops[key]
     if result.failed:
         raise RuntimeError(f"Integration follow-up failed for {request_id}: {result.error}")
     return result

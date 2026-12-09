@@ -10,11 +10,9 @@ from framework.streaming import conversation_stream_notifications as notificatio
 
 
 @pytest.fixture(autouse=True)
-def reset_notifications(monkeypatch: pytest.MonkeyPatch):
-    notifications._reset_for_testing()
+def no_shared_redis(monkeypatch: pytest.MonkeyPatch):
+    # Wake states are per event loop, so each async test starts with none.
     monkeypatch.setattr(notifications, "get_shared_redis", _no_redis)
-    yield
-    notifications._reset_for_testing()
 
 
 async def _no_redis():

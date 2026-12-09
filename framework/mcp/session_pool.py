@@ -14,6 +14,7 @@ import httpx2 as httpx
 from mcp.shared.exceptions import MCPError
 
 from framework.mcp.connection import McpConnection, McpSessionInfo, TransportFailure
+from framework.utils.loop_local import LoopLocal
 
 Session = tuple[McpConnection, McpSessionInfo]
 SessionFactory = Callable[[], AbstractAsyncContextManager[Session]]
@@ -160,17 +161,14 @@ class McpSessionPool:
 
 
 # Each application worker owns its SDK transports on its own event loop.
-_pools: dict[asyncio.AbstractEventLoop, McpSessionPool] = {}
+_pools: LoopLocal[McpSessionPool] = LoopLocal(McpSessionPool)
 
 
 def current_session_pool() -> McpSessionPool:
-    loop = asyncio.get_running_loop()
-    if loop not in _pools:
-        _pools[loop] = McpSessionPool()
-    return _pools[loop]
+    return _pools.get()
 
 
 async def close_mcp_sessions() -> None:
-    pool = _pools.pop(asyncio.get_running_loop(), None)
+    pool = _pools.pop()
     if pool is not None:
         await pool.close()

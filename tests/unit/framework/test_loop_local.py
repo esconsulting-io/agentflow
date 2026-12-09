@@ -74,3 +74,16 @@ def test_loop_keyed_shares_a_live_value_per_key_and_drops_unreferenced_ones() ->
     _in_new_loop(scenario)
 
     assert len(built) == 3  # "a", "b", then "a" again after it was dropped
+
+
+def test_pop_removes_only_the_running_loops_value():
+    values = LoopLocal(object)
+
+    async def _get_pop_get():
+        first = values.get()
+        assert values.pop() is first
+        assert values.pop() is None
+        return first, values.get()
+
+    first, second = asyncio.run(_get_pop_get())
+    assert first is not second

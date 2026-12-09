@@ -19,9 +19,8 @@ def store(monkeypatch):
     monkeypatch.setattr(changes, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(changes, "require_conversation_access", AsyncMock())
     monkeypatch.setattr(notifications, "get_shared_redis", AsyncMock(return_value=None))
-    notifications._reset_for_testing()
+    # Wake states are per event loop, so each async test starts with none.
     yield state, db
-    notifications._reset_for_testing()
 
 
 async def _stream():

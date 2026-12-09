@@ -42,6 +42,10 @@ class LoopLocal(Generic[T]):
             self._values[loop] = value
         return value
 
+    def pop(self) -> T | None:
+        """Remove and return the running loop's value, or None when it has none."""
+        return self._values.pop(asyncio.get_running_loop(), None)
+
 
 class LoopKeyed(Generic[K, T]):
     """Per running event loop, one value per key; each value lives only while something references it."""
