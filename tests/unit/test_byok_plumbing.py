@@ -1519,7 +1519,7 @@ class TestRerankerErrorPropagation:
             yield
 
     def _make_documents(self, n: int = 3):
-        from framework.knowledge.base.document import Document
+        from framework.knowledge.document import Document
 
         return [Document(content=f"Document {i} content") for i in range(n)]
 
@@ -1716,7 +1716,7 @@ class TestBudgetGating:
     async def test_rerank_calls_budget_check(self):
         from litellm.types.rerank import RerankResponse
 
-        from framework.knowledge.base.document import Document
+        from framework.knowledge.document import Document
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-v4.0-fast")
@@ -1790,7 +1790,7 @@ class TestBudgetGating:
             await embedder.embed_query("test")
 
     async def test_budget_exceeded_propagates_through_rerank(self):
-        from framework.knowledge.base.document import Document
+        from framework.knowledge.document import Document
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")

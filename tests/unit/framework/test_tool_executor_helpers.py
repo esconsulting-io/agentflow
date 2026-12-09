@@ -1997,7 +1997,7 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
 
     monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_history)
     monkeypatch.setattr("framework.agents.tool_executor.get_user_id", lambda: "auth0|memory-owner")
-    monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival)
+    monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival)
     monkeypatch.setattr(
         "framework.agents.tool_executor.ExecutionService.start_execution_part",
         AsyncMock(return_value=None),

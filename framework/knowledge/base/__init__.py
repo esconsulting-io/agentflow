@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from framework.knowledge.base.document import Document as Document
+from framework.knowledge.document import Document as Document
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -55,7 +55,7 @@ class BaseKnowledgeSource(ABC):
         enrichment_schema: Any | None = None,
         kb_metadata: dict | None = None,
     ) -> None:
-        from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1: knowledge.chunking imports knowledge.base.document back (cycle)
+        from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1: framework.knowledge.base is on the parser-worker import path; a module-level chunking import loads the database/services stack (378 -> 1848 modules) in every worker
             DocumentSplitter,
         )
 

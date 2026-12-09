@@ -7,7 +7,7 @@ chunks from the same source document for better context.
 
 from typing import Protocol
 
-from framework.knowledge.base import Document
+from framework.knowledge.document import Document
 from framework.knowledge.search_config import get_context_score
 
 

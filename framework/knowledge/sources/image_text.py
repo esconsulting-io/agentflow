@@ -9,12 +9,14 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 
 from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+from framework.document_parsing.native_parser import run_native_parser_bytes
 from framework.knowledge.sources.image_text_policy import (
     ImageTextConfig,
     ImageTextExtractionError,
     PdfDetailRegionImageTextConfig,
     PdfRegionImageTextConfig,
 )
+from framework.llm.litellm_service import LiteLLMService, LLMRateLimitExceeded
 from framework.llm.provider_model_access import resolve_scope_provider_access
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -157,17 +159,8 @@ def image_text_prompt(config: ImageTextConfig) -> str:
 
 async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, tenant_id: str) -> ImageTextResult:
     """Reject refusals, truncated or unreadable output instead of indexing partial evidence."""
-    from framework.llm.litellm_service import (  # noqa: PLC0415  # LAYER-1: llm.litellm_service imports framework.knowledge back (cycle)
-        LiteLLMService,
-        LLMRateLimitExceeded,
-    )
-
     images = [image]
     if isinstance(config, PdfDetailRegionImageTextConfig):
-        from framework.document_parsing.native_parser import (  # noqa: PLC0415  # LAYER-1: document_parsing.native_parser imports framework.knowledge back (cycle)
-            run_native_parser_bytes,
-        )
-
         images = await run_native_parser_bytes("image_detail", image, wall_seconds=60)
         if not isinstance(images, list) or not images or any(not isinstance(view, bytes) for view in images):
             raise ImageTextExtractionError("The PDF image detail parser returned invalid views")

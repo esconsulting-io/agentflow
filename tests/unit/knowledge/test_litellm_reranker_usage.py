@@ -330,7 +330,7 @@ async def test_uncertain_rerank_failure_does_not_manufacture_spend(monkeypatch):
 
 
 async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
-    from framework.knowledge.base.document import Document
+    from framework.knowledge.document import Document
 
     requested_model = "cohere/rerank-latest"
     resolved_model = "rerank-token-priced"
@@ -376,7 +376,7 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
 
 
 async def test_rerank_cancellation_after_provider_success_waits_for_accounting(monkeypatch):
-    from framework.knowledge.base.document import Document
+    from framework.knowledge.document import Document
 
     monkeypatch.setitem(
         operation_prices,
@@ -426,7 +426,7 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
 
 
 async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_budget):
-    from framework.knowledge.base.document import Document
+    from framework.knowledge.document import Document
 
     monkeypatch.setitem(
         operation_prices,
@@ -449,7 +449,7 @@ async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_b
 
 
 async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no_budget):
-    from framework.knowledge.base.document import Document
+    from framework.knowledge.document import Document
 
     monkeypatch.setitem(
         operation_prices,
@@ -488,7 +488,7 @@ async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no
 
 
 async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accounting(monkeypatch, no_budget):
-    from framework.knowledge.base.document import Document
+    from framework.knowledge.document import Document
 
     requested_model = "cohere/rerank-latest"
     resolved_model = "cohere/rerank-token-priced"
@@ -550,7 +550,7 @@ async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accountin
     ],
 )
 async def test_rerank_rejects_invalid_results_without_mutating_candidates(monkeypatch, no_budget, index, score, reason):
-    from framework.knowledge.base.document import Document
+    from framework.knowledge.document import Document
     from framework.knowledge.exceptions import VectorDBError
 
     monkeypatch.setitem(
@@ -586,7 +586,7 @@ async def test_rerank_rejects_invalid_results_without_mutating_candidates(monkey
 
 
 async def test_production_rerank_rejects_tenantless_dispatch_before_provider(monkeypatch):
-    from framework.knowledge.base.document import Document
+    from framework.knowledge.document import Document
     from framework.llm import litellm_service
 
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: None)

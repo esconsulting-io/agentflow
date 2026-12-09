@@ -20,11 +20,12 @@ from datetime import datetime
 import json
 from typing import Any, Literal
 
-# NOTE: the knowledge-base ``Document`` / ``reciprocal_rank_fusion`` imports are
-# deferred into ``fuse_archival_matches`` on purpose. This module is imported by
-# the database layer (``framework.database._memory_mixin``) during connection
-# bootstrap; keeping it free of top-level KB imports avoids coupling that
-# bootstrap to the heavier knowledge/embedder import graph.
+from framework.knowledge.document import Document
+
+# NOTE: ``reciprocal_rank_fusion`` is imported inside ``fuse_archival_matches`` on
+# purpose. This module is imported by the database layer
+# (``framework.database._memory_mixin``) during connection bootstrap; the leaf
+# ``framework.knowledge.document`` is cheap, but the fusion mixin pulls numpy.
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -152,10 +153,7 @@ def fuse_archival_matches(
     canonical scope/kind/agent/updated_at), with the RRF score replacing the
     per-branch relevance score. The result is truncated to ``limit``.
     """
-    from framework.knowledge.base import (  # noqa: PLC0415  # LAYER-1: knowledge.base reaches framework.memory.recall back through its search mixins
-        Document,
-    )
-    from framework.knowledge.mixins.result_fusion import (  # noqa: PLC0415  # LAYER-1: knowledge.mixins.result_fusion reaches framework.memory.recall back
+    from framework.knowledge.mixins.result_fusion import (  # noqa: PLC0415  # LAYER-1: framework.memory.recall loads during database bootstrap; a module-level result_fusion import adds numpy (+277 modules) to it
         reciprocal_rank_fusion,
     )
 

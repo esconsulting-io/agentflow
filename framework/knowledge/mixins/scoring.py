@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 import math
 
-from framework.knowledge.base import Document
+from framework.knowledge.document import Document
 
 
 def parse_chunk_timestamp(value: str) -> datetime:

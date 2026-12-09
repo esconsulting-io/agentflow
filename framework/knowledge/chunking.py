@@ -24,7 +24,6 @@ import yaml
 
 from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser_bytes
 from framework.document_parsing.parser_transport import encode_result
-from framework.knowledge.base.document import Document
 from framework.knowledge.constants import (
     DEFAULT_CHUNK_SIZE,
     MAX_CONFIGURABLE_CHUNK_SIZE,
@@ -33,6 +32,7 @@ from framework.knowledge.constants import (
     SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS,
     SEMANTIC_BOUNDARY_MODEL_REVISION,
 )
+from framework.knowledge.document import Document
 from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.metadata_extractor import DocumentMetadata
 from framework.logging.enhanced_logger import get_logger

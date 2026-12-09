@@ -5,7 +5,7 @@ from collections.abc import Hashable, Mapping, Sequence
 
 import numpy as np
 
-from framework.knowledge.base import Document
+from framework.knowledge.document import Document
 from framework.knowledge.search_config import get_fusion_config
 
 
