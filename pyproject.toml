@@ -369,6 +369,7 @@ markers = [
     "live: needs a running live server",
     "performance: measures performance or a benchmark budget",
     "regression: pins a specific production bug fix",
+    "release_history: reads release tags with git show (runs in the CI lint job, which checks out full history)",
 ]
 
 [tool.coverage.run]

@@ -38,7 +38,8 @@ if ! "${PYTHON_CMD[@]}" -c "import pytest" >/dev/null 2>&1; then
     PYTHON_CMD=(python)
   fi
 fi
-CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not live and not performance}"
+# release_history tests need tags the shallow test checkouts lack; the lint job runs them (ci.yml).
+CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not live and not performance and not release_history}"
 CI_UNIT_SHARD_INDEX="${CI_UNIT_SHARD_INDEX:-0}"
 CI_UNIT_SHARD_TOTAL="${CI_UNIT_SHARD_TOTAL:-3}"
 CI_FAIL_ON_SKIP="${CI_FAIL_ON_SKIP:-1}"

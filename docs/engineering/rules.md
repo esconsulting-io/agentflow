@@ -68,6 +68,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
 | [LAYER-2/postgresql-database-methods](#layer_2_postgresql_database_methods) | public methods on PostgreSQLDatabase | ratchet | script |
 | [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
+| [MIG-6/drop-before-stable](#mig_6_drop_before_stable) | revision drops a table or column the latest stable release still maps | block | script |
+| [MIG-6/incompatible-reason](#mig_6_incompatible_reason) | backward_compatible = False without an approved incompatible_reason | block | script |
 | [MIG-2/naming](#mig_2_naming) | revision file name, id and parent | block | script |
 | [MIG-3/downgrade](#mig_3_downgrade) | downgrade() that does nothing | block | visitor |
 | [MIG-4/online-index](#mig_4_online_index) | index on an existing table built without CONCURRENTLY | block | visitor |
@@ -3094,6 +3096,30 @@ def render(rows: list["Event"]) -> str:
 - Why: The model metadata is the schema people read and the tests build. If it drifts from the migrations, production runs a schema nobody reviewed.
 - Fix: Add the missing revision with `make db-new-migration` (or change the model to match the migrations), so autogenerate against a database migrated to head reports nothing.
 - Good example in the tree: `migrations/schema_contract.py`
+
+<a id="mig_6_drop_before_stable"></a>
+
+## MIG-6/drop-before-stable: revision drops a table or column the latest stable release still maps
+
+- Mode: block
+- Detector: script in `rules/mig_6_stable_contract.py`
+- Scope: migrations/versions/*.py
+- Waiver: none
+- Why: The previous release serves during a deploy, and self-hosters upgrade from the latest stable release: a drop of anything it maps breaks it mid-deploy. #3276 (0480) dropped six columns v0.8.0 still mapped, seven hours after they fell out of use; one release later the same drop would have been compatible. No case to waive: wait for the release. Only revisions the branch adds are read: merged history is exempt (it is hash-locked in migrations/versions.lock).
+- Fix: Ship the drop as expand/contract: (1) stop mapping, reading and writing the column or table; (2) let a stable release ship that; (3) then drop it in a revision that declares backward_compatible = True. See migrations/README.md, 'How to drop a column'.
+- Good example in the tree: `migrations/README.md`
+
+<a id="mig_6_incompatible_reason"></a>
+
+## MIG-6/incompatible-reason: backward_compatible = False without an approved incompatible_reason
+
+- Mode: block
+- Detector: script in `rules/mig_6_stable_contract.py`
+- Scope: migrations/versions/*.py
+- Waiver: none
+- Why: An incompatible revision forces maintenance downtime on every deploy that carries it, and most were drops that one more release would have made compatible. Saying why, and who agreed, makes it a decision rather than a default. Only revisions the branch adds are read: merged history is exempt (it is hash-locked in migrations/versions.lock).
+- Fix: Make the revision compatible (expand/contract), or declare `incompatible_reason = "<why expand/contract is not possible here>; approved by <name>"` next to `backward_compatible = False`.
+- Good example in the tree: `migrations/README.md`
 
 <a id="mig_2_naming"></a>
 

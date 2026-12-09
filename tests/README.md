@@ -75,7 +75,7 @@ Test directories own the unit/component/integration classification, so prefer pa
 markers for environment constraints.
 
 <!-- generated:test-markers by scripts/gen_test_docs.py; do not edit -->
-Registered in `pyproject.toml` (`--strict-markers` rejects any other). Blocking CI runs `-m` with `live`, `performance`, `real_api` excluded.
+Registered in `pyproject.toml` (`--strict-markers` rejects any other). Blocking CI runs `-m` with `live`, `performance`, `real_api`, `release_history` excluded.
 
 | Marker | Meaning | Blocking CI |
 |---|---|---|
@@ -89,6 +89,7 @@ Registered in `pyproject.toml` (`--strict-markers` rejects any other). Blocking 
 | `live` | needs a running live server | deselected by default (`scripts/run_ci_tests.sh`) |
 | `performance` | measures performance or a benchmark budget | deselected by default (`scripts/run_ci_tests.sh`) |
 | `regression` | pins a specific production bug fix | selected wherever the test lives |
+| `release_history` | reads release tags with git show (runs in the CI lint job, which checks out full history) | deselected by default (`scripts/run_ci_tests.sh`) |
 <!-- /generated:test-markers -->
 
 The marker and directory tables are generated: run `python scripts/gen_test_docs.py` after changing markers, CI

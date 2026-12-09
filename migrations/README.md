@@ -187,6 +187,45 @@ Ship a rename or drop as expand/contract across releases so each release stays
 When unsure, declare `False`: the cost is minutes of maintenance downtime, while
 a wrong `True` breaks the serving release mid-deploy.
 
+### What CI enforces (MIG-6)
+
+Two blocking rules in `rules/mig_6_stable_contract.py` read every revision a
+branch adds (merged history is exempt):
+
+- **MIG-6/drop-before-stable.** A revision may not drop or rename away a table
+  or column that the latest stable release still maps. The latest stable
+  release is the newest `vX.Y.Z` tag with no `rc` or `dev` suffix. "Maps" means
+  that tag's ORM models or its `migrations/schema_contract.py` list the object.
+  The rule reads the tag's files with `git show <tag>:<path>`. A clone without
+  the tag fetches it, and a drop the rule cannot resolve fails rather than
+  passing. Revision 0480 (#3276) would have failed: it dropped six columns that
+  v0.8.0 still mapped.
+- **MIG-6/incompatible-reason.** A revision that declares
+  `backward_compatible = False` also declares a module-level
+  `incompatible_reason` saying why expand/contract is not possible here (for
+  example, a data repair that cannot be made compatible) and who approved it:
+
+  ```python
+  backward_compatible = False
+  incompatible_reason = "Repairs rows the previous release corrupts on every write; approved by <name>"
+  ```
+
+### How to drop a column
+
+1. **Stop using the column.** Remove it from the ORM model in
+   `framework/database/migration_models.py` (and from
+   `migrations/schema_contract.py` if it is registered there), and stop every
+   read and write of it. Merge that change.
+2. **Ship a stable release.** Wait until a stable `vX.Y.Z` release contains the
+   change from step 1. Release candidates do not count.
+3. **Drop the column.** Add a revision that drops it, with
+   `backward_compatible = True`. The release serving during the deploy no
+   longer names the column, so nothing breaks. MIG-6/drop-before-stable fails
+   this revision until step 2 is done.
+
+Dropping a table works the same way: unmap the model, ship a stable release,
+then drop it.
+
 ## Reviewing a migration
 
 Before merging a migration PR:

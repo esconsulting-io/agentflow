@@ -1,0 +1,393 @@
+"""MIG-6 (rules/mig_6_stable_contract.py): drops checked against the latest stable tag, and incompatible reasons.
+
+The whole-repo rules run against a throwaway git repository with tagged releases, so the tag lookup, ``git show`` and
+the branch diff are the real ones. The ``release_history`` test replays #3276's revision 0480 against the real
+v0.8.0 tag; CI runs it in the lint job, whose checkout has every tag (the test jobs' shallow checkouts have none).
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+from pathlib import Path
+import subprocess
+import textwrap
+
+import pytest
+
+from rules import mig_6_stable_contract as mig6
+from rules.engine import core
+from rules.engine.repo import ROOT, Repo
+
+RULES = list(mig6.RULES)
+MODELS = "framework/database/migration_models.py"
+
+_MODELS_V1 = """
+from sqlalchemy import Boolean, Column, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+
+class Base:
+    pass
+
+
+class ArchivableMixin:
+    archived_note = Column(String)
+
+
+class Widget(ArchivableMixin, Base):
+    __tablename__ = "widgets"
+
+    id = Column(Integer, primary_key=True)
+    legacy_flag = Column(Boolean)
+    renamed_attr = Column("db_name", String)
+    title: Mapped[str] = mapped_column(String)
+    owner: Mapped[int]
+
+
+class Gadget(Base):
+    __tablename__ = "gadgets"
+
+    id = Column(Integer, primary_key=True)
+"""
+
+_CONTRACT = """
+def _migration_table(name, reason):
+    return (name, reason)
+
+
+def _migration_column(table_name, name, reason):
+    return (table_name, name, reason)
+
+
+EXTERNALLY_OWNED_OBJECTS = (
+    _migration_table("raw_events", "raw-SQL storage"),
+    _migration_column("gadgets", "search_vector", "generated column"),
+)
+"""
+
+
+def _revision(number: str, body: str, *, compatible: str = "True", extra: str = "") -> str:
+    upgrade = textwrap.indent(textwrap.dedent(body).strip(), "    ")
+    return "\n".join(
+        [
+            '"""Test revision."""',
+            "",
+            "from alembic import op",
+            "",
+            f'revision = "{number}_change"',
+            'down_revision = "0499_previous"',
+            "branch_labels = None",
+            "depends_on = None",
+            f"backward_compatible = {compatible}",
+            extra,
+            "",
+            "",
+            "def upgrade() -> None:",
+            upgrade,
+            "",
+            "",
+            "def downgrade() -> None:",
+            '    op.drop_table("widgets")',
+            "",
+        ]
+    )
+
+
+class GitTree:
+    """A git repository with a ``main`` branch, release tags and a feature branch off ``main``."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        root.mkdir(parents=True, exist_ok=True)
+        self.git("init", "-q", "-b", "main")
+        self.write(MODELS, _MODELS_V1)
+        self.write(mig6.CONTRACT, _CONTRACT)
+        self.commit("v1 models")
+        self.git("tag", "v1.0.0")
+
+    def git(self, *args: str) -> str:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        return subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, check=True, env=env).stdout
+
+    def write(self, path: str, text: str) -> None:
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(textwrap.dedent(text), encoding="utf-8")
+
+    def commit(self, message: str) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def branch(self) -> None:
+        self.git("checkout", "-q", "-b", "feature")
+
+    def add_revision(self, number: str, body: str, **kwargs: str) -> str:
+        path = f"{mig6.VERSIONS}/{number}_change.py"
+        self.write(path, _revision(number, body, **kwargs))
+        return path
+
+    def findings(self) -> list[tuple[str, str, int, str]]:
+        mig6.stable_schema.cache_clear()
+        found = core.collect(Repo(self.root), RULES)
+        return sorted((f.rule, f.path, f.line, f.message) for f in found)
+
+
+@pytest.fixture
+def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitTree:
+    monkeypatch.setenv("RULES_BASE_REF", "main")
+    return GitTree(tmp_path)
+
+
+# ------------------------------------------------------------------------------- MIG-6/drop-before-stable
+
+
+def test_a_drop_of_a_column_the_stable_release_still_maps_fails(tree: GitTree) -> None:
+    tree.branch()
+    path = tree.add_revision("0500", 'op.drop_column("widgets", "legacy_flag")')
+
+    found = tree.findings()
+
+    assert [(rule, p) for rule, p, _, _ in found] == [(mig6.DROP, path)]
+    message = found[0][3]
+    assert "widgets.legacy_flag" in message
+    assert "v1.0.0" in message
+    assert "after a stable release that no longer maps it" in message
+
+
+def test_a_drop_after_the_stable_release_unmapped_the_column_passes(tree: GitTree) -> None:
+    tree.write(MODELS, _MODELS_V1.replace("    legacy_flag = Column(Boolean)\n", ""))
+    tree.commit("stop mapping legacy_flag")
+    tree.git("tag", "v1.1.0")
+    tree.branch()
+    tree.add_revision("0500", 'op.drop_column("widgets", "legacy_flag")')
+
+    assert tree.findings() == []
+
+
+def test_a_pre_release_tag_is_not_the_stable_release(tree: GitTree) -> None:
+    tree.write(MODELS, _MODELS_V1.replace("    legacy_flag = Column(Boolean)\n", ""))
+    tree.commit("stop mapping legacy_flag")
+    tree.git("tag", "v1.1.0rc1")
+    tree.git("tag", "v1.1.0.dev1")
+    tree.branch()
+    tree.add_revision("0500", 'op.drop_column("widgets", "legacy_flag")')
+
+    found = tree.findings()
+
+    assert len(found) == 1
+    assert "v1.0.0" in found[0][3]
+
+
+@pytest.mark.parametrize(
+    ("body", "label"),
+    [
+        pytest.param('op.drop_table("gadgets")', "table gadgets", id="op-drop-table"),
+        pytest.param('op.execute("DROP TABLE IF EXISTS public.gadgets")', "table gadgets", id="sql-drop-table"),
+        pytest.param('op.rename_table("gadgets", "devices")', "table gadgets", id="rename-table"),
+        pytest.param(
+            'op.execute("ALTER TABLE widgets DROP COLUMN IF EXISTS archived_note")',
+            "widgets.archived_note",
+            id="mixin-column",
+        ),
+        pytest.param('op.drop_column("widgets", "db_name")', "widgets.db_name", id="explicit-column-name"),
+        pytest.param('op.drop_column("widgets", "owner")', "widgets.owner", id="bare-mapped-annotation"),
+        pytest.param(
+            'op.alter_column("widgets", "title", new_column_name="headline")', "widgets.title", id="rename-column"
+        ),
+        pytest.param(
+            'with op.batch_alter_table("widgets") as batch_op:\n    batch_op.drop_column("legacy_flag")',
+            "widgets.legacy_flag",
+            id="batch-alter",
+        ),
+        pytest.param('op.drop_table("raw_events")', "table raw_events", id="contract-table"),
+        pytest.param('op.drop_column("gadgets", "search_vector")', "gadgets.search_vector", id="contract-column"),
+    ],
+)
+def test_every_drop_form_is_checked(tree: GitTree, body: str, label: str) -> None:
+    tree.branch()
+    tree.add_revision("0500", body)
+
+    messages = [message for _, _, _, message in tree.findings()]
+
+    assert len(messages) == 1
+    assert f"drops {label}," in messages[0]
+
+
+def test_drops_resolved_through_loops_over_module_tuples_are_checked(tree: GitTree) -> None:
+    tree.branch()
+    tree.add_revision(
+        "0500",
+        """
+        for table, column, _type in _PAIRS:
+            op.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS {column}, DROP CONSTRAINT ck_{column}")
+        """,
+        extra=(
+            "import sqlalchemy as sa\n"
+            '_PAIRS = (("widgets", "legacy_flag", sa.Boolean()), ("gadgets", "unmapped", sa.Text()))'
+        ),
+    )
+
+    found = tree.findings()
+
+    assert [message.split(",")[0] for _, _, _, message in found] == ["drops widgets.legacy_flag"]
+
+
+def test_a_drop_whose_name_cannot_be_read_fails(tree: GitTree) -> None:
+    tree.branch()
+    tree.add_revision("0500", 'op.drop_column("widgets", compute_name())')
+
+    found = tree.findings()
+
+    assert len(found) == 1
+    assert "cannot read statically" in found[0][3]
+
+
+def test_drops_that_are_not_drops_and_downgrades_pass(tree: GitTree) -> None:
+    tree.branch()
+    tree.add_revision(
+        "0500",
+        """
+        op.execute("ALTER TABLE widgets DROP CONSTRAINT ck_widgets_flag")
+        op.execute("ALTER TABLE widgets ALTER COLUMN title DROP DEFAULT, ALTER COLUMN title DROP NOT NULL")
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS ix_widgets_legacy_flag")
+        op.execute("DROP TRIGGER IF EXISTS widgets_sync ON widgets")
+        op.drop_constraint("ck_widgets_flag", "widgets", type_="check")
+        op.create_table("devices")
+        op.drop_table("devices")
+        """,
+    )
+
+    assert tree.findings() == []  # the downgrade's op.drop_table("widgets") is not read
+
+
+def test_merged_revisions_are_exempt(tree: GitTree) -> None:
+    tree.add_revision("0500", 'op.drop_column("widgets", "legacy_flag")', compatible="False")
+    tree.commit("already merged")
+    tree.branch()
+
+    assert tree.findings() == []
+
+
+def test_a_missing_stable_tag_fails_instead_of_skipping(tree: GitTree) -> None:
+    tree.git("tag", "-d", "v1.0.0")
+    tree.branch()
+    tree.add_revision("0500", 'op.drop_column("widgets", "legacy_flag")')
+
+    found = tree.findings()
+
+    assert len(found) == 1
+    assert found[0][0] == mig6.DROP
+    assert "cannot check against the stable release" in found[0][3]
+
+
+def test_a_shallow_clone_without_tags_fetches_the_stable_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RULES_BASE_REF", "main")
+    origin = GitTree(tmp_path / "origin")
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--no-tags", "--depth", "1", f"file://{origin.root}", str(clone)],
+        check=True,
+        capture_output=True,
+    )
+    tree = GitTree.__new__(GitTree)
+    tree.root = clone
+    assert tree.git("tag", "--list") == ""
+    tree.branch()
+    tree.add_revision("0500", 'op.drop_column("widgets", "legacy_flag")')
+
+    found = tree.findings()
+
+    assert len(found) == 1
+    assert "v1.0.0 still maps" in found[0][3]
+    assert tree.git("tag", "--list").split() == ["v1.0.0"]
+
+
+# ------------------------------------------------------------------------------ MIG-6/incompatible-reason
+
+
+def test_an_incompatible_revision_without_a_reason_fails(tree: GitTree) -> None:
+    tree.branch()
+    path = tree.add_revision("0500", 'op.create_table("devices")', compatible="False")
+
+    assert tree.findings() == [
+        (mig6.REASON, path, 9, "backward_compatible = False without a module-level incompatible_reason string")
+    ]
+
+
+def test_an_incompatible_revision_with_an_approved_reason_passes(tree: GitTree) -> None:
+    tree.branch()
+    tree.add_revision(
+        "0500",
+        'op.create_table("devices")',
+        compatible="False",
+        extra=(
+            'incompatible_reason = "Repairs rows the previous release corrupts on every write, so no compatible '
+            'expand step can exist; approved by tobi"'
+        ),
+    )
+
+    assert tree.findings() == []
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        pytest.param(
+            "Repairs rows the previous release corrupts on every write, so no compatible step can exist",
+            "incompatible_reason does not name who approved it",
+            id="no-approver",
+        ),
+        pytest.param("approved by tobi", "incompatible_reason does not explain why", id="no-explanation"),
+    ],
+)
+def test_an_incomplete_reason_fails(tree: GitTree, reason: str, message: str) -> None:
+    tree.branch()
+    tree.add_revision(
+        "0500", 'op.create_table("devices")', compatible="False", extra=f"incompatible_reason = {reason!r}"
+    )
+
+    found = tree.findings()
+
+    assert len(found) == 1
+    assert found[0][0] == mig6.REASON
+    assert message in found[0][3]
+
+
+# --------------------------------------------------------------------------- #3276 replayed against v0.8.0
+
+
+_0480 = ROOT / "migrations/versions/0480_drop_legacy_lifecycle_columns.py"
+
+
+@pytest.mark.release_history
+def test_revision_0480_would_have_failed_against_v0_8_0() -> None:
+    tree = ast.parse(_0480.read_text(encoding="utf-8"))
+    schema = mig6.stable_schema(ROOT, "v0.8.0")
+
+    drops = list(mig6.drop_findings_for("0480", tree, schema))
+    reasons = list(mig6.reason_findings_for("0480", tree))
+
+    dropped = sorted(finding.message.split(",")[0].removeprefix("drops ") for finding in drops)
+    assert dropped == [
+        "custom_api_integrations.deleted_at",
+        "custom_api_integrations.is_active",
+        "llm_configurations.deleted_at",
+        "llm_configurations.is_active",
+        "slack_installations.disabled_at",
+        "slack_installations.is_enabled",
+    ]
+    assert all("v0.8.0 still maps" in finding.message for finding in drops)
+    assert [finding.rule for finding in reasons] == [mig6.REASON]
+
+
+def test_the_real_tree_adds_no_violations() -> None:
+    assert core.collect(Repo(ROOT), RULES) == []
