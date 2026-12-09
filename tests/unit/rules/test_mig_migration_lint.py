@@ -117,6 +117,43 @@ def test_function_local_imports_of_live_code_are_reported(tmp_path: Path) -> Non
     assert _rules(tmp_path, body) == ["MIG-5/imports"]
 
 
+@pytest.mark.parametrize("table", mig.HOT_TABLES)
+def test_every_hot_table_rejects_a_single_statement_rewrite(tmp_path: Path, table: str) -> None:
+    body = _GOOD.replace(
+        '    op.execute("CREATE INDEX ix_widgets_raw ON widgets (id)")', f'    op.execute("UPDATE {table} SET x = 1")'
+    )
+    assert _rules(tmp_path, body) == ["MIG-5/hot-table"]
+
+
+_BATCHED = (
+    "    backfill_v1.run_batched(\n"
+    '        "fill_kind",\n'
+    '        "WITH batch AS (SELECT id FROM conversation_parts WHERE id > :after ORDER BY id LIMIT :batch_size) "\n'
+    "        \"UPDATE conversation_parts p SET kind = 'message' FROM batch WHERE p.id = batch.id RETURNING p.id\",\n"
+    '        start_after="",\n'
+    "    )"
+)
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [("", []), ('\n    op.execute("DELETE FROM conversation_parts WHERE kind IS NULL")', ["MIG-5/hot-table"])],
+)
+def test_backfill_v1_covers_only_the_statement_it_is_given(tmp_path: Path, extra: str, expected: list[str]) -> None:
+    body = _GOOD.replace(
+        "from migrations import online_index_v1", "from migrations import backfill_v1, online_index_v1"
+    )
+    body = body.replace('    op.execute("CREATE INDEX ix_widgets_raw ON widgets (id)")', _BATCHED + extra)
+    assert _rules(tmp_path, body) == expected
+
+
+def test_hot_table_history_names_merged_revisions_that_still_rewrite_the_table() -> None:
+    repo = Repo()
+    for revision, table in mig.HOT_TABLE_HISTORY:
+        tree = repo.source(f"{mig.VERSIONS}/{revision}.py").tree
+        assert any(table in message for _, message in mig.hot_table(tree)), (revision, table)
+
+
 def test_file_names_must_be_numbered_slugs(tmp_path: Path) -> None:
     body = _GOOD.replace('revision = "0454_widget_flags"', 'revision = "0454_Widget"')
     assert "MIG-2/naming" in _rules(tmp_path, body, name="0454_Widget.py")

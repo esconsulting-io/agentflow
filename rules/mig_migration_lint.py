@@ -13,7 +13,8 @@ change, so these rules read only revisions numbered above ``WATERMARK``. Every n
   modules (``migrations/*.py``, imported by revisions and hash-locked with them) are linted at every revision number,
   because a helper's live import changes what historical revisions compute. The Alembic runner modules in
   ``RUNNER_MODULES`` are exempt: no revision imports them, and they read operator settings and ORM metadata.
-- MIG-5/hot-table: never ``UPDATE``/``DELETE`` a hot table in one statement inside the DDL revision.
+- MIG-5/hot-table: never ``UPDATE``/``DELETE`` a hot table in one statement; pass the statement to
+  ``migrations.backfill_v1.run_batched`` (keyset batches, each committed on its own), ideally in its own revision.
 - MIG-5/retired-helper: a revision after ``RETIRED_HELPERS``' cut-over revision in the chain (``down_revision`` order,
   not file number) never imports that frozen helper; it imports its successor. A whole-tree ``Script``.
 
@@ -37,7 +38,41 @@ from rules.engine.repo import Repo
 VERSIONS = "migrations/versions"
 # Revisions numbered at or below this are frozen history and are not linted.
 WATERMARK = 453
-HOT_TABLES = ("conversation_parts", "conversations", "llm_usage_events", "kb_chunks")
+# Tables that grow with traffic (framework/database/table_lifecycle.py growth classes; see migrations/README.md).
+HOT_TABLES = (
+    # one or more rows per provider request
+    "llm_usage_events",
+    "llm_request_snapshots",
+    "provider_attempt_evidence",
+    "provider_attempt_transitions",
+    "funder_attempt_bindings",
+    # one or more rows per conversation turn or agent run
+    "conversations",
+    "conversation_parts",
+    "conversation_runs",
+    "execution_metrics",
+    "memories",
+    "tool_operation_receipts",
+    # one row per scheduler tick or background job
+    "scheduled_job_executions",
+    "batch_jobs",
+    "batch_job_items",
+    # knowledge-base content
+    "kb_documents",
+    "kb_chunks",
+    # inbound integration traffic and uploads
+    "slack_event_receipts",
+    "attachments",
+)
+# Merged, hash-locked revisions that rewrite a table which only joined HOT_TABLES after they merged (CQ-090 grew the
+# list from 4 to 18 tables). Their bytes cannot change to carry a waiver, so each (revision, table) pair is listed here
+# with its waiver case; the set is closed: a new revision names its case on the statement instead.
+HOT_TABLE_HISTORY = {
+    # downgrade(): labels only the batch jobs the newer release wrote without a tenant key (bounded-rows).
+    ("0479_drop_tenant_labels", "batch_jobs"),
+}
+# A hot-table statement passed (as the second argument or ``statement=``) to one of these calls is batched.
+BATCHED_REWRITE_CALLS = frozenset({"backfill_v1.run_batched", "run_batched"})
 FORBIDDEN_IMPORT_ROOTS = frozenset({"framework", "app", "config", "tools"})
 
 SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
@@ -229,9 +264,36 @@ def timeout(tree: ast.Module) -> Iterator[tuple[int, str]]:
             yield line, "sets lock_timeout/statement_timeout inside a revision"
 
 
-def hot_table(tree: ast.Module) -> Iterator[tuple[int, str]]:
-    for line, text in _strings(tree):
+def _batched_strings(tree: ast.Module) -> set[int]:
+    """ids of the string nodes handed to ``backfill_v1.run_batched`` as its statement."""
+    batched: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _call_name(node) in BATCHED_REWRITE_CALLS:
+            statement = _arg(node, 1, "statement")
+            if statement is not None:
+                batched.update(
+                    id(child) for child in ast.walk(statement) if isinstance(child, ast.Constant | ast.JoinedStr)
+                )
+    return batched
+
+
+def hot_table(tree: ast.Module, revision: str = "") -> Iterator[tuple[int, str]]:
+    batched = _batched_strings(tree)
+    for node in ast.walk(tree):
+        if id(node) in batched:
+            continue
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            line, text = node.lineno, node.value
+        elif isinstance(node, ast.JoinedStr):
+            line, text = (
+                node.lineno,
+                "".join(str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values),
+            )
+        else:
+            continue
         for match in _SQL_HOT_WRITE.finditer(text):
+            if (revision, match.group("table").lower()) in HOT_TABLE_HISTORY:
+                continue
             yield line, f"rewrites hot table {match.group('table')!r} in one statement"
 
 
@@ -241,6 +303,11 @@ def _per_file(lint):
             yield from lint(file.tree)
 
     return check
+
+
+def _hot_table_check(file: SourceFile) -> Iterator[tuple[int, str]]:
+    if above_watermark(file.path):
+        yield from hot_table(file.tree, Path(file.path).stem)
 
 
 def naming_findings(repo: Repo) -> Iterator[Finding]:
@@ -418,7 +485,7 @@ RULES = [
     Rule(
         id=HOT_TABLE,
         title="single-statement rewrite of a hot table",
-        detector=Visitor(_per_file(hot_table)),
+        detector=Visitor(_hot_table_check),
         scope=SCOPE,
         fixtures="mig_lint_hot_table",
         waiver_cases={
@@ -428,10 +495,11 @@ RULES = [
             ),
         },
         fix=(
-            "Rewrite hot tables with a batched, resumable backfill in its own revision, not one statement inside the "
-            "DDL transaction."
+            "Pass the statement to `backfill_v1.run_batched(name, statement, start_after=...)` "
+            "(migrations/backfill_v1.py: keyset batches committed one by one, resumable), in its own revision after "
+            "the DDL."
         ),
-        example="rules/fixtures/mig_lint_hot_table/good/batched_backfill.py",
+        example="rules/fixtures/mig_lint_hot_table/good/run_batched.py",
         rationale=(
             f"{', '.join(HOT_TABLES)} grow without bound per tenant; one UPDATE/DELETE over them inside the DDL "
             "transaction locks every row it touches until the whole deploy commits. " + _HISTORY

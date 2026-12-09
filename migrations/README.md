@@ -34,20 +34,36 @@ a `downgrade()` that inverts the revision or raises
 `IrreversibleMigration(reason)` (`migrations/irreversible.py`), indexes on
 existing tables built with `migrations/online_index_v1.py`, no
 `lock_timeout`/`statement_timeout` settings, no `framework`/`app`/`config`/
-`tools` imports, and no single-statement `UPDATE`/`DELETE` of
-`conversation_parts`, `conversations`, `llm_usage_events` or `kb_chunks`.
+`tools` imports, and no single-statement `UPDATE`/`DELETE` of a hot table
+(`HOT_TABLES` in `rules/mig_migration_lint.py`: the per-request ledgers, the
+per-turn conversation tables, the job journals, KB content and inbound
+receipts) unless the statement goes through `backfill_v1.run_batched`.
 A justified exception names one of the cases the rule declares, on the reported
 line or a comment line above it: `# allow[MIG-4/online-index:empty-table]: <reason>`
 or `# allow[MIG-5/hot-table:bounded-rows]: <reason>` (`make rules-explain ID=MIG-4`
 lists them). The old `# migration-lint: allow <RULE> <reason>` pragma names no
-case, so it now fails. `irreversible.py` and `online_index_v1.py` are imported by
-revisions, so they are append-only: a change ships as a new `_v2` module.
+case, so it now fails. `irreversible.py`, `online_index_v1.py` and `backfill_v1.py`
+are imported by revisions, so they are append-only: a change ships as a new `_v2`
+module.
 
 `model_retirement.py` is frozen for pre-0480 history: it reads
 `llm_configurations.deleted_at`, which `0480_drop_legacy_lifecycle_columns`
 replaced with `archived_at`. New retirement revisions use
 `model_retirement_v2.py` (same API); MIG-5/retired-helper fails any revision
 after 0480 in the chain that imports the frozen module.
+
+### Rewriting data in a hot table
+
+Split the change into two revisions. The first holds the DDL only (a nullable
+column, a new table, an index built `CONCURRENTLY`) and commits in seconds. The
+second rewrites the rows with `backfill_v1.run_batched(name, statement,
+start_after=...)`: the statement selects at most `:batch_size` keys after
+`:after` in key order, rewrites them and returns their keys, and its predicate
+skips rows it already rewrote. Each batch commits on its own inside an
+autocommit block, so a timeout or crash keeps the finished batches and a rerun
+continues from there; progress is logged as it goes. Pass the statement string
+directly to `run_batched` so the lint can see it is batched. When the rewrite
+would still take too long for a deploy, make it a post-deploy job instead.
 
 ## Multi-head resolution
 

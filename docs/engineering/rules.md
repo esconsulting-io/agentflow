@@ -3134,9 +3134,35 @@ LOCK_TIMEOUT = settings.AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS
 - Detector: visitor in `rules/mig_migration_lint.py`
 - Scope: migrations/versions/*.py
 - Waiver: `# allow[MIG-5/hot-table:<case>]: <reason>` on the line or the comment line above; allowed cases: `bounded-rows`: the WHERE clause selects a fixed, known-small set of rows (a handful of keys, or rows this release just inserted), so the statement cannot hold the DDL transaction's locks for long. A waiver without an allowed case is debt (a violation).
-- Why: conversation_parts, conversations, llm_usage_events, kb_chunks grow without bound per tenant; one UPDATE/DELETE over them inside the DDL transaction locks every row it touches until the whole deploy commits. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
-- Fix: Rewrite hot tables with a batched, resumable backfill in its own revision, not one statement inside the DDL transaction.
-- Good example in the tree: `rules/fixtures/mig_lint_hot_table/good/batched_backfill.py`
+- Why: llm_usage_events, llm_request_snapshots, provider_attempt_evidence, provider_attempt_transitions, funder_attempt_bindings, conversations, conversation_parts, conversation_runs, execution_metrics, memories, tool_operation_receipts, scheduled_job_executions, batch_jobs, batch_job_items, kb_documents, kb_chunks, slack_event_receipts, attachments grow without bound per tenant; one UPDATE/DELETE over them inside the DDL transaction locks every row it touches until the whole deploy commits. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
+- Fix: Pass the statement to `backfill_v1.run_batched(name, statement, start_after=...)` (migrations/backfill_v1.py: keyset batches committed one by one, resumable), in its own revision after the DDL.
+- Good example in the tree: `rules/fixtures/mig_lint_hot_table/good/run_batched.py`
+
+Violation (`migrations/versions/0901_part_kind_fill.py`):
+
+```python
+from alembic import op
+
+from migrations import backfill_v1
+from migrations.irreversible import IrreversibleMigration
+
+revision = "0901_part_kind_fill"
+down_revision = "0900_part_kind"
+
+
+def upgrade() -> None:
+    backfill_v1.run_batched(
+        "0901_part_kind_fill",
+        "WITH batch AS (SELECT id FROM conversation_parts WHERE id > :after ORDER BY id LIMIT :batch_size) "
+        "UPDATE conversation_parts p SET kind = 'message' FROM batch WHERE p.id = batch.id RETURNING p.id",
+        start_after="",
+    )
+    op.execute("DELETE FROM memories WHERE kind IS NULL")
+
+
+def downgrade() -> None:
+    raise IrreversibleMigration("the filled kinds are indistinguishable from written ones")
+```
 
 Violation (`migrations/versions/0900_part_status.py`):
 
@@ -3190,6 +3216,30 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_column("conversation_parts", "status")
+```
+
+Compliant (`migrations/versions/0901_part_kind_fill.py`):
+
+```python
+from migrations import backfill_v1
+from migrations.irreversible import IrreversibleMigration
+
+revision = "0901_part_kind_fill"
+down_revision = "0900_part_kind"
+
+
+def upgrade() -> None:
+    backfill_v1.run_batched(
+        "0901_part_kind_fill",
+        "WITH batch AS ("
+        " SELECT id FROM conversation_parts WHERE id > :after AND kind IS NULL ORDER BY id LIMIT :batch_size"
+        ") UPDATE conversation_parts p SET kind = 'message' FROM batch WHERE p.id = batch.id RETURNING p.id",
+        start_after="",
+    )
+
+
+def downgrade() -> None:
+    raise IrreversibleMigration("the filled kinds are indistinguishable from written ones")
 ```
 
 <a id="mig_5_retired_helper"></a>
