@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -27,6 +27,11 @@ from framework.services._scoped_storage_common import (
 )
 from framework.services.catalog_ownership import CatalogOwnershipUnavailable, require_catalog_writes_available
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
 
 SCOPED_RESOURCE_BINDING_ACTIONS = frozenset({"add", "remove", "override"})
 SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
@@ -228,6 +233,7 @@ class ScopedResourceBindingService:
         inheritance_policy: str = "inherit",
         included_external_scope_ids: Sequence[object] | None = None,
         excluded_external_scope_ids: Sequence[object] | None = None,
+        session: AsyncSession | None = None,
     ) -> ScopedResourceBinding:
         provider = validate_key(provider, "provider")
         scope_type = validate_key(scope_type, "scope_type")
@@ -243,7 +249,7 @@ class ScopedResourceBindingService:
         ):
             raise ValueError("Catalog creation ownership receipts are internal and immutable.")
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as session:
             await _guard_unclassified_creation_receipts(
                 session,
                 [
@@ -268,7 +274,6 @@ class ScopedResourceBindingService:
                 included_external_scope_ids=included_external_scope_ids,
                 excluded_external_scope_ids=excluded_external_scope_ids,
             )
-            await session.commit()
             return binding
 
     async def get_binding(
@@ -279,6 +284,7 @@ class ScopedResourceBindingService:
         scope_id: str,
         resource_type: str,
         resource_id: str,
+        session: AsyncSession | None = None,
     ) -> ScopedResourceBinding | None:
         provider = validate_key(provider, "provider")
         scope_type = validate_key(scope_type, "scope_type")
@@ -287,8 +293,8 @@ class ScopedResourceBindingService:
         resource_id = validate_required_string(resource_id, "resource_id")
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.select(ScopedResourceBindingModel).where(
                     ScopedResourceBindingModel.provider == provider,
                     ScopedResourceBindingModel.scope_type == scope_type,
@@ -308,6 +314,7 @@ class ScopedResourceBindingService:
         scope_id: str | None = None,
         resource_type: str | None = None,
         resource_id: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ScopedResourceBinding]:
         conditions = []
         if provider is not None:
@@ -335,8 +342,8 @@ class ScopedResourceBindingService:
         )
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(stmt)
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(stmt)
             return [_binding_from_model(row) for row in result.scalars().all()]
 
     async def list_bindings_for_path(
@@ -345,6 +352,7 @@ class ScopedResourceBindingService:
         provider: str,
         path: list[ScopeRef] | tuple[ScopeRef, ...],
         resource_type: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ScopedResourceBinding]:
         provider = validate_key(provider, "provider")
         normalized_path = validate_scope_path(provider=provider, path=path)
@@ -369,8 +377,8 @@ class ScopedResourceBindingService:
         )
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(stmt)
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(stmt)
             rows_by_scope: dict[tuple[str, str], list[ScopedResourceBinding]] = {key: [] for key in scope_keys}
             for row in result.scalars().all():
                 rows_by_scope[(row.scope_type, row.scope_id)].append(_binding_from_model(row))
@@ -385,6 +393,7 @@ class ScopedResourceBindingService:
         scope_id: str,
         resource_type: str,
         resource_id: str,
+        session: AsyncSession | None = None,
     ) -> bool:
         provider = validate_key(provider, "provider")
         scope_type = validate_key(scope_type, "scope_type")
@@ -402,7 +411,7 @@ class ScopedResourceBindingService:
         stmt = sa.delete(ScopedResourceBindingModel).where(*conditions).returning(ScopedResourceBindingModel.id)
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as session:
             await _guard_unclassified_creation_receipts(session, conditions, resource_type)
             result = await session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
@@ -413,7 +422,6 @@ class ScopedResourceBindingService:
                     scope_type=scope_type,
                     scope_id=scope_id,
                 )
-            await session.commit()
             return deleted_id is not None
 
     async def clear_scope_bindings(
@@ -423,6 +431,7 @@ class ScopedResourceBindingService:
         scope_type: str,
         scope_id: str,
         resource_type: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         provider = validate_key(provider, "provider")
         scope_type = validate_key(scope_type, "scope_type")
@@ -440,7 +449,7 @@ class ScopedResourceBindingService:
         stmt = sa.delete(ScopedResourceBindingModel).where(*conditions).returning(ScopedResourceBindingModel.id)
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as session:
             await _guard_unclassified_creation_receipts(session, conditions, resource_type)
             result = await session.execute(stmt)
             deleted_ids = result.scalars().all()
@@ -451,5 +460,4 @@ class ScopedResourceBindingService:
                     scope_type=scope_type,
                     scope_id=scope_id,
                 )
-            await session.commit()
             return len(deleted_ids)

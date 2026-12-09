@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 import sqlalchemy as sa
@@ -28,6 +28,10 @@ from framework.services._scoped_storage_common import (
     validate_scope_path,
 )
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class ScopedConfigConflictError(RuntimeError):
@@ -142,6 +146,7 @@ class ScopedConfigOverrideService:
         user_id: str | None = None,
         request_id: str | None = None,
         reason: str = "Administrative scoped configuration update",
+        session: AsyncSession | None = None,
     ) -> ScopedConfigOverride:
         provider = validate_key(provider, "provider")
         scope_type = validate_key(scope_type, "scope_type")
@@ -174,14 +179,14 @@ class ScopedConfigOverrideService:
         ).returning(ScopedConfigOverrideModel)
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as write_session:
             await validate_scope_writes_in_session(
-                session,
+                write_session,
                 (ScopeWriteRequest(scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)),),
             )
-            await self._lock(session, provider, scope_type, scope_id)
+            await self._lock(write_session, provider, scope_type, scope_id)
             old = (
-                await session.execute(
+                await write_session.execute(
                     sa.select(
                         ScopedConfigOverrideModel.override_document, ScopedConfigOverrideModel.lock_version
                     ).where(
@@ -198,10 +203,10 @@ class ScopedConfigOverrideService:
             self._validate_changes(
                 ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id), old_document, override_document
             )
-            result = await session.execute(stmt)
+            result = await write_session.execute(stmt)
             row = result.scalar_one()
             changes = await self._prepare_changes(
-                session,
+                write_session,
                 provider=provider,
                 scope_type=scope_type,
                 scope_id=scope_id,
@@ -212,14 +217,15 @@ class ScopedConfigOverrideService:
                 reason=reason,
             )
             await revoke_runtime_snapshots_for_scope_in_session(
-                session,
+                write_session,
                 provider=provider,
                 scope_type=scope_type,
                 scope_id=scope_id,
             )
-            await session.commit()
-            result_override = _override_from_model(row)
-        await self._deliver_changes(db, changes)
+        result_override = _override_from_model(row)
+        if session is None:
+            # A joined caller commits later; the financial worker delivers its durable changes after that commit.
+            await self._deliver_changes(db, changes)
         return result_override
 
     async def patch_override_section(
@@ -235,6 +241,7 @@ class ScopedConfigOverrideService:
         user_id: str | None = None,
         request_id: str | None = None,
         reason: str = "Administrative scoped configuration update",
+        session: AsyncSession | None = None,
     ) -> ScopedConfigOverride:
         """CAS-patch one section while preserving unrelated scoped settings."""
 
@@ -249,15 +256,15 @@ class ScopedConfigOverrideService:
             raise ValueError("expected_lock_version must be non-negative")
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as write_session:
             await validate_scope_writes_in_session(
-                session,
+                write_session,
                 (ScopeWriteRequest(scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)),),
             )
-            await self._lock(session, provider, scope_type, scope_id)
-            row = (
+            await self._lock(write_session, provider, scope_type, scope_id)
+            row: Any = (
                 (
-                    await session.execute(
+                    await write_session.execute(
                         sa.select(ScopedConfigOverrideModel)
                         .where(
                             ScopedConfigOverrideModel.provider == provider,
@@ -285,7 +292,7 @@ class ScopedConfigOverrideService:
                     updated_by_user_id=user_id,
                     lock_version=1,
                 )
-                session.add(row)
+                write_session.add(row)
             else:
                 if int(row.lock_version) != expected_lock_version:
                     raise ScopedConfigConflictError("Scoped configuration changed; reload before saving")
@@ -315,14 +322,13 @@ class ScopedConfigOverrideService:
             )
             row.override_document = document
             try:
-                await session.flush()
+                await write_session.flush()
             except IntegrityError as exc:
-                await session.rollback()
                 if creating:
                     raise ScopedConfigConflictError("Scoped configuration changed; reload before saving") from exc
                 raise
             changes = await self._prepare_changes(
-                session,
+                write_session,
                 provider=provider,
                 scope_type=scope_type,
                 scope_id=scope_id,
@@ -333,14 +339,15 @@ class ScopedConfigOverrideService:
                 reason=reason,
             )
             await revoke_runtime_snapshots_for_scope_in_session(
-                session,
+                write_session,
                 provider=provider,
                 scope_type=scope_type,
                 scope_id=scope_id,
             )
-            await session.commit()
-            result_override = _override_from_model(row)
-        await self._deliver_changes(db, changes)
+        result_override = _override_from_model(row)
+        if session is None:
+            # A joined caller commits later; the financial worker delivers its durable changes after that commit.
+            await self._deliver_changes(db, changes)
         return result_override
 
     async def get_override(
@@ -349,14 +356,15 @@ class ScopedConfigOverrideService:
         provider: str,
         scope_type: str,
         scope_id: str,
+        session: AsyncSession | None = None,
     ) -> ScopedConfigOverride | None:
         provider = validate_key(provider, "provider")
         scope_type = validate_key(scope_type, "scope_type")
         scope_id = validate_required_string(scope_id, "scope_id")
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.select(ScopedConfigOverrideModel).where(
                     ScopedConfigOverrideModel.provider == provider,
                     ScopedConfigOverrideModel.scope_type == scope_type,
@@ -371,6 +379,7 @@ class ScopedConfigOverrideService:
         *,
         provider: str,
         path: list[ScopeRef] | tuple[ScopeRef, ...],
+        session: AsyncSession | None = None,
     ) -> list[ScopedConfigOverride]:
         provider = validate_key(provider, "provider")
         normalized_path = validate_scope_path(provider=provider, path=path)
@@ -384,8 +393,8 @@ class ScopedConfigOverrideService:
         )
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            result = await session.execute(stmt)
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(stmt)
             rows_by_scope = {
                 (row.scope_type, row.scope_id): _override_from_model(row) for row in result.scalars().all()
             }
@@ -401,6 +410,7 @@ class ScopedConfigOverrideService:
         user_id: str | None = None,
         request_id: str | None = None,
         reason: str = "Administrative scoped configuration removal",
+        session: AsyncSession | None = None,
     ) -> bool:
         provider = validate_key(provider, "provider")
         scope_type = validate_key(scope_type, "scope_type")
@@ -417,14 +427,14 @@ class ScopedConfigOverrideService:
         )
 
         db = await self._database_provider()
-        async with db.async_session_factory() as session:
-            await self._lock(session, provider, scope_type, scope_id)
-            result = await session.execute(stmt)
+        async with write_scope(db, session) as write_session:
+            await self._lock(write_session, provider, scope_type, scope_id)
+            result = await write_session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
             changes = ()
             if deleted_id is not None:
                 changes = await self._prepare_changes(
-                    session,
+                    write_session,
                     provider=provider,
                     scope_type=scope_type,
                     scope_id=scope_id,
@@ -435,11 +445,12 @@ class ScopedConfigOverrideService:
                     reason=reason,
                 )
                 await revoke_runtime_snapshots_for_scope_in_session(
-                    session,
+                    write_session,
                     provider=provider,
                     scope_type=scope_type,
                     scope_id=scope_id,
                 )
-            await session.commit()
-        await self._deliver_changes(db, changes)
+        if session is None:
+            # A joined caller commits later; the financial worker delivers its durable changes after that commit.
+            await self._deliver_changes(db, changes)
         return deleted_id is not None

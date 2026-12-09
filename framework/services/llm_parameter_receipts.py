@@ -1,11 +1,14 @@
 """Content-free, per-provider-call parameters retained with the owning conversation."""
 
+from collections.abc import Sequence
 import hashlib
 import json
 from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
@@ -13,6 +16,7 @@ from framework.json_types import JsonObject
 from framework.llm.response_formats import validate_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.models.saved_agent_definition import SavedAgentDefinition
+from framework.utils.db_session import session_scope, write_scope
 
 
 class LLMRequestParameters(BaseModel):
@@ -86,7 +90,9 @@ def parameters_from_request(params: JsonObject) -> LLMRequestParameters:
     )
 
 
-async def record_parameters(*, tenant_id: str, context: Any, usage_event_key: str, params: JsonObject) -> None:
+async def record_parameters(
+    *, tenant_id: str, context: Any, usage_event_key: str, params: JsonObject, session: AsyncSession | None = None
+) -> None:
     conversation_id = getattr(context, "conversation_id", None)
     call_id = getattr(context, "call_id", None)
     if not conversation_id or not call_id:
@@ -101,7 +107,7 @@ async def record_parameters(*, tenant_id: str, context: Any, usage_event_key: st
     )
     async with tenant_context(tenant_id):
         db = await get_database()
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(db, session) as session:
             inserted = await session.scalar(
                 text("""
                     INSERT INTO llm_parameter_receipts (
@@ -147,13 +153,15 @@ async def retain_parameters(*, tenant_id: str | None, context: Any, usage_event_
         )
 
 
-async def get_final_saved_agent_definition(conversation_id: str, call_id: str) -> SavedAgentDefinition | None:
+async def get_final_saved_agent_definition(
+    conversation_id: str, call_id: str, *, session: AsyncSession | None = None
+) -> SavedAgentDefinition | None:
     """Use only the unique final successful request for this exact execution, never its children or current agent."""
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     text("""
                         SELECT u.created_at,p.saved_agent_id,p.saved_agent_revision
                         FROM llm_usage_events u
@@ -177,12 +185,14 @@ async def get_final_saved_agent_definition(conversation_id: str, call_id: str) -
     return SavedAgentDefinition(agent_id=latest["saved_agent_id"], revision=latest["saved_agent_revision"])
 
 
-async def get_parameters(conversation_id: str, call_id: str | None = None) -> list[LLMRequestParameters | None]:
+async def get_parameters(
+    conversation_id: str, call_id: str | None = None, *, session: AsyncSession | None = None
+) -> list[LLMRequestParameters | None]:
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     text("""
                 SELECT p.model_id,p.temperature,p.max_tokens,p.top_p,p.frequency_penalty,p.presence_penalty,
                        p.response_format_type,p.response_format_sha256
@@ -201,17 +211,14 @@ async def get_parameters(conversation_id: str, call_id: str | None = None) -> li
     return [None if row["model_id"] is None else LLMRequestParameters.model_validate(dict(row)) for row in rows]
 
 
-async def backfill_parameter_page(
-    *, after: str | None, page_size: int = 200, apply: bool = False
-) -> ParameterBackfillPage:
-    """Inspect one indexed page, release source locks, then commit its verified scalar projection."""
-    if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1000:
-        raise ValueError("page_size must be between 1 and 1000")
-    db = await get_database()
+async def _read_backfill_page(
+    db: Any, *, after: str | None, page_size: int, session: AsyncSession | None = None
+) -> Sequence[RowMapping]:
+    """Read one snapshot page in its own short-timeout transaction (a joined caller's when ``session`` is given)."""
     cursor_filter = "WHERE usage_event_key > :after" if after is not None else ""
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as session:
         await apply_profile(session, TimeoutProfile.MAINTENANCE_PAGE)
-        rows = (
+        return (
             (
                 await session.execute(
                     text(f"""
@@ -236,6 +243,60 @@ async def backfill_parameter_page(
             .mappings()
             .all()
         )
+
+
+async def _retain_backfill_rows(
+    db: Any, values: list[dict[str, Any]], *, apply: bool, session: AsyncSession | None = None
+) -> None:
+    """Insert (when ``apply``) and verify one page's projection in a short-timeout transaction."""
+    async with write_scope(db, session) as session:
+        await apply_profile(session, TimeoutProfile.MAINTENANCE_PAGE)
+        if apply:
+            await session.execute(
+                text("""
+                INSERT INTO llm_parameter_receipts (
+                    usage_event_key,conversation_id,call_id,model_id,created_at,temperature,max_tokens,top_p,
+                    frequency_penalty,presence_penalty,response_format_type,response_format_sha256
+                ) SELECT * FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(
+                    usage_event_key text,conversation_id varchar(255),call_id text,model_id varchar(255),
+                    created_at timestamptz,temperature double precision,max_tokens integer,top_p double precision,
+                    frequency_penalty double precision,presence_penalty double precision,
+                    response_format_type varchar(16),response_format_sha256 char(64)
+                ) ON CONFLICT(usage_event_key) DO NOTHING
+            """),
+                {"rows": json.dumps(values)},
+            )
+        retained = (
+            (
+                await session.execute(
+                    text("""
+            SELECT * FROM llm_parameter_receipts WHERE usage_event_key=ANY(CAST(:keys AS text[]))
+        """),
+                    {"keys": [row["usage_event_key"] for row in values]},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        by_key = {row["usage_event_key"]: row for row in retained}
+        if any(
+            (apply or value["usage_event_key"] in by_key)
+            and any(
+                by_key[value["usage_event_key"]][key] != field for key, field in value.items() if key != "created_at"
+            )
+            for value in values
+        ):
+            raise ValueError("Existing retained parameters differ from their historical snapshot")
+
+
+async def backfill_parameter_page(
+    *, after: str | None, page_size: int = 200, apply: bool = False
+) -> ParameterBackfillPage:
+    """Inspect one indexed page, release source locks, then commit its verified scalar projection."""
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1000:
+        raise ValueError("page_size must be between 1 and 1000")
+    db = await get_database()
+    rows = await _read_backfill_page(db, after=after, page_size=page_size)
     # Hash/validate potentially large historical schemas without holding a database connection or lock.
     values = []
     for row in rows:
@@ -255,46 +316,7 @@ async def backfill_parameter_page(
             }
         )
     if values:
-        async with db.async_session_factory() as session, session.begin():
-            await apply_profile(session, TimeoutProfile.MAINTENANCE_PAGE)
-            if apply:
-                await session.execute(
-                    text("""
-                    INSERT INTO llm_parameter_receipts (
-                        usage_event_key,conversation_id,call_id,model_id,created_at,temperature,max_tokens,top_p,
-                        frequency_penalty,presence_penalty,response_format_type,response_format_sha256
-                    ) SELECT * FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(
-                        usage_event_key text,conversation_id varchar(255),call_id text,model_id varchar(255),
-                        created_at timestamptz,temperature double precision,max_tokens integer,top_p double precision,
-                        frequency_penalty double precision,presence_penalty double precision,
-                        response_format_type varchar(16),response_format_sha256 char(64)
-                    ) ON CONFLICT(usage_event_key) DO NOTHING
-                """),
-                    {"rows": json.dumps(values)},
-                )
-            retained = (
-                (
-                    await session.execute(
-                        text("""
-                SELECT * FROM llm_parameter_receipts WHERE usage_event_key=ANY(CAST(:keys AS text[]))
-            """),
-                        {"keys": [row["usage_event_key"] for row in values]},
-                    )
-                )
-                .mappings()
-                .all()
-            )
-            by_key = {row["usage_event_key"]: row for row in retained}
-            if any(
-                (apply or value["usage_event_key"] in by_key)
-                and any(
-                    by_key[value["usage_event_key"]][key] != field
-                    for key, field in value.items()
-                    if key != "created_at"
-                )
-                for value in values
-            ):
-                raise ValueError("Existing retained parameters differ from their historical snapshot")
+        await _retain_backfill_rows(db, values, apply=apply)
     return {
         "scanned": len(rows),
         "eligible": len(values),

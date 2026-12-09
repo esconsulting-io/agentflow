@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy import event as sa_event
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,7 +116,7 @@ from framework.services.secrets_manager import (
     resolve_platform_provider_api_key,
 )
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 
 if TYPE_CHECKING:
@@ -633,6 +634,28 @@ class TenantLLMService:
             raise ValueError("Provider configuration tenant differs from the active tenant context")
         async with tenant_context(tenant_id):
             yield await get_database()
+
+    @contextlib.asynccontextmanager
+    async def _tenant_scope(
+        self, tenant_id: str, session: AsyncSession | None, *, write: bool = False, invalidate: bool = False
+    ) -> AsyncIterator[AsyncSession]:
+        """Join the caller's session (current tenant only) or own one; ``invalidate`` drops caches once committed."""
+        if session is not None and get_current_tenant() != tenant_id:
+            raise ValueError("A joined session must belong to the current tenant")
+        async with (
+            self._database_for_tenant(tenant_id) as db,
+            write_scope(db, session) if write else session_scope(db, session) as scoped_session,
+        ):
+            yield scoped_session
+        if invalidate:
+            self._invalidate_tenant_caches_on_commit(tenant_id, session)
+
+    def _invalidate_tenant_caches_on_commit(self, tenant_id: str, session: AsyncSession | None) -> None:
+        """Invalidate now after an owned commit; a joined session invalidates when its caller commits."""
+        if session is None:
+            return self._invalidate_tenant_caches(tenant_id)
+        invalidate = lambda _committed: self._invalidate_tenant_caches(tenant_id)  # noqa: E731
+        sa_event.listen(session.sync_session, "after_commit", invalidate, once=True)
 
     @staticmethod
     def _normalize_provider(provider: str) -> str:
@@ -1246,9 +1269,11 @@ class TenantLLMService:
         await session.flush()
         await self._validate_byo_policy_ready_in_session(session, policy_state=policy_state)
 
-    async def get_model_access_settings(self, tenant_id: str) -> TenantModelAccessSettings:
+    async def get_model_access_settings(
+        self, tenant_id: str, *, session: AsyncSession | None = None
+    ) -> TenantModelAccessSettings:
         """Read only saved policy columns, without credentials, discovery, or initialization."""
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session) as session:
             result = await session.execute(
                 sa.select(
                     TenantConfigModel.llm_key_mode,
@@ -1279,13 +1304,15 @@ class TenantLLMService:
             disabled_providers=saved_ids(row[3], "disabled_providers"),
         )
 
-    async def get_llm_key_mode(self, tenant_id: str) -> Literal["platform", "byo"]:
+    async def get_llm_key_mode(
+        self, tenant_id: str, *, session: AsyncSession | None = None
+    ) -> Literal["platform", "byo"]:
         """Return tenant-wide LLM key mode.
 
         New tenants default to platform mode. Provider configuration changes
         preserve the active mode; source activation is an explicit operation.
         """
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session) as session:
             result = await session.execute(
                 sa.text("SELECT llm_key_mode FROM tenant_config WHERE id = CAST(:id AS UUID)"),
                 {"id": _TENANT_CONFIG_SINGLETON_ID},
@@ -1296,10 +1323,7 @@ class TenantLLMService:
         return self._validate_llm_key_mode(mode)
 
     async def _load_model_policy_inputs(
-        self,
-        tenant_id: str,
-        *,
-        session: AsyncSession | None = None,
+        self, tenant_id: str, *, session: AsyncSession | None = None
     ) -> tuple[
         _TenantModelPolicyState,
         list[LLMConfigurationModel],
@@ -1310,9 +1334,7 @@ class TenantLLMService:
         str | None,
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
-        if session is not None and get_current_tenant() != tenant_id:
-            raise ValueError("A model-policy session must belong to the current tenant")
-        async with self._database_for_tenant(tenant_id) as db, session_scope(db, session) as scoped_session:
+        async with self._tenant_scope(tenant_id, session) as scoped_session:
             result = await scoped_session.execute(
                 sa.select(
                     TenantConfigModel.llm_key_mode,
@@ -1406,8 +1428,9 @@ class TenantLLMService:
         disabled_providers: list[str],
         enabled_models: list[str],
         updated_by: str,
+        session: AsyncSession | None = None,
     ) -> None:
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True, invalidate=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             persisted_disabled_model_ids = sort_model_ids_for_display(policy_state.disabled_models)
             disabled_provider_ids, enabled_model_ids = self._validate_model_availability(
@@ -1470,9 +1493,6 @@ class TenantLLMService:
                     "updated_by": updated_by,
                 },
             )
-            await session.commit()
-
-        self._invalidate_tenant_caches(tenant_id)
 
     async def set_embedding_model_availability(
         self,
@@ -1480,10 +1500,10 @@ class TenantLLMService:
         *,
         enabled_embedding_models: list[str],
         updated_by: str,
+        session: AsyncSession | None = None,
     ) -> None:
         enabled_model_ids = self._validate_enabled_embedding_model_ids(enabled_embedding_models)
-
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True, invalidate=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
 
@@ -1533,16 +1553,13 @@ class TenantLLMService:
                     "updated_by": updated_by,
                 },
             )
-            await session.commit()
-
-        self._invalidate_tenant_caches(tenant_id)
 
     async def set_llm_key_mode(
-        self, tenant_id: str, mode: Literal["platform", "byo"], *, updated_by: str
+        self, tenant_id: str, mode: Literal["platform", "byo"], *, updated_by: str, session: AsyncSession | None = None
     ) -> Literal["platform", "byo"]:
         if mode not in LLM_KEY_MODES:
             raise ValueError("llm key mode must be 'platform' or 'byo'")
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True, invalidate=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             if mode == "byo":
                 following = await self._validate_byo_policy_ready_in_session(
@@ -1567,8 +1584,6 @@ class TenantLLMService:
                 ),
                 {"id": _TENANT_CONFIG_SINGLETON_ID, "mode": mode, "updated_by": updated_by},
             )
-            await session.commit()
-        self._invalidate_tenant_caches(tenant_id)
         return mode
 
     async def get_api_key(self, tenant_id: str, provider: str) -> str | None:
@@ -1688,14 +1703,10 @@ class TenantLLMService:
         return configs, policy, helper_models
 
     async def set_helper_models(
-        self,
-        tenant_id: str,
-        helper_models: object,
-        *,
-        updated_by: str,
+        self, tenant_id: str, helper_models: object, *, updated_by: str, session: AsyncSession | None = None
     ) -> dict[str, str | None]:
         validated = self._validate_helper_models(helper_models)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
@@ -1738,15 +1749,10 @@ class TenantLLMService:
                     "updated_by": updated_by,
                 },
             )
-            await session.commit()
         return validated
 
     async def set_default_model(
-        self,
-        tenant_id: str,
-        model: str | None,
-        *,
-        updated_by: str,
+        self, tenant_id: str, model: str | None, *, updated_by: str, session: AsyncSession | None = None
     ) -> str | None:
         """Set the tenant Default model, the second step of the model waterfall.
 
@@ -1758,7 +1764,7 @@ class TenantLLMService:
             if model is not None
             else None
         )
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             if normalized is not None:
                 if get_model_category(normalized) != "chat":
@@ -1795,15 +1801,10 @@ class TenantLLMService:
                     "updated_by": updated_by,
                 },
             )
-            await session.commit()
         return normalized
 
     async def set_default_council_models(
-        self,
-        tenant_id: str,
-        models: object,
-        *,
-        updated_by: str,
+        self, tenant_id: str, models: object, *, updated_by: str, session: AsyncSession | None = None
     ) -> tuple[str, ...]:
         """Replace the workspace default council models.
 
@@ -1814,7 +1815,7 @@ class TenantLLMService:
             ValueError: ``models`` is not such a list.
         """
         validated = validate_council_models(models)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True) as session:
             policy = await self._get_model_policy_in_session(
                 session, await self._lock_model_policy_state_in_session(session)
             )
@@ -1837,22 +1838,17 @@ class TenantLLMService:
                     "updated_by": updated_by,
                 },
             )
-            await session.commit()
         return validated
 
     async def set_default_image_generation_model(
-        self,
-        tenant_id: str,
-        model: str | None,
-        *,
-        updated_by: str,
+        self, tenant_id: str, model: str | None, *, updated_by: str, session: AsyncSession | None = None
     ) -> str | None:
         """Set the workspace default image model to an enabled, credentialed image model.
 
         ``None`` clears it; an image call without a model is then refused until an admin sets one.
         """
         normalized = validate_image_generation_model_id(model) if model is not None else None
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             if normalized is not None:
                 result = await session.execute(
@@ -1896,14 +1892,15 @@ class TenantLLMService:
                     "updated_by": updated_by,
                 },
             )
-            await session.commit()
         return normalized
 
-    async def set_default_decision_model(self, tenant_id: str, model: str | None, *, updated_by: str) -> str | None:
+    async def set_default_decision_model(
+        self, tenant_id: str, model: str | None, *, updated_by: str, session: AsyncSession | None = None
+    ) -> str | None:
         """Set or clear the enabled, credentialed native decision default atomically with model policy."""
         if model is not None:
             validate_decision_model_id(model)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True) as session:
             state = await self._lock_model_policy_state_in_session(session)
             policy = await self._get_model_policy_in_session(session, state)
             if model is not None:
@@ -1917,7 +1914,6 @@ class TenantLLMService:
                 .where(TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID))
                 .values(default_decision_model=model, updated_by_user_id=updated_by, updated_at=datetime.now(UTC))
             )
-            await session.commit()
         return model
 
     async def resolve_model(
@@ -2282,7 +2278,12 @@ class TenantLLMService:
             return None
 
     async def _fetch_active_provider_config(
-        self, tenant_id: str, provider: str, *, provider_snapshot: TenantProviderConfigurationSnapshot | None = None
+        self,
+        tenant_id: str,
+        provider: str,
+        *,
+        provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
+        session: AsyncSession | None = None,
     ) -> LLMConfigurationModel | None:
         """Fetch an active tenant LLM provider configuration."""
         if provider_snapshot is not None:
@@ -2299,29 +2300,27 @@ class TenantLLMService:
             if len(matches) > 1:
                 raise MultipleResultsFound("Multiple active tenant provider configurations")
             return matches[0] if matches else None
-        async with self._database_for_tenant(tenant_id) as db:
-            try:
-                async with db.async_session_factory() as session:
-                    result = await session.execute(
-                        sa.select(LLMConfigurationModel).where(
-                            sa.and_(
-                                sa.func.lower(LLMConfigurationModel.provider) == provider,
-                                LLMConfigurationModel.key_source == "tenant",
-                                LLMConfigurationModel.encrypted_api_key.isnot(None),
-                                LLMConfigurationModel.live(),
-                            )
+        try:
+            async with self._tenant_scope(tenant_id, session) as session:
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            sa.func.lower(LLMConfigurationModel.provider) == provider,
+                            LLMConfigurationModel.key_source == "tenant",
+                            LLMConfigurationModel.encrypted_api_key.isnot(None),
+                            LLMConfigurationModel.live(),
                         )
                     )
-                    config = result.scalar_one_or_none()
-                    return config
-            except ProgrammingError as exc:
-                if sqlstate(exc) == PG_UNDEFINED_TABLE:
-                    logger.debug(
-                        f"llm_configurations table not found (migration may not be run). "
-                        f"No tenant key available for {tenant_id}/{provider}."
-                    )
-                    return None
-                raise
+                )
+                return result.scalar_one_or_none()
+        except ProgrammingError as exc:
+            if sqlstate(exc) == PG_UNDEFINED_TABLE:
+                logger.debug(
+                    f"llm_configurations table not found (migration may not be run). "
+                    f"No tenant key available for {tenant_id}/{provider}."
+                )
+                return None
+            raise
 
     async def _get_tenant_bedrock_credentials(
         self, tenant_id: str, *, provider_snapshot: TenantProviderConfigurationSnapshot | None = None
@@ -2753,7 +2752,8 @@ class TenantLLMService:
         encrypted_key = self._get_encryption().encrypt(normalized_api_key)
         key_last_four, key_fingerprint = self._key_metadata(normalized_api_key)
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        # Unit-of-work root: the IntegrityError retry rolls back and commits again, so it never joins a caller.
+        async with self._tenant_scope(tenant_id, None) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             result = await session.execute(self._live_provider_config_query(provider))
             existing = result.scalar_one_or_none()
@@ -2869,6 +2869,7 @@ class TenantLLMService:
         aws_session_token: str | None = None,
         model_preferences: dict | None = None,
         allowed_models: list[str] | None = None,
+        session: AsyncSession | None = None,
     ) -> LLMConfigurationModel:
         validated_auth_mode = validate_bedrock_auth_mode(auth_mode, default_api_key=True)
         validated_region = validate_bedrock_region(aws_region)
@@ -2917,7 +2918,7 @@ class TenantLLMService:
             discovered_models=discovered_models,
         )
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True, invalidate=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
@@ -2992,16 +2993,14 @@ class TenantLLMService:
                 session.add(existing)
                 logger.info(f"Created Bedrock LLM config for {tenant_id}")
 
-            await self._validate_active_byo_policy_in_session(
-                session,
-                policy_state=policy_state,
-            )
-            await session.commit()
+            await self._validate_active_byo_policy_in_session(session, policy_state=policy_state)
+            await session.flush()  # refresh() now runs before the scope commits: flush so it cannot discard edits
             await session.refresh(existing)
-            self._invalidate_tenant_caches(tenant_id)
             return existing
 
-    async def get_tenant_configurations(self, tenant_id: str) -> list[LLMConfigurationModel]:
+    async def get_tenant_configurations(
+        self, tenant_id: str, *, session: AsyncSession | None = None
+    ) -> list[LLMConfigurationModel]:
         """
         Get all active LLM configurations for a tenant.
 
@@ -3011,7 +3010,7 @@ class TenantLLMService:
         Returns:
             List of LLMConfigurationModel instances
         """
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session) as session:
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
@@ -3069,6 +3068,8 @@ class TenantLLMService:
         model_preferences: dict | None,
         user_id: str,
         allowed_models: list[str] | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> LLMConfigurationModel:
         """Update model preferences for an existing tenant LLM configuration."""
         normalized_provider = self._normalize_provider(provider)
@@ -3076,8 +3077,8 @@ class TenantLLMService:
         discovered_models: list[BedrockDiscoveredModel] | None = None
         discovered_with_encrypted_key: str | None = None
         if is_bedrock:
-            async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-                config = await self._require_active_provider_config(session, normalized_provider, provider)
+            async with self._tenant_scope(tenant_id, session) as read_session:
+                config = await self._require_active_provider_config(read_session, normalized_provider, provider)
                 encrypted_api_key = getattr(config, "encrypted_api_key", None)
                 discovered_with_encrypted_key = encrypted_api_key if isinstance(encrypted_api_key, str) else None
                 retained_model_ids = set(cast(Any, config).allowed_models or [])
@@ -3099,7 +3100,7 @@ class TenantLLMService:
                     retained_model_ids=retained_model_ids,
                 )
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._tenant_scope(tenant_id, session, write=True, invalidate=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             config = await self._require_active_provider_config(session, normalized_provider, provider)
             if is_bedrock:
@@ -3153,16 +3154,14 @@ class TenantLLMService:
             if normalized_allowed is not None:
                 config.allowed_models = normalized_allowed
             config.updated_by_user_id = user_id
-            await self._validate_active_byo_policy_in_session(
-                session,
-                policy_state=policy_state,
-            )
-            await session.commit()
+            await self._validate_active_byo_policy_in_session(session, policy_state=policy_state)
+            await session.flush()  # refresh() now runs before the scope commits: flush so it cannot discard edits
             await session.refresh(config)
-            self._invalidate_tenant_caches(tenant_id)
             return config
 
-    async def delete_tenant_key(self, tenant_id: str, config_uuid: str, user_id: str) -> bool:
+    async def delete_tenant_key(
+        self, tenant_id: str, config_uuid: str, user_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """
         Soft delete a tenant LLM configuration.
 
@@ -3174,9 +3173,9 @@ class TenantLLMService:
         Returns:
             True if deleted, False if not found
         """
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            policy_state = await self._lock_model_policy_state_in_session(session)
-            result = await session.execute(
+        async with self._tenant_scope(tenant_id, session, write=True) as write_session:
+            policy_state = await self._lock_model_policy_state_in_session(write_session)
+            result = await write_session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
                         LLMConfigurationModel.uuid == config_uuid,
@@ -3196,9 +3195,9 @@ class TenantLLMService:
                 and str(getattr(config, "key_source", "")) == "tenant"
             ):
                 await self._validate_model_access_references_in_session(
-                    session, disabled_providers=frozenset({raw_provider})
+                    write_session, disabled_providers=frozenset({raw_provider})
                 )
-                remaining_result = await session.execute(
+                remaining_result = await write_session.execute(
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
                             LLMConfigurationModel.uuid != config_uuid,
@@ -3223,11 +3222,9 @@ class TenantLLMService:
             config.key_last_four = None
             config.key_fingerprint = None
             config.updated_by_user_id = user_id
-            await session.commit()
-            self._invalidate_tenant_caches(tenant_id)
-
-            logger.info(f"Deleted LLM config {config_uuid} for {tenant_id}")
-            return True
+        self._invalidate_tenant_caches_on_commit(tenant_id, session)
+        logger.info(f"Deleted LLM config {config_uuid} for {tenant_id}")
+        return True
 
 
 @cache

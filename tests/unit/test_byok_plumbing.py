@@ -37,6 +37,13 @@ _TEST_CREDENTIALS = ResolvedLiteLLMCredentials(
 # ============================================================================
 
 
+@contextlib.asynccontextmanager
+async def _committing_begin(session):
+    """Fake an owned write_scope transaction: it commits only when its block exits cleanly."""
+    yield
+    await session.commit()
+
+
 class TestExtractProvider:
     """Verify extract_provider parses litellm model strings correctly."""
 
@@ -1029,6 +1036,8 @@ class TestKeyCaching:
         session.execute = AsyncMock(return_value=result)
         session.commit = AsyncMock()
         session.refresh = AsyncMock()
+        session.flush = AsyncMock()
+        session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
         session.__aenter__ = AsyncMock(return_value=session)
         session.__aexit__ = AsyncMock(return_value=False)
         database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
@@ -1078,6 +1087,8 @@ class TestKeyCaching:
         session.execute = AsyncMock(return_value=result)
         session.commit = AsyncMock()
         session.refresh = AsyncMock()
+        session.flush = AsyncMock()
+        session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
         session.__aenter__ = AsyncMock(return_value=session)
         session.__aexit__ = AsyncMock(return_value=False)
         database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))

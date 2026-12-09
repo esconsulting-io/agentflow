@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 import json
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from pydantic import JsonValue
 from sqlalchemy import text as sa_text
@@ -41,7 +41,12 @@ from framework.services.tenant_config_store import (
     get_persisted_brand_assets,
 )
 from framework.skills.defaults import SkillDefault, load_skill_defaults
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.prompt_read_budget import prompt_database_read
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
 
 logger = get_logger()
 
@@ -174,7 +179,7 @@ def apply_runtime_brand_profile(profile: JsonObject, principal: AuthenticatedPri
     return {**profile, **json.loads(json.dumps(overlay))}
 
 
-async def get_persisted_brand_profile() -> BrandProfileRecord:
+async def get_persisted_brand_profile(*, session: AsyncSession | None = None) -> BrandProfileRecord:
     """Return the singleton brand profile for the current tenant DB.
 
     Always returns a dict with every field populated (NULL for unset
@@ -182,8 +187,8 @@ async def get_persisted_brand_profile() -> BrandProfileRecord:
     creation time so the singleton always exists.
     """
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa_text(
                 "SELECT "
                 + ", ".join(BRAND_PROFILE_FIELDS)
@@ -212,7 +217,7 @@ async def get_brand_profile() -> JsonObject:
     return apply_runtime_brand_profile(dict(await get_persisted_brand_profile()), get_auth_principal())
 
 
-async def get_tenant_overview() -> dict[str, str | None]:
+async def get_tenant_overview(*, session: AsyncSession | None = None) -> dict[str, str | None]:
     """Return the tenant's company name, website, and overview.
 
     Narrow projection of the ``brand_profile`` singleton for callers
@@ -222,9 +227,9 @@ async def get_tenant_overview() -> dict[str, str | None]:
     shares the same joined snapshot and canonical runtime overlay.
     """
     db = await get_database()
-    async with prompt_database_read(db), db.async_session_factory() as session:
+    async with prompt_database_read(db), session_scope(db, session) as read_session:
         row = (
-            await session.execute(
+            await read_session.execute(
                 sa_text(
                     "SELECT p.company_name,p.overview,c.website_url FROM (VALUES(1)) AS anchor(n) "
                     "LEFT JOIN brand_profile p ON p.id=CAST(:profile_id AS UUID) "
@@ -283,13 +288,7 @@ async def update_brand_profile(
     set_clauses.append("updated_by_user_id = :updated_by")
     set_clauses.append("updated_at = NOW()")
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
-            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5[literal-fragment]: set_clauses holds only _UPDATE_SET_CLAUSES[column] entries for validated fields
-            params,
-        )
-        await session.commit()
+    await _write_brand_profile(set_clauses, params)
 
     if _render:
         await render_and_persist_brand_skill()
@@ -318,13 +317,7 @@ async def reset_brand_profile(*, updated_by: str | None) -> JsonObject:
     set_clauses.append("updated_by_user_id = :updated_by")
     set_clauses.append("updated_at = NOW()")
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
-            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5[literal-fragment]: set_clauses holds only _RESET_SET_CLAUSES entries for BRAND_PROFILE_FIELDS
-            params,
-        )
-        await session.commit()
+    await _write_brand_profile(set_clauses, params)
 
     await render_and_persist_brand_skill()
     logger.info(
@@ -333,6 +326,17 @@ async def reset_brand_profile(*, updated_by: str | None) -> JsonObject:
         data={"updated_by": updated_by},
     )
     return await get_brand_profile()
+
+
+async def _write_brand_profile(
+    set_clauses: list[str], params: dict[str, Any], *, session: AsyncSession | None = None
+) -> None:
+    """Write the profile columns in one transaction (owned, or the caller's when ``session`` is given)."""
+    async with write_scope(await get_database(), session) as write_session:
+        await write_session.execute(
+            sa_text(f"UPDATE brand_profile SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # QRY-5[literal-fragment]: set_clauses holds only _UPDATE_SET_CLAUSES / _RESET_SET_CLAUSES entries for BRAND_PROFILE_FIELDS
+            params,
+        )
 
 
 async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> JsonObject:

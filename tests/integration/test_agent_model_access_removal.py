@@ -185,14 +185,18 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
     @contextlib.asynccontextmanager
     async def held_removal_session():
         async with factory() as session:
-            commit = session.commit
+            begin = session.begin
 
-            async def hold_commit():
-                before_commit.set_result((await session.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one())
-                await release_commit.wait()
-                await commit()
+            # The removal owns its transaction through write_scope, which commits when session.begin() exits
+            # cleanly; pause there, after every statement and before the commit releases the policy lock.
+            @contextlib.asynccontextmanager
+            async def held_begin():
+                async with begin():
+                    yield
+                    before_commit.set_result((await session.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one())
+                    await release_commit.wait()
 
-            session.commit = hold_commit
+            session.begin = held_begin
             yield session
 
     async def write_selection():

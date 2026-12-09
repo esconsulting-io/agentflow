@@ -35,7 +35,7 @@ from framework.services.brand_value_utils import has_brand_value
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.tenant_config_store import BRAND_ASSET_FIELDS, TENANT_CONFIG_ID, get_persisted_brand_assets
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 from framework.utils.settings_merge import merge_settings_objects
 from framework.utils.validation import is_unpadded_str
@@ -57,12 +57,14 @@ async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> Js
         ).scalar_one()
 
 
-async def update_tenant_chat_settings(settings: JsonObject, *, updated_by: str, replace: bool = False) -> JsonObject:
+async def update_tenant_chat_settings(
+    settings: JsonObject, *, updated_by: str, replace: bool = False, session: AsyncSession | None = None
+) -> JsonObject:
     """Serialize shared PATCH/reset operations on the existing tenant singleton."""
     from framework.services.settings_service import SettingsService
 
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as session:
         existing = (
             await session.execute(
                 sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID) FOR UPDATE"),
@@ -143,41 +145,45 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
         _web_search_provider_cache.delete(tenant)
 
 
-async def get_tenant_service_tier() -> ServiceTier | None:
+async def get_tenant_service_tier(*, session: AsyncSession | None = None) -> ServiceTier | None:
     """Return the tenant service-tier override, or ``None`` when unset."""
     tenant = _cache_key()
-    cached = _service_tier_cache.get(tenant)
+    # A joined read sees the caller's uncommitted writes, so it neither serves nor fills the shared cache.
+    cached = _service_tier_cache.get(tenant) if session is None else MISSING
     if cached is not MISSING:
         return cached
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        row = await session.execute(
+    async with session_scope(db, session) as read_session:
+        row = await read_session.execute(
             sa_text("SELECT service_tier FROM tenant_config WHERE id = CAST(:id AS UUID)"),
             {"id": _SINGLETON_ID},
         )
         result = row.first()
     value = validate_service_tier(result[0]) if result is not None else None
-    _service_tier_cache.set(tenant, value)
+    if session is None:
+        _service_tier_cache.set(tenant, value)
     return value
 
 
-async def get_tenant_web_search_provider() -> str | None:
+async def get_tenant_web_search_provider(*, session: AsyncSession | None = None) -> str | None:
     """Return the tenant's selected web search provider, or ``None`` when unset."""
     tenant = _cache_key()
-    cached = _web_search_provider_cache.get(tenant)
+    # A joined read sees the caller's uncommitted writes, so it neither serves nor fills the shared cache.
+    cached = _web_search_provider_cache.get(tenant) if session is None else MISSING
     if cached is not MISSING:
         return cached
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        row = await session.execute(
+    async with session_scope(db, session) as read_session:
+        row = await read_session.execute(
             sa_text("SELECT web_search_provider FROM tenant_config WHERE id = CAST(:id AS UUID)"),
             {"id": _SINGLETON_ID},
         )
         result = row.first()
     value = validate_web_search_provider(result[0]) if result is not None else None
-    _web_search_provider_cache.set(tenant, value)
+    if session is None:
+        _web_search_provider_cache.set(tenant, value)
     return value
 
 
@@ -233,14 +239,7 @@ async def update_brand_assets(
     set_clauses.append("updated_by_user_id = :updated_by")
     set_clauses.append("updated_at = NOW()")
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
-            # Columns are restricted to BRAND_ASSET_FIELDS above; values stay bound.
-            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # nosec B608  # QRY-5[literal-fragment]: set_clauses holds only _BRAND_ASSET_SET_CLAUSES constants
-            {**validated, "id": _SINGLETON_ID, "updated_by": updated_by},
-        )
-        await session.commit()
+    await _write_brand_assets(set_clauses, {**validated, "id": _SINGLETON_ID, "updated_by": updated_by})
 
     # Bust the in-process cache. The cached value today is just
     # ``monthly_budget_usd``, but ``updated_by_user_id`` / ``updated_at``
@@ -272,6 +271,18 @@ async def update_brand_assets(
         )
 
     return new_assets
+
+
+async def _write_brand_assets(
+    set_clauses: list[str], params: dict[str, str | None], *, session: AsyncSession | None = None
+) -> None:
+    """Write the brand-asset columns in one transaction (owned, or the caller's when ``session`` is given)."""
+    async with write_scope(await get_database(), session) as write_session:
+        await write_session.execute(
+            # Columns are restricted to BRAND_ASSET_FIELDS above; values stay bound.
+            sa_text(f"UPDATE tenant_config SET {', '.join(set_clauses)} WHERE id = CAST(:id AS UUID)"),  # noqa: S608  # nosec B608  # QRY-5[literal-fragment]: set_clauses holds only _BRAND_ASSET_SET_CLAUSES constants
+            params,
+        )
 
 
 async def _maybe_kick_off_brand_autofill(
@@ -540,12 +551,14 @@ async def set_agent_display_name_override(
     return result
 
 
-async def set_tenant_service_tier(value: str | None, *, updated_by: str) -> ServiceTier | None:
+async def set_tenant_service_tier(
+    value: str | None, *, updated_by: str, session: AsyncSession | None = None
+) -> ServiceTier | None:
     """Upsert the tenant-level LLM service tier override."""
     validated = validate_service_tier(value)
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with write_scope(db, session) as write_session:
+        result = await write_session.execute(
             sa_text(
                 """
                 INSERT INTO tenant_config (id, service_tier, updated_by_user_id, updated_at)
@@ -560,23 +573,26 @@ async def set_tenant_service_tier(value: str | None, *, updated_by: str) -> Serv
             {"id": _SINGLETON_ID, "value": validated, "updated_by": updated_by},
         )
         stored_value = result.scalar_one()
-        await session.commit()
     stored_tier = validate_service_tier(stored_value)
-    invalidate_tenant_cache()
-    logger.info(
-        f"Tenant service tier updated: value={stored_tier} by={updated_by}",
-        event="tenant_config.service_tier.updated",
-        data={"service_tier": stored_tier, "updated_by": updated_by},
-    )
+    # A joined write commits with the caller: the 60s cache TTL covers it, as for agent display names.
+    if session is None:
+        invalidate_tenant_cache()
+        logger.info(
+            f"Tenant service tier updated: value={stored_tier} by={updated_by}",
+            event="tenant_config.service_tier.updated",
+            data={"service_tier": stored_tier, "updated_by": updated_by},
+        )
     return stored_tier
 
 
-async def set_tenant_web_search_provider(value: str | None, *, updated_by: str) -> str | None:
+async def set_tenant_web_search_provider(
+    value: str | None, *, updated_by: str, session: AsyncSession | None = None
+) -> str | None:
     """Upsert the tenant's selected web search provider; ``None`` clears the selection."""
     validated = validate_web_search_provider(value)
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with write_scope(db, session) as write_session:
+        result = await write_session.execute(
             sa_text(
                 """
                 INSERT INTO tenant_config (id, web_search_provider, updated_by_user_id, updated_at)
@@ -591,12 +607,13 @@ async def set_tenant_web_search_provider(value: str | None, *, updated_by: str) 
             {"id": _SINGLETON_ID, "value": validated, "updated_by": updated_by},
         )
         stored_value = result.scalar_one()
-        await session.commit()
     stored_provider = validate_web_search_provider(stored_value)
-    invalidate_tenant_cache()
-    logger.info(
-        f"Tenant web search provider updated: value={stored_provider} by={updated_by}",
-        event="tenant_config.web_search_provider.updated",
-        data={"web_search_provider": stored_provider, "updated_by": updated_by},
-    )
+    # A joined write commits with the caller: the 60s cache TTL covers it, as for agent display names.
+    if session is None:
+        invalidate_tenant_cache()
+        logger.info(
+            f"Tenant web search provider updated: value={stored_provider} by={updated_by}",
+            event="tenant_config.web_search_provider.updated",
+            data={"web_search_provider": stored_provider, "updated_by": updated_by},
+        )
     return stored_provider

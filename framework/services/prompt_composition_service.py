@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.json_types import JsonObject
 from framework.llm.model_registry import get_model_spec
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 BATCH_SIZE = 64
@@ -103,12 +106,12 @@ def _estimate_batch(rows: list[dict]) -> list[dict]:
     return updates
 
 
-async def handle_prompt_composition(_tenant_id: str, _config: JsonObject) -> dict[str, int]:
-    """One indexed bounded batch per tick; no blob reads or tokenization on HTTP paths."""
-    async with get_async_session() as session:
+async def _pending_composition_rows(*, session: AsyncSession | None = None) -> list[dict[str, Any]]:
+    """Read one indexed batch of snapshots still missing a composition estimate."""
+    async with tenant_session_scope(session) as read_session:
         rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     sa.text("""
                 WITH pending AS MATERIALIZED (
                     SELECT usage_event_key, messages_hash, tools_hash, params
@@ -127,14 +130,25 @@ async def handle_prompt_composition(_tenant_id: str, _config: JsonObject) -> dic
             .mappings()
             .all()
         )
-    updates = await asyncio.to_thread(_estimate_batch, [dict(row) for row in rows])
+    return [dict(row) for row in rows]
+
+
+async def _store_compositions(updates: list[dict], *, session: AsyncSession | None = None) -> None:
+    """Write estimates only where no estimate landed meanwhile (owned transaction, or the caller's)."""
+    async with tenant_write_scope(session) as write_session:
+        await write_session.execute(
+            sa.text("""UPDATE llm_request_snapshots SET prompt_composition=CAST(:composition AS jsonb)
+                       WHERE usage_event_key=:key AND prompt_composition IS NULL"""),
+            updates,
+        )
+
+
+async def handle_prompt_composition(_tenant_id: str, _config: JsonObject) -> dict[str, int]:
+    """One indexed bounded batch per tick; no blob reads or tokenization on HTTP paths."""
+    rows = await _pending_composition_rows()
+    updates = await asyncio.to_thread(_estimate_batch, rows)
     if updates:
-        async with get_async_session() as session, session.begin():
-            await session.execute(
-                sa.text("""UPDATE llm_request_snapshots SET prompt_composition=CAST(:composition AS jsonb)
-                           WHERE usage_event_key=:key AND prompt_composition IS NULL"""),
-                updates,
-            )
+        await _store_compositions(updates)
     return {"processed": len(updates)}
 
 

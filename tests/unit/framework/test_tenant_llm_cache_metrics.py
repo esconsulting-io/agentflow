@@ -138,6 +138,12 @@ async def test_update_model_preferences_filters_to_active_configuration():
         async def commit(self):
             self.committed = True
 
+        @contextlib.asynccontextmanager
+        async def begin(self):
+            # An owned write_scope transaction commits only when its block exits cleanly.
+            yield
+            await self.commit()
+
         async def flush(self):
             return None
 

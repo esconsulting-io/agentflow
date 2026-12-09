@@ -7,6 +7,7 @@ behaviour-preserving, and that unknown identifiers never reach SQL text.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import re
 from types import SimpleNamespace
@@ -27,6 +28,10 @@ class _RecordingSession:
 
     async def commit(self) -> None:
         return None
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        yield
 
 
 def _database_for(session: _RecordingSession) -> Any:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import contextlib
 import json
 from types import SimpleNamespace
@@ -57,6 +58,12 @@ class _Session:
 
     async def commit(self) -> None:
         self.committed = True
+
+    @contextlib.asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        # An owned write_scope transaction commits only when its block exits cleanly.
+        yield
+        await self.commit()
 
     async def refresh(self, _config: SimpleNamespace) -> None:
         return None
@@ -125,6 +132,14 @@ def _stub_policy_write(
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
+
+    @contextlib.asynccontextmanager
+    async def begin():
+        # An owned write_scope transaction commits only when its block exits cleanly.
+        yield
+        await session.commit()
+
+    session.begin = begin
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
 
     @contextlib.asynccontextmanager
@@ -282,6 +297,14 @@ async def test_platform_availability_write_removes_omitted_unavailable_model() -
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
+
+    @contextlib.asynccontextmanager
+    async def begin():
+        # An owned write_scope transaction commits only when its block exits cleanly.
+        yield
+        await session.commit()
+
+    session.begin = begin
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
 
     @contextlib.asynccontextmanager
@@ -368,6 +391,14 @@ async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retai
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
+
+    @contextlib.asynccontextmanager
+    async def begin():
+        # An owned write_scope transaction commits only when its block exits cleanly.
+        yield
+        await session.commit()
+
+    session.begin = begin
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
 
     @contextlib.asynccontextmanager

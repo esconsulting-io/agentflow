@@ -53,6 +53,13 @@ _DEFAULT_OPENROUTER_MODEL_IDS = {
 }
 
 
+@contextlib.asynccontextmanager
+async def _committing_begin(session):
+    """Fake an owned write_scope transaction: it commits only when its block exits cleanly."""
+    yield
+    await session.commit()
+
+
 def _byo_policy(
     *,
     allowed: set[str],
@@ -709,6 +716,8 @@ async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_
     session.add.side_effect = stored_configs.append
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
+    session.flush = AsyncMock()
+    session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
@@ -782,6 +791,8 @@ async def test_first_byo_credential_uses_code_prices_without_scope_import(monkey
     session.add.side_effect = stored_configs.append
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
+    session.flush = AsyncMock()
+    session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
@@ -836,6 +847,8 @@ async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credenti
     session.execute = AsyncMock(return_value=query_result)
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
+    session.flush = AsyncMock()
+    session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
@@ -889,6 +902,8 @@ async def test_save_tenant_key_can_remove_retained_byo_model_without_current_car
     session.execute = AsyncMock(return_value=query_result)
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
+    session.flush = AsyncMock()
+    session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
@@ -938,6 +953,8 @@ async def test_update_model_preferences_rejects_new_model_missing_from_credentia
     session.execute = AsyncMock(return_value=query_result)
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
+    session.flush = AsyncMock()
+    session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
@@ -988,6 +1005,8 @@ async def test_update_model_preferences_can_remove_retained_model_without_curren
     session.execute = AsyncMock(return_value=query_result)
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
+    session.flush = AsyncMock()
+    session.begin = MagicMock(side_effect=lambda: _committing_begin(session))
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
@@ -1194,6 +1213,14 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
         ]
     )
     session.commit = AsyncMock()
+
+    @asynccontextmanager
+    async def begin():
+        # An owned write_scope transaction commits only when its block exits cleanly.
+        yield
+        await session.commit()
+
+    session.begin = begin
 
     @asynccontextmanager
     async def session_context():

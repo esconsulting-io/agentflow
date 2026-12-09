@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
@@ -20,6 +20,11 @@ from framework.database.migration_models import BudgetWarningDelivery
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
 
 logger = get_logger()
 
@@ -122,6 +127,7 @@ async def _claim_delivery(
     period_start: datetime,
     remaining_percent: float,
     period_resets_at: datetime,
+    session: AsyncSession | None = None,
 ) -> BudgetWarningPayload | None:
     db = await get_database()
     statement = (
@@ -138,7 +144,7 @@ async def _claim_delivery(
         )
         .on_conflict_do_nothing(index_elements=["user_id", "scope", "period_start"])
     )
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as session:
         result = await session.execute(statement)
         if cast(CursorResult[Any], result).rowcount != 1:  # stub: AsyncSession.execute drops CursorResult
             return None
@@ -240,15 +246,17 @@ def _delivery_payload(row: BudgetWarningDelivery) -> BudgetWarningPayload:
     }
 
 
-async def list_for_viewer(conversation_id: str, user_id: str) -> dict[str, BudgetWarningPayload]:
+async def list_for_viewer(
+    conversation_id: str, user_id: str, *, session: AsyncSession | None = None
+) -> dict[str, BudgetWarningPayload]:
     try:
         db = await get_database()
         statement = select(BudgetWarningDelivery).where(
             BudgetWarningDelivery.conversation_id == conversation_id,
             BudgetWarningDelivery.user_id == user_id,
         )
-        async with db.async_session_factory() as session:
-            rows = list((await session.execute(statement)).scalars())
+        async with session_scope(db, session) as read_session:
+            rows = list((await read_session.execute(statement)).scalars())
         return {cast(str, row.assistant_part_id): _delivery_payload(row) for row in rows}
     except Exception as exc:  # noqa: BLE001 - missing warning state must not hide the conversation
         logger.warning(
@@ -258,7 +266,9 @@ async def list_for_viewer(conversation_id: str, user_id: str) -> dict[str, Budge
         return {}
 
 
-async def get_for_turn(conversation_id: str, user_id: str, root_call_id: str) -> BudgetWarningPayload | None:
+async def get_for_turn(
+    conversation_id: str, user_id: str, root_call_id: str, *, session: AsyncSession | None = None
+) -> BudgetWarningPayload | None:
     try:
         db = await get_database()
         statement = (
@@ -271,8 +281,8 @@ async def get_for_turn(conversation_id: str, user_id: str, root_call_id: str) ->
             .order_by(BudgetWarningDelivery.created_at.desc())
             .limit(1)
         )
-        async with db.async_session_factory() as session:
-            row = (await session.execute(statement)).scalar_one_or_none()
+        async with session_scope(db, session) as read_session:
+            row = (await read_session.execute(statement)).scalar_one_or_none()
         return _delivery_payload(row) if row is not None else None
     except Exception as exc:  # noqa: BLE001 - recovery remains available without optional warning state
         logger.warning(

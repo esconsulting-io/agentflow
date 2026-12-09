@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
-from typing import Any, Literal, TypedDict, get_args
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, get_args
 
 import sqlalchemy as sa
 
@@ -53,7 +53,12 @@ from framework.security.redaction import redact_value
 from framework.services.llm_parameter_receipts import retain_parameters
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox
+from framework.utils.db_session import session_scope
 from framework.vision.attachment_images import image_parts_as_references
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
 
 logger = get_logger()
 
@@ -501,7 +506,10 @@ async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes,
 
 
 async def _get_request_snapshots(
-    identifiers: Collection[str], *, lookup_column: Literal["call_id", "usage_event_key"]
+    identifiers: Collection[str],
+    *,
+    lookup_column: Literal["call_id", "usage_event_key"],
+    session: AsyncSession | None = None,
 ) -> dict[str, RequestSnapshot]:
     unique_identifiers = {identifier for identifier in identifiers if identifier}
     if not unique_identifiers:
@@ -521,10 +529,10 @@ async def _get_request_snapshots(
     from framework.agents.history_rebuilder import rebuild  # noqa: PLC0415  # LAYER-1: cycle with history_rebuilder
 
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     sa.text(
                         f"""
                     SELECT {select_modifier}
@@ -554,7 +562,7 @@ async def _get_request_snapshots(
                 wanted_hashes.add(bytes(row["provider_request_hash"]))
             if row["tools_hash"] is not None:
                 wanted_hashes.add(bytes(row["tools_hash"]))
-        blobs = await _load_blobs_by_hashes(session, wanted_hashes)
+        blobs = await _load_blobs_by_hashes(read_session, wanted_hashes)
 
     histories: dict[str, list[dict[str, Any]]] = {}
     snapshots: dict[str, RequestSnapshot] = {}

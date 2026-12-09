@@ -73,6 +73,14 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
             session.__aexit__ = AsyncMock(return_value=False)
 
             @contextlib.asynccontextmanager
+            async def begin():
+                # An owned write_scope transaction commits only when its block exits cleanly.
+                yield
+                await session.commit()
+
+            session.begin = begin
+
+            @contextlib.asynccontextmanager
             async def database_for_tenant(tenant_id):
                 assert tenant_id == "tenant-a"
                 yield SimpleNamespace(async_session_factory=lambda: session)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 from sqlalchemy.engine import CursorResult
@@ -12,6 +12,11 @@ from config.settings import RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import RuntimeSessionSnapshot
 from framework.database.queue_claim import skip_locked_claim
+from framework.utils.db_session import write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
 
 RUNTIME_POLICY_RETENTION = timedelta(days=30)
 
@@ -25,6 +30,7 @@ class RuntimeScopePolicySnapshotService:
         tenant_name: str,
         now: datetime | None = None,
         limit: int | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         batch_limit = RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE if limit is None else limit
         if (
@@ -45,7 +51,7 @@ class RuntimeScopePolicySnapshotService:
         )
         async with tenant_context(tenant_name):
             database = await get_database()
-            async with database.async_session_factory() as session, session.begin():
+            async with write_scope(database, session) as session:
                 result = await session.execute(
                     sa.delete(RuntimeSessionSnapshot)
                     .where(RuntimeSessionSnapshot.id.in_(expired_ids))
