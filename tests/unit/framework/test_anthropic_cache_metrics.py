@@ -20,14 +20,6 @@ import pytest
 from framework.llm._prompt_cache import _emit_anthropic_cache_metric, _supports_anthropic_prompt_cache
 
 
-@pytest.fixture()
-def _mock_metrics_client():
-    """Patch MetricsClient.get() so we can inspect increment calls."""
-    client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
-        yield client
-
-
 def _cache_event_calls(client: MagicMock) -> list:
     """Calls to the ``anthropic_prompt_cache`` event counter (no value arg)."""
     return [c for c in client.increment.call_args_list if c.args and c.args[0] == "anthropic_prompt_cache"]

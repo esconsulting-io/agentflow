@@ -15,14 +15,6 @@ import pytest
 from framework.knowledge import kb_registry
 
 
-@pytest.fixture()
-def _mock_metrics_client():
-    """Patch MetricsClient.get() so we can inspect increment calls."""
-    client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
-        yield client
-
-
 @pytest.fixture(autouse=True)
 def _clean_registry():
     """Reset the module-level KB registry before and after each test."""

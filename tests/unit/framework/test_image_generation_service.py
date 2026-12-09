@@ -19,7 +19,7 @@ from framework.services import image_generation_service as images
 
 
 @pytest.fixture
-def provider(monkeypatch):
+def image_provider(monkeypatch):
     png = io.BytesIO()
     Image.new("RGB", (1024, 1024), "blue").save(png, format="PNG")
     payload = {
@@ -67,8 +67,8 @@ async def generate(model="openai/gpt-image-2.6-flare"):
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-sunburst"])
-async def test_image_request_is_admitted_then_settled_at_captured_rates(provider, model):
-    _, dispatched, admission, settlement, png = provider
+async def test_image_request_is_admitted_then_settled_at_captured_rates(image_provider, model):
+    _, dispatched, admission, settlement, png = image_provider
     assert (await generate(model)).data == png
     assert len(dispatched) == 1
     assert str(dispatched[0].url) == "https://api.openai.com/v1/images/generations"
@@ -81,8 +81,8 @@ async def test_image_request_is_admitted_then_settled_at_captured_rates(provider
     assert receipt["metadata"]["operation"] == "image_generation"
 
 
-async def test_no_provider_request_when_budget_admission_fails(provider):
-    _, dispatched, admission, settlement, _ = provider
+async def test_no_provider_request_when_budget_admission_fails(image_provider):
+    _, dispatched, admission, settlement, _ = image_provider
     admission.side_effect = RuntimeError("budget denied")
     with pytest.raises(RuntimeError, match="budget denied"):
         await generate()
@@ -90,8 +90,8 @@ async def test_no_provider_request_when_budget_admission_fails(provider):
     settlement.assert_not_awaited()
 
 
-async def test_paid_invalid_media_is_settled_before_failure_and_never_retried(provider):
-    payload, dispatched, _, settlement, _ = provider
+async def test_paid_invalid_media_is_settled_before_failure_and_never_retried(image_provider):
+    payload, dispatched, _, settlement, _ = image_provider
     payload["data"] = []
     with pytest.raises(images.ImageGenerationError, match="exactly one supported image"):
         await generate()
@@ -99,8 +99,8 @@ async def test_paid_invalid_media_is_settled_before_failure_and_never_retried(pr
     assert len(dispatched) == 1
 
 
-async def test_provider_rejecting_model_releases_admission_without_settlement_or_retry(provider, monkeypatch):
-    _, dispatched, admission, settlement, _ = provider
+async def test_provider_rejecting_model_releases_admission_without_settlement_or_retry(image_provider, monkeypatch):
+    _, dispatched, admission, settlement, _ = image_provider
     attempt = object()
     admission.return_value = attempt
     cancel = AsyncMock()
@@ -171,8 +171,8 @@ def test_image_admission_estimate_uses_captured_prices_without_claiming_a_cost_c
     assert estimate.conservative is False
 
 
-async def test_google_image_uses_its_provider_and_prices_image_and_thinking_tokens(provider):
-    payload, dispatched, admission, settlement, png = provider
+async def test_google_image_uses_its_provider_and_prices_image_and_thinking_tokens(image_provider):
+    payload, dispatched, admission, settlement, png = image_provider
     payload.clear()
     payload.update(
         {
@@ -229,8 +229,8 @@ async def test_google_image_uses_its_provider_and_prices_image_and_thinking_toke
         ("gemini/gemini-3.1-flash-image", {"aspect_ratio": "bad"}),
     ],
 )
-async def test_unsupported_image_options_fail_before_admission_or_provider_dispatch(provider, model, options):
-    _, dispatched, admission, settlement, _ = provider
+async def test_unsupported_image_options_fail_before_admission_or_provider_dispatch(image_provider, model, options):
+    _, dispatched, admission, settlement, _ = image_provider
     with pytest.raises(images.ImageGenerationError):
         await images.generate_image(
             model=model,

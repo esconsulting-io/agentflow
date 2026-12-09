@@ -11,7 +11,7 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 
 
 @pytest.fixture(autouse=True)
-def _clean_context():
+def _bind_timezone_tenant():
     clear_context()
     previous_tenant = get_current_tenant()
     set_current_tenant("timezone-tenant")

@@ -1236,11 +1236,7 @@ def test_join_completion_text_counts_tool_call_name_once_and_arguments():
     assert text.count("search_web") == 1
 
 
-@pytest.fixture(autouse=True)
-def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
-    monkeypatch.setattr(
-        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
-    )
-
-
-pytestmark = pytest.mark.usefixtures("litellm_chat_transport")
+pytestmark = [
+    pytest.mark.usefixtures("isolate_accounting_admission_for_provider_protocol"),
+    pytest.mark.usefixtures("litellm_chat_transport"),
+]

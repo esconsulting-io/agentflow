@@ -13,6 +13,8 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.model_registry import ModelSpec
 
+pytestmark = pytest.mark.usefixtures("isolate_accounting_admission_for_provider_protocol")
+
 
 def test_tool_catalog_diagnostics_capture_safe_stable_identity() -> None:
     tools = [
@@ -98,10 +100,3 @@ def test_runtime_rejects_tool_catalog_for_non_tool_model(register_model_specs) -
     with pytest.raises(ValueError, match="does not support tool calling"):
         _validate_tool_support(model_id, [{"type": "function", "name": "search"}])
     _validate_tool_support(model_id, None)
-
-
-@pytest.fixture(autouse=True)
-def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
-    monkeypatch.setattr(
-        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
-    )

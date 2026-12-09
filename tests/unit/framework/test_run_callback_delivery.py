@@ -42,7 +42,7 @@ _SECRET = "s" * 32
 
 
 @pytest.fixture(autouse=True)
-def encryption_key(monkeypatch: pytest.MonkeyPatch):
+def _encryption_key_without_stored_deliveries(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(registry_mod, "read_callback_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(delivery_mod, "read_callback_delivery", AsyncMock(return_value=None))
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)

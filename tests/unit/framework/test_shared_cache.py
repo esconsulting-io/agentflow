@@ -17,19 +17,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from framework.utils import local_ttl_cache as local_ttl_cache_module, shared_cache as shared_cache_module
 from framework.utils.shared_cache import SharedCache, _emit_metric
-
-
-@pytest.fixture()
-def _mock_metrics_client():
-    client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
-        yield client
 
 
 @pytest.fixture()

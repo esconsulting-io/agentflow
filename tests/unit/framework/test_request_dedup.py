@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -34,13 +34,6 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 
 @pytest.fixture()
-def _mock_metrics_client():
-    client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
-        yield client
-
-
-@pytest.fixture()
 def _force_redis_none(monkeypatch):
     """Force the explicitly unconfigured local-lock path."""
 
@@ -53,7 +46,7 @@ def _force_redis_none(monkeypatch):
 
 
 @pytest.fixture()
-def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+def _request_lock_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
     now = 0.0
 
     def monotonic() -> float:
@@ -86,7 +79,7 @@ def test_build_key_rejects_missing_tenant():
 # ---------------------------------------------------------------------------
 
 
-def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float], None]):
+def test_reacquiring_expired_key_moves_to_tail(_request_lock_clock: Callable[[float], None]):
     """Re-acquiring an expired key that the front-only cleanup couldn't
     reach must move the entry to the tail of the OrderedDict, not update
     in place. Otherwise the "ordered by expiry" invariant breaks and
@@ -103,7 +96,7 @@ def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float
     assert list(request_lock._local.entries.keys()) == ["k1", "k2", "k3"]
 
     # Advance past k2's expiry without waiting on the wall clock.
-    _monotonic_clock(0.08)
+    _request_lock_clock(0.08)
 
     # Re-acquiring k2 should work (it's expired) AND it should move to
     # the tail of the OrderedDict so the ordering invariant holds.
@@ -204,7 +197,7 @@ async def test_release_after_acquire_allows_reacquire(_force_redis_none):
 
 async def test_ttl_expiry_allows_reacquire(
     _force_redis_none,
-    _monotonic_clock: Callable[[float], None],
+    _request_lock_clock: Callable[[float], None],
 ):
     await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -222,7 +215,7 @@ async def test_ttl_expiry_allows_reacquire(
         )
         is None
     )
-    _monotonic_clock(0.08)
+    _request_lock_clock(0.08)
     # After expiry, acquire succeeds.
     assert (
         await try_acquire_request_lock(

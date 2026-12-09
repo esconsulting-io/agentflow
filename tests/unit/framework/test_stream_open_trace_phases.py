@@ -30,6 +30,8 @@ from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs
 
+pytestmark = pytest.mark.usefixtures("isolate_accounting_admission_for_provider_protocol")
+
 PROVIDER_SECONDS = 0.15
 
 
@@ -414,10 +416,3 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
     provider_span = next(span for span in spans if span["name"] == "provider_stream_duration")
     assert processing_span["parent_span_id"] is None
     assert provider_span["parent_span_id"] is None
-
-
-@pytest.fixture(autouse=True)
-def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
-    monkeypatch.setattr(
-        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
-    )

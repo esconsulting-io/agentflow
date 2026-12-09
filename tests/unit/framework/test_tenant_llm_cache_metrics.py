@@ -9,19 +9,9 @@ from __future__ import annotations
 import contextlib
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call, patch
-
-import pytest
+from unittest.mock import AsyncMock, call, patch
 
 from framework.services.tenant_llm_service import TenantLLMService, _emit_cache_metric, _TenantModelPolicyState
-
-
-@pytest.fixture()
-def _mock_metrics_client():
-    client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
-        yield client
-
 
 # ---------------------------------------------------------------------------
 # _emit_cache_metric

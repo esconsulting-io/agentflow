@@ -28,11 +28,7 @@ from sqlalchemy.dialects import postgresql
 from framework.database.base import ConversationPartData
 from tests.utils.postgresql_helpers import make_postgresql_db
 
-
-@pytest.fixture(autouse=True)
-def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Stream wakes after these writes resolve the tenant the way ``get_database`` does.
-    monkeypatch.setenv("TENANT", "tenant_a")
+pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 
 
 @pytest.fixture(autouse=True)

@@ -48,6 +48,8 @@ from framework.services.goal_service import (
 )
 from framework.services.goal_wake_types import WakeReason, continuation_wake_event_type
 
+pytestmark = pytest.mark.usefixtures("tenant_a_environment")
+
 
 def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
@@ -55,12 +57,6 @@ def _now() -> datetime:
 
 def _now_utc() -> datetime:
     return _now().replace(tzinfo=timezone.utc)
-
-
-@pytest.fixture(autouse=True)
-def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Stream wakes after these writes resolve the tenant the way ``get_database`` does.
-    monkeypatch.setenv("TENANT", "tenant_a")
 
 
 @pytest.fixture(autouse=True)

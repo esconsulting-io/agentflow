@@ -4,6 +4,8 @@ import pytest
 
 from framework.llm.litellm_service import LiteLLMService
 
+pytestmark = pytest.mark.usefixtures("isolate_accounting_admission_for_provider_protocol")
+
 STRICT_RESPONSE_FORMAT = {
     "type": "json_schema",
     "json_schema": {
@@ -54,11 +56,4 @@ async def test_response_format_constrains_tenant_model_fallback(method_name: str
         require_tools=False,
         require_json_object=response_format["type"] == "json_object",
         require_json_schema=response_format["type"] == "json_schema",
-    )
-
-
-@pytest.fixture(autouse=True)
-def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
-    monkeypatch.setattr(
-        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
     )

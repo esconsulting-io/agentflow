@@ -45,6 +45,8 @@ from framework.services.artifact_service import (
     ArtifactStatePermissionError,
 )
 
+pytestmark = pytest.mark.usefixtures("tenant_a_environment")
+
 # The plan content-edit contract registers when the draft_plan ARTIFACT module
 # fires its decorator. Load it through discovery — a direct
 # ``import artifacts.draft_plan.ARTIFACT`` would create a second module object
@@ -77,12 +79,6 @@ def _context_spec(
         mdx_source=None,
         updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
-
-
-@pytest.fixture(autouse=True)
-def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Stream wakes after these writes resolve the tenant the way ``get_database`` does.
-    monkeypatch.setenv("TENANT", "tenant_a")
 
 
 @pytest.fixture(autouse=True)

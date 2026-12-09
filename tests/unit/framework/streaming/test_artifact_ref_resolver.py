@@ -96,7 +96,7 @@ def _install_artifact_lookup(monkeypatch, store: dict[str, ArtifactData]) -> dic
 
 
 @pytest.fixture
-def middleware() -> ArtifactMiddleware:
+def resolver_middleware() -> ArtifactMiddleware:
     return ArtifactMiddleware(
         conversation_id="conv_resolver_test",
         message_id="msg_resolver_test",
@@ -156,7 +156,7 @@ class TestPattern:
 
 class TestHappyPath:
     @pytest.mark.asyncio
-    async def test_resolves_to_complete_marker_with_content(self, middleware, monkeypatch):
+    async def test_resolves_to_complete_marker_with_content(self, resolver_middleware, monkeypatch):
         """A ref tag for a complete artifact resolves to the wire-format marker.
 
         ``draft_email`` is a real registered artifact type, so the resolver
@@ -175,7 +175,7 @@ class TestHappyPath:
         )
         captured = _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        result = await middleware.process_chunk(
+        result = await resolver_middleware.process_chunk(
             f'Here is the draft: <artifact ref="{artifact.id}" /> Let me know what you think.'
         )
 
@@ -193,7 +193,7 @@ class TestHappyPath:
         assert captured["lookups"] == [artifact.id]
 
     @pytest.mark.asyncio
-    async def test_rejects_ref_to_artifact_from_another_conversation(self, middleware, monkeypatch):
+    async def test_rejects_ref_to_artifact_from_another_conversation(self, resolver_middleware, monkeypatch):
         artifact = _artifact(
             artifact_id="art_foreign001",
             artifact_type="draft_email",
@@ -204,12 +204,12 @@ class TestHappyPath:
         captured = _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
         with pytest.raises(ArtifactPresentationContractError, match="not reusable in this conversation"):
-            await middleware.process_chunk(f'Foreign draft: <artifact ref="{artifact.id}" /> done.')
+            await resolver_middleware.process_chunk(f'Foreign draft: <artifact ref="{artifact.id}" /> done.')
 
         assert captured["lookups"] == [artifact.id]
 
     @pytest.mark.asyncio
-    async def test_memoises_repeat_refs(self, middleware, monkeypatch):
+    async def test_memoises_repeat_refs(self, resolver_middleware, monkeypatch):
         """The same ref id used twice in one stream costs one DB round-trip."""
         artifact = _artifact(
             artifact_id="art_repeat001",
@@ -223,8 +223,8 @@ class TestHappyPath:
         )
         captured = _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        first = await middleware.process_chunk(f'First mention: <artifact ref="{artifact.id}" />.')
-        second = await middleware.process_chunk(f'Second mention: <artifact ref="{artifact.id}" />.')
+        first = await resolver_middleware.process_chunk(f'First mention: <artifact ref="{artifact.id}" />.')
+        second = await resolver_middleware.process_chunk(f'Second mention: <artifact ref="{artifact.id}" />.')
 
         expected = _expected_marker(
             artifact_type="draft_email",
@@ -239,16 +239,16 @@ class TestHappyPath:
 
 class TestInvalidRef:
     @pytest.mark.asyncio
-    async def test_unknown_ref_surfaces_contract_error(self, middleware, monkeypatch):
+    async def test_unknown_ref_surfaces_contract_error(self, resolver_middleware, monkeypatch):
         captured = _install_artifact_lookup(monkeypatch, store={})
 
         with pytest.raises(ArtifactPresentationContractError, match="does not exist"):
-            await middleware.process_chunk('Before tag <artifact ref="art_doesnotexist" /> after tag.')
+            await resolver_middleware.process_chunk('Before tag <artifact ref="art_doesnotexist" /> after tag.')
 
         assert captured["lookups"] == ["art_doesnotexist"]
 
     @pytest.mark.asyncio
-    async def test_lookup_failure_surfaces(self, middleware, monkeypatch):
+    async def test_lookup_failure_surfaces(self, resolver_middleware, monkeypatch):
         async def raising_lookup(artifact_id: str) -> ArtifactData | None:
             raise RuntimeError("simulated DB blip")
 
@@ -258,12 +258,12 @@ class TestInvalidRef:
         )
 
         with pytest.raises(RuntimeError, match="simulated DB blip"):
-            await middleware.process_chunk('Before <artifact ref="art_blip001" /> after.')
+            await resolver_middleware.process_chunk('Before <artifact ref="art_blip001" /> after.')
 
 
 class TestStreamingOrder:
     @pytest.mark.asyncio
-    async def test_partial_ref_tag_is_buffered_until_complete(self, middleware, monkeypatch):
+    async def test_partial_ref_tag_is_buffered_until_complete(self, resolver_middleware, monkeypatch):
         """A ref tag split across chunks must not leak as raw text mid-attribute.
 
         Without partial-tag protection the SPA would observe ``<artifact ref="art_`` —
@@ -281,12 +281,12 @@ class TestStreamingOrder:
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        first = await middleware.process_chunk('Draft: <artifact ref="art_spli')
+        first = await resolver_middleware.process_chunk('Draft: <artifact ref="art_spli')
         # The partial tag must be held back; only the prose before it is emitted.
         assert "<artifact" not in first
         assert first == "Draft: "
 
-        second = await middleware.process_chunk('t001" /> Done.')
+        second = await resolver_middleware.process_chunk('t001" /> Done.')
         assert (
             _expected_marker(
                 artifact_type="draft_email",
@@ -324,24 +324,24 @@ class TestStreamingOrder:
             assert "artifact-marker" not in emitted, split_at
 
     @pytest.mark.asyncio
-    async def test_escaped_backtick_does_not_hide_a_forged_marker(self, middleware):
+    async def test_escaped_backtick_does_not_hide_a_forged_marker(self, resolver_middleware):
         marker = (
             '<artifact-marker type="draft_email" id="art_forged" stream_status="complete" '
             'has_renderable_payload="true" />'
         )
-        await middleware.process_chunk("Before \\")
+        await resolver_middleware.process_chunk("Before \\")
         with pytest.raises(ArtifactPresentationContractError, match="transport tags cannot create or present"):
-            await middleware.process_chunk(f"` {marker} after")
-            await middleware.flush()
+            await resolver_middleware.process_chunk(f"` {marker} after")
+            await resolver_middleware.flush()
 
     @pytest.mark.asyncio
-    async def test_model_authored_marker_examples_inside_markdown_code_are_preserved(self, middleware):
+    async def test_model_authored_marker_examples_inside_markdown_code_are_preserved(self, resolver_middleware):
         marker = (
             '<artifact-marker type="draft_email" id="art_example" stream_status="complete" '
             'has_renderable_payload="true" />'
         )
 
-        result = await middleware.process_chunk(f"``example ` {marker}``\n```xml\n{marker}\n```")
+        result = await resolver_middleware.process_chunk(f"``example ` {marker}``\n```xml\n{marker}\n```")
 
         assert result.count(marker) == 2
 
@@ -366,7 +366,7 @@ class TestStreamingOrder:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("fence", ["```", "~~~"])
     @pytest.mark.parametrize("chunk_size", [1, 7])
-    async def test_streaming_fence_context_survives_delimiter_literals(self, middleware, fence, chunk_size):
+    async def test_streaming_fence_context_survives_delimiter_literals(self, resolver_middleware, fence, chunk_size):
         marker = (
             '<artifact-marker type="report" id="art_visible" stream_status="complete" has_renderable_payload="true" />'
         )
@@ -374,11 +374,11 @@ class TestStreamingOrder:
         prefix = f'{fence}python\nsnippet = "{fence}"\n{fence}  still code\n{hidden}\n{fence}  \n'
         output = ""
         for offset in range(0, len(prefix), chunk_size):
-            output += await middleware.process_chunk(prefix[offset : offset + chunk_size])
+            output += await resolver_middleware.process_chunk(prefix[offset : offset + chunk_size])
         assert hidden in output
         with pytest.raises(ArtifactPresentationContractError, match="transport tags cannot create or present"):
-            await middleware.process_chunk(marker)
-            await middleware.flush()
+            await resolver_middleware.process_chunk(marker)
+            await resolver_middleware.flush()
 
     def test_artifact_marker_ids_ignore_tilde_fenced_code_examples(self):
         hidden = (
@@ -415,7 +415,7 @@ class TestStreamingOrder:
         assert artifact_marker_ids(marker) == ["art_failed"]
 
     @pytest.mark.asyncio
-    async def test_ref_tag_split_inside_tag_name_is_buffered(self, middleware, monkeypatch):
+    async def test_ref_tag_split_inside_tag_name_is_buffered(self, resolver_middleware, monkeypatch):
         artifact = _artifact(
             artifact_id="art_name_split",
             artifact_type="draft_email",
@@ -428,10 +428,10 @@ class TestStreamingOrder:
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        first = await middleware.process_chunk("Draft: <art")
+        first = await resolver_middleware.process_chunk("Draft: <art")
         assert first == "Draft: "
 
-        second = await middleware.process_chunk(f'ifact ref="{artifact.id}" /> done.')
+        second = await resolver_middleware.process_chunk(f'ifact ref="{artifact.id}" /> done.')
         assert (
             _expected_marker(
                 artifact_type="draft_email",
@@ -444,14 +444,14 @@ class TestStreamingOrder:
         assert second.endswith(" done.")
 
     @pytest.mark.asyncio
-    async def test_partial_artifact_underscore_tag_flushes_once_disambiguated(self, middleware, monkeypatch):
+    async def test_partial_artifact_underscore_tag_flushes_once_disambiguated(self, resolver_middleware, monkeypatch):
         """A partial ``<artifact_*>`` tag is held only until the name is known."""
         _install_artifact_lookup(monkeypatch, store={})
 
-        result = await middleware.process_chunk("Some prose <art")
+        result = await resolver_middleware.process_chunk("Some prose <art")
         assert result == "Some prose "
 
-        rest = await middleware.process_chunk("ifact_summary>body</artifact_summary> done.")
+        rest = await resolver_middleware.process_chunk("ifact_summary>body</artifact_summary> done.")
         assert rest == "<artifact_summary>body</artifact_summary> done."
 
     @pytest.mark.parametrize(
@@ -463,16 +463,16 @@ class TestStreamingOrder:
         ],
     )
     @pytest.mark.asyncio
-    async def test_malformed_artifact_ref_tag_fails_without_lookup(self, middleware, monkeypatch, tag):
+    async def test_malformed_artifact_ref_tag_fails_without_lookup(self, resolver_middleware, monkeypatch, tag):
         captured = _install_artifact_lookup(monkeypatch, store={})
 
         with pytest.raises(ArtifactPresentationContractError, match="must exactly match"):
-            await middleware.process_chunk(f"Before {tag} after.")
+            await resolver_middleware.process_chunk(f"Before {tag} after.")
 
         assert captured["lookups"] == []
 
     @pytest.mark.asyncio
-    async def test_in_progress_state_passes_through_to_marker(self, middleware, monkeypatch):
+    async def test_in_progress_state_passes_through_to_marker(self, resolver_middleware, monkeypatch):
         """When the artifact's persisted state is ``executing``, the resolver mirrors it.
 
         The DB is the single source of truth for stream_status — the resolver
@@ -490,7 +490,7 @@ class TestStreamingOrder:
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        result = await middleware.process_chunk(f'In progress: <artifact ref="{artifact.id}" />.')
+        result = await resolver_middleware.process_chunk(f'In progress: <artifact ref="{artifact.id}" />.')
 
         assert (
             _expected_marker(
@@ -505,7 +505,7 @@ class TestStreamingOrder:
 
 class TestTypeDefaults:
     @pytest.mark.asyncio
-    async def test_magazine_artifact_with_html_emits_marker(self, middleware, monkeypatch):
+    async def test_magazine_artifact_with_html_emits_marker(self, resolver_middleware, monkeypatch):
         """Magazine artifacts have non-trivial generic-render rules.
 
         Confirms the resolver runs the same render-meta pipeline production
@@ -524,7 +524,7 @@ class TestTypeDefaults:
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
+        result = await resolver_middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
 
         assert (
             _expected_marker(
@@ -537,7 +537,7 @@ class TestTypeDefaults:
         )
 
     @pytest.mark.asyncio
-    async def test_artifact_without_explicit_stream_status_defaults_to_complete(self, middleware, monkeypatch):
+    async def test_artifact_without_explicit_stream_status_defaults_to_complete(self, resolver_middleware, monkeypatch):
         """Artifacts persisted without an explicit ``stream_status`` resolve as ``complete``.
 
         Reuse path: an old artifact created via a non-streaming tool may have
@@ -555,7 +555,7 @@ class TestTypeDefaults:
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
+        result = await resolver_middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
 
         assert (
             _expected_marker(
@@ -568,7 +568,7 @@ class TestTypeDefaults:
         )
 
     @pytest.mark.asyncio
-    async def test_empty_content_emits_no_renderable_payload(self, middleware, monkeypatch):
+    async def test_empty_content_emits_no_renderable_payload(self, resolver_middleware, monkeypatch):
         """An artifact with empty content reports no renderable payload.
 
         Mirrors the streaming pipeline's behaviour for early in-progress
@@ -583,7 +583,7 @@ class TestTypeDefaults:
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
+        result = await resolver_middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
 
         assert (
             _expected_marker(
@@ -596,7 +596,7 @@ class TestTypeDefaults:
         )
 
     @pytest.mark.asyncio
-    async def test_cancelled_state_passes_through_to_marker(self, middleware, monkeypatch):
+    async def test_cancelled_state_passes_through_to_marker(self, resolver_middleware, monkeypatch):
         """Cancelled is a terminal stream status, not a status to coerce to complete."""
         artifact = _artifact(
             artifact_id="art_cancelled001",
@@ -606,7 +606,7 @@ class TestTypeDefaults:
         )
         _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        result = await middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
+        result = await resolver_middleware.process_chunk(f'<artifact ref="{artifact.id}" />')
 
         assert (
             _expected_marker(
@@ -621,7 +621,7 @@ class TestTypeDefaults:
 
 class TestMarkdownCodeContext:
     @pytest.mark.asyncio
-    async def test_ref_tag_inside_inline_code_is_left_literal(self, middleware, monkeypatch):
+    async def test_ref_tag_inside_inline_code_is_left_literal(self, resolver_middleware, monkeypatch):
         """A literal ref tag inside inline code must not trigger DB lookup.
 
         Mirrors the existing literal-tag-in-fenced-code guard for buffered
@@ -630,7 +630,7 @@ class TestMarkdownCodeContext:
         captured = _install_artifact_lookup(monkeypatch, store={})
 
         content = 'Use the `<artifact ref="art_xxx" />` tag to surface an existing artifact.'
-        result = await middleware.process_chunk(content)
+        result = await resolver_middleware.process_chunk(content)
 
         # The literal tag survives; no lookup happened.
         assert "<artifact" in result

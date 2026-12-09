@@ -34,16 +34,6 @@ def resolved_credential_identity(monkeypatch):
 
 
 @pytest.fixture()
-def _mock_metrics_client():
-    """Patch MetricsClient.get() to return a MagicMock whose ``increment``
-    we can inspect after the call.
-    """
-    client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
-        yield client
-
-
-@pytest.fixture()
 def _mock_budget():
     with patch(
         "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
