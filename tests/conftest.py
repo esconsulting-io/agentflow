@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
@@ -23,6 +24,9 @@ import pytest_asyncio
 # ``api_client``, ``act_as``, ``app_dependency_overrides``, ``admin_principal``, ``member_principal``;
 # ``dev_auth_bypass``.
 pytest_plugins = ["tests.fixtures.api_client", "tests.fixtures.dev_auth_bypass", "tests.fixtures.prerequisites"]
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest.fixture
@@ -194,8 +198,13 @@ def clean_test_environment(request):
     request.getfixturevalue("cleanup_created_knowledge_bases")
 
 
-async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:
-    """Return whether ``kb_id`` already exists, or ``None`` when the DB is unavailable."""
+async def _knowledge_base_record_exists(
+    kb_id: str, tenant: str | None, session: "AsyncSession | None" = None
+) -> bool | None:
+    """Return whether ``kb_id`` already exists, or ``None`` when the DB is unavailable.
+
+    A save that joins a caller's ``session`` is checked in that session, so the probe never nests a second one.
+    """
     if not os.getenv("DATABASE_URL") or not tenant:
         return None
 
@@ -208,10 +217,12 @@ async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool 
     set_current_tenant(tenant)
     try:
         kb_uuid = uuid.UUID(str(kb_id))
+        query = sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == kb_uuid)
+        if session is not None:
+            return (await session.execute(query)).scalar_one_or_none() is not None
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == kb_uuid))
-            return result.scalar_one_or_none() is not None
+        async with db.async_session_factory() as owned_session:
+            return (await owned_session.execute(query)).scalar_one_or_none() is not None
     except (RuntimeError, OSError, ValueError, ConnectionError, sa.exc.OperationalError, sa.exc.ProgrammingError):
         return None
     finally:
@@ -239,7 +250,7 @@ async def cleanup_created_knowledge_bases(monkeypatch):
 
     async def tracking_save_to_database(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
         tenant = getattr(self, "_tenant", None) or get_current_tenant()
-        existed_before = await _knowledge_base_record_exists(str(self.id), tenant)
+        existed_before = await _knowledge_base_record_exists(str(self.id), tenant, kwargs.get("session"))
 
         kb_id = await original_save_to_database(self, *args, **kwargs)
 

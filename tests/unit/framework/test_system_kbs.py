@@ -159,13 +159,15 @@ async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
     assert "|| EXCLUDED.extra_metadata" in kb_upsert
     assert "owner_provider" not in kb_upsert
     assert "available =" not in kb_upsert
+    # Stored models are read before the lock, so a new KB's default model resolves outside it (QRY-2).
+    assert "FROM knowledge_bases WHERE id = ANY" in db.session.executed[0][0]
     # The catalog lock waits at most 5s, then the transaction's previous lock_timeout comes back.
-    assert db.session.executed[0][1] == {"lock": "5000ms"}
-    assert db.session.executed[1] == (
+    assert db.session.executed[1][1] == {"lock": "5000ms"}
+    assert db.session.executed[2] == (
         "SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))",
         {"lock_key": "agentflow:system-kb-catalog-sync:v1"},
     )
-    assert db.session.executed[2][1] == {"previous": "0"}
+    assert db.session.executed[3][1] == {"previous": "0"}
     assert db.session.commits == 1
     assert db.session.rollbacks == 0
 

@@ -30,7 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json as _json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -386,17 +386,26 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
     agent_id_cache: dict[str, str | None] = {}
     name_collisions: list[str] = []
 
+    skipped = {
+        "kbs_upserted": 0,
+        "kbs_deactivated": 0,
+        "kb_assignments_created": 0,
+        "kb_assignments_pruned": 0,
+        "skipped_locked": 1,
+    }
+    # The model waterfall takes its own session, so a new KB's default model is resolved before the catalog lock.
+    async with db.async_session_factory() as session:
+        existing_rows = await _system_kb_rows(session, specs)
+    default_embedding_model: str | None = None
+    if any(existing_rows.get(spec.id, (None, {}))[0] is None for spec in specs):
+        default_embedding_model = (
+            await resolve_tenant_model(tenant, DEFAULT_EMBEDDING_MODEL, allow_fallback=True)
+        ).model
+
     async with db.async_session_factory() as session:
         if not await _acquire_catalog_lock(session):
-            return {
-                "kbs_upserted": 0,
-                "kbs_deactivated": 0,
-                "kb_assignments_created": 0,
-                "kb_assignments_pruned": 0,
-                "skipped_locked": 1,
-            }
+            return skipped
         existing_rows = await _system_kb_rows(session, specs)
-        default_embedding_model: str | None = None
         for spec in specs:
             collision = await session.execute(
                 text("""
@@ -418,13 +427,14 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
                 continue
 
             stored_model, stored_metadata = existing_rows.get(spec.id, (None, {}))
-            if stored_model is None and default_embedding_model is None:
-                default_embedding_model = (
-                    await resolve_tenant_model(tenant, DEFAULT_EMBEDDING_MODEL, allow_fallback=True)
-                ).model
+            embedding_model = stored_model or default_embedding_model
+            if embedding_model is None:
+                # A row lost its model between the unlocked read and the lock; the next converger resolves it.
+                await session.rollback()
+                return skipped
             upsert_config = _system_kb_config(
                 spec,
-                embedding_model=stored_model or cast(str, default_embedding_model),
+                embedding_model=embedding_model,
                 extra_metadata={**stored_metadata, **_SYSTEM_KB_METADATA},
             )
             params = {

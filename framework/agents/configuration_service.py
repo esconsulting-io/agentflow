@@ -110,6 +110,7 @@ async def _apply_prompt_composition_in_session(
             role=ExecutionType.SUB_AGENT,
             block_ids=block_ids,
             block_mutations=block_mutations,
+            session=session,
         )
     except (ValueError, PromptBlockContractError) as exc:
         raise InvalidPromptCompositionError(str(exc)) from exc
