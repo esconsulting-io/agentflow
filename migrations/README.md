@@ -132,8 +132,8 @@ history instead of modifying `alembic_version`.
 ## Immutable history (`versions.lock`)
 
 `migrations/versions.lock` holds a sha256 for every revision file, every `migrations/*.py` helper a revision
-imports (transitively), and the files `reconciled_history_manifest.json` pins. CI (`ci.yml` lint and pre-commit)
-fails when the tree no longer matches the lock. After adding a revision, record it:
+imports (transitively), and the files `reconciled_history_manifest.json` pins. The `MIG-2/immutable-history` rule
+(`make rules`, run by CI lint and pre-commit) fails when the tree no longer matches the lock. After adding a revision, record it:
 
 ```bash
 uv run python scripts/check_migration_lock.py --update

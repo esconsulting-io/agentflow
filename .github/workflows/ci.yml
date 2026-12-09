@@ -116,17 +116,11 @@ jobs:
         run: uv run python scripts/check_cold_imports.py --static-only
       - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
         run: uv run python scripts/check_import_contracts.py
-      - name: Extension API matches its snapshot; examples and docs import public roots (LAYER-3)
-        run: uv run python scripts/check_extension_api.py
       - name: The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)
         run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension
-      - name: Configuration reference is generated from config/ (CFG-1, C28)
-        run: uv run python scripts/gen_settings_docs.py --check
       - name: Dead-code candidates only shrink (ORG-3, vulture)
         run: uv run python scripts/check_dead_code.py
-      - name: Merged migration history matches migrations/versions.lock (MIG-2)
-        run: python scripts/check_migration_lock.py
-      - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, ratchets)
+      - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)
         run: uv run python scripts/af_rules.py
       - name: Rule tests that replay release tags (MIG-6 against v0.8.0; needs this job's full history)
         run: uv run pytest tests/unit -m release_history -o "addopts=--strict-markers" --no-cov -q

@@ -10,7 +10,7 @@ Three sources, all in ``config/``:
 Boolean flags also show their kind and remove-by release from ``config/flag_registry.py``.
 
     python scripts/gen_settings_docs.py          # rewrite the reference
-    python scripts/gen_settings_docs.py --check  # fail when it is out of date (CI lint)
+    python scripts/gen_settings_docs.py --check  # fail when it is out of date (also rule CFG-1/config-reference)
 """
 
 from __future__ import annotations
@@ -233,22 +233,25 @@ def render() -> str:
     return "\n".join(out)
 
 
+STALE_FIX = f"Run `python scripts/gen_settings_docs.py` and commit {OUTPUT.relative_to(ROOT)}."
+
+
+def is_current(output: Path = OUTPUT) -> bool:
+    """The committed reference equals what ``render()`` generates (rule CFG-1/config-reference)."""
+    return output.is_file() and output.read_text(encoding="utf-8") == render()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="fail if the committed reference is out of date")
     args = parser.parse_args(argv)
-    text = render()
     if args.check:
-        current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.is_file() else ""
-        if current != text:
-            print(
-                f"{OUTPUT.relative_to(ROOT)} is out of date (CFG-1). Run `python scripts/gen_settings_docs.py` and "
-                "commit the result."
-            )
+        if not is_current():
+            print(f"{OUTPUT.relative_to(ROOT)} is out of date (CFG-1). {STALE_FIX}")
             return 1
         print(f"{OUTPUT.relative_to(ROOT)} is up to date.")
         return 0
-    OUTPUT.write_text(text, encoding="utf-8")
+    OUTPUT.write_text(render(), encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(ROOT)}")
     return 0
 

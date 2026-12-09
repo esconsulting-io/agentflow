@@ -82,7 +82,7 @@ repos:
         entry: uv run --locked python scripts/af_rules.py
         language: system
         pass_filenames: false
-        files: ^((agents|app|artifacts|config|connection_providers|content_packs|examples|framework|rules|tests|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+)\.py|verification/(rules_baseline|protected_security_tests)\.json|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|prompts/.*|migrations/.*)$
+        files: ^((agents|app|artifacts|config|connection_providers|content_packs|examples|framework|rules|tests|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+|gen_settings_docs)\.py|verification/(rules_baseline|protected_security_tests|extension_api_v1)\.json|docs/.*\.md|[A-Za-z_]+\.md|examples/.*\.md|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|prompts/.*|migrations/.*)$
 
       - id: check-table-lifecycle
         name: Every table declares how it stops growing (DATA-7)
@@ -90,13 +90,6 @@ repos:
         language: system
         pass_filenames: false
         files: ^(framework/database/(migration_models|sql_managed_schema|table_lifecycle)\.py|framework/workers/scheduled_job_handlers\.py|app/lifespan\.py|scripts/check_table_lifecycle\.py|verification/table_lifecycle_baseline\.json|docs/table-retention\.md)$
-
-      - id: check-migration-lock
-        name: Keep merged migration history immutable (MIG-2 versions.lock)
-        entry: python scripts/check_migration_lock.py
-        language: python
-        pass_filenames: false
-        files: ^(migrations/.*|scripts/check_migration_lock\.py)$
 
       - id: check-migration-conflicts
         name: Check for database migration conflicts

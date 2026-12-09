@@ -24,6 +24,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
 | [ASYNC-3/unbounded-gather](#async_3_unbounded_gather) | asyncio.gather over data-sized input without a concurrency bound | block | visitor |
 | [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
+| [CFG-1/config-reference](#cfg_1_config_reference) | configuration reference is out of date | block | script |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
 | [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside config/env_types.py | block | visitor |
@@ -72,7 +73,11 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | block | script |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
 | [LAYER-2/postgresql-database-methods](#layer_2_postgresql_database_methods) | public methods on PostgreSQLDatabase | ratchet | script |
+| [LAYER-3/api-snapshot](#layer_3_api_snapshot) | public extension API differs from its snapshot | block | script |
+| [LAYER-3/public-imports](#layer_3_public_imports) | example or extension doc imports a non-public first-party module | block | script |
+| [LAYER-3/private-reexport](#layer_3_private_reexport) | public extension root imports a private module or name | block | script |
 | [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
+| [MIG-2/immutable-history](#mig_2_immutable_history) | merged migration history differs from migrations/versions.lock | block | script |
 | [MIG-6/drop-before-stable](#mig_6_drop_before_stable) | revision drops a table or column the latest stable release still maps | block | script |
 | [MIG-6/incompatible-reason](#mig_6_incompatible_reason) | backward_compatible = False without an approved incompatible_reason | block | script |
 | [MIG-2/naming](#mig_2_naming) | revision file name, id and parent | block | script |
@@ -1346,6 +1351,18 @@ async def drain(queue) -> None:
     while not queue.empty():
         await queue.get()
 ```
+
+<a id="cfg_1_config_reference"></a>
+
+## CFG-1/config-reference: configuration reference is out of date
+
+- Mode: block
+- Detector: script in `rules/cfg_1_config_reference.py`
+- Scope: config/**, docs/configuration-reference.md
+- Waiver: none
+- Why: Operators configure deployments from the reference. Generating it from the code that reads each variable keeps names, types and defaults true; a hand-edited or stale reference documents settings that do not exist.
+- Fix: Run `python scripts/gen_settings_docs.py` and commit docs/configuration-reference.md.
+- Good example in the tree: `docs/configuration-reference.md`
 
 <a id="cfg_1_env_access"></a>
 
@@ -3350,6 +3367,42 @@ def render(rows: list["Event"]) -> str:
 - Fix: Do not add a public method to PostgreSQLDatabase or its `_*Mixin` bases. Put the query in the store module of its aggregate under framework/database/ (a module of functions that take an `AsyncSession`), call it from the service, and when you move an existing method out, delete it here and run `make rules-update`.
 - Good example in the tree: `framework/database/tenant_catalog.py:91`
 
+<a id="layer_3_api_snapshot"></a>
+
+## LAYER-3/api-snapshot: public extension API differs from its snapshot
+
+- Mode: block
+- Detector: script in `rules/layer_3_extension_api.py`
+- Scope: framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
+- Waiver: none
+- Why: Extensions pin a Core version and call its public roots. An unreviewed change to that surface breaks installed extensions on upgrade; the snapshot makes every change a reviewed diff (CODEOWNERS).
+- Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in framework/extensions/contracts.py and a consumer migration in docs/extending.md.
+- Good example in the tree: `verification/extension_api_v1.json`
+
+<a id="layer_3_public_imports"></a>
+
+## LAYER-3/public-imports: example or extension doc imports a non-public first-party module
+
+- Mode: block
+- Detector: script in `rules/layer_3_extension_api.py`
+- Scope: examples/**, docs/**, *.md
+- Waiver: none
+- Why: Authors copy what examples and docs show. An example importing Core internals teaches extensions to depend on modules that change without notice.
+- Fix: Import from framework.extensions, framework.extensions.api.<capability>, app.extension_api or app.extension_artifacts; add what is missing to the extension API.
+- Good example in the tree: `examples/hello_extension/`
+
+<a id="layer_3_private_reexport"></a>
+
+## LAYER-3/private-reexport: public extension root imports a private module or name
+
+- Mode: block
+- Detector: script in `rules/layer_3_extension_api.py`
+- Scope: framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
+- Waiver: none
+- Why: Whatever a public root exports is a contract. A name defined in a `_`-prefixed module looks free to change, so a later rename there silently breaks installed extensions.
+- Fix: A public extension root imports only from modules and names that do not start with `_`; rename the defining module or symbol.
+- Good example in the tree: `framework/extensions/__init__.py`
+
 <a id="mig_1_schema_drift"></a>
 
 ## MIG-1/schema-drift: migrated schema differs from the model metadata
@@ -3361,6 +3414,18 @@ def render(rows: list["Event"]) -> str:
 - Why: The model metadata is the schema people read and the tests build. If it drifts from the migrations, production runs a schema nobody reviewed.
 - Fix: Add the missing revision with `make db-new-migration` (or change the model to match the migrations), so autogenerate against a database migrated to head reports nothing.
 - Good example in the tree: `migrations/schema_contract.py`
+
+<a id="mig_2_immutable_history"></a>
+
+## MIG-2/immutable-history: merged migration history differs from migrations/versions.lock
+
+- Mode: block
+- Detector: script in `rules/mig_2_immutable_history.py`
+- Scope: migrations/**
+- Waiver: none
+- Why: Tenants that already ran a revision never see an edit to it, while new or lagging tenants run the edited code, so an edit to merged history makes tenant schemas diverge. Merged history is append-only.
+- Fix: new revision or helper: `python scripts/check_migration_lock.py --update`. Edited merged history: revert it and write a new revision.
+- Good example in the tree: `migrations/README.md`
 
 <a id="mig_6_drop_before_stable"></a>
 

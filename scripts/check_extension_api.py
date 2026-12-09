@@ -13,7 +13,7 @@
    path with a ``_``-prefixed segment). Whatever a public root exports is a contract, so the module that defines it
    must not be named as if it were free to change.
 
-    python scripts/check_extension_api.py            # check (lint job)
+    python scripts/check_extension_api.py            # check (also rules LAYER-3/api-snapshot, public-imports)
     python scripts/check_extension_api.py --update   # record additive surface changes in the snapshot
 """
 
@@ -221,7 +221,63 @@ def _example_package(rel: str) -> str | None:
     return parts[2] if len(parts) > 3 else None
 
 
-# --- public roots do not re-export private modules ----------------------------------------------------------------
+# --- checks (also rules LAYER-3/api-snapshot and LAYER-3/public-imports) --------------------------------------
+
+PUBLIC_IMPORTS_FIX = (
+    "Import from framework.extensions, framework.extensions.api.<capability>, app.extension_api or "
+    "app.extension_artifacts; add what is missing to the extension API."
+)
+SNAPSHOT_FIX = "review the surface change, then run `python scripts/check_extension_api.py --update`."
+
+
+def snapshot_problems(snapshot_path: Path = SNAPSHOT_PATH) -> list[str]:
+    """How the live public surface differs from the snapshot; empty when they match."""
+    surface = current_surface()
+    version = _api_version()
+    snapshot = (
+        json.loads(snapshot_path.read_text(encoding="utf-8"))
+        if snapshot_path.is_file()
+        else {"api_version": version, "symbols": {}}
+    )
+    if surface == snapshot["symbols"] and version == snapshot["api_version"]:
+        return []
+    problems = [
+        f"breaking change {problem} (needs a major EXTENSION_API_VERSION bump)"
+        for problem in breaking_changes(snapshot["symbols"], surface)
+    ]
+    problems += [f"new public symbol {name}" for name in sorted(set(surface) - set(snapshot["symbols"]))]
+    problems += [
+        f"changed public symbol {name}"
+        for name in sorted(surface)
+        if name in snapshot["symbols"] and surface[name] != snapshot["symbols"][name]
+    ]
+    if version != snapshot["api_version"]:
+        problems.append(f"api_version {snapshot['api_version']} -> {version}")
+    return problems
+
+
+def public_import_problems(root: Path = ROOT) -> list[tuple[str, int, str]]:
+    """``(path, line, message)`` for each private first-party import in examples and docs, and stale allowances."""
+    problems = []
+    used_allowances = set()
+    for rel, line, module in private_imports(root):
+        allowance = next((k for k in ADVANCED_HOST_IMPORTS if k[0] == rel and _within(module, k[1])), None)
+        if allowance is not None:
+            used_allowances.add(allowance)
+            continue
+        problems.append((rel, line, f"{module} is not a public extension root"))
+    for stale in sorted(set(ADVANCED_HOST_IMPORTS) - used_allowances):
+        problems.append(("scripts/check_extension_api.py", 0, f"stale ADVANCED_HOST_IMPORTS entry {stale}; remove it"))
+    return problems
+
+
+# --- public roots do not re-export private modules (also rule LAYER-3/private-reexport) -----------------------
+
+
+PRIVATE_REEXPORT_FIX = (
+    "A public extension root imports only from modules and names that do not start with `_`; rename the defining "
+    "module or symbol."
+)
 
 
 def _is_private_module(module: str) -> bool:
@@ -267,15 +323,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--update", action="store_true", help="record surface changes in the snapshot")
     args = parser.parse_args(argv)
-    failed = False
 
-    surface = current_surface()
-    version = _api_version()
-    snapshot = load_snapshot() if SNAPSHOT_PATH.is_file() else {"api_version": version, "symbols": {}}
-    breaking = breaking_changes(snapshot["symbols"], surface)
-    major_bump = version > snapshot["api_version"]
     if args.update:
-        if breaking and not major_bump:
+        surface = current_surface()
+        version = _api_version()
+        snapshot = load_snapshot() if SNAPSHOT_PATH.is_file() else {"api_version": version, "symbols": {}}
+        breaking = breaking_changes(snapshot["symbols"], surface)
+        if breaking and version <= snapshot["api_version"]:
             for problem in breaking:
                 print(f"{SNAPSHOT_PATH.name}: LAYER-3 breaking change {problem}")
             print(
@@ -286,43 +340,23 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         write_snapshot(surface, version)
         print(f"{SNAPSHOT_PATH.name}: {len(surface)} public symbols at api_version {version}")
-    elif surface != snapshot["symbols"] or version != snapshot["api_version"]:
-        failed = True
-        added = sorted(set(surface) - set(snapshot["symbols"]))
-        changed = sorted(n for n in surface if n in snapshot["symbols"] and surface[n] != snapshot["symbols"][n])
-        for problem in breaking:
-            print(f"{SNAPSHOT_PATH.name}: LAYER-3 breaking change {problem} (needs a major EXTENSION_API_VERSION bump)")
-        for name in added:
-            print(f"{SNAPSHOT_PATH.name}: LAYER-3 new public symbol {name}")
-        for name in changed:
-            print(f"{SNAPSHOT_PATH.name}: LAYER-3 changed public symbol {name}")
-        print("fix: review the surface change, then run `python scripts/check_extension_api.py --update`.")
+        return 0
 
-    used_allowances = set()
-    for rel, line, module in private_imports():
-        allowance = next((k for k in ADVANCED_HOST_IMPORTS if k[0] == rel and _within(module, k[1])), None)
-        if allowance is not None:
-            used_allowances.add(allowance)
-            continue
+    failed = False
+    snapshot_drift = snapshot_problems()
+    for problem in snapshot_drift:
         failed = True
-        print(
-            f"{rel}:{line} LAYER-3/public-imports {module} is not a public extension root. Import from "
-            "framework.extensions, framework.extensions.api.<capability>, app.extension_api or "
-            "app.extension_artifacts; add what is missing to the extension API."
-        )
-    for stale in sorted(set(ADVANCED_HOST_IMPORTS) - used_allowances):
+        print(f"{SNAPSHOT_PATH.name}: LAYER-3/api-snapshot {problem}")
+    if snapshot_drift:
+        print(f"fix: {SNAPSHOT_FIX}")
+    for rel, line, message in public_import_problems():
         failed = True
-        print(f"scripts/check_extension_api.py: stale ADVANCED_HOST_IMPORTS entry {stale}; remove it")
+        print(f"{rel}:{line} LAYER-3/public-imports {message}. {PUBLIC_IMPORTS_FIX}")
     for rel, line, module in private_reexports():
         failed = True
-        print(
-            f"{rel}:{line} LAYER-3/private-reexport {module} is private. A public extension root imports only from "
-            "modules and names that do not start with `_`; rename the defining module or symbol."
-        )
-    if not failed and not args.update:
-        print(
-            f"Extension API: {len(surface)} public symbols match the snapshot; examples and docs import public roots."
-        )
+        print(f"{rel}:{line} LAYER-3/private-reexport {module} is private. {PRIVATE_REEXPORT_FIX}")
+    if not failed:
+        print("Extension API: public symbols match the snapshot; examples and docs import public roots.")
     return int(failed)
 
 
