@@ -23,7 +23,9 @@ def _unit(seed: int) -> list[float]:
 
 
 async def _kb_with_matching_chunks(tenant: str, count: int) -> PGVectorDB:
-    db = PGVectorDB(kb_id=await new_knowledge_base_id(tenant, name="search-depth"))
+    db = PGVectorDB(
+        embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=await new_knowledge_base_id(tenant, name="search-depth")
+    )
     await db.add_document_chunks(
         document_id="d1",
         chunks=[

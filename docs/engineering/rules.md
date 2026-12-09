@@ -31,6 +31,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | block | visitor |
 | [DATA-3/jsonb-gin-index](#data_3_jsonb_gin_index) | GIN index over a whole JSONB column | block | visitor |
+| [DATA-3/kb-chunk-embedding-model](#data_3_kb_chunk_embedding_model) | kb_documents insert without embedding_model | block | visitor |
 | [DATA-3/promoted-jsonb-key](#data_3_promoted_jsonb_key) | SQL reads a JSONB key promoted to a column | block | visitor |
 | [DATA-4/tenant-column](#data_4_tenant_column) | tenant identity column in the tenant schema outside the provenance allowlist | block | script |
 | [DATA-4/tenant-filter](#data_4_tenant_filter) | SQL filter on a tenant identity column inside a tenant database | block | visitor |
@@ -1530,6 +1531,32 @@ class ChunkModel(Base):
         Index("idx_chunk_fts", "content_tsvector", postgresql_using="gin"),
         Index("idx_chunk_id", "id"),
     )
+```
+
+<a id="data_3_kb_chunk_embedding_model"></a>
+
+## DATA-3/kb-chunk-embedding-model: kb_documents insert without embedding_model
+
+- Mode: block
+- Detector: visitor in `rules/data_3_kb_chunk_embedding_model.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[DATA-3/kb-chunk-embedding-model:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Cosine scores of vectors from different embedding models are meaningless. A row that does not record its model cannot be kept out of another model's probe, and no per-model partial HNSW index is possible.
+- Fix: Write chunks through `PGVectorDB(kb_id=..., embedding_model=...)`, which records the model (and the build's `kb_cache_fingerprint`) on every row; a hand-written insert lists `embedding_model` too.
+- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:303`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+INSERT = "INSERT INTO kb_documents (id, kb_id, content, embedding) VALUES ($1, $2, $3, $4)"
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+INSERT = "INSERT INTO kb_documents (id, kb_id, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5)"
+
+SELECT = "SELECT id FROM kb_documents WHERE kb_id = $1"
 ```
 
 <a id="data_3_promoted_jsonb_key"></a>

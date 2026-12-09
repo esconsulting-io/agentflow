@@ -35,6 +35,7 @@ from app.middleware.auth0_middleware import (
     get_current_principal,
     get_current_user,
 )
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.execution import request_lock as request_dedup_module
 from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
@@ -326,7 +327,7 @@ def _browse_pgvector_db(
     """Real PGVectorDB over a canned tenant connection so browse tests exercise the real SQL."""
     connection = FakeBrowseConnection(rows)
     monkeypatch.setattr(pgvector_db, "tenant_asyncpg_connection", lambda: FakeBrowseAcquire(connection))
-    return PGVectorDB(kb_id=kb_id), connection
+    return PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=kb_id), connection
 
 
 class FakeChatAgent:

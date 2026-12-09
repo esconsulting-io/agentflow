@@ -392,7 +392,8 @@ async def seeded(
                 await session.execute(
                     sa.text(
                         "UPDATE kb_documents SET chunk_metadata = jsonb_set(chunk_metadata, '{kb_cache_fingerprint}', "
-                        "to_jsonb(CAST(:fingerprint AS text))) WHERE kb_id = :kb_id"
+                        "to_jsonb(CAST(:fingerprint AS text))), kb_cache_fingerprint = :fingerprint "
+                        "WHERE kb_id = :kb_id"
                     ),
                     {"kb_id": kb_web.id, "fingerprint": web_fingerprint},
                 )
@@ -1290,10 +1291,10 @@ async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded)
             await session.execute(
                 sa.text(
                     "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, "
-                    "embedding, source_file, s3_key, created_at, updated_at) "
+                    "embedding, embedding_model, kb_cache_fingerprint, source_file, s3_key, created_at, updated_at) "
                     "SELECT 'source-copy-' || id, kb_id, :document, chunk_index, content, "
                     "chunk_metadata || jsonb_build_object('document_id', CAST(:document AS text)), "
-                    "embedding, source_file, s3_key, created_at, updated_at "
+                    "embedding, embedding_model, kb_cache_fingerprint, source_file, s3_key, created_at, updated_at "
                     "FROM kb_documents WHERE kb_id = :kb"
                 ),
                 {"kb": seeded.kb_a.id, "document": document_id},

@@ -872,6 +872,26 @@ provenance column, and the newer image queues the same idempotent re-embed job
 again at bootstrap. Schema downgrade drops the column but is not required for
 an ordinary image rollback.
 
+### Embedding storage width
+
+`EMBEDDING_STORAGE_DIMENSION` (`framework/llm/embedding_dimensions.py`, 1536) is the width of every stored vector:
+`kb_documents.embedding`, its `title_`/`description_`/`context_embedding` field columns and
+`memories.content_embedding`. It is one constant for the whole deployment, not a per-tenant or per-KB setting. A model
+that accepts a `dimensions` parameter is asked for exactly this width; a narrower model is zero-extended to it (cosine
+distance is unchanged); a wider model cannot be used. Every vector column carries an HNSW index, and pgvector's HNSW
+indexes `vector` columns of at most 2000 dimensions, so the width cannot exceed 2000 while the indexes exist.
+
+Changing it is a schema migration, not a configuration change. Ship a revision that drops the HNSW indexes, alters each
+vector column to `vector(<new width>)` (existing vectors of the old width must first be cleared or re-embedded, since a
+cast between widths fails), changes the constant in the same release, recreates the indexes with
+`online_index_v1.create_index_concurrently`, and then rebuilds every knowledge base and re-embeds archival memories.
+
+Each chunk row records the model its vectors came from (`kb_documents.embedding_model`) and the processing fingerprint
+of the build that wrote it (`kb_documents.kb_cache_fingerprint`). Revisions `0488`–`0490` add the columns, fill existing
+rows in committed batches of 1,000 (model from `knowledge_bases.config`, fingerprint from the chunk metadata) and index
+`(kb_id, kb_cache_fingerprint)` concurrently. All three are backward compatible. The fill takes time proportional to
+`kb_documents`; a rerun after an interruption continues where the committed batches stopped.
+
 ### Personal Wiki partition-schema rollout
 
 Revision `0243_personal_wiki_scope_partition` changes the `wiki_pages`

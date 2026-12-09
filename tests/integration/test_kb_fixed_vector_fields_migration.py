@@ -62,6 +62,8 @@ async def _migrate(tenant: str, action: str, revision: str) -> None:
             "0367_kb_exact_settings",
             "0368_strip_kb_chunk_numbering_keys",
             "0380_drop_kb_query_processor_config",
+            # Copies each raw-inserted row's build fingerprint into the typed column the staleness check reads.
+            "0489_kb_chunk_embedding_space_fill",
         )
         if action == "downgrade":
             revisions = tuple(reversed(revisions))

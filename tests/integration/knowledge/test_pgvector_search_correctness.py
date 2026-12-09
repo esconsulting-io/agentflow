@@ -16,6 +16,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import _document_metadata_fields
 from framework.knowledge.metadata_extractor import metadata_extractor
@@ -76,7 +77,7 @@ async def chunk_store(processing_tenant):
     """A raw connection to the tenant database plus a factory for KB-scoped stores."""
     conn = await asyncpg.connect(tenant_asyncpg_dsn())
     try:
-        yield conn, lambda kb_id, **kwargs: PGVectorDB(kb_id=kb_id, **kwargs)
+        yield conn, lambda kb_id, **kwargs: PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=kb_id, **kwargs)
     finally:
         await conn.close()
 
@@ -266,9 +267,11 @@ async def test_stored_embeddings_are_read_by_chunk_id_across_kbs(processing_tena
 
 def test_a_store_requires_its_kb_id():
     with pytest.raises(TypeError):
-        PGVectorDB()  # type: ignore[call-arg]
+        PGVectorDB(
+            embedding_model=DEFAULT_EMBEDDING_MODEL,
+        )  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="non-empty kb_id"):
-        PGVectorDB(kb_id="")
+        PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id="")
 
 
 async def test_office_core_property_dates_are_stored_as_utc(tmp_path):

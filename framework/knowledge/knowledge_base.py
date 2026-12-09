@@ -523,7 +523,11 @@ class KnowledgeBase:
 
     def _create_vector_db(self) -> PGVectorDB:
         """The pgvector store of this KB's chunks."""
-        return PGVectorDB(kb_id=self._id, additional_vector_fields=list[str](self.multi_vector_fields))
+        return PGVectorDB(
+            kb_id=self._id,
+            embedding_model=self.embedding_model,
+            additional_vector_fields=list[str](self.multi_vector_fields),
+        )
 
     def _file_extraction_kwargs(self) -> dict[str, Any]:
 

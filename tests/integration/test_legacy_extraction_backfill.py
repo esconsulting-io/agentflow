@@ -40,6 +40,7 @@ async def _legacy(kb, *, document_id="legacy", chunks=2):
                     s3_key=key,
                     file_hash=checksum,
                     chunk_metadata={"kb_cache_fingerprint": "b" * 64},
+                    kb_cache_fingerprint="b" * 64,
                 )
                 for index in range(chunks)
             ]

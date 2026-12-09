@@ -16,6 +16,7 @@ import uuid
 
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import resolved_tenant_name
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError
@@ -72,7 +73,7 @@ def _knowledge_base_with_local_embedder(*, name: str, description: str):
 @pytest.fixture
 def fake_db() -> PGVectorDB:
     # Batch validation runs before any connection is borrowed.
-    return PGVectorDB(kb_id="kb-unit")
+    return PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id="kb-unit")
 
 
 class TestBatchDimValidation:

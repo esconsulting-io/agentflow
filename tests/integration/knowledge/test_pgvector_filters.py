@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
@@ -23,7 +24,9 @@ def _unit_vector(seed: int) -> list[float]:
 
 
 async def _fresh_database(tenant: str) -> PGVectorDB:
-    return PGVectorDB(kb_id=await new_knowledge_base_id(tenant, name="semantic-filters"))
+    return PGVectorDB(
+        embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=await new_knowledge_base_id(tenant, name="semantic-filters")
+    )
 
 
 async def test_semantic_search_applies_json_dsl_filters_before_ranking(processing_tenant) -> None:

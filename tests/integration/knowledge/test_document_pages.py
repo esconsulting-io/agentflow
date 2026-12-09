@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.knowledge_bases import files
 from app.middleware.auth0_middleware import get_current_user
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_database
 from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
@@ -50,7 +51,11 @@ async def test_document_pages_visibility_ties_and_cursor_validation(processing_t
                 for chunk in range(2)
             ]
         )
-    kb = SimpleNamespace(id=str(kb_id), source_type="website", vector_db=PGVectorDB(kb_id=str(kb_id)))
+    kb = SimpleNamespace(
+        id=str(kb_id),
+        source_type="website",
+        vector_db=PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=str(kb_id)),
+    )
     monkeypatch.setattr(files, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)

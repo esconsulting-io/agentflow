@@ -131,18 +131,30 @@ def _document_uuid(*, kb_id: str, source_file: str) -> str:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{source_file}").hex
 
 
+def _chunk_cache_fingerprint(metadata: dict[str, Any]) -> str | None:
+    """The processing fingerprint a build stamped on the chunk, stored in its own column; absent on legacy chunks."""
+    fingerprint = metadata.get("kb_cache_fingerprint")
+    if fingerprint is not None and not isinstance(fingerprint, str):
+        raise ValueError("kb_cache_fingerprint must be a string")
+    return fingerprint
+
+
 class PGVectorDB:
     """Chunk store for one knowledge base on PostgreSQL + pgvector."""
 
-    def __init__(self, *, kb_id: str, additional_vector_fields: list[str] | None = None):
+    def __init__(self, *, kb_id: str, embedding_model: str, additional_vector_fields: list[str] | None = None):
+        """``embedding_model`` names the model whose vectors this store writes; every chunk row records it."""
         if not isinstance(kb_id, str) or not kb_id:
             raise ValueError(f"PGVectorDB requires a non-empty kb_id, got {kb_id!r}")
+        if not isinstance(embedding_model, str) or not embedding_model or embedding_model != embedding_model.strip():
+            raise ValueError(f"PGVectorDB requires an exact embedding_model, got {embedding_model!r}")
         # Field names are interpolated into SQL as column names, so only the fixed field set is accepted.
         resolved_fields = list(additional_vector_fields or [])
         unknown_fields = sorted(set(resolved_fields) - set(KB_VECTOR_FIELDS))
         if unknown_fields:
             raise ValueError(f"Unknown vector fields {unknown_fields}; allowed fields are {list(KB_VECTOR_FIELDS)}")
         self.kb_id = kb_id
+        self.embedding_model = embedding_model
         self.additional_vector_fields = resolved_fields
 
     async def fetch_chunk_page(
@@ -258,6 +270,8 @@ class PGVectorDB:
                     batch.file_hash,
                     storage_literal(embedding),
                     *(field_literals[field][index] if field in field_literals else None for field in KB_VECTOR_FIELDS),
+                    self.embedding_model,
+                    _chunk_cache_fingerprint(chunk.metadata),
                 )
             )
 
@@ -296,9 +310,10 @@ class PGVectorDB:
             INSERT INTO kb_documents
             (id, kb_id, document_id, chunk_index, content, chunk_metadata,
              source_file, s3_key, file_hash, embedding,
-             title_embedding, description_embedding, context_embedding, created_at)
+             title_embedding, description_embedding, context_embedding,
+             embedding_model, kb_cache_fingerprint, created_at)
             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector,
-                    $11::vector, $12::vector, $13::vector, COALESCE($14, NOW()))
+                    $11::vector, $12::vector, $13::vector, $14, $15, COALESCE($16, NOW()))
             """,
                 records_with_timestamp,
             )
@@ -843,7 +858,7 @@ class PGVectorDB:
         async with tenant_asyncpg_connection() as conn:
             rows = await conn.fetch(
                 """
-                SELECT DISTINCT chunk_metadata->>'kb_cache_fingerprint' AS fingerprint
+                SELECT DISTINCT kb_cache_fingerprint AS fingerprint
                 FROM kb_documents
                 WHERE kb_id = $1
                 """,

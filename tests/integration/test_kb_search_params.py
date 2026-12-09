@@ -38,9 +38,10 @@ async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> st
             sa.text(
                 """
                 INSERT INTO kb_documents
-                    (id, kb_id, document_id, chunk_index, content, chunk_metadata, source_file, s3_key)
+                    (id, kb_id, document_id, chunk_index, content, chunk_metadata, source_file, s3_key,
+                             kb_cache_fingerprint)
                 VALUES (:id, CAST(:kb_id AS uuid), :document_id, 0, :content,
-                        CAST(:metadata AS jsonb), :source_file, :s3_key)
+                        CAST(:metadata AS jsonb), :source_file, :s3_key, :fingerprint)
                 """
             ),
             {
@@ -53,6 +54,7 @@ async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> st
                 ),
                 "source_file": "notes.txt",
                 "s3_key": f"knowledge_bases/{kb.id}/notes.txt",
+                "fingerprint": build_kb_cache_fingerprint(kb),
             },
         )
         await session.commit()

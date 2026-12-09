@@ -90,9 +90,10 @@ async def test_multi_kb_search_serializes_the_fused_contract(app_dependency_over
                     sa.text(
                         """
                         INSERT INTO kb_documents
-                            (id, kb_id, document_id, chunk_index, content, chunk_metadata, source_file, s3_key)
+                            (id, kb_id, document_id, chunk_index, content, chunk_metadata, source_file, s3_key,
+                             kb_cache_fingerprint)
                         VALUES (:id, CAST(:kb_id AS uuid), :document_id, 0, :content,
-                                CAST(:metadata AS jsonb), :source_file, :s3_key)
+                                CAST(:metadata AS jsonb), :source_file, :s3_key, :fingerprint)
                         """
                     ),
                     {
@@ -105,6 +106,7 @@ async def test_multi_kb_search_serializes_the_fused_contract(app_dependency_over
                         ),
                         "source_file": "notes.txt",
                         "s3_key": f"knowledge_bases/{kb_id}/notes.txt",
+                        "fingerprint": fingerprint,
                     },
                 )
             await session.commit()

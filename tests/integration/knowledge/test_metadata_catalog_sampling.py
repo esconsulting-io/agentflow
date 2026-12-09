@@ -9,6 +9,7 @@ import uuid
 import asyncpg
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
@@ -153,7 +154,7 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
                 yield CountedConnection()
 
         monkeypatch.setattr(pgvector_db, "tenant_asyncpg_connection", acquire)
-        db = PGVectorDB(kb_id=kb_id)
+        db = PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=kb_id)
         denied = [
             "denied-doc",
             "private.pdf",

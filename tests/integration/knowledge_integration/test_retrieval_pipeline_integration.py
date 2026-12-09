@@ -80,7 +80,9 @@ async def _search(kb: KnowledgeBase, query: str, *, params: SearchParams) -> lis
 
 
 async def _fresh_database(tenant: str) -> PGVectorDB:
-    return PGVectorDB(kb_id=await new_knowledge_base_id(tenant, name="retrieval-pipeline"))
+    return PGVectorDB(
+        embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=await new_knowledge_base_id(tenant, name="retrieval-pipeline")
+    )
 
 
 async def _seed_documents(

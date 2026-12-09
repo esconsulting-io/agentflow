@@ -15,6 +15,7 @@ import math
 
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import tenant_asyncpg_connection
 from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
@@ -42,6 +43,7 @@ def _cosine(a: list[float], b: list[float]) -> float:
 def test_additional_vector_fields_reject_names_outside_the_fixed_set():
     with pytest.raises(ValueError, match="Unknown vector fields"):
         PGVectorDB(
+            embedding_model=DEFAULT_EMBEDDING_MODEL,
             kb_id="identifier-check",
             additional_vector_fields=["summary;DROP TABLE kb_documents"],
         )
@@ -49,6 +51,7 @@ def test_additional_vector_fields_reject_names_outside_the_fixed_set():
 
 async def _fresh_db(tenant: str, additional_vector_fields: list[str] | None = None) -> PGVectorDB:
     return PGVectorDB(
+        embedding_model=DEFAULT_EMBEDDING_MODEL,
         kb_id=await new_knowledge_base_id(tenant, name="ann-scoring"),
         additional_vector_fields=additional_vector_fields,
     )

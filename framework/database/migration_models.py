@@ -3177,6 +3177,9 @@ class KBDocumentModel(Base):
     title_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
     description_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
     context_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
+    # The embedding model whose vectors this row stores, and the processing fingerprint of the build that wrote it.
+    embedding_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kb_cache_fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # File tracking for incremental updates
     source_file: Mapped[str] = mapped_column(Text, nullable=False)
@@ -3206,6 +3209,7 @@ class KBDocumentModel(Base):
         Index("idx_kb_documents_file_hash", "file_hash"),
         Index("idx_kb_documents_s3_key", "s3_key"),
         Index("idx_kb_documents_src_idx", "kb_id", "source_file", "chunk_index"),
+        Index("idx_kb_documents_kb_fingerprint", "kb_id", "kb_cache_fingerprint"),
         Index("idx_kb_documents_fts", "content_tsvector", postgresql_using="gin"),
         Index(
             "idx_kb_documents_language_fts",

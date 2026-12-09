@@ -47,9 +47,9 @@ async def lookup_kb_document_reference(
                          + CASE WHEN BOOL_OR(chunk_metadata->'kb_source_text' IS NULL) THEN 1 ELSE 0 END
                          AS source_text_variants,
                        BOOL_OR(chunk_metadata ? 'image_text') AS has_image_text,
-                       COUNT(DISTINCT (s3_key, file_hash, chunk_metadata->>'kb_cache_fingerprint')) AS originals,
+                       COUNT(DISTINCT (s3_key, file_hash, kb_cache_fingerprint)) AS originals,
                        MIN(file_hash) AS original_sha256,
-                       MIN(chunk_metadata->>'kb_cache_fingerprint') AS processing_fingerprint
+                       MIN(kb_cache_fingerprint) AS processing_fingerprint
                 FROM kb_documents
                 WHERE kb_id = :kb_id AND document_id = :document_id
                 GROUP BY document_id

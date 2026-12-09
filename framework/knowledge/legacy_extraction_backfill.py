@@ -55,9 +55,9 @@ class LegacyExtraction(BaseModel):
 _DOCUMENTS = sa.text("""
     SELECT d.document_id, MIN(d.source_file) AS source_file, MIN(d.s3_key) AS original_key,
            MIN(d.file_hash) AS original_sha256,
-           MIN(d.chunk_metadata->>'kb_cache_fingerprint') AS processing_fingerprint,
+           MIN(d.kb_cache_fingerprint) AS processing_fingerprint,
            COUNT(DISTINCT (d.source_file, d.s3_key, d.file_hash,
-                           d.chunk_metadata->>'kb_cache_fingerprint')) AS identities,
+                           d.kb_cache_fingerprint)) AS identities,
            BOOL_OR(d.chunk_metadata ? 'kb_source_text') AS extracted,
            MAX(s.generation::text) AS generation, MAX(s.state) AS custody_state
     FROM kb_documents d LEFT JOIN kb_source_files s ON s.kb_id=d.kb_id AND s.document_id=d.document_id
