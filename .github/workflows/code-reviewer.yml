@@ -1,21 +1,27 @@
 name: Code Reviewer
 
+# Reviews once per PR, not on every push: each review makes about 35-90 calls on the repository's shared Actions API
+# quota (measured 2026-12-09; Mira looks up the repository and PR again for each file it reads), which made it the
+# largest consumer while it ran on every push. Add the `re-review` label to review the current head again; the job
+# removes the label afterwards so it can be added again.
 on:
   pull_request:
     types:
       - opened
       - reopened
-      - synchronize
       - ready_for_review
+      - labeled
 
 permissions:
-  actions: read
   contents: read
   issues: write
   pull-requests: write
 
+# Other labels start a run that skips the job; its own group keeps it from cancelling a review in progress.
 concurrency:
-  group: code-reviewer-${{ github.event.pull_request.number }}
+  group: >-
+    code-reviewer-${{ github.event.pull_request.number }}${{ github.event.action == 'labeled' &&
+    github.event.label.name != 're-review' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -23,73 +29,23 @@ jobs:
     name: Review Pull Request
     if: >-
       github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 're-review')
     runs-on: ubicloud-standard-2
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - name: Check out repository
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # A rebase-only push (same change, new base) does not need another review: it costs an LLM review and about
-      # seven calls on the repository's shared Actions API quota. Skip when the PR's own diff (merge-base..head) has
-      # the same patch-id as the previous head's AND this workflow already succeeded on that previous head, so a
-      # review cancelled by the rebase push still runs. Anything unexpected reviews.
-      - name: Skip rebase-only pushes
-        id: gate
-        env:
-          EVENT_ACTION: ${{ github.event.action }}
-          BEFORE: ${{ github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -uo pipefail
-          review=true
-          patch_id() { git diff "$(git merge-base "$BASE" "$1")" "$1" | git patch-id --stable | cut -d' ' -f1; }
-          if [[ "$EVENT_ACTION" == synchronize && -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
-            auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
-              || git -c http.extraheader="$auth" fetch --quiet --no-tags origin "$BEFORE" 2>/dev/null; then
-              old=$(patch_id "$BEFORE"); new=$(patch_id "$HEAD")
-              if [[ -n "$new" && "$old" == "$new" ]]; then
-                reviewed=$(gh api "repos/$REPO/actions/workflows/code-reviewer.yml/runs?head_sha=$BEFORE&per_page=10" \
-                  --jq '[.workflow_runs[] | select(.conclusion == "success")] | length' 2>/dev/null || echo 0)
-                if [[ "$reviewed" =~ ^[1-9] ]]; then
-                  review=false
-                  echo "::notice::Rebase-only push: the PR's diff matches ${BEFORE:0:9}, which was already reviewed. Skipping the review."
-                else
-                  echo "Same diff as ${BEFORE:0:9}, but no successful review of it was found; reviewing."
-                fi
-              else
-                echo "The PR's diff changed since ${BEFORE:0:9}; reviewing."
-              fi
-            else
-              echo "Previous head ${BEFORE:0:9} is not fetchable; reviewing."
-            fi
-          fi
-          echo "review=$review" >> "$GITHUB_OUTPUT"
-
       - name: Note the review start
-        if: steps.gate.outputs.review == 'true'
         run: echo "REVIEW_STARTED=$(date +%s)" >> "$GITHUB_ENV"
 
       # Bounded so a slow review frees the runner instead of sitting "in progress" for 40 minutes. The check is not
       # required; a timeout ends green with a notice rather than red.
       - name: Run Code Reviewer
         id: review
-        if: steps.gate.outputs.review == 'true'
         timeout-minutes: 15
         continue-on-error: true
         uses: esconsulting-io/code-reviewer@26895c30495a053a0c5fb707cc894759bd4a0a4f # checkout-based review with bounded coverage
@@ -105,28 +61,18 @@ jobs:
           model_max_attempts: "2"
           max_cost_usd: "2.00"
 
-      - name: quota-after-review
-        if: always() && steps.gate.outputs.review == 'true'
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG after-review wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
-
       - name: Report a timed-out or failed review
         if: ${{ !cancelled() && (steps.review.outcome == 'failure' || steps.review.outcome == 'cancelled') }}
         run: |
           elapsed=$(( $(date +%s) - REVIEW_STARTED ))
           if [ "$elapsed" -ge 870 ]; then
-            echo "::notice::Review timed out after 15 min; push again or re-run to retry."
+            echo "::notice::Review timed out after 15 min; add the re-review label or re-run to retry."
           else
-            echo "::warning::Review failed after ${elapsed}s; see the Run Code Reviewer step. Push again or re-run to retry."
+            echo "::warning::Review failed after ${elapsed}s; see the Run Code Reviewer step. Add the re-review label or re-run to retry."
           fi
 
       - name: Preserve review findings
-        if: always() && steps.gate.outputs.review == 'true'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: code-review-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
@@ -137,12 +83,12 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
-      - name: quota-end
-        if: always()
+
+      - name: Clear the re-review label
+        if: always() && github.event.action == 'labeled'
         continue-on-error: true
-        shell: bash
         env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$REPO/issues/$PR/labels/re-review" --silent

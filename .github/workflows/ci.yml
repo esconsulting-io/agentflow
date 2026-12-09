@@ -29,15 +29,6 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -49,30 +40,12 @@ jobs:
             *.md
             docs/*
             .cursor/*
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   security:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -111,30 +84,12 @@ jobs:
 
       - name: Static security scan
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   lint:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -303,15 +258,6 @@ jobs:
           fi
 
           echo "No protected deployment files changed."
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   cold-imports:
     # LAYER-2: every production module imported alone, with no first-party module loaded. The check runs one
@@ -322,15 +268,6 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         if: needs.changes.outputs.code != 'false'
         with:
@@ -356,15 +293,6 @@ jobs:
       - name: Cold-import every production module (LAYER-2)
         if: needs.changes.outputs.code != 'false'
         run: uv run python scripts/check_cold_imports.py
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   no-extras:
     # OBS-3 / C29: Core installs and serves with no optional extras, so a vendor (Datadog) stays optional.
@@ -383,15 +311,6 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -436,30 +355,12 @@ jobs:
           done
           cat server.log
           exit 1
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   typecheck:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -488,15 +389,6 @@ jobs:
 
       - name: Check extension, transport, streaming and tool type contracts
         run: uv run pyright --project pyright-contracts.json
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   test-unit:
     name: test / unit shard ${{ matrix.shard_number }}
@@ -516,15 +408,6 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
 
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -558,15 +441,6 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 14
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   test-serial:
     name: test / database-security ${{ matrix.shard_number }}
@@ -609,15 +483,6 @@ jobs:
           --health-retries 30
 
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -658,15 +523,6 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 14
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   schema-drift:
     # MIG-1: the migrated schema must equal migration_models metadata, modulo the registered ownership contract.
@@ -696,15 +552,6 @@ jobs:
       TENANT: schema_drift
       OPENAI_API_KEY: dummy-openai-key-for-testing
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -729,15 +576,6 @@ jobs:
 
       - name: Compare the migrated schema to migration metadata
         run: uv run python scripts/check_alembic_autogenerate.py
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   test:
     needs: [changes, test-unit, test-serial]
@@ -749,15 +587,6 @@ jobs:
       # Posts the merged report on same-repository pull requests (fork tokens stay read-only).
       pull-requests: write
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -1103,12 +932,3 @@ jobs:
             echo "::error::CI tests or reports failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, reports=$MERGE_RESULT)."
             exit 1
           fi
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"

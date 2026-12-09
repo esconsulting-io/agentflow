@@ -72,15 +72,6 @@ jobs:
       # turn/s instead, half a turn per second on average: the same 120 turns over 240 seconds.
       LOAD_CHAT_STAGES: ${{ vars.LOAD_PROFILES_CHAT_STAGES || '1:20s,0:20s,1:20s,0:20s,1:20s,0:20s,1:20s,0:20s,1:20s,0:20s,1:20s,0:20s' }}
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -136,15 +127,6 @@ jobs:
 
   # The serial phase of every profile against the same disposable stack and seeded dataset, with no k6 load phase:
   # per-route and per-turn checkout counts against benchmarks/load/checkout_budget.*.json. Needs no secrets.
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
   checkout-budget:
     name: checkout-budget
     if: github.event_name == 'pull_request'
@@ -153,15 +135,6 @@ jobs:
     env:
       AGENTFLOW_LOAD_OVERLAY: ${{ vars.LOAD_PROFILES_OVERLAY }}
     steps:
-      - name: quota-start
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -195,12 +168,3 @@ jobs:
           path: tests/results/load
           if-no-files-found: ignore
           retention-days: 14
-      - name: quota-end
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          QT: ${{ github.token }}
-        run: |
-          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
-          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
