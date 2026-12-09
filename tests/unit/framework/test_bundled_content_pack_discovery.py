@@ -10,12 +10,7 @@ import framework.content_paths as content_paths
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.discovery import discover_prompts
 
-
-@pytest.fixture(autouse=True)
-def _isolate_prompt_block_registry():
-    snapshot = dict(prompt_block_registry._blocks)
-    yield
-    prompt_block_registry._blocks = snapshot
+pytestmark = pytest.mark.usefixtures("isolated_prompt_block_registry")
 
 
 def test_bundled_content_pack_roots_empty_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:

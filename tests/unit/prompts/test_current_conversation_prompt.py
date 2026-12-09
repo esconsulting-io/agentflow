@@ -4,16 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_conversation_id
+from framework.context.tool_context import set_conversation_id
 from framework.prompts.builtins.dynamic.current_conversation import PROMPT as current_conversation
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
-
-@pytest.fixture(autouse=True)
-def _clean_context():
-    clear_context()
-    yield
-    clear_context()
+pytestmark = pytest.mark.usefixtures("cleared_request_context")
 
 
 @pytest.mark.parametrize("tenant", ["acme", "north-star", "2nd-team"])

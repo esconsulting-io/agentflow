@@ -49,3 +49,39 @@ def _reset_agent_registry():
 def pytest_collection_modifyitems(config, items):  # noqa: ARG001 - pytest hook signature
     """This tier is hermetic: no connection leaves loopback (TEST-4)."""
     restrict_to_loopback(items, Path(__file__).parent)
+
+
+@pytest.fixture
+def cleared_request_context():
+    """Start and end the test with an empty request context."""
+    from framework.context.tool_context import clear_context
+
+    clear_context()
+    yield
+    clear_context()
+
+
+@pytest.fixture
+def isolated_prompt_block_registry():
+    """Restore the process-wide prompt block registry after the test."""
+    from framework.prompts.block_registry import prompt_block_registry
+
+    snapshot = dict(prompt_block_registry._blocks)
+    yield
+    prompt_block_registry._blocks = snapshot
+
+
+@pytest.fixture
+def mini_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enable only ``openai/gpt-5.4-mini`` in every tenant's platform model policy."""
+    from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
+
+
+@pytest.fixture
+def mini_model_policy_for_tenant_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enable only ``openai/gpt-5.4-mini`` and bind ``tenant-a`` as the ambient tenant."""
+    from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")

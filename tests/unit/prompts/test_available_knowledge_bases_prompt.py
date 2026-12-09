@@ -4,7 +4,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_knowledge_bases, set_tools
+from framework.context.tool_context import set_knowledge_bases, set_tools
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.prompts.block_registry import PromptBlockEmpty, wrap_prompt_block
@@ -16,13 +16,6 @@ from framework.prompts.builtins.dynamic.available_knowledge_bases.PROMPT import 
 from framework.prompts.catalog_block import tools_available
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
-
-
-@pytest.fixture
-def _clean_context():
-    clear_context()
-    yield
-    clear_context()
 
 
 def test_available_knowledge_bases_renders_one_wrapper() -> None:
@@ -75,7 +68,7 @@ def test_doc_access_lines_omitted_when_tools_not_bound() -> None:
     assert "kb_document" not in rendered
 
 
-def test_doc_access_gate_reads_bound_tool_contextvar(_clean_context) -> None:
+def test_doc_access_gate_reads_bound_tool_contextvar(cleared_request_context) -> None:
     assert tools_available(*_DOC_ACCESS_TOOLS) is False  # unbound catalog
     set_tools(["retrieval", "read_kb_document"])
     assert tools_available(*_DOC_ACCESS_TOOLS) is True
@@ -85,7 +78,7 @@ def test_doc_access_gate_reads_bound_tool_contextvar(_clean_context) -> None:
     assert tools_available(*_DOC_ACCESS_TOOLS) is False
 
 
-def test_scope_key_separates_doc_access_states(_clean_context) -> None:
+def test_scope_key_separates_doc_access_states(cleared_request_context) -> None:
     set_tools(["retrieval", "read_kb_document"])
     enabled_key = _knowledge_base_scope_key()
     set_tools(["retrieval"])
@@ -98,7 +91,7 @@ def test_scope_key_separates_doc_access_states(_clean_context) -> None:
     assert enabled_key != disabled_key
 
 
-async def test_eval_environment_catalog_renders_environment_kbs_without_live_database(_clean_context) -> None:
+async def test_eval_environment_catalog_renders_environment_kbs_without_live_database(cleared_request_context) -> None:
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases(["kb-product-001"])
 
@@ -121,7 +114,9 @@ async def test_eval_environment_catalog_renders_environment_kbs_without_live_dat
 
 
 @pytest.mark.parametrize("eval_environment", ["generic", "demo", "tool_selection"])
-async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_context, eval_environment: str) -> None:
+async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(
+    cleared_request_context, eval_environment: str
+) -> None:
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases([])
 
@@ -132,7 +127,7 @@ async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_conte
         render_knowledge_base_catalog([], include_doc_access=True)
 
 
-async def test_prompt_catalog_omits_all_kbs_for_signed_empty_projection(_clean_context) -> None:
+async def test_prompt_catalog_omits_all_kbs_for_signed_empty_projection(cleared_request_context) -> None:
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|admin"),
         tenant_name="contoso",

@@ -21,12 +21,8 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import document_id_for_source_identity
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-
-@pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
+pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 
 
 def test_control_plane_metadata_never_reaches_chunks_or_the_cache_fingerprint() -> None:

@@ -26,12 +26,8 @@ from framework.extensions import budget_context as extensions
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.vision import analyzer as analyzer_module
 from tests.fixtures.principals import authenticated_principal_fixture
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-
-@pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
+pytestmark = pytest.mark.usefixtures("mini_model_policy")
 
 
 @pytest.fixture(autouse=True)

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tools
+from framework.context.tool_context import set_tools
 import framework.prompts  # noqa: F401 — trigger content discovery  # pyright: ignore[reportUnusedImport]
 from framework.prompts.block_registry import (
     PromptBlockEmpty,
@@ -14,14 +14,7 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 
 background_delegation_mod = sys.modules["_prompts.background_delegation"]
 
-pytestmark = [pytest.mark.asyncio]
-
-
-@pytest.fixture(autouse=True)
-def _clean_context():  # pyright: ignore[reportUnusedFunction]
-    clear_context()
-    yield
-    clear_context()
+pytestmark = [pytest.mark.usefixtures("cleared_request_context"), pytest.mark.asyncio]
 
 
 async def test_omitted_when_no_tenant_or_user(monkeypatch):

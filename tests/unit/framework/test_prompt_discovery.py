@@ -8,19 +8,7 @@ from pathlib import Path
 
 import pytest
 
-
-@pytest.fixture(autouse=True)
-def _isolate_prompt_block_registry():
-    """Snapshot the global block registry so ``discover_prompts`` side-effects
-    don't leak between tests — discovery calls ``static_block`` which writes
-    into the process-wide registry, and we don't want test fixture blocks
-    hanging around for any downstream test that iterates ``get_all_blocks()``.
-    """
-    from framework.prompts.block_registry import prompt_block_registry
-
-    snapshot = dict(prompt_block_registry._blocks)
-    yield
-    prompt_block_registry._blocks = snapshot
+pytestmark = pytest.mark.usefixtures("isolated_prompt_block_registry")
 
 
 def _write_static_prompt_md(dir_path: Path, folder_name: str, frontmatter: str, body: str = "Body text.") -> Path:

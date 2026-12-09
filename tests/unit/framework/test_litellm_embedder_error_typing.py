@@ -15,15 +15,10 @@ from unittest.mock import AsyncMock, patch
 from litellm.exceptions import RateLimitError
 import pytest
 
-from framework.context.tool_context import clear_context, current_tenant_id
+from framework.context.tool_context import current_tenant_id
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
-
-@pytest.fixture(autouse=True)
-def _clear_context():
-    clear_context()
-    yield
-    clear_context()
+pytestmark = pytest.mark.usefixtures("cleared_request_context")
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +32,7 @@ def _patch_resolve_tenant_model():
 
 
 @pytest.fixture(autouse=True)
-def _patch_provider_dispatch_attempt():
+def _patch_embedder_credentials_and_dispatch():
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",

@@ -17,17 +17,13 @@ from framework.knowledge.query_processing import search_queries
 from framework.knowledge.search_models import SearchParams
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.services.service_registry import ServiceRegistry
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 
 _HISTORY = [
     {"role": "user", "content": "Can you review Acme's renewal terms?"},
     {"role": "assistant", "content": "Their renewal includes pricing changes and new term language."},
 ]
-
-
-@pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
 
 
 class _ScriptedLLM:

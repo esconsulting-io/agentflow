@@ -29,9 +29,11 @@ from app.endpoints.prompt_blocks import (
 )
 from framework.database.base import PromptBlockData
 from framework.models.memory_policy import MemoryPolicy
-from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
+from framework.prompts.block_registry import prompt_block, static_block
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row
+
+pytestmark = pytest.mark.usefixtures("isolated_prompt_block_registry")
 
 
 @pytest.mark.parametrize("method,suffix,status", [("DELETE", "", 204), ("POST", "/revert", 409)])
@@ -167,13 +169,6 @@ def _make_prompt_block(
         created_at=datetime(2026, 5, 1),
         updated_at=datetime(2026, 5, 1),
     )
-
-
-@pytest.fixture(autouse=True)
-def _isolate_prompt_block_registry():
-    snapshot = dict(prompt_block_registry._blocks)
-    yield
-    prompt_block_registry._blocks = snapshot
 
 
 @pytest.fixture

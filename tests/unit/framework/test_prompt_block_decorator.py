@@ -4,15 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-
-@pytest.fixture(autouse=True)
-def _isolate_prompt_block_registry():
-    """Snapshot + restore global registry so fixture blocks don't leak."""
-    from framework.prompts.block_registry import prompt_block_registry
-
-    snapshot = dict(prompt_block_registry._blocks)
-    yield
-    prompt_block_registry._blocks = snapshot
+pytestmark = pytest.mark.usefixtures("isolated_prompt_block_registry")
 
 
 def test_decorator_registers_with_explicit_name():

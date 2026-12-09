@@ -18,12 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
-
-
-@pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
+pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 
 
 def _fake_completion(content: str) -> SimpleNamespace:
