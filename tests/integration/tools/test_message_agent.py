@@ -686,6 +686,86 @@ async def test_background_child_update_waits_for_foreground_without_interrupting
             await root
 
 
+async def test_stop_agent_cancels_a_queued_update_before_the_stopped_child_finishes_dying(
+    children, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a stopped child's deferred update is delivered because the child's run was still unwinding.
+
+    ``stop_agent`` signals a running child and returns once its short confirmation wait ends; the child's own
+    cancellation fences its queued updates only when its run has finished dying. Here the dying run is held
+    before it records its result, so the foreground turn ends and releases the deferred update while the child
+    has not fenced it: only a fence written by ``stop_agent`` itself can stop that delivery.
+    """
+    from framework.batch import processor
+
+    release = asyncio.Event()
+    foreground_held = asyncio.Event()
+    child_hold = asyncio.Event()
+    stop_issued = asyncio.Event()
+    child_dying = asyncio.Event()
+    let_child_die = asyncio.Event()
+    root = None
+    harness = None
+    save_results = processor.save_results
+
+    async def slowly_dying(ownership: Any, results: list[dict[str, Any]], **kwargs: Any) -> None:
+        # A cancelled run records its cancelled result first, then settles its row and fences its updates.
+        if stop_issued.is_set() and any(result.get("status") == "cancelled" for result in results):
+            child_dying.set()
+            await let_child_die.wait()
+        await save_results(ownership, results, **kwargs)
+
+    monkeypatch.setattr(processor, "save_results", slowly_dying)
+
+    async def script(call: ProviderCall):
+        if call.agent == "MainAgent":
+            if "<agent_message" in call.last_user_text():
+                return ["Parent processed the watcher update."]
+            if "ResearchAgent" in call.last_tool_results():
+                foreground_held.set()
+                await asyncio.wait_for(release.wait(), SETTLE_TIMEOUT_SECONDS)
+                task_id = await harness.background_task_id("ResearchAgent", "Send one watcher update to this chat.")
+                stop_issued.set()
+                return [ToolUse("stop_agent", {"task_id": task_id})]
+            if "stop_agent" in call.last_tool_results():
+                return ["Foreground response preserved."]
+            return [ToolUse("ResearchAgent", {"message": "Send one watcher update to this chat.", "blocking": False})]
+        if "message_agent" in call.last_tool_results():
+            await child_hold.wait()
+            return ["Watcher setup finished."]
+        return [
+            ToolUse(
+                "message_agent",
+                {
+                    "recipient": {"type": "conversation", "conversation_id": harness.conversation_id},
+                    "message": "API state changed.",
+                },
+            )
+        ]
+
+    try:
+        harness = await children(script)
+        root = asyncio.create_task(harness.root_turn("Start a background watcher."))
+        await asyncio.wait_for(foreground_held.wait(), SETTLE_TIMEOUT_SECONDS)
+        deadline = asyncio.get_running_loop().time() + 8
+        while not ((jobs := await _message_jobs()) and jobs[0]["status"] == "queued" and jobs[0]["run_after"]):
+            assert asyncio.get_running_loop().time() < deadline, jobs
+            await asyncio.sleep(0.1)
+        release.set()
+        await root
+        assert child_dying.is_set()
+        await harness.wait_for_status(jobs[0]["id"], {"cancelled"})
+        assert not any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
+        let_child_die.set()
+        harness.assert_clean()
+    finally:
+        release.set()
+        child_hold.set()
+        let_child_die.set()
+        if root is not None and not root.done():
+            await root
+
+
 @pytest.mark.parametrize("grant", [None, "viewer"])
 async def test_updates_require_write_access_and_publish_nothing_on_denial(children, grant) -> None:
     """Knowing a chat id, or having viewer access, cannot wake its agent."""

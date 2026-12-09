@@ -42,6 +42,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.subtree_cancellation import (
     enqueue_subtree_cancellation_job_in_session,
+    fence_subtree_deliveries_in_session,
     has_unfinished_background_descendants,
     require_background_source_not_stopped,
     schedule_subtree_cancellation,
@@ -53,7 +54,13 @@ from framework.batch.wake_throttle import (
 from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, get_current_tenant, get_database, resolved_tenant_name
+from framework.database.connection import (
+    get_async_session,
+    get_current_tenant,
+    get_database,
+    resolved_tenant_name,
+    tenant_write_scope,
+)
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
@@ -883,6 +890,10 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResu
             "seconds. No completion follow-up will arrive.",
         }
 
+    # The signalled run fences its own queued updates only once it has finished dying, which can be after this
+    # tool returns and the caller's turn releases them. Fence them now so the stop wins over queued work.
+    await _fence_stopped_child_deliveries(job, scope)
+
     # The UI's run-stop confirm loop: the stopped run writes the cancelled row.
     for _ in range(STOP_CONFIRM_ATTEMPTS):
         raw_status = await _current_raw_status(job.task_id)
@@ -907,6 +918,27 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResu
         "note": "Stop delivered; the sub-agent halts at its next checkpoint, within seconds. "
         "No completion follow-up will arrive.",
     }
+
+
+async def _fence_stopped_child_deliveries(
+    job: SubAgentJob, scope: RuntimeScope, *, session: AsyncSession | None = None
+) -> None:
+    """Cancel the updates a signalled child already queued for other conversations, as its own Stop later would."""
+    async with tenant_write_scope(session) as session:
+        anchor_call_id = await session.scalar(
+            sa.select(BatchJob.job_metadata["config"]["tool_call_id"].astext).where(
+                BatchJob.id == job.conversation_task_id, BatchJob.created_by_user_id == scope.user_id
+            )
+        )
+        if anchor_call_id is None:
+            raise ValueError("Delegated conversation address is missing")
+        await fence_subtree_deliveries_in_session(
+            session,
+            conversation_id=job.conversation_id,
+            parent_call_id=anchor_call_id,
+            tenant_id=scope.tenant_id,
+            user_id=scope.user_id,
+        )
 
 
 def _log_stopped(task_id: str, *, confirmed: bool) -> None:
