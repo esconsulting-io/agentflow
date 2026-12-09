@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
@@ -108,7 +107,6 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = Mock()
     monkeypatch.setattr(workflow_events, "require_workflow_event_provider", lambda: provider)
     monkeypatch.setattr(workflow_events._catalog, "entry", None)
-    monkeypatch.setattr(workflow_events, "_catalog_lock", asyncio.Lock())
     monkeypatch.setattr(
         provider,
         "fetch_event_catalog",

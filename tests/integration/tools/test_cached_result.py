@@ -202,7 +202,7 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
             assert (await pending_client.get(pending_url)).status_code == 404
             assert (await pending_client.get(pending_url + "/items")).status_code == 404
         with monkeypatch.context() as pending:
-            pending.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 0)
+            pending.setattr(cached_result_module, "OUTBOX_READY_WAIT_SECONDS", 0)
             with pytest.raises(ToolError) as pending_export:
                 await _build_from_cache(cache_id, conversation_id, "csv", runtime=runtime)
             assert pending_export.value.error_type == "ToolResultNotReady"

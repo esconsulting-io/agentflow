@@ -41,7 +41,6 @@ def event_provider(monkeypatch: pytest.MonkeyPatch):
     provider = _Provider()
     workflow_event_provider_registry.restore(provider)
     monkeypatch.setattr(events._catalog, "entry", None)
-    monkeypatch.setattr(events, "_catalog_lock", asyncio.Lock())
     clear_context()
     set_full_context_fixture(None, "event-cache-test", canonical_test_user_id("event-reader"))
     try:

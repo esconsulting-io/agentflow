@@ -123,14 +123,14 @@ def _assert_not_ready(error: ToolError, *, source: str, tool_call_id: str) -> No
 @pytest.fixture(autouse=True)
 def _fast_outbox_wait(monkeypatch):
     """Unit tests should not wait through the production outbox race window."""
-    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 0)
+    monkeypatch.setattr(cached_result_module, "OUTBOX_READY_WAIT_SECONDS", 0)
 
     # These paging/serialization cases supply synthetic response rows. The
     # real registered-tool authority/privacy path is covered with PostgreSQL.
     async def authorized_fixture_row(_part, _runtime):
         return None
 
-    monkeypatch.setattr(cached_result_module, "_require_execution_result_access", authorized_fixture_row)
+    monkeypatch.setattr(cached_result_module, "require_execution_result_access", authorized_fixture_row)
 
 
 async def test_get_cached_result_returns_artifact_content_for_current_conversation(monkeypatch):
@@ -787,7 +787,7 @@ async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_res
     async def _capture_cursor(_conversation_id: str):
         return object()
 
-    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(cached_result_module, "OUTBOX_READY_WAIT_SECONDS", 1.0)
     monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
     monkeypatch.setattr(
         "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -842,7 +842,7 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
         waits["count"] += 1
         return True
 
-    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(cached_result_module, "OUTBOX_READY_WAIT_SECONDS", 1.0)
     monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
     monkeypatch.setattr(cached_result_module, "wait_for_conversation_stream_change", _wait_for_change)
     monkeypatch.setattr(

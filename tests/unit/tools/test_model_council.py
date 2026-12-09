@@ -399,7 +399,9 @@ async def test_model_council_llm_calls_use_long_tool_request_timeout():
     cast = await council_module._cast_council(llm_service, "Should we ship?", seating, "skeptical", _TENANT)
 
     artifact_content = {"cast": cast, "turns": [], "synthesis": ""}
-    with patch.object(council_module, "_update_artifact", new=AsyncMock(return_value=_make_artifact(artifact_content))):
+    with patch.object(
+        council_module, "update_model_panel_artifact", new=AsyncMock(return_value=_make_artifact(artifact_content))
+    ):
         synthesis_updates = [
             item
             async for item in council_module._stream_synthesis(
@@ -424,6 +426,11 @@ async def test_model_council_llm_calls_use_long_tool_request_timeout():
     ]
 
 
+def _casting_llm(error: BaseException) -> SimpleNamespace:
+    """An LLM service whose casting call (the council's first model call) fails with ``error``."""
+    return SimpleNamespace(create_chat_completion=AsyncMock(side_effect=error))
+
+
 async def test_error_delta_uses_persisted_error_content():
     update_calls: list[dict[str, Any]] = []
 
@@ -435,10 +442,9 @@ async def test_error_delta_uses_persisted_error_content():
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch("framework.first_party.model_council.tool.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch(
-            "framework.first_party.model_council.tool._cast_council",
-            new=AsyncMock(side_effect=RuntimeError("casting down")),
+            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            return_value=_casting_llm(RuntimeError("casting down")),
         ),
     ):
         results = await _run_tool(question="x", council_size=2, rounds=1)
@@ -465,10 +471,9 @@ async def test_operation_cancelled_marks_artifact_cancelled_and_propagates():
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new=AsyncMock(side_effect=_capture_state)),
-        patch("framework.first_party.model_council.tool.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch(
-            "framework.first_party.model_council.tool._cast_council",
-            new=AsyncMock(side_effect=OperationCancelled(_CALL_ID)),
+            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            return_value=_casting_llm(OperationCancelled(_CALL_ID)),
         ),
         pytest.raises(OperationCancelled),
     ):
@@ -489,10 +494,9 @@ async def test_error_path_emits_in_voice_terminal_progress():
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch("framework.first_party.model_council.tool.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch(
-            "framework.first_party.model_council.tool._cast_council",
-            new=AsyncMock(side_effect=RuntimeError("casting down")),
+            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            return_value=_casting_llm(RuntimeError("casting down")),
         ),
     ):
         results = await _run_tool(question="x", council_size=2, rounds=1)
@@ -517,10 +521,9 @@ async def test_cancelled_path_emits_stood_down_progress_before_propagating():
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch("framework.first_party.model_council.tool.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch(
-            "framework.first_party.model_council.tool._cast_council",
-            new=AsyncMock(side_effect=OperationCancelled(_CALL_ID)),
+            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            return_value=_casting_llm(OperationCancelled(_CALL_ID)),
         ),
         pytest.raises(OperationCancelled),
     ):

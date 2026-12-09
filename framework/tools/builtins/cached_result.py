@@ -76,9 +76,6 @@ _RESPONSE_SOURCE_BY_RESPONSE_TYPE = {
     "tool_response": "tool_response",
     "sub_agent_response": "sub_agent_response",
 }
-# Outbox apply race only — do not wait out a still-running sibling tool.
-# Read these inside helpers (not as default args) so tests can monkeypatch them.
-_OUTBOX_READY_WAIT_SECONDS = OUTBOX_READY_WAIT_SECONDS
 _IN_FLIGHT_REQUEST_STATUSES = frozenset({"queued", "running"})
 _TERMINAL_REQUEST_STATUSES = frozenset({"completed", "failed", "cancelled"})
 CacheLookupId = Annotated[
@@ -148,7 +145,9 @@ async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) 
     durably queued but may not be readable yet. Does not wait out in-flight tools.
     Does not poll when a response row already exists with null output.
     """
-    wait_seconds = _OUTBOX_READY_WAIT_SECONDS
+    # Outbox apply race only — do not wait out a still-running sibling tool. Read at call time, not as a default
+    # argument, so the wait follows the module's current setting.
+    wait_seconds = OUTBOX_READY_WAIT_SECONDS
     deadline = asyncio.get_running_loop().time() + max(0.0, wait_seconds)
     cursor = await capture_conversation_stream_wake_cursor(conversation_id)
     while True:
@@ -185,7 +184,7 @@ def _execution_result_not_found(tool_call_id: str) -> ToolError:
     )
 
 
-async def _require_execution_result_access(part: Any, runtime: ToolRuntimeContext) -> None:
+async def require_execution_result_access(part: Any, runtime: ToolRuntimeContext) -> None:
     """Revalidate this exact active result under the same parent/source authority as task lookup.
 
     Blocking executions have no batch job. Their saved parent/root identity is
@@ -419,7 +418,7 @@ async def read_owned_cached_tool_result(cache_id: str, *, runtime: ToolRuntimeCo
     result = await read_cached_tool_result(conversation_id, cache_id)
     if result is None:
         raise _unavailable_cached_result(cache_id, "was not found")
-    await _require_execution_result_access(result.part, runtime)
+    await require_execution_result_access(result.part, runtime)
     return result
 
 
@@ -513,7 +512,7 @@ async def _resolve_cached_result(
     tool_call_id = cache_id
     part = await ConversationService.get_execution_response_by_call_id(conversation_id, tool_call_id)
     if part is not None:
-        await _require_execution_result_access(part, runtime)
+        await require_execution_result_access(part, runtime)
         retrieval_source = _response_source(part, tool_call_id=tool_call_id)
         if part.output_data is not None:
             return _historical_artifact_read(_owned_response_output(part, view=view, runtime=runtime), part)
@@ -526,7 +525,7 @@ async def _resolve_cached_result(
     request_part = await ConversationService.get_execution_request_by_call_id(conversation_id, tool_call_id)
     if request_part is None:
         raise _execution_result_not_found(tool_call_id)
-    await _require_execution_result_access(request_part, runtime)
+    await require_execution_result_access(request_part, runtime)
     request_part_type = request_part.part_type
     retrieval_source = _RESPONSE_SOURCE_BY_REQUEST_TYPE.get(request_part_type)
     if retrieval_source is None:
@@ -547,7 +546,7 @@ async def _resolve_cached_result(
     if request_status in _TERMINAL_REQUEST_STATUSES:
         waited = await _wait_for_execution_response(conversation_id, tool_call_id)
         if waited is not None:
-            await _require_execution_result_access(waited, runtime)
+            await require_execution_result_access(waited, runtime)
             return _historical_artifact_read(_owned_response_output(waited, view=view, runtime=runtime), waited)
 
     raise _tool_result_not_ready_error(
