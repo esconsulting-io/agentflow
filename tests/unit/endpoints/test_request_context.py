@@ -110,7 +110,7 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
         assert current_user is principal
         return True
 
-    monkeypatch.setattr(execution, "_load_user_settings", fake_load_user_settings)
+    monkeypatch.setattr(execution, "load_user_settings", fake_load_user_settings)
     monkeypatch.setattr(execution, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
 
@@ -191,7 +191,7 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
         )
     )
     monkeypatch.setattr(availability, "_resolve_integration_availability", provider_read)
-    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
 
     async def load_agent(_agent_id: str):
@@ -245,7 +245,7 @@ async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: p
     async def fake_resolve_admin(_current_user: AuthenticatedPrincipal):
         return False
 
-    monkeypatch.setattr(execution, "_load_user_settings", fake_load_user_settings)
+    monkeypatch.setattr(execution, "load_user_settings", fake_load_user_settings)
     monkeypatch.setattr(execution, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
 

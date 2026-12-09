@@ -725,8 +725,8 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -750,7 +750,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         "prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
-    monkeypatch.setattr(prep_mod, "_build_request_context", lambda **_kwargs: prompt_context)
+    monkeypatch.setattr(prep_mod, "build_request_context", lambda **_kwargs: prompt_context)
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
@@ -916,8 +916,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "bind_knowledge_base_scope_authority", bind_kb_scope)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -938,7 +938,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         "prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
-    monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(prep_mod, "build_request_context", _empty_request_context)
     monkeypatch.setattr(det_mod.agent_chat_runtime, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))

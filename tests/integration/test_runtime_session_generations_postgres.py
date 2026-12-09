@@ -347,7 +347,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from framework.context.tool_context import set_auth_principal
     from framework.database import connection
     from framework.database.migration_models import Conversation, ConversationGrant
-    from framework.execution.request_preparation import _build_request_context
+    from framework.execution.request_preparation import build_request_context
     from framework.execution.runtime_partition import current_runtime_scope_partition
     from framework.execution.scoped_runtime import merge_runtime_effective_settings
     from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
@@ -504,7 +504,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
             assert settings["capabilities"]["memoryEnabled"] is (account != "one")
             assert settings["capabilities"]["memoryLearningEnabled"] is False
             assert settings["capabilities"]["chatSearchEnabled"] is False
-            context = _build_request_context(current_user=principal, user_settings=settings, user_timezone=None)
+            context = build_request_context(current_user=principal, user_settings=settings, user_timezone=None)
             assert context.budget_context == principal.runtime_budget_context
             assert context.budget_context.funder_subject.subject_id == tenant
             assert (

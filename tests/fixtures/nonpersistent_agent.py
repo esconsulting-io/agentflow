@@ -48,7 +48,7 @@ def no_prompt_block_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "framework.agents._prompt_mixin.core_memory_withdrawal_revision", AsyncMock(return_value="no-withdrawals")
     )
-    monkeypatch.setattr("framework.execution.request_preparation._load_prompt_configs", AsyncMock(return_value={}))
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", AsyncMock(return_value={}))
     monkeypatch.setattr("framework.agents._prompt_mixin.load_db_prompt_blocks", AsyncMock(return_value=[]))
     monkeypatch.setattr("framework.agents._prompt_mixin._build_prompt_blocks_for_request", AsyncMock(return_value={}))
     monkeypatch.setattr("framework.agents._prompt_mixin.load_conversation_system_prompt", AsyncMock(return_value=None))

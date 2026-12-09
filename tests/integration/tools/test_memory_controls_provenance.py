@@ -12,7 +12,7 @@ from sqlalchemy import event
 from app.agent_start_service import _isolate_evaluation_settings
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.execution.request_preparation import _build_request_context, load_follow_up_memory_capabilities
+from framework.execution.request_preparation import build_request_context, load_follow_up_memory_capabilities
 from framework.memory.provenance import accessible_memory_sources
 from framework.memory.sleep_time import _memory_learning_enabled
 from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
@@ -45,7 +45,7 @@ async def test_independent_controls_survive_child_and_durable_tool_snapshot(
                 }
             ),
         )
-        context = _build_request_context(current_user=principal, user_settings=settings, user_timezone=None)
+        context = build_request_context(current_user=principal, user_settings=settings, user_timezone=None)
         restored = ToolRuntimeSnapshot.from_payload(
             ToolRuntimeSnapshot.from_request_context(context.for_child_agent()).to_payload()
         ).to_request_context()

@@ -222,7 +222,7 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)
     factory = AsyncMock()
     monkeypatch.setattr(database_registry.AgentFactory, "create_from_db", factory)
-    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
+    monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     # Own local admission state; Redis is an external boundary, not the failure under test.
     monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "")

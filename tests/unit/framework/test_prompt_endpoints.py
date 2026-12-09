@@ -348,7 +348,7 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
     monkeypatch.setattr(prompts_endpoint, "_load_agent", AsyncMock(return_value=agent))
     monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", AsyncMock(return_value=agent))
     monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
-    monkeypatch.setattr(prompts_endpoint, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
+    monkeypatch.setattr(prompts_endpoint, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
 
     result = await prompts_endpoint.preview_agent_prompt(
         "route-agent",
@@ -370,7 +370,7 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
     kb_id = str(uuid.uuid4())
     monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(prompts_endpoint.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
-    monkeypatch.setattr(prompts_endpoint, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
+    monkeypatch.setattr(prompts_endpoint, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
     monkeypatch.setattr(
         prompts_endpoint,
         "list_knowledge_bases",
@@ -410,7 +410,7 @@ async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decisio
     kb_id = str(uuid.uuid4())
     monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(prompts_endpoint.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
-    monkeypatch.setattr(prompts_endpoint, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
+    monkeypatch.setattr(prompts_endpoint, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
     monkeypatch.setattr(
         prompts_endpoint,
         "list_knowledge_bases",

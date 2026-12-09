@@ -30,7 +30,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy
-from framework.execution.request_preparation import _build_request_context
+from framework.execution.request_preparation import build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
@@ -228,7 +228,7 @@ _OLD_SPA_BROWSER_LOCATION = {
 def test_current_user_location_comes_only_from_the_profile(personalization, expected_location_lines):
     """Fails when <current_user> renders a Location from anything but the self-declared profile location, or when
     browser coordinates or place fields sent in session_context reach the prompt."""
-    request_context = _build_request_context(
+    request_context = build_request_context(
         current_user=SimpleNamespace(
             tenant_name="tenant-a", name="Ada", email="ada@example.com", runtime_budget_context=None
         ),
@@ -635,7 +635,7 @@ async def test_prepare_request_context_build_timeout_fails_the_request_that_rend
     monkeypatch.setattr(prompt_mixin_module, "CONTEXT_BLOCKS_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
     monkeypatch.setattr(prompt_mixin_module, "load_conversation_system_prompt", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.execution.request_preparation._load_prompt_configs", AsyncMock(return_value={}))
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", AsyncMock(return_value={}))
     monkeypatch.setattr(
         prompt_mixin_module, "core_memory_withdrawal_revision", AsyncMock(return_value="no-withdrawals")
     )

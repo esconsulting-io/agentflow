@@ -48,7 +48,7 @@ from framework.agent_mcp.run_service import (
 )
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.execution.request_preparation import _load_user_settings
+from framework.execution.request_preparation import load_user_settings
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.json_types import JsonObject
@@ -284,7 +284,7 @@ async def _get_prompt(context: AgentMcpRequestContext, _arguments: dict[str, Any
         id=context.agent_id,
         agent=await get_agent_by_id(context.agent_id),
         current_user=principal,
-        user_settings=merge_runtime_effective_settings(await _load_user_settings(principal.user_id), principal),
+        user_settings=merge_runtime_effective_settings(await load_user_settings(principal.user_id), principal),
         credentials=None,
         is_tenant_admin=context.is_tenant_admin,
     )

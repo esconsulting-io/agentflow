@@ -850,8 +850,8 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
 
     monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
     monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_or_create_conversation)
-    monkeypatch.setattr(chat_preparation_endpoints, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(chat_preparation_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(chat_preparation_endpoints, "load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(
         chat_preparation_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks
     )

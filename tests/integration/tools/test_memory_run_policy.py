@@ -28,7 +28,7 @@ from framework.artifacts.tool_action_execution import ArtifactToolUnavailableErr
 from framework.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
-from framework.execution.request_preparation import _build_request_context
+from framework.execution.request_preparation import build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.prompts.block_registry import prompt_block_registry
@@ -54,7 +54,7 @@ async def _run_context(tenant: Tenant, *, is_evaluation: bool) -> RuntimeContext
         SimpleNamespace(session_context=None), stored_settings, is_evaluation=is_evaluation
     )
     launcher = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
-    return _build_request_context(current_user=launcher, user_settings=run_settings, user_timezone=None)
+    return build_request_context(current_user=launcher, user_settings=run_settings, user_timezone=None)
 
 
 async def _main_agent_tool_names(tenant: Tenant, run_context: RuntimeContext | None) -> set[str]:

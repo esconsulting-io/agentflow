@@ -322,8 +322,8 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(prep_mod, "core_memory_withdrawal_revision", AsyncMock(return_value=0))
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", _stub_recall_archival)
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", _stub_recall_conversations)
-    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _stub_fetch_user_profile)
-    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _stub_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "fetch_user_profile", _stub_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "load_prompt_configs", _stub_load_prompt_configs)
     monkeypatch.setattr(
         prep_mod,
         "gather_authorized_attachment_contents",
@@ -357,7 +357,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
         "prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
-    monkeypatch.setattr(prep_mod, "_build_request_context", _stub_build_request_context)
+    monkeypatch.setattr(prep_mod, "build_request_context", _stub_build_request_context)
     monkeypatch.setattr(execution_module, "schedule_memory_creation", _stub_schedule_memory_creation)
     monkeypatch.setattr(execution_module, "_conversation_needs_auto_title", lambda _conversation: False)
     monkeypatch.setattr(execution_module, "fire_and_forget", _stub_fire_and_forget)

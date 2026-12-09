@@ -70,10 +70,10 @@ from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_guidance, eval_environment_now, eval_environment_timezone
 from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import (
-    _build_request_context,
-    _fetch_user_profile,
-    _load_prompt_configs,
     _prompt_config_for_agent,
+    build_request_context,
+    fetch_user_profile,
+    load_prompt_configs,
     render_local_date_context,
 )
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
@@ -1765,7 +1765,7 @@ async def _prepare_agent_chat_run(
     user_profile_task = (
         create_preparation_task(
             "user_profile",
-            _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, None, timeout_label("user_profile")),
+            _with_timeout(fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, None, timeout_label("user_profile")),
         )
         if not is_evaluation
         else None
@@ -1793,7 +1793,7 @@ async def _prepare_agent_chat_run(
     )
     prompt_configs_task = create_preparation_task(
         "prompt_configs",
-        _load_prompt_configs(None if is_evaluation else current_user.user_id),
+        load_prompt_configs(None if is_evaluation else current_user.user_id),
     )
 
     authoring_block = settings_authoring_block(conversation)
@@ -2005,7 +2005,7 @@ async def _prepare_agent_chat_run(
             client_timezone=request.client_timezone,
             user_settings=user_settings,
         )
-    request_context = _build_request_context(
+    request_context = build_request_context(
         current_user=current_user,
         user_settings=user_settings,
         user_timezone=user_timezone,

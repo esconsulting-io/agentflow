@@ -163,9 +163,9 @@ from framework.execution.request_lock import (
 from framework.execution.request_preparation import (
     _extract_personalization,
     _isolate_evaluation_settings,
-    _load_prompt_configs,
-    _load_user_settings,
+    load_prompt_configs,
     load_run_memory_capabilities,
+    load_user_settings,
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import (
@@ -377,7 +377,7 @@ async def _init_authenticated_request(
         )
     if profile is None:
         user_settings, (agent, is_tenant_admin) = await asyncio.gather(
-            _timed_request_dependency("auth_user_settings", _load_user_settings(current_user.user_id), timings_ms),
+            _timed_request_dependency("auth_user_settings", load_user_settings(current_user.user_id), timings_ms),
             _load_authenticated_agent(current_user, agent_id, timings_ms),
         )
     else:
@@ -386,7 +386,7 @@ async def _init_authenticated_request(
         agent, is_tenant_admin = await _load_authenticated_agent(current_user, agent_id, timings_ms)
         async with get_async_session() as session:
             user_settings = await _timed_request_dependency(
-                "auth_user_settings", _load_user_settings(current_user.user_id, session=session), timings_ms
+                "auth_user_settings", load_user_settings(current_user.user_id, session=session), timings_ms
             )
             await record_profiles(session, [profile])
             await session.commit()
@@ -2370,7 +2370,7 @@ async def _build_prewarm_request_context(
         memory_enabled=memory_enabled,
         chat_search_enabled=chat_search_enabled,
     )
-    prompt_configs = await _load_prompt_configs(user_id)
+    prompt_configs = await load_prompt_configs(user_id)
     if prompt_configs:
         request_context.prompt_configs = prompt_configs
     db_prompt_blocks = await load_db_prompt_blocks(

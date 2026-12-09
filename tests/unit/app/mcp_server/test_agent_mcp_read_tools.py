@@ -60,8 +60,8 @@ async def test_get_prompt_renders_with_the_callers_authority(monkeypatch, is_ten
     monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", get_agent)
     monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
     monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", get_agent)
-    monkeypatch.setattr(request_preparation, "_load_user_settings", user_settings)
-    monkeypatch.setattr("app.mcp_server.tools._load_user_settings", user_settings)
+    monkeypatch.setattr(request_preparation, "load_user_settings", user_settings)
+    monkeypatch.setattr("app.mcp_server.tools.load_user_settings", user_settings)
 
     result = await tools._get_prompt(_context(is_tenant_admin=is_tenant_admin), {})
 

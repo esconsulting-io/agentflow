@@ -41,7 +41,7 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
         return list(catalog)
 
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
-    monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     assert await listed(principal) == [agent_id]
     _settings, admitted = await execution._init_authenticated_request(

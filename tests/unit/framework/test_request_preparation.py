@@ -8,10 +8,10 @@ from framework.agents.agent import Agent
 from framework.budget.providers import tenant_budget_context
 from framework.database.base import PromptBlockDefinition
 from framework.execution.request_preparation import (
-    _build_request_context,
-    _fetch_user_profile,
     _render_page_context,
     _render_selection_context,
+    build_request_context,
+    fetch_user_profile,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.extensions import (
@@ -47,7 +47,7 @@ def isolated_request_user_profile_provider():
 async def test_fetch_user_profile_is_empty_without_registered_provider(
     isolated_request_user_profile_provider,
 ) -> None:
-    assert await _fetch_user_profile() is None
+    assert await fetch_user_profile() is None
 
 
 async def test_fetch_user_profile_uses_registered_provider(
@@ -64,8 +64,8 @@ async def test_fetch_user_profile_uses_registered_provider(
 
     register_request_user_profile_provider(provide_profile)
 
-    assert await _fetch_user_profile() == expected
-    context = _build_request_context(
+    assert await fetch_user_profile() == expected
+    context = build_request_context(
         current_user=_user(),
         user_settings=user_settings_fixture(),
         user_timezone="America/New_York",
@@ -99,7 +99,7 @@ async def test_fetch_user_profile_absorbs_provider_failure(
 
     register_request_user_profile_provider(fail_profile)
 
-    assert await _fetch_user_profile() is None
+    assert await fetch_user_profile() is None
 
 
 def test_request_user_profile_is_exact_and_immutable() -> None:
@@ -213,7 +213,7 @@ def test_runtime_context_round_trips_budget_context_for_queued_and_child_work():
 def test_request_context_inherits_authenticated_budget_context():
     budget_context = tenant_budget_context("tenant-a")
 
-    context = _build_request_context(
+    context = build_request_context(
         current_user=_user(runtime_budget_context=budget_context),
         user_settings=user_settings_fixture(),
         user_timezone="UTC",
@@ -393,7 +393,7 @@ def test_render_page_context_escapes_client_controlled_values():
 
 @pytest.mark.parametrize("page", [{}, {"page_id": None}, {"page_id": ""}, {"page_id": "   "}])
 def test_empty_page_context_is_omitted(page):
-    context = _build_request_context(
+    context = build_request_context(
         current_user=_user(),
         user_settings=user_settings_fixture(),
         user_timezone="America/New_York",
@@ -422,7 +422,7 @@ def test_render_selection_context_escapes_client_controlled_values():
 
 
 def test_build_request_context_extracts_personalization_profile_fields():
-    context = _build_request_context(
+    context = build_request_context(
         current_user=_user(),
         user_settings={
             "capabilities": user_settings_fixture()["capabilities"],
@@ -450,7 +450,7 @@ def test_build_request_context_extracts_personalization_profile_fields():
 
 
 def test_build_request_context_keeps_authenticated_name_with_extension_profile_fields():
-    context = _build_request_context(
+    context = build_request_context(
         current_user=SimpleNamespace(
             tenant_name="tenant-a",
             name="Authenticated Display",
@@ -490,7 +490,7 @@ async def test_timezone_less_request_resolves_the_stored_value_and_renders_it(mo
             return_value=SettingsService._complete_settings({"personalization": {"detectedTimezone": "Europe/Berlin"}})
         ),
     )
-    context = _build_request_context(
+    context = build_request_context(
         current_user=_user(),
         user_settings=user_settings_fixture(),
         user_timezone=await SettingsService().resolve_user_timezone("user-1", client_timezone=None),
@@ -504,7 +504,7 @@ async def test_timezone_less_request_resolves_the_stored_value_and_renders_it(mo
 
 def test_current_user_omits_the_timezone_line_when_nothing_is_known():
     """No UTC default anywhere: an unknown timezone renders no Timezone line."""
-    context = _build_request_context(
+    context = build_request_context(
         current_user=_user(),
         user_settings=user_settings_fixture(),
         user_timezone=None,

@@ -26,7 +26,7 @@ from framework.services.settings_service import get_settings_service
 logger = get_logger()
 
 
-async def _load_user_settings(user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:
+async def load_user_settings(user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:
     """Load the canonical merged user settings document."""
     settings_service = await get_settings_service()
     if session is None:
@@ -41,7 +41,7 @@ class RunMemoryCapabilities(TypedDict):
 
 async def load_run_memory_capabilities(user_id: str, principal: AuthenticatedPrincipal | None) -> RunMemoryCapabilities:
     """Resolve independent saved-memory and history permissions in one settings read."""
-    user_settings = merge_runtime_effective_settings(await _load_user_settings(user_id), principal)
+    user_settings = merge_runtime_effective_settings(await load_user_settings(user_id), principal)
     return {
         "memory_enabled": user_settings["capabilities"]["memoryEnabled"],
         "chat_search_enabled": user_settings["capabilities"]["chatSearchEnabled"],
@@ -65,7 +65,7 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
     return extract_personalization(user_settings)
 
 
-async def _fetch_user_profile() -> RequestUserProfile | None:
+async def fetch_user_profile() -> RequestUserProfile | None:
     """Best-effort request enrichment through the configured extension provider."""
     provider = request_user_profile_provider_registry.get()
     if provider is None:
@@ -80,13 +80,13 @@ async def _fetch_user_profile() -> RequestUserProfile | None:
     return profile
 
 
-async def _load_prompt_configs(user_id: str | None) -> dict[str, Any]:
+async def load_prompt_configs(user_id: str | None) -> dict[str, Any]:
     """Load effective prompt configs (defaults + user overrides) for a user."""
     prompt_config_service = await get_prompt_config_service()
     return await prompt_config_service.list_effective_prompt_configs(user_id=user_id)
 
 
-def _build_request_context(
+def build_request_context(
     *,
     current_user,
     user_settings: dict[str, Any],

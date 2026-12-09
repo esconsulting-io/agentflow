@@ -105,7 +105,7 @@ async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeyp
         return {host._db_agent_id: {"block_ids": ["role"]}}
 
     monkeypatch.setattr(execution, "load_db_prompt_blocks", load_rows)
-    monkeypatch.setattr(execution, "_load_prompt_configs", load_configs)
+    monkeypatch.setattr(execution, "load_prompt_configs", load_configs)
     monkeypatch.setattr(prompt_block_registry, "_blocks", {})
     static_block("role", "Framework role.", agents=[host.name])
     context = await execution._build_prewarm_request_context(
@@ -186,11 +186,11 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
 
     monkeypatch.setattr(execution, "_load_authenticated_agent", _init)
     monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)
-    monkeypatch.setattr(execution, "_load_prompt_configs", _load_prompt_configs)
+    monkeypatch.setattr(execution, "load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(execution, "resolve_tenant_model", _resolve)
     monkeypatch.setattr(
-        "framework.execution.request_preparation._load_user_settings",
+        "framework.execution.request_preparation.load_user_settings",
         AsyncMock(return_value=user_settings_fixture()),
     )
 
@@ -284,7 +284,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     agent = _FakeAgent("anthropic/claude-opus-4-8", gate=gate)
     _patch_prewarm_dependencies(monkeypatch, agent)
     monkeypatch.setattr(
-        "framework.execution.request_preparation._load_user_settings",
+        "framework.execution.request_preparation.load_user_settings",
         AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryEnabled": memory_enabled}})),
     )
     filter_host = Agent(name=agent.name, llm_service=agent.llm_service)
@@ -443,7 +443,7 @@ async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admissi
     admin = AsyncMock(return_value=True)
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", admin)
     unused = AsyncMock(side_effect=AssertionError("Prewarm read unused user settings"))
-    monkeypatch.setattr(execution, "_load_user_settings", unused)
+    monkeypatch.setattr(execution, "load_user_settings", unused)
     principal = authenticated_principal_fixture(user_id="warm-reader", tenant_name="tenant-x")
     set_tenant_context("tenant-x")
     result = await prewarm_agent_cache(id="agent-db-id", current_user=principal, credentials=None)

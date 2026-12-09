@@ -219,8 +219,8 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title_background)
-    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(prep_mod, "_build_request_context", _fake_build_request_context)
+    monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "build_request_context", _fake_build_request_context)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
@@ -228,7 +228,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
         "resolve_requested_agent_knowledge_base_scope",
         _fake_resolve_requested_agent_knowledge_base_scope,
     )
-    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
     if persisted_conversation:
         return
     # Stub-only callers have no persisted conversation or root-turn authority.
@@ -382,7 +382,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
 
     monkeypatch.setattr(
         prep_mod,
-        "_load_prompt_configs",
+        "load_prompt_configs",
         AsyncMock(return_value={"agent-db-id": {"block_ids": ["communication"]}}),
     )
     monkeypatch.setattr(
@@ -439,7 +439,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     from app import agent_start_service as exec_mod
     from framework.evals.actor import DEFAULT_EVAL_ACTOR_EMAIL, DEFAULT_EVAL_ACTOR_NAME
     from framework.evals.context import active_eval_environment, active_eval_tool_catalog
-    from framework.execution.request_preparation import _build_request_context
+    from framework.execution.request_preparation import build_request_context
     from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     agent = FakeAgent()
@@ -459,7 +459,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         return settings, loaded_agent
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", init_with_private_settings)
-    monkeypatch.setattr(prep_mod, "_build_request_context", _build_request_context)
+    monkeypatch.setattr(prep_mod, "build_request_context", build_request_context)
     profile = AsyncMock()
     archival = AsyncMock()
     past_conversations = AsyncMock()
@@ -481,10 +481,10 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[private_override]))
     memory_creation = AsyncMock()
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", memory_creation)
-    monkeypatch.setattr(prep_mod, "_fetch_user_profile", profile)
+    monkeypatch.setattr(prep_mod, "fetch_user_profile", profile)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", archival)
     monkeypatch.setattr(prep_mod, "_build_conversation_recall_body", past_conversations)
-    monkeypatch.setattr(prep_mod, "_load_prompt_configs", prompt_configs)
+    monkeypatch.setattr(prep_mod, "load_prompt_configs", prompt_configs)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="eval-test-run"))
     origin_resolution = AsyncMock(
         return_value=exec_mod.ConversationResolveResult(
@@ -560,9 +560,9 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     agent = SubAgent(name="TestAgent", llm_service=object())
     agent._db_agent_id = str(uuid4())
     monkeypatch.setattr(agent, "bind_runtime_artifact_types", AsyncMock())
-    build_request_context = prep_mod._build_request_context
+    build_request_context = prep_mod.build_request_context
     _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
-    monkeypatch.setattr(prep_mod, "_build_request_context", build_request_context)
+    monkeypatch.setattr(prep_mod, "build_request_context", build_request_context)
     settings_service = await prep_mod.get_settings_service()
     monkeypatch.setattr(settings_service, "capture_client_timezone", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(prep_mod, "get_settings_service", AsyncMock(return_value=settings_service))
@@ -593,7 +593,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=rows))
     monkeypatch.setattr(
         prep_mod,
-        "_load_prompt_configs",
+        "load_prompt_configs",
         AsyncMock(
             return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure", "timezone_context"]}}
         ),

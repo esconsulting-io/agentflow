@@ -711,10 +711,10 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
     async def _load_prompt_configs(user_id: str) -> dict[str, dict[str, Any]]:
         return await prompt_config_service.list_effective_prompt_configs(user_id=user_id)
 
-    monkeypatch.setattr(prompts_endpoints, "_build_request_context", _build_request_context)
-    monkeypatch.setattr(prompts_endpoints, "_fetch_user_profile", _fetch_user_profile)
-    monkeypatch.setattr(prompts_endpoints, "_load_user_settings", _load_user_settings)
-    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "build_request_context", _build_request_context)
+    monkeypatch.setattr(prompts_endpoints, "fetch_user_profile", _fetch_user_profile)
+    monkeypatch.setattr(prompts_endpoints, "load_user_settings", _load_user_settings)
+    monkeypatch.setattr(prompts_endpoints, "load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(catalog_projection, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "set_resolved_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
@@ -1143,7 +1143,7 @@ async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(p
         return {}
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
-    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_no_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "load_prompt_configs", _load_no_prompt_configs)
     observed_personalization: list[dict[str, str] | None] = []
 
     async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
@@ -1214,7 +1214,7 @@ async def test_full_prompt_preview_maps_invalid_saved_composition_to_conflict(pr
             **{**kwargs, "db_prompt_blocks": []},
         )
 
-    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_stale_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "load_prompt_configs", _load_stale_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
 
     response = await _request(
@@ -1237,7 +1237,7 @@ async def test_full_prompt_preview_maps_saved_runtime_value_error_to_conflict(pr
     async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
         raise ValueError("invalid saved runtime block")
 
-    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_stale_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "load_prompt_configs", _load_stale_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
 
     response = await _request(
@@ -1263,7 +1263,7 @@ async def test_full_prompt_preview_maps_saved_projection_value_error_to_conflict
     def _raise_projection_error(*_args: Any, **_kwargs: Any) -> list[str]:
         raise ValueError("invalid saved prompt composition")
 
-    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_stale_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "load_prompt_configs", _load_stale_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "project_prompt_block_ids", _raise_projection_error)
 
@@ -1372,7 +1372,7 @@ async def test_full_preview_renders_staged_resource_assignments(
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", build_registered_prompt_blocks)
     monkeypatch.setattr(
         prompts_endpoints,
-        "_load_prompt_configs",
+        "load_prompt_configs",
         AsyncMock(side_effect=AssertionError("An explicit draft must not reload saved prompt configuration")),
     )
     tool_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
@@ -1673,7 +1673,7 @@ async def test_full_prompt_preview_loads_configs_before_pre_gather_tasks(prompt_
     async def _failing_load_prompt_configs(_user_id: str) -> dict[str, dict[str, Any]]:
         raise PromptConfigReadTimeout
 
-    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _failing_load_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "load_prompt_configs", _failing_load_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "gather_authorized_attachment_contents", attachment_mock)
 
     resp = await _request(

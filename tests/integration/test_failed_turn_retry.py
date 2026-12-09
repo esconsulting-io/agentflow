@@ -784,9 +784,9 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
                     {"body": "Use the newly approved policy.", "id": block.id},
                 )
         else:
-            from framework.execution.request_preparation import _load_user_settings
+            from framework.execution.request_preparation import load_user_settings
 
-            settings = await _load_user_settings(OWNER)
+            settings = await load_user_settings(OWNER)
             settings["personalization"]["aboutUser"] = "A changed execution persona"
             await db.replace_user_settings(OWNER, settings)
         with measure_queries(db.engine.sync_engine) as queries:

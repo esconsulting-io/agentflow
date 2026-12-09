@@ -610,10 +610,10 @@ class PromptMixin:
             # Interactive preparation already owns a bulk snapshot. Bare wakes load it once before
             # deciding whether the old prefix still represents the current explicit definitions.
             if not context.parent_call_id and ctx.system_prompt_override is None:
-                from framework.execution.request_preparation import _load_prompt_configs
+                from framework.execution.request_preparation import load_prompt_configs
 
                 ctx.prompt_configs, rows = await asyncio.gather(
-                    _load_prompt_configs(context.user_id),
+                    load_prompt_configs(context.user_id),
                     load_db_prompt_blocks(None, include_unavailable=True, include_all_dynamic_overrides=False),
                 )
                 ctx.strip_prepared_prompt_state()
@@ -994,7 +994,7 @@ class PromptMixin:
         Build composable LLM-only dynamic blocks for active-turn runtime context.
 
         Per-turn context (page, selection) is produced upstream by
-        ``_build_request_context`` / ``_render_*`` helpers and lives in
+        ``build_request_context`` / ``_render_*`` helpers and lives in
         ``runtime_prompt_blocks[<key>]``. We route it outside the
         session-context block so user navigation and mutable controller state do
         not invalidate the stable system-message prefix used by provider prompt

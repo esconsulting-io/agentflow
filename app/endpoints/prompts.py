@@ -81,11 +81,11 @@ from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import (
-    _build_request_context,
     _extract_personalization,
-    _fetch_user_profile,
-    _load_prompt_configs,
-    _load_user_settings,
+    build_request_context,
+    fetch_user_profile,
+    load_prompt_configs,
+    load_user_settings,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
@@ -449,7 +449,7 @@ async def preview_agent_prompt(
         id=agent_id,
         agent=agent,
         current_user=current_user,
-        user_settings=merge_runtime_effective_settings(await _load_user_settings(current_user.user_id), current_user),
+        user_settings=merge_runtime_effective_settings(await load_user_settings(current_user.user_id), current_user),
         credentials=credentials,
         http_request=http_request,
     )
@@ -469,7 +469,7 @@ async def preview_prospective_agent_prompt(
 ) -> SystemPromptPreviewResponse:
     """Preview a create draft without persisting or borrowing another agent."""
     draft_id = f"prospective:{uuid.uuid4()}"
-    user_settings = merge_runtime_effective_settings(await _load_user_settings(current_user.user_id), current_user)
+    user_settings = merge_runtime_effective_settings(await load_user_settings(current_user.user_id), current_user)
     agent, context_blocks = await _build_draft_preview_agent(
         request,
         agent_id=draft_id,
@@ -779,7 +779,7 @@ async def _preview_system_prompt_for_agent(
                 failure_label="Knowledge base search for preview",
             )
 
-        prompt_configs = {} if request.prompt_config is not None else await _load_prompt_configs(current_user.user_id)
+        prompt_configs = {} if request.prompt_config is not None else await load_prompt_configs(current_user.user_id)
         prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
         is_saved_prompt_config = (
             request.prompt_config is None and isinstance(prompt_config, dict) and "block_ids" in prompt_config
@@ -835,7 +835,7 @@ async def _preview_system_prompt_for_agent(
             if memory_policy.conversation_auto_recall
             else None
         )
-        user_profile_task = asyncio.create_task(_fetch_user_profile())
+        user_profile_task = asyncio.create_task(fetch_user_profile())
 
         # Skipped recalls are absent from the gather; their results are read back
         # from the task handles (below), defaulting to ``None`` when not scheduled.
@@ -978,7 +978,7 @@ async def _preview_system_prompt_for_agent(
             client_timezone=request.client_timezone,
             user_settings=user_settings,
         )
-        request_context = _build_request_context(
+        request_context = build_request_context(
             current_user=current_user,
             user_settings=user_settings,
             user_timezone=user_timezone,
