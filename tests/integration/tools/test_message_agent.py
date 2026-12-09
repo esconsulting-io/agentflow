@@ -766,6 +766,123 @@ async def test_stop_agent_cancels_a_queued_update_before_the_stopped_child_finis
             await root
 
 
+async def test_an_update_a_stopped_child_commits_after_the_fence_is_not_delivered(
+    children, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update the stopped child commits after the stop's fence, before its run halts, is delivered.
+
+    The stop signal is delivered to a run in another process that has not polled it yet, so the run lives on
+    with its job row still processing. In that window the child sends an update: no fence written by the stop
+    can have seen it, so only the delivery's own check of the stop can keep it from waking the parent.
+    """
+    from framework.services import sub_agent_messaging_service
+
+    gate = asyncio.Event()
+    harness = None
+
+    async def signal_not_yet_polled(call_id: str, **_owner: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(sub_agent_messaging_service, "cancel_call", signal_not_yet_polled)
+
+    async def script(call: ProviderCall):
+        if call.agent == "MainAgent":
+            if "<agent_message" in call.last_user_text():
+                return ["Parent processed the late update."]
+            if call.last_tool_results():
+                return ["Watcher started."]
+            return [ToolUse("ResearchAgent", {"message": "Watch the API.", "blocking": False})]
+        if "message_agent" in call.last_tool_results():
+            return ["Watcher finished."]
+        await gate.wait()
+        return [
+            ToolUse(
+                "message_agent",
+                {
+                    "recipient": {"type": "conversation", "conversation_id": harness.conversation_id},
+                    "message": "Late API change.",
+                },
+            )
+        ]
+
+    harness = await children(script)
+    try:
+        await harness.root_turn("Start a background watcher.")
+        task_id = await harness.background_task_id("ResearchAgent", "Watch the API.")
+        await harness.wait_for_status(task_id, {"processing"})
+        deadline = asyncio.get_running_loop().time() + SETTLE_TIMEOUT_SECONDS
+        while not any(call.agent == "ResearchAgent" for call in harness.provider.calls):
+            assert asyncio.get_running_loop().time() < deadline, "the child never reached the provider"
+            await asyncio.sleep(0.1)
+
+        stopped = (await harness.run_tool("stop_agent", {"task_id": task_id}, harness.runtime())).ok()
+        assert stopped["stopped"] is True
+        assert stopped["status"] == "cancellation_requested"
+        assert await _message_jobs() == []
+
+        gate.set()
+        deadline = asyncio.get_running_loop().time() + SETTLE_TIMEOUT_SECONDS
+        while not (jobs := await _message_jobs()):
+            assert asyncio.get_running_loop().time() < deadline, "the child never sent its late update"
+            await asyncio.sleep(0.1)
+        delivery = await harness.wait_for_status(jobs[0]["id"], {"cancelled"})
+        assert delivery["error"] == "Sender stopped before this update was delivered"
+        assert not any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
+        harness.assert_clean()
+    finally:
+        gate.set()
+
+
+async def test_stopping_a_finished_child_leaves_its_earlier_update_delivered(children) -> None:
+    """Fails when a stop on a child that already finished records a stop or touches that child's update."""
+    harness = None
+
+    def script(call: ProviderCall):
+        if call.agent == "MainAgent":
+            if "<agent_message" in call.last_user_text():
+                return ["Parent processed the update."]
+            if call.last_tool_results():
+                return ["Watcher started."]
+            return [ToolUse("ResearchAgent", {"message": "Watch the API.", "blocking": False})]
+        if "message_agent" in call.last_tool_results():
+            return ["Watcher finished."]
+        return [
+            ToolUse(
+                "message_agent",
+                {
+                    "recipient": {"type": "conversation", "conversation_id": harness.conversation_id},
+                    "message": "API state changed.",
+                },
+            )
+        ]
+
+    harness = await children(script)
+    await harness.root_turn("Start a background watcher.")
+    task_id = await harness.background_task_id("ResearchAgent", "Watch the API.")
+    await harness.wait_for_status(task_id, {"completed"})
+    deadline = asyncio.get_running_loop().time() + SETTLE_TIMEOUT_SECONDS
+    while not (jobs := await _message_jobs()):
+        assert asyncio.get_running_loop().time() < deadline, "the child never sent its update"
+        await asyncio.sleep(0.1)
+    await harness.wait_for_status(jobs[0]["id"], {"completed"})
+
+    stopped = (await harness.run_tool("stop_agent", {"task_id": task_id}, harness.runtime())).ok()
+    assert stopped == {
+        "task_id": task_id,
+        "stopped": False,
+        "status": "completed",
+        "note": "Sub-agent had already completed; nothing to stop.",
+    }
+    async with get_async_session() as session:
+        stops = await session.scalar(
+            sa.text("SELECT count(*) FROM batch_jobs WHERE operation = 'subtree_cancellation'")
+        )
+    assert stops == 0
+    assert [job["status"] for job in await _message_jobs()] == ["completed"]
+    assert any(p.content == "Parent processed the update." for p in await harness.parts())
+    harness.assert_clean()
+
+
 @pytest.mark.parametrize("grant", [None, "viewer"])
 async def test_updates_require_write_access_and_publish_nothing_on_denial(children, grant) -> None:
     """Knowing a chat id, or having viewer access, cannot wake its agent."""

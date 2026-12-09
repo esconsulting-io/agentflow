@@ -855,6 +855,12 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResu
 
     tenant_id = scope.tenant_id
     user_id = scope.user_id
+    # Record the Stop before the signal: the intent fences the updates the child already queued, and an update
+    # it commits while its run unwinds meets the intent at delivery (``cancel_delivery_from_stopped_sender``).
+    stop_intent = await _record_running_child_stop(job, scope)
+    if stop_intent is not None:
+        stop_id, payload = stop_intent
+        schedule_subtree_cancellation(stop_id, payload, tenant_id=tenant_id, user_id=user_id)
     if not await cancel_call(job.task_id, tenant=tenant_id, user_id=user_id):
         # The run's call is not registered here or in Redis (another process
         # with Redis unavailable, or not yet registered). Mirror the UI run-stop
@@ -890,10 +896,6 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResu
             "seconds. No completion follow-up will arrive.",
         }
 
-    # The signalled run fences its own queued updates only once it has finished dying, which can be after this
-    # tool returns and the caller's turn releases them. Fence them now so the stop wins over queued work.
-    await _fence_stopped_child_deliveries(job, scope)
-
     # The UI's run-stop confirm loop: the stopped run writes the cancelled row.
     for _ in range(STOP_CONFIRM_ATTEMPTS):
         raw_status = await _current_raw_status(job.task_id)
@@ -920,11 +922,23 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResu
     }
 
 
-async def _fence_stopped_child_deliveries(
+async def _record_running_child_stop(
     job: SubAgentJob, scope: RuntimeScope, *, session: AsyncSession | None = None
-) -> None:
-    """Cancel the updates a signalled child already queued for other conversations, as its own Stop later would."""
+) -> tuple[str, dict[str, Any]] | None:
+    """Commit a running child's Stop intent and fence its queued updates; ``None`` once it is no longer running.
+
+    The intent is an ordinary subtree Stop of the child's own call, so the batch worker settles it like any
+    other. The fence spans the whole delegated conversation, so updates from earlier attempts are cancelled
+    with the running one's.
+    """
     async with tenant_write_scope(session) as session:
+        status = await session.scalar(
+            sa.select(BatchJob.status)
+            .where(BatchJob.id == job.task_id, BatchJob.created_by_user_id == scope.user_id)
+            .with_for_update()
+        )
+        if status != "processing":
+            return None
         anchor_call_id = await session.scalar(
             sa.select(BatchJob.job_metadata["config"]["tool_call_id"].astext).where(
                 BatchJob.id == job.conversation_task_id, BatchJob.created_by_user_id == scope.user_id
@@ -938,6 +952,13 @@ async def _fence_stopped_child_deliveries(
             parent_call_id=anchor_call_id,
             tenant_id=scope.tenant_id,
             user_id=scope.user_id,
+        )
+        return await enqueue_subtree_cancellation_job_in_session(
+            session,
+            tenant_id=scope.tenant_id,
+            user_id=scope.user_id,
+            conversation_id=job.conversation_id,
+            parent_call_id=job.tool_call_id,
         )
 
 

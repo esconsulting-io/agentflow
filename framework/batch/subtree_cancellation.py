@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
 SUBTREE_CANCELLATION_OPERATION = "subtree_cancellation"
 SUBTREE_SETTLE_TIMEOUT_SECONDS = 5.0
+STOPPED_SENDER_DELIVERY_REASON = "Sender stopped before this update was delivered"
 logger = get_logger()
 
 
@@ -345,8 +346,57 @@ async def fence_subtree_deliveries_in_session(
             "scope_root_call_ids": [parent_call_id],
             "tenant_id": tenant_id,
             "user_id": user_id,
-            "reason": "Sender stopped before this update was delivered",
+            "reason": STOPPED_SENDER_DELIVERY_REASON,
         },
+    )
+
+
+_STOPPED_SENDER_DELIVERY_SQL = """
+    WITH cancelled AS (
+        UPDATE batch_jobs delivery SET status = 'cancelled', error = :reason,
+            completed_at = statement_timestamp(), processed_items = total_items,
+            claim_token = NULL, claim_started_at = NULL, lease_expires_at = NULL,
+            heartbeat_at = NULL, abandonment_reason = 'cancelled'
+        WHERE delivery.id = :delivery_id AND delivery.operation = 'agent_message_wake'
+          AND delivery.status IN ('queued', 'processing')
+          AND EXISTS (
+              SELECT 1 FROM batch_jobs sender JOIN batch_jobs stop
+                ON stop.created_by_user_id = sender.created_by_user_id
+               AND stop.operation = 'subtree_cancellation'
+               AND stop.created_at >= sender.created_at
+               AND stop.metadata->'config'->>'conversation_id' = sender.metadata->'config'->>'conversation_id'
+               AND stop.metadata->'config'->>'parent_call_id' = sender.metadata->'config'->>'tool_call_id'
+              WHERE sender.id = :source_task_id AND sender.created_by_user_id = :user_id
+                AND sender.operation = 'sub_agent_async'
+          )
+        RETURNING delivery.id
+    ), cancelled_items AS (
+        UPDATE batch_job_items SET status = 'cancelled', error = :reason, processed_at = statement_timestamp()
+        WHERE job_id IN (SELECT id FROM cancelled) AND status IN ('pending', 'processing')
+    )
+    SELECT EXISTS (SELECT 1 FROM cancelled)
+"""
+
+
+async def cancel_delivery_from_stopped_sender_in_session(
+    session: Any, *, delivery_id: str, source_task_id: str, user_id: str
+) -> bool:
+    """Cancel an agent update whose background sender has a recorded Stop, as the Stop's delivery fence does.
+
+    ``stop_agent`` commits its Stop intent before it signals the sender, so an update the sender commits after
+    the Stop's fence, while its run is still unwinding, meets the intent here. Check and cancel are one
+    statement in the delivery's own claim transaction: there is no window between them.
+    """
+    return bool(
+        await session.scalar(
+            sa.text(_STOPPED_SENDER_DELIVERY_SQL),
+            {
+                "delivery_id": delivery_id,
+                "source_task_id": source_task_id,
+                "user_id": user_id,
+                "reason": STOPPED_SENDER_DELIVERY_REASON,
+            },
+        )
     )
 
 
@@ -1499,6 +1549,7 @@ __all__ = [
     "cancel_background_descendants",
     "schedule_subtree_cancellation",
     "enqueue_subtree_cancellation_job_in_session",
+    "cancel_delivery_from_stopped_sender_in_session",
     "fence_subtree_deliveries_in_session",
     "enqueue_retained_root_stops_in_session",
     "subtree_cancellation_work",

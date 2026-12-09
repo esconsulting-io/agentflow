@@ -10,6 +10,7 @@ import sqlalchemy as sa
 
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import (
+    BatchJobClaimLost,
     BatchJobOwnership,
     JobMetadata,
     create_job_in_session,
@@ -17,7 +18,10 @@ from framework.batch.job_store import (
     parse_job_metadata,
 )
 from framework.batch.processor import process_async_job
-from framework.batch.subtree_cancellation import require_background_source_not_stopped
+from framework.batch.subtree_cancellation import (
+    cancel_delivery_from_stopped_sender_in_session,
+    require_background_source_not_stopped,
+)
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count_in_session,
@@ -75,6 +79,8 @@ class AgentMessageDelivery(BaseModel):
     source_agent_name: str
     source_call_id: str
     source_root_call_id: str
+    # The sender's background task when a non-blocking delegated child sent the update; absent for root senders.
+    source_task_id: str | None = None
     wake_chain_id: Annotated[str, Field(min_length=1)]
     message: AgentMessage
 
@@ -125,6 +131,7 @@ async def queue_agent_message(
         source_agent_name=require_trimmed_str(get_agent_name(), "source agent name"),
         source_call_id=runtime.execution.call_id,
         source_root_call_id=source_root_call_id,
+        source_task_id=runtime.execution.background_task_id,
         wake_chain_id=chain_id,
         message=message,
     )
@@ -155,7 +162,7 @@ async def queue_agent_message(
             items=[{}],
             metadata=JobMetadata(
                 operation=AGENT_MESSAGE_OPERATION,
-                config=request.model_dump(),
+                config=request.model_dump(exclude_none=True),
                 idempotency_key=job_id,
                 budget_context=budget,
                 model_policy_overlay=overlay,
@@ -163,10 +170,9 @@ async def queue_agent_message(
             ),
         )
         if existing is not None:
-            if (
-                existing["created_by_user_id"] != user_id
-                or parse_job_metadata(existing)["config"] != request.model_dump()
-            ):
+            if existing["created_by_user_id"] != user_id or parse_job_metadata(existing)[
+                "config"
+            ] != request.model_dump(exclude_none=True):
                 raise ValueError("Agent message conflicts with its persisted source call")
             if existing["status"] == "completed":
                 delivery_status = "delivered"
@@ -193,7 +199,7 @@ async def queue_agent_message(
         await session.commit()
     # Queued rows remain recoverable if this low-latency dispatch is lost.
     payload = {
-        **request.model_dump(),
+        **request.model_dump(exclude_none=True),
         "operation": AGENT_MESSAGE_OPERATION,
         "budget_context": budget,
         "model_policy_overlay": overlay.to_payload() if overlay is not None else None,
@@ -232,6 +238,11 @@ async def process_agent_message_job(
                     root_call_id=request.source_root_call_id,
                     user_id=user_id,
                 )
+                if request.source_task_id is not None and await cancel_delivery_from_stopped_sender_in_session(
+                    session, delivery_id=job_id, source_task_id=request.source_task_id, user_id=user_id
+                ):
+                    await session.commit()
+                    raise BatchJobClaimLost(f"Agent update {job_id!r} was cancelled: its sender was stopped")
                 await lock_processing_claim_in_session(session, ownership)
             if await _require_recipient(request.conversation_id, user_id) != request.agent_id:
                 raise PermissionError("The receiving chat's agent changed before this update was delivered")
