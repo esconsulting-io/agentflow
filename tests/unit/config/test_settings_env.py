@@ -527,16 +527,16 @@ def test_invalid_sse_timers_refuse_stream_startup(name, value):
 
 
 _SSE_CAPS = (
-    "from framework.streaming.capacity import _MAX_SSE_CONNECTIONS_PER_REPLICA,_MAX_SSE_CONNECTIONS_FLEET; "
-    "print(_MAX_SSE_CONNECTIONS_PER_REPLICA,_MAX_SSE_CONNECTIONS_FLEET)"
+    "from framework.streaming.capacity import sse_capacity; "
+    "print(sse_capacity.limits.per_replica,sse_capacity.limits.fleet)"
 )
 
 
 def test_sse_timer_overrides_and_zero_capacity_keep_their_existing_contract():
     result = _import_with_env(
         "from framework.streaming.response import DEFAULT_SSE_HEARTBEAT_INTERVAL; "
-        "from framework.streaming.capacity import _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS_PER_REPLICA; "
-        "print(DEFAULT_SSE_HEARTBEAT_INTERVAL,_DISTRIBUTED_SSE_SLOT_TTL_SECONDS,_MAX_SSE_CONNECTIONS_PER_REPLICA)",
+        "from framework.streaming.capacity import _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,sse_capacity; "
+        "print(DEFAULT_SSE_HEARTBEAT_INTERVAL,_DISTRIBUTED_SSE_SLOT_TTL_SECONDS,sse_capacity.limits.per_replica)",
         SSE_HEARTBEAT_INTERVAL_SECONDS="0.125",
         SSE_CONNECTION_SLOT_TTL_SECONDS="2100",
         MAX_SSE_CONNECTIONS=None,

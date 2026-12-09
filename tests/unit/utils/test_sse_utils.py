@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 import contextvars
 import json
-import threading
 from typing import Any
 from unittest.mock import Mock
 
@@ -18,6 +17,7 @@ from framework.observability import metrics
 from framework.streaming import capacity, event_json, response as sse_response
 from framework.utils import serialization
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.sse_capacity import install_sse_capacity
 
 
 def test_stream_error_retains_known_provider_rate_limit_classification():
@@ -101,7 +101,7 @@ class _FakeRedis:
 @pytest.mark.asyncio
 async def test_try_acquire_sse_slot_succeeds_when_capacity_available(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     lease = await capacity.try_acquire_sse_slot()
 
@@ -115,8 +115,7 @@ async def test_try_acquire_sse_slot_succeeds_when_capacity_available(monkeypatch
 async def test_try_acquire_sse_slot_respects_distributed_capacity(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(2)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 1)
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=1)
 
     async def _get_shared_redis():
         return redis
@@ -126,12 +125,12 @@ async def test_try_acquire_sse_slot_respects_distributed_capacity(monkeypatch):
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
     assert await capacity.try_acquire_sse_slot() is None
-    assert await redis.zcard(capacity._DISTRIBUTED_SSE_SLOT_KEY) == 1
+    assert await redis.zcard(capacity.DISTRIBUTED_SSE_SLOT_KEY) == 1
 
     lease.release()
     await asyncio.sleep(0)
 
-    assert capacity._DISTRIBUTED_SSE_SLOT_KEY not in redis.zsets
+    assert capacity.DISTRIBUTED_SSE_SLOT_KEY not in redis.zsets
     next_lease = await capacity.try_acquire_sse_slot()
     assert isinstance(next_lease, capacity.SseSlotLease)
     next_lease.release()
@@ -149,10 +148,7 @@ async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset
     """
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 5)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=5, per_tenant=5, per_user=5)
     # Deliberately NOT calling ```` — the regression
     # this test pins is exactly that the contextvars aren't populated
     # at the SSE-acquire moment.
@@ -169,9 +165,9 @@ async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset
     assert isinstance(lease, capacity.SseSlotLease)
 
     expected_keys = {
-        capacity._DISTRIBUTED_SSE_SLOT_KEY,
-        f"{capacity._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
-        f"{capacity._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:{canonical_test_user_id('auth0|owner')}",
+        capacity.DISTRIBUTED_SSE_SLOT_KEY,
+        f"{capacity.DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
+        f"{capacity.DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:{canonical_test_user_id('auth0|owner')}",
     }
     assert set(redis.zsets) == expected_keys
 
@@ -183,10 +179,7 @@ async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset
 async def test_sse_lease_releases_all_scoped_distributed_tokens(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 5)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=5, per_tenant=5, per_user=5)
 
     async def _get_shared_redis():
         return redis
@@ -196,9 +189,9 @@ async def test_sse_lease_releases_all_scoped_distributed_tokens(monkeypatch):
     lease = await capacity.try_acquire_sse_slot(tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|owner"))
     assert isinstance(lease, capacity.SseSlotLease)
     expected_keys = {
-        capacity._DISTRIBUTED_SSE_SLOT_KEY,
-        f"{capacity._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
-        f"{capacity._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:{canonical_test_user_id('auth0|owner')}",
+        capacity.DISTRIBUTED_SSE_SLOT_KEY,
+        f"{capacity.DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
+        f"{capacity.DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:{canonical_test_user_id('auth0|owner')}",
     }
     assert set(redis.zsets) == expected_keys
     active_counts = [await redis.zcard(key) for key in expected_keys]
@@ -215,7 +208,7 @@ async def test_try_acquire_sse_slot_rolls_back_distributed_count_after_post_incr
     redis = _FakeRedis()
     redis.raise_on_expire = True
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def _get_shared_redis():
         return redis
@@ -224,7 +217,7 @@ async def test_try_acquire_sse_slot_rolls_back_distributed_count_after_post_incr
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    assert capacity._DISTRIBUTED_SSE_SLOT_KEY not in redis.zsets
+    assert capacity.DISTRIBUTED_SSE_SLOT_KEY not in redis.zsets
 
     lease.release()
 
@@ -233,10 +226,7 @@ async def test_try_acquire_sse_slot_rolls_back_distributed_count_after_post_incr
 async def test_sse_leases_released_out_of_order_remove_only_their_redis_tokens(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(2)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 2)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 2)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 2)
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=2, per_tenant=2, per_user=2)
 
     async def _get_shared_redis():
         return redis
@@ -283,11 +273,11 @@ async def test_sse_lease_releases_the_acquired_semaphore_after_global_swap(monke
     acquired_semaphore = asyncio.Semaphore(1)
     replacement_semaphore = asyncio.Semaphore(1)
     await replacement_semaphore.acquire()
-    monkeypatch.setattr(capacity, "_sse_semaphore", acquired_semaphore)
+    install_sse_capacity(monkeypatch, semaphore=acquired_semaphore)
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
 
-    monkeypatch.setattr(capacity, "_sse_semaphore", replacement_semaphore)
+    install_sse_capacity(monkeypatch, semaphore=replacement_semaphore)
     lease.release()
 
     assert acquired_semaphore.locked() is False
@@ -298,8 +288,7 @@ async def test_sse_lease_releases_the_acquired_semaphore_after_global_swap(monke
 async def test_copied_contexts_cannot_change_sse_lease_identity(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(2)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 2)
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=2)
 
     async def _get_shared_redis():
         return redis
@@ -315,7 +304,7 @@ async def test_copied_contexts_cannot_change_sse_lease_identity(monkeypatch):
     await asyncio.sleep(0)
 
     first_token = first_lease.distributed_tokens[0][1]
-    assert set(redis.zsets[capacity._DISTRIBUTED_SSE_SLOT_KEY]) == {first_token}
+    assert set(redis.zsets[capacity.DISTRIBUTED_SSE_SLOT_KEY]) == {first_token}
     first_lease.release()
     await asyncio.sleep(0)
 
@@ -328,10 +317,7 @@ async def test_tenant_and_user_distributed_capacity_limits_remain_exact(monkeypa
     monkeypatch.setattr(metrics, "safe_increment", counter)
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(5)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 5)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_TENANT", 2)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_PER_USER", 1)
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=5, per_tenant=2, per_user=1)
 
     async def _get_shared_redis():
         return redis
@@ -364,7 +350,7 @@ async def test_tenant_and_user_distributed_capacity_limits_remain_exact(monkeypa
 async def test_redis_release_failure_keeps_local_capacity_correct(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def _get_shared_redis():
         return redis
@@ -378,7 +364,7 @@ async def test_redis_release_failure_keeps_local_capacity_correct(monkeypatch):
     await asyncio.sleep(0)
 
     assert semaphore.locked() is False
-    assert await redis.zcard(capacity._DISTRIBUTED_SSE_SLOT_KEY) == 1
+    assert await redis.zcard(capacity.DISTRIBUTED_SSE_SLOT_KEY) == 1
 
 
 @pytest.mark.asyncio
@@ -387,7 +373,7 @@ async def test_try_acquire_sse_slot_uses_local_capacity_when_distributed_rollbac
     redis.raise_on_expire = True
     redis.raise_on_zrem = True
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def _get_shared_redis():
         return redis
@@ -405,9 +391,8 @@ async def test_try_acquire_sse_slot_uses_local_capacity_when_distributed_capacit
     redis = _FakeRedis()
     redis.raise_on_expire = True
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 1)
-    redis.zsets[capacity._DISTRIBUTED_SSE_SLOT_KEY] = {"existing": capacity.time.time()}
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=1)
+    redis.zsets[capacity.DISTRIBUTED_SSE_SLOT_KEY] = {"existing": capacity.time.time()}
 
     async def _get_shared_redis():
         return redis
@@ -416,7 +401,7 @@ async def test_try_acquire_sse_slot_uses_local_capacity_when_distributed_capacit
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    assert await redis.zcard(capacity._DISTRIBUTED_SSE_SLOT_KEY) == 1
+    assert await redis.zcard(capacity.DISTRIBUTED_SSE_SLOT_KEY) == 1
     assert semaphore.locked() is True
     lease.release()
 
@@ -424,12 +409,19 @@ async def test_try_acquire_sse_slot_uses_local_capacity_when_distributed_capacit
 @pytest.mark.asyncio
 async def test_try_acquire_sse_slot_releases_local_slot_on_cancelled_distributed_acquire(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
-    async def _cancelled_distributed_acquire(**_kwargs):
-        raise asyncio.CancelledError()
+    class _CancelledAdmissionRedis(_FakeRedis):
+        def register_script(self, _script: str) -> Callable[..., Awaitable[list[int]]]:
+            async def _cancelled(**_kwargs: Any) -> list[int]:
+                raise asyncio.CancelledError()
 
-    monkeypatch.setattr(capacity, "_try_acquire_distributed_sse_slot", _cancelled_distributed_acquire)
+            return _cancelled
+
+    async def _get_shared_redis():
+        return _CancelledAdmissionRedis()
+
+    monkeypatch.setattr(capacity, "get_shared_redis", _get_shared_redis)
 
     with pytest.raises(asyncio.CancelledError):
         await capacity.try_acquire_sse_slot()
@@ -441,9 +433,8 @@ async def test_try_acquire_sse_slot_releases_local_slot_on_cancelled_distributed
 async def test_try_acquire_sse_slot_removes_stale_distributed_leases(monkeypatch):
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_MAX_SSE_CONNECTIONS_FLEET", 1)
-    redis.zsets[capacity._DISTRIBUTED_SSE_SLOT_KEY] = {
+    install_sse_capacity(monkeypatch, semaphore=semaphore, fleet=1)
+    redis.zsets[capacity.DISTRIBUTED_SSE_SLOT_KEY] = {
         "stale": capacity.time.time() - capacity._DISTRIBUTED_SSE_SLOT_TTL_SECONDS - 1
     }
 
@@ -454,8 +445,8 @@ async def test_try_acquire_sse_slot_removes_stale_distributed_leases(monkeypatch
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
-    assert "stale" not in redis.zsets[capacity._DISTRIBUTED_SSE_SLOT_KEY]
-    assert await redis.zcard(capacity._DISTRIBUTED_SSE_SLOT_KEY) == 1
+    assert "stale" not in redis.zsets[capacity.DISTRIBUTED_SSE_SLOT_KEY]
+    assert await redis.zcard(capacity.DISTRIBUTED_SSE_SLOT_KEY) == 1
 
     lease.release()
     await asyncio.sleep(0)
@@ -467,7 +458,7 @@ async def test_try_acquire_sse_slot_returns_none_when_at_capacity(monkeypatch):
     monkeypatch.setattr(capacity.logger, "warning", diagnostic_log)
     semaphore = asyncio.Semaphore(1)
     await semaphore.acquire()  # exhaust available capacity
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     acquired = await asyncio.wait_for(capacity.try_acquire_sse_slot(), timeout=0.05)
 
@@ -479,7 +470,7 @@ async def test_try_acquire_sse_slot_returns_none_when_at_capacity(monkeypatch):
 @pytest.mark.asyncio
 async def test_try_acquire_sse_slot_uses_non_zero_timeout_with_wait_for(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     original_wait_for = capacity.asyncio.wait_for
 
@@ -501,7 +492,7 @@ async def test_try_acquire_sse_slot_uses_non_zero_timeout_with_wait_for(monkeypa
 @pytest.mark.asyncio
 async def test_sse_slot_lease_release_allows_next_acquire(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
@@ -575,7 +566,7 @@ async def test_sse_response_releases_lease_when_asgi_send_fails_before_stream_st
 @pytest.mark.asyncio
 async def test_create_sse_response_emits_id_for_event_seq(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def event_generator():
         yield Event.start(call_id="call_1", name="Agent", role="agent", input={}, seq=42)
@@ -593,7 +584,7 @@ async def test_create_sse_response_emits_id_for_event_seq(monkeypatch):
 @pytest.mark.asyncio
 async def test_create_sse_response_hides_trace_phase_events_by_default(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
@@ -617,7 +608,7 @@ async def test_create_sse_response_hides_trace_phase_events_by_default(monkeypat
 @pytest.mark.asyncio
 async def test_create_sse_response_includes_trace_phase_events_when_requested(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
@@ -645,7 +636,7 @@ async def test_create_sse_response_includes_trace_phase_events_when_requested(mo
 @pytest.mark.asyncio
 async def test_create_sse_response_releases_slot_when_closed_after_retry_frame(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def event_generator():
         await asyncio.Event().wait()
@@ -671,7 +662,7 @@ async def test_create_sse_response_releases_slot_when_metrics_initialization_fai
     from framework.observability import metrics as metrics_mod
 
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     def _raise_metrics_error():
         raise RuntimeError("metrics unavailable")
@@ -695,7 +686,7 @@ async def test_create_sse_response_releases_slot_when_metrics_initialization_fai
 @pytest.mark.asyncio
 async def test_create_sse_response_emits_explicit_id_for_dict_payload(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def event_generator():
         yield {"event_id": "conversation:conv_1:seq:7", "type": "conversation_update", "seq": 7}
@@ -712,7 +703,7 @@ async def test_create_sse_response_emits_explicit_id_for_dict_payload(monkeypatc
 @pytest.mark.asyncio
 async def test_create_sse_response_emits_heartbeat_while_generator_is_silent(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     ready = asyncio.Event()
 
@@ -753,7 +744,7 @@ async def test_journal_transport_error_preserves_browser_reconnect_cursor():
 @pytest.mark.asyncio
 async def test_create_sse_response_error_seq_follows_last_event_seq(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def event_generator():
         yield Event.start(call_id="root_call", name="Agent", role="agent", input={}, seq=2048)
@@ -785,7 +776,7 @@ async def test_create_sse_response_error_seq_follows_last_event_seq(monkeypatch)
 @pytest.mark.asyncio
 async def test_create_sse_response_timeout_releases_lease(monkeypatch):
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
     blocked = asyncio.Event()
 
     async def event_generator():
@@ -813,8 +804,7 @@ async def test_shutdown_rejects_new_slots_but_in_flight_response_drains_and_rele
     diagnostic_log = Mock()
     monkeypatch.setattr(capacity.logger, "warning", diagnostic_log)
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_shutting_down", threading.Event())
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def event_generator():
         yield {"type": "done"}
@@ -837,7 +827,7 @@ async def test_shutdown_rejects_new_slots_but_in_flight_response_drains_and_rele
 async def test_rejection_telemetry_failure_preserves_admission_and_release(monkeypatch):
     monkeypatch.setattr(capacity.logger, "warning", Mock(side_effect=RuntimeError("logger unavailable")))
     monkeypatch.setattr(metrics, "safe_increment", Mock(side_effect=RuntimeError("metrics unavailable")))
-    monkeypatch.setattr(capacity, "_sse_semaphore", asyncio.Semaphore(1))
+    install_sse_capacity(monkeypatch, semaphore=asyncio.Semaphore(1))
     lease = await capacity.try_acquire_sse_slot()
     assert isinstance(lease, capacity.SseSlotLease)
     assert await capacity.try_acquire_sse_slot() is None

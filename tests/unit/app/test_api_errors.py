@@ -1,5 +1,4 @@
 import asyncio
-import threading
 from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
@@ -9,6 +8,7 @@ from app import asgi
 from app.middleware.public_routes import public_docs_enabled
 from main import app
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
+from tests.fixtures.sse_capacity import install_sse_capacity
 
 
 @pytest.fixture(autouse=True)
@@ -229,9 +229,9 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(
     monkeypatch.setattr(request_lock, "get_shared_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(request_lock._local, "entries", {})
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_shutting_down", threading.Event())
-    monkeypatch.setattr(capacity, "_try_acquire_distributed_sse_slot", AsyncMock(return_value=(True, ())))
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
+    # No shared Redis outside production: admission is this replica's semaphore alone.
+    monkeypatch.setattr(capacity, "get_shared_redis", AsyncMock(return_value=None))
 
     client = TestClient(app, raise_server_exceptions=False)
     for _ in range(2):

@@ -19,22 +19,26 @@ async def test_redis_capacity_diagnostic_and_rollback(monkeypatch, scope):
         pytest.skip("REDIS_URL required")
     redis = Redis.from_url(_REDIS_URL)
     prefix = f"load-diagnostics-test:{uuid.uuid4().hex}"
-    monkeypatch.setattr(capacity, "_DISTRIBUTED_SSE_SLOT_KEY", prefix)
+    monkeypatch.setattr(capacity, "DISTRIBUTED_SSE_SLOT_KEY", prefix)
     monkeypatch.setattr(capacity, "get_shared_redis", AsyncMock(return_value=redis))
-    for name, dimension in (
-        ("_MAX_SSE_CONNECTIONS_FLEET", "global"),
-        ("_MAX_SSE_CONNECTIONS_PER_TENANT", "tenant"),
-        ("_MAX_SSE_CONNECTIONS_PER_USER", "user"),
-    ):
-        monkeypatch.setattr(capacity, name, 1 if scope == dimension else 5)
+    limits = capacity.SseCapacityLimits(
+        per_replica=5,
+        fleet=1 if scope == "global" else 5,
+        per_tenant=1 if scope == "tenant" else 5,
+        per_user=1 if scope == "user" else 5,
+    )
     diagnostic_log = Mock()
     monkeypatch.setattr(capacity.logger, "warning", diagnostic_log)
     tokens = None
     try:
-        allowed, tokens = await capacity._try_acquire_distributed_sse_slot(tenant_id="tenant-a", user_id="user-a")
+        allowed, tokens = await capacity._try_acquire_distributed_sse_slot(
+            limits=limits, tenant_id="tenant-a", user_id="user-a"
+        )
         assert allowed is True
         assert tokens is not None and len(tokens) == 3
-        assert await capacity._try_acquire_distributed_sse_slot(tenant_id="tenant-a", user_id="user-a") == (False, None)
+        assert await capacity._try_acquire_distributed_sse_slot(
+            limits=limits, tenant_id="tenant-a", user_id="user-a"
+        ) == (False, None)
         diagnostic_log.assert_called_once_with(
             "SSE admission refused",
             event="sse.capacity_rejected",

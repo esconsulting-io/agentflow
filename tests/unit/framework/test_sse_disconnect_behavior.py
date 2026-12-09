@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.models.executable import Event
-from framework.streaming import capacity
 from framework.streaming.capacity import try_acquire_sse_slot
 from framework.streaming.response import create_sse_response
+from tests.fixtures.sse_capacity import install_sse_capacity
 
 
 async def _consume_until_blocked(body_iterator):
@@ -59,7 +59,7 @@ async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
     monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
 
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    install_sse_capacity(monkeypatch, semaphore=semaphore)
 
     async def event_generator():
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)

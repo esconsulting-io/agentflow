@@ -19,16 +19,45 @@ from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
-_DISTRIBUTED_SSE_SLOT_KEY = "agentflow:sse:active_connections"
+DISTRIBUTED_SSE_SLOT_KEY = "agentflow:sse:active_connections"
 _DISTRIBUTED_SSE_SLOT_TTL_SECONDS = settings.SSE_CONNECTION_SLOT_TTL_SECONDS
 
-# The local semaphore always bounds this replica. Production-like deployments
-# also require the fleet-wide Redis admission; local environments may operate
-# with only the per-replica limit when Redis is unavailable.
-_MAX_SSE_CONNECTIONS_PER_REPLICA = settings.MAX_SSE_CONNECTIONS_PER_REPLICA
-_MAX_SSE_CONNECTIONS_FLEET = settings.MAX_SSE_CONNECTIONS_FLEET
-_MAX_SSE_CONNECTIONS_PER_TENANT = settings.MAX_SSE_CONNECTIONS_PER_TENANT
-_MAX_SSE_CONNECTIONS_PER_USER = settings.MAX_SSE_CONNECTIONS_PER_USER
+
+@dataclass(frozen=True, slots=True)
+class SseCapacityLimits:
+    """Connection caps. ``per_replica`` bounds this process; the others are fleet-wide Redis leases."""
+
+    per_replica: int
+    fleet: int
+    per_tenant: int
+    per_user: int
+
+    @classmethod
+    def from_settings(cls) -> "SseCapacityLimits":
+        return cls(
+            per_replica=settings.MAX_SSE_CONNECTIONS_PER_REPLICA,
+            fleet=settings.MAX_SSE_CONNECTIONS_FLEET,
+            per_tenant=settings.MAX_SSE_CONNECTIONS_PER_TENANT,
+            per_user=settings.MAX_SSE_CONNECTIONS_PER_USER,
+        )
+
+
+class SseCapacity:
+    """One process's SSE admission state: its limits, local slot semaphore and shutdown flag.
+
+    The local semaphore always bounds this replica. Production-like deployments also require the fleet-wide Redis
+    admission; local environments may operate with only the per-replica limit when Redis is unavailable. The process
+    admits through the module's ``sse_capacity``; tests replace that object to admit under other limits.
+    """
+
+    __slots__ = ("limits", "semaphore", "shutting_down")
+
+    def __init__(self, limits: SseCapacityLimits, *, semaphore: asyncio.Semaphore | None = None) -> None:
+        self.limits = limits
+        self.semaphore = semaphore if semaphore is not None else asyncio.Semaphore(limits.per_replica)
+        # Set by ``mark_sse_shutting_down`` at the top of the lifespan teardown so new SSE requests get an
+        # immediate 503 instead of acquiring a slot that would be yanked out from under them.
+        self.shutting_down = threading.Event()
 
 
 def _record_sse_rejection(
@@ -43,15 +72,10 @@ def _record_sse_rejection(
         metrics.safe_increment("sse.capacity_rejected", tags=[f"reason:{reason}"], include_tenant=False)
 
 
-_sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS_PER_REPLICA)
+sse_capacity = SseCapacity(SseCapacityLimits.from_settings())
 _SSELeaseToken = tuple[str, str]
 _SSELeaseGroup = tuple[_SSELeaseToken, ...]
 _DISTRIBUTED_SSE_RELEASE_TIMEOUT_SECONDS = 1.0
-
-# Shutdown flag: flipped by ``mark_sse_shutting_down`` at the top of the
-# lifespan teardown so new SSE requests get an immediate 503 instead of
-# acquiring a slot that would be yanked out from under them.
-_shutting_down = threading.Event()
 
 
 def _get_running_loop_or_none() -> asyncio.AbstractEventLoop | None:
@@ -69,7 +93,7 @@ def mark_sse_shutting_down() -> None:
     are cancelled and before ``drain_background_tasks``) so in-flight
     streams get the full drain window while new requests fail fast.
     """
-    _shutting_down.set()
+    sse_capacity.shutting_down.set()
 
 
 _DISTRIBUTED_SSE_ACQUIRE_ALL_SCRIPT = """
@@ -112,6 +136,7 @@ return {1}
 
 async def _try_acquire_distributed_sse_slot(
     *,
+    limits: SseCapacityLimits,
     tenant_id: str | None,
     user_id: str | None,
 ) -> tuple[bool, _SSELeaseGroup | None]:
@@ -121,13 +146,11 @@ async def _try_acquire_distributed_sse_slot(
     slot, and ``tenant_id`` with ``user_id`` adds the per-user slot; ``None``
     skips that scope.
     """
-    keys_and_limits: list[tuple[str, int]] = [(_DISTRIBUTED_SSE_SLOT_KEY, _MAX_SSE_CONNECTIONS_FLEET)]
+    keys_and_limits: list[tuple[str, int]] = [(DISTRIBUTED_SSE_SLOT_KEY, limits.fleet)]
     if tenant_id:
-        keys_and_limits.append((f"{_DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}", _MAX_SSE_CONNECTIONS_PER_TENANT))
+        keys_and_limits.append((f"{DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}", limits.per_tenant))
     if tenant_id and user_id:
-        keys_and_limits.append(
-            (f"{_DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}:user:{user_id}", _MAX_SSE_CONNECTIONS_PER_USER)
-        )
+        keys_and_limits.append((f"{DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}:user:{user_id}", limits.per_user))
 
     reasons = ("global_capacity", "tenant_capacity", "user_capacity")
     redis = await get_shared_redis()
@@ -264,17 +287,20 @@ async def try_acquire_sse_slot(
     pass ``tenant_id`` and ``user_id`` explicitly. ``None`` skips the
     corresponding per-tenant or per-user cap.
     """
-    if _shutting_down.is_set():
+    capacity = sse_capacity
+    if capacity.shutting_down.is_set():
         _record_sse_rejection("shutting_down", tenant_id=tenant_id)
         return None
     try:
-        acquired_semaphore = _sse_semaphore
+        acquired_semaphore = capacity.semaphore
         await asyncio.wait_for(acquired_semaphore.acquire(), timeout=0.01)
     except asyncio.TimeoutError:
-        _record_sse_rejection("local_capacity", limit=_MAX_SSE_CONNECTIONS_PER_REPLICA, tenant_id=tenant_id)
+        _record_sse_rejection("local_capacity", limit=capacity.limits.per_replica, tenant_id=tenant_id)
         return None
     try:
-        allowed, lease_ids = await _try_acquire_distributed_sse_slot(tenant_id=tenant_id, user_id=user_id)
+        allowed, lease_ids = await _try_acquire_distributed_sse_slot(
+            limits=capacity.limits, tenant_id=tenant_id, user_id=user_id
+        )
     except BaseException:
         acquired_semaphore.release()
         raise

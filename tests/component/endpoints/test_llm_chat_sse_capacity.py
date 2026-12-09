@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -14,6 +13,7 @@ from app.endpoints import llm
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.llm.litellm_service import UserBudgetLimitReached
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.sse_capacity import install_sse_capacity
 
 
 def _request(*, stream: bool) -> llm.LLMChatRequest:
@@ -224,8 +224,7 @@ async def test_production_stream_admission_refuses_redis_outage_before_provider(
 
     monkeypatch.setattr(capacity.settings.settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(capacity.settings, "REDIS_URL", None if outage == "missing" else "redis://shared")
-    monkeypatch.setattr(capacity, "_sse_semaphore", asyncio.Semaphore(1))
-    monkeypatch.setattr(capacity, "_shutting_down", threading.Event())
+    installed = install_sse_capacity(monkeypatch, semaphore=asyncio.Semaphore(1))
     monkeypatch.setattr(
         capacity,
         "get_shared_redis",
@@ -244,5 +243,5 @@ async def test_production_stream_admission_refuses_redis_outage_before_provider(
     assert rejected.value.headers == {"Retry-After": "1"}
     service.create_chat_completion.assert_not_awaited()
     # Failed shared admission returns the local permit, so recovery can admit again.
-    await asyncio.wait_for(capacity._sse_semaphore.acquire(), timeout=0.1)
-    capacity._sse_semaphore.release()
+    await asyncio.wait_for(installed.semaphore.acquire(), timeout=0.1)
+    installed.semaphore.release()

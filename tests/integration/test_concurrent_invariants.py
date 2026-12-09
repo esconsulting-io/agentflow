@@ -27,9 +27,10 @@ from __future__ import annotations
 
 import asyncio
 import os
-import threading
 
 import pytest
+
+from tests.fixtures.sse_capacity import install_sse_capacity
 
 pytestmark = [pytest.mark.usefixtures("requires_database")]
 
@@ -221,7 +222,7 @@ class TestPromptBlockRegistryConcurrentEviction:
 # ---------------------------------------------------------------------------
 #
 # Invariant: ``try_acquire_sse_slot`` is a non-blocking acquire on the
-# process-wide ``_sse_semaphore`` capped at ``MAX_SSE_CONNECTIONS_PER_REPLICA``. Under N
+# process-wide ``sse_capacity.semaphore`` capped at ``MAX_SSE_CONNECTIONS_PER_REPLICA``. Under N
 # concurrent callers with N > cap, exactly ``cap`` must return leases and the
 # rest must return None. A regression that races the semaphore (or leaks
 # slots on a failed acquire) would let more than ``cap`` streams open and
@@ -239,9 +240,8 @@ class TestSSESlotCap:
         # to the process-wide default or leaving the live semaphore in a
         # partially-depleted state for later tests.
         semaphore = asyncio.Semaphore(cap)
-        monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-        # Defensive: if any earlier test flipped the shutdown flag, undo it.
-        monkeypatch.setattr(capacity, "_shutting_down", threading.Event())
+        # A fresh capacity also clears the shutdown flag, in case an earlier test flipped it.
+        install_sse_capacity(monkeypatch, semaphore=semaphore)
 
         results = await asyncio.gather(*(capacity.try_acquire_sse_slot() for _ in range(n)))
 
@@ -269,10 +269,7 @@ class TestSSESlotCap:
         from framework.streaming import capacity
 
         semaphore = asyncio.Semaphore(10)
-        monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-        shutting_down = threading.Event()
-        shutting_down.set()
-        monkeypatch.setattr(capacity, "_shutting_down", shutting_down)
+        install_sse_capacity(monkeypatch, semaphore=semaphore).shutting_down.set()
 
         results = await asyncio.gather(*(capacity.try_acquire_sse_slot() for _ in range(25)))
         assert not any(results), "shutdown flag must reject every acquire"
