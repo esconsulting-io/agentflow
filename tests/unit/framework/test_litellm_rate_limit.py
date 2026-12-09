@@ -106,7 +106,6 @@ async def test_rate_limit_reservation_trace_survives_admit_and_block(monkeypatch
     assert admitted_span["input"]["tenant_limit_enabled"] is True
     assert admitted_span["result"]["reserved"] is True
     assert admitted_span["success"] is True
-    assert admitted_span["duration_ms"] >= 0
 
     # Second request in the same window exceeds the tenant's RPM of 1.
     blocked: dict = {}

@@ -90,9 +90,7 @@ from framework.billing.errors import (
 from framework.billing.execution_charges import (
     ExecutionCharge,
 )
-from framework.billing.pricing import (
-    get_pricing_version,
-)
+from framework.billing.pricing import get_pricing_version
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import (
@@ -146,6 +144,7 @@ from framework.llm._prompt_cache import (
 )
 from framework.llm.capacity import ProviderCapacity, bulk_provider_work
 from framework.llm.http_client import capture_request_timing
+from framework.llm.llm_clock import llm_clock
 from framework.llm.llm_config import validate_top_p_value
 from framework.llm.message_content import prepare_message_content
 from framework.llm.message_metadata import MESSAGE_PROVENANCE_KEYS, NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
@@ -668,7 +667,7 @@ def _start_diagnostic_span(
         "parent_span_id": (
             (open_span_ids[-1] if open_span_ids else None) if parent_span_id is _PARENT_SPAN_UNSET else parent_span_id
         ),
-        "_started_perf": time.perf_counter() if started_perf is None else started_perf,
+        "_started_perf": llm_clock().perf_counter() if started_perf is None else started_perf,
         "_section_payload": section_payload,
     }
     channel = _diagnostic_channel_for_section(response_metadata, section)
@@ -700,7 +699,7 @@ def _finish_diagnostic_span(
     started_perf = span.pop("_started_perf", None)
     section_payload = span.pop("_section_payload", None)
     channel = span.pop("_channel", None)
-    duration_seconds = time.perf_counter() - started_perf if isinstance(started_perf, float) else 0.0
+    duration_seconds = llm_clock().perf_counter() - started_perf if isinstance(started_perf, float) else 0.0
     span["completed_at"] = completed_at.isoformat()
     span["duration_ms"] = int(max(0.0, duration_seconds) * 1000)
     span["success"] = success
@@ -764,7 +763,7 @@ def _record_provider_open_timing(span: dict[str, Any] | None, timing: Mapping[st
     started_perf = span.get("_started_perf")
     if not isinstance(started_perf, float):
         return
-    opened_at = time.perf_counter()
+    opened_at = llm_clock().perf_counter()
     result: dict[str, Any] = dict(span.get("result") or {})
     result["total_ms"] = round((opened_at - started_perf) * 1000.0, 1)
     for name in ("first_http_status", "first_provider_request_id", "first_content_type"):
@@ -1842,17 +1841,17 @@ class _ResponsesEventHeartbeat:
     __slots__ = ("event_count", "last_event_at", "last_event_type")
 
     def __init__(self) -> None:
-        self.last_event_at = time.perf_counter()
+        self.last_event_at = llm_clock().perf_counter()
         self.last_event_type: str | None = None
         self.event_count = 0
 
     def mark_event_seen(self, event_type: str | None) -> None:
-        self.last_event_at = time.perf_counter()
+        self.last_event_at = llm_clock().perf_counter()
         self.last_event_type = event_type
         self.event_count += 1
 
     def seconds_since_last_event(self) -> float:
-        return time.perf_counter() - self.last_event_at
+        return llm_clock().perf_counter() - self.last_event_at
 
 
 async def _await_stream_chunk(
@@ -1882,7 +1881,7 @@ async def _await_stream_chunk(
     ``stream_iter.__anext__()``.
     """
     next_chunk = asyncio.ensure_future(stream_iter.__anext__())
-    wait_started = time.perf_counter()
+    wait_started = llm_clock().perf_counter()
     events_at_wait_start = responses_event_heartbeat.event_count if responses_event_heartbeat is not None else 0
     rescue_emitted = False
     try:
@@ -1906,7 +1905,7 @@ async def _await_stream_chunk(
                     provider_accepted=provider_accepted
                     or (responses_event_heartbeat is not None and responses_event_heartbeat.event_count > 0),
                 )
-            adapter_silent_for = time.perf_counter() - wait_started
+            adapter_silent_for = llm_clock().perf_counter() - wait_started
             if not rescue_emitted and adapter_silent_for >= timeout:
                 rescue_emitted = True
                 _emit_llm_histograms_async(
@@ -2485,7 +2484,7 @@ def _request_ledger(**fields: Any) -> ProviderRequestLedger:
         **fields,
         record_failure=usage_recording.record_provider_attempt_failure,
         record_usage=record_raw_chat_completion_usage,
-        clock=time.perf_counter,
+        clock=llm_clock().perf_counter,
     )
 
 
@@ -2603,7 +2602,7 @@ class LiteLLMService:
         attempts = 0
         jitter_ceiling = min(LLM_STREAM_RETRY_MAX_DELAY, LLM_STREAM_RETRY_BASE_DELAY * LLM_STREAM_RETRY_BACKOFF_FACTOR)
         backoff_seconds = 0.0
-        started = time.perf_counter()
+        started = llm_clock().perf_counter()
         try:
             if not retry:
                 attempts = 1
@@ -2623,12 +2622,12 @@ class LiteLLMService:
                             jitter_ceiling,
                         )
                     )
-                    elapsed_seconds = time.perf_counter() - started
+                    elapsed_seconds = llm_clock().perf_counter() - started
                     attempts_exhausted = attempts >= LLM_STREAM_RETRY_MAX_ATTEMPTS
                     if not attempts_exhausted and elapsed_seconds + wait_seconds < LLM_STREAM_RETRY_MAX_TOTAL:
-                        await asyncio.sleep(wait_seconds)
+                        await llm_clock().sleep(wait_seconds)
                         backoff_seconds += wait_seconds
-                        elapsed_seconds = time.perf_counter() - started
+                        elapsed_seconds = llm_clock().perf_counter() - started
                         if elapsed_seconds < LLM_STREAM_RETRY_MAX_TOTAL:
                             continue
                     log_provider_retry_exhausted(
@@ -2830,7 +2829,7 @@ class LiteLLMService:
                     pricing_version=pricing_version,
                     pricing_basis=pricing_basis,
                     usage_event_key=usage_event_key,
-                    duration_ms=int((time.perf_counter() - stream_start) * 1000),
+                    duration_ms=int((llm_clock().perf_counter() - stream_start) * 1000),
                     success=billable_final,
                     error_type=stream_error_type,
                     metadata={
@@ -3054,7 +3053,7 @@ class LiteLLMService:
                 total_tokens=int((accounting.input_tokens or 0) + (accounting.output_tokens or 0)),
                 total_cost=float(accounting.total_cost or 0.0),
                 adapter_processing_ms=int(adapter_processing_seconds * 1000),
-                stream_consumption_ms=int(max(0.0, time.perf_counter() - stream_consumption_start) * 1000),
+                stream_consumption_ms=int(max(0.0, llm_clock().perf_counter() - stream_consumption_start) * 1000),
             )
         except Exception as observability_error:  # noqa: BLE001 — telemetry must not mask a completed stream
             logger.warning(
@@ -3105,8 +3104,8 @@ class LiteLLMService:
             response_metadata = {}
         provider_response_metadata = response_metadata.setdefault("_provider_response_metadata", {})
         first_token_time = None
-        stream_start = request_start or time.perf_counter()
-        stream_iteration_start = time.perf_counter()
+        stream_start = request_start or llm_clock().perf_counter()
+        stream_iteration_start = llm_clock().perf_counter()
         last_chunk_usage = None
         last_visible_content_perf: float | None = None
         last_visible_content_at: datetime | None = None
@@ -3173,7 +3172,7 @@ class LiteLLMService:
 
         def _record_adapter_processing(started_at: float) -> None:
             nonlocal adapter_processing_seconds
-            adapter_processing_seconds += max(0.0, time.perf_counter() - started_at)
+            adapter_processing_seconds += max(0.0, llm_clock().perf_counter() - started_at)
 
         def _capture_billing_evidence(chunk: Any) -> None:
             nonlocal last_chunk_usage, observed_model
@@ -3266,7 +3265,7 @@ class LiteLLMService:
                             provider_charge_final = True
                             break
                         provider_chunk_count += 1
-                        last_provider_chunk_perf = time.perf_counter()
+                        last_provider_chunk_perf = llm_clock().perf_counter()
                         _capture_billing_evidence(chunk)
 
                 try:
@@ -3365,7 +3364,7 @@ class LiteLLMService:
                     last_activity_perf = last_provider_chunk_perf or last_visible_content_perf
                 last_activity_perf = max(last_activity_perf or 0.0, last_visible_content_perf or 0.0)
                 last_activity_at = datetime.now(timezone.utc) - timedelta(
-                    seconds=max(0.0, time.perf_counter() - last_activity_perf)
+                    seconds=max(0.0, llm_clock().perf_counter() - last_activity_perf)
                 )
 
                 # The model still producing after the visible answer: tool-call
@@ -3538,8 +3537,8 @@ class LiteLLMService:
                     break
                 provider_chunk_count += 1
                 provider_chunk_started_at = datetime.now(timezone.utc)
-                last_provider_chunk_perf = time.perf_counter()
-                adapter_processing_started = time.perf_counter()
+                last_provider_chunk_perf = llm_clock().perf_counter()
+                adapter_processing_started = llm_clock().perf_counter()
                 if not seen_first_chunk:
                     _finish_diagnostic_span(
                         first_chunk_wait_span,
@@ -3574,11 +3573,11 @@ class LiteLLMService:
                     raise OperationCancelled(getattr(context, "call_id", "unknown"))
 
                 if _chunk_has_model_payload(chunk) and first_token_time is None:
-                    first_token_time = time.perf_counter()
+                    first_token_time = llm_clock().perf_counter()
                     ttft = first_token_time - stream_start
                     logger.info(f"TTFT for model '{model}': {ttft:.3f}s")
                 if _chunk_has_visible_content(chunk):
-                    last_visible_content_perf = time.perf_counter()
+                    last_visible_content_perf = llm_clock().perf_counter()
                     last_visible_content_at = datetime.now(timezone.utc)
 
                 usage = usage_field(chunk, "usage")
@@ -3712,7 +3711,7 @@ class LiteLLMService:
                         _record_adapter_processing(adapter_processing_started)
                         emitted_chunk_count += 1
                         yield self._make_stream_chunk(content=flushed_content)
-                        adapter_processing_started = time.perf_counter()
+                        adapter_processing_started = llm_clock().perf_counter()
 
                 if suppress_withheld_content_chunk and not usage:
                     _record_adapter_processing(adapter_processing_started)
@@ -4116,7 +4115,7 @@ class LiteLLMService:
         )
 
         operation_type = "stream" if stream else "completion"
-        request_start = time.perf_counter()
+        request_start = llm_clock().perf_counter()
 
         sent_reasoning_effort = _sent_reasoning_effort(litellm_params)
         native_thinking = litellm_params.get("thinking") or {}
@@ -4375,7 +4374,7 @@ class LiteLLMService:
                                     )
                                     raise
 
-                            request_duration = time.perf_counter() - request_start
+                            request_duration = llm_clock().perf_counter() - request_start
                             _emit_stream_open_metrics(_llm_span, model=target_model, duration=request_duration)
                             slot_stream = _slot.attach(result)
                             metrics_stream = self._wrap_stream_with_metrics(
@@ -4452,7 +4451,7 @@ class LiteLLMService:
                         cached_tokens=0,
                         cache_write_tokens=0,
                         usage_event_key=usage_event_key,
-                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                        duration_ms=int((llm_clock().perf_counter() - request_start) * 1000),
                         success=False,
                         error_type=type(e).__name__,
                         metadata={
@@ -4511,7 +4510,7 @@ class LiteLLMService:
                                 event=result,
                             )
 
-                    request_end = time.perf_counter()
+                    request_end = llm_clock().perf_counter()
                     request_duration = request_end - request_start
 
                     usage_committed = True
@@ -4936,7 +4935,7 @@ class LiteLLMService:
         observed_response_id: str | None = None
         observed_response_status: str | None = None
         # Includes downstream backpressure; provider opening has its own span.
-        stream_started_at = time.perf_counter()
+        stream_started_at = llm_clock().perf_counter()
 
         def _record_terminal_trace() -> None:
             terminal_shape = response_metadata.get("_responses_terminal") or {}
@@ -4957,7 +4956,7 @@ class LiteLLMService:
                 responses_last_event_type=redact_text(last_event_type, max_chars=128) if last_event_type else None,
                 responses_observed_response_id=observed_response_id,
                 responses_observed_status=observed_response_status,
-                responses_adapter_elapsed_ms=round((time.perf_counter() - stream_started_at) * 1000, 1),
+                responses_adapter_elapsed_ms=round((llm_clock().perf_counter() - stream_started_at) * 1000, 1),
                 responses_visible_output_empty=visible_output_empty,
                 responses_reasoning_only_output=reasoning_only_output,
                 responses_public_text_chunk_count=public_text_chunk_count,
@@ -5537,7 +5536,7 @@ class LiteLLMService:
 
         params["drop_params"] = False
 
-        request_start = time.perf_counter()
+        request_start = llm_clock().perf_counter()
         reasoning_param = params.get("reasoning")
         sent_reasoning_effort = _sent_reasoning_effort(params)
         reasoning_fields = _reasoning_intent_fields(reasoning_config, sent_reasoning_effort)
@@ -5690,7 +5689,7 @@ class LiteLLMService:
                                 request_params, client=responses_http_client, **({"compact": True} if compact else {})
                             )
 
-                    request_duration = time.perf_counter() - request_start
+                    request_duration = llm_clock().perf_counter() - request_start
                     if compact:
                         response_metadata["compaction_output"] = _compaction_output(result)
                     else:
@@ -5874,7 +5873,7 @@ class LiteLLMService:
                                 )
                                 raise
 
-                        request_duration = time.perf_counter() - request_start
+                        request_duration = llm_clock().perf_counter() - request_start
                         logger.info(
                             f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
                         )

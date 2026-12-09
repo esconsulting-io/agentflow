@@ -48,6 +48,7 @@ from framework.llm.reasoning import (
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from tests.fixtures.llm_clock import fake_llm_clock
 from tests.fixtures.process_settings import configure_process_settings
 
 
@@ -3464,26 +3465,24 @@ async def test_slot_released_before_backoff_sleep(service):
 
 @pytest.mark.asyncio
 async def test_stream_open_does_not_redispatch_when_backoff_wakes_past_deadline(service):
-    from framework.llm import litellm_service
+    from framework.llm.llm_clock import LLMClock, use_llm_clock_for_testing
 
-    elapsed = 0.0
+    now = 0.0
     failure = _rate_limit_error()
     transport = AsyncMock(side_effect=failure)
 
     async def wake_late(_delay):
-        nonlocal elapsed
-        elapsed = 60.0
+        nonlocal now
+        now = 60.0
 
     with (
-        patch.object(litellm_service, "time", wraps=litellm_service.time) as clock,
-        patch.object(litellm_service.asyncio, "sleep", wake_late),
+        use_llm_clock_for_testing(LLMClock(perf_counter=lambda: now, sleep=wake_late)),
         _optb_boundary(transport),
+        pytest.raises(type(failure)),
     ):
-        clock.perf_counter.side_effect = lambda: elapsed
-        with pytest.raises(type(failure)):
-            await service.create_chat_completion(
-                messages=[{"role": "user", "content": "hello"}], model="openai/gpt-5.4", stream=True
-            )
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}], model="openai/gpt-5.4", stream=True
+        )
 
     transport.assert_awaited_once()
     await _assert_semaphore_permits(service._provider_capacity.total, 1)
@@ -3495,33 +3494,36 @@ async def test_total_retry_time_bounded_by_turn_budget(service):
     retry sequence (all opens + jittered backoffs) is bounded by
     ``LLM_STREAM_RETRY_MAX_TOTAL`` and finishes far inside the agent's 300s turn
     budget — jittered retries can never blow the budget."""
-    import time
+    opens = 0
 
     async def _always_rate_limited(**_kwargs):
+        nonlocal opens
+        opens += 1
         raise _rate_limit_error()
 
     total_cap = 1.5  # stand-in for the production LLM_STREAM_RETRY_MAX_TOTAL
     with (
+        fake_llm_clock() as clock,
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_TOTAL", total_cap),
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_ATTEMPTS", 50),
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.2),
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.5),
         _optb_boundary(_always_rate_limited),
-    ):
-        t0 = time.perf_counter()
-        with pytest.raises(Exception) as exc_info:  # noqa: PT011 - type asserted below
-            await service.create_chat_completion(
-                messages=[{"role": "user", "content": "hi"}],
-                model="openai/gpt-5.4",
-                temperature=0.7,
-                stream=True,
-            )
-        elapsed = time.perf_counter() - t0
+        pytest.raises(Exception) as exc_info,
+    ):  # noqa: PT011 - type asserted below
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+        )
 
-    # The total budget ended it; well under the 300s DEFAULT_LLM_TIMEOUT even
-    # with the attempt cap raised to 50 (so it's the *time* bound that fired).
-    assert elapsed < total_cap + 2.0, f"retry sequence ran {elapsed:.2f}s, total cap {total_cap}s not enforced"
-    assert elapsed < 300, "retry envelope must stay inside the agent turn budget"
+    # The total budget ended it: it retried, every backoff it slept fits inside
+    # the cap, and the attempt cap (raised to 50) never fired, so it was the
+    # *time* bound that stopped the sequence.
+    assert clock.sleeps
+    assert sum(clock.sleeps) < total_cap, f"backoffs {clock.sleeps} overran the {total_cap}s total cap"
+    assert opens == len(clock.sleeps) + 1 < 50
     # The original typed transient propagates.
     import litellm
 

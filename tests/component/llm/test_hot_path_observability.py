@@ -22,6 +22,7 @@ from framework.cancellation import OperationCancelled
 from framework.llm import litellm_service
 from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async, _LLMSlotStream
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
+from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock
 
 
 async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
@@ -749,12 +750,12 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
     766ms of stream around 153ms of text with no way to tell whether the model
     was still working or the stream was just being drained.
 
-    The gaps here are deliberate and asymmetric: 120ms between the two content
+    The gaps here are deliberate and asymmetric: 125ms between the two content
     chunks and 250ms after the last one. A drain measured from the *first*
-    content chunk, or from "now" at the end, would not report ~250ms.
+    content chunk, or from "now" at the end, would not report 250ms.
     """
 
-    async def paced_stream():
+    async def paced_stream(clock: FakeLLMClock):
         yield SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -764,7 +765,7 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
             ],
             model="openai/gpt-5.4",
         )
-        await asyncio.sleep(0.12)
+        clock.advance(0.125)
         yield SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -775,7 +776,7 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
             model="openai/gpt-5.4",
         )
         # The provider keeps the stream open after the answer is complete.
-        await asyncio.sleep(0.25)
+        clock.advance(0.25)
         yield SimpleNamespace(
             choices=[],
             usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
@@ -786,11 +787,12 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
     response_metadata: dict[str, Any] = {}
 
     with (
+        fake_llm_clock() as clock,
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
-            stream_generator=paced_stream(),
+            stream_generator=paced_stream(clock),
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-5.4",
             context=None,
@@ -804,22 +806,20 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
         [_ async for _ in wrapped]
 
     spans = {s["name"]: s for s in response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]}
-    tail_ms = spans["post_answer_generation"]["duration_ms"]
-    stream_ms = spans["provider_stream_duration"]["duration_ms"]
 
-    # ~250ms of tail, not the ~370ms it would report if measured from the first
-    # content chunk, and not ~0ms if measured from the end of the stream. On
+    # 250ms of tail, not the 375ms it would report if measured from the first
+    # content chunk, and not 0ms if measured from the end of the stream. On
     # this path every provider chunk is an adapted chunk, so the drain proper
     # is whatever is left after the provider went quiet.
-    assert 200 <= tail_ms < 340, f"post-answer tail was {tail_ms}ms"
-    assert tail_ms < stream_ms
+    assert spans["post_answer_generation"]["duration_ms"] == 250
+    assert spans["provider_stream_duration"]["duration_ms"] == 375
 
 
 @pytest.mark.asyncio
 async def test_post_answer_generation_starts_at_visible_text_before_tool_arguments():
     """Tool-call deltas after visible text must remain in post-answer generation."""
 
-    async def paced_tool_stream():
+    async def paced_tool_stream(clock: FakeLLMClock):
         yield SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -829,7 +829,7 @@ async def test_post_answer_generation_starts_at_visible_text_before_tool_argumen
             ],
             model="openai/gpt-5.4",
         )
-        await asyncio.sleep(0.1)
+        clock.advance(0.125)
         yield SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -843,7 +843,7 @@ async def test_post_answer_generation_starts_at_visible_text_before_tool_argumen
             ],
             model="openai/gpt-5.4",
         )
-        await asyncio.sleep(0.1)
+        clock.advance(0.125)
         yield SimpleNamespace(
             choices=[],
             usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
@@ -854,11 +854,12 @@ async def test_post_answer_generation_starts_at_visible_text_before_tool_argumen
     response_metadata: dict[str, Any] = {}
 
     with (
+        fake_llm_clock() as clock,
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
-            stream_generator=paced_tool_stream(),
+            stream_generator=paced_tool_stream(clock),
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-5.4",
             context=None,
@@ -870,7 +871,8 @@ async def test_post_answer_generation_starts_at_visible_text_before_tool_argumen
         [_ async for _ in wrapped]
 
     spans = {s["name"]: s for s in response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]}
-    assert spans["post_answer_generation"]["duration_ms"] >= 180
+    # Everything after the visible text, tool arguments included.
+    assert spans["post_answer_generation"]["duration_ms"] == 250
 
 
 @pytest.mark.asyncio
@@ -887,9 +889,8 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
     work. The heartbeat is what tells the two apart, so it is driven here the
     way the adapter drives it.
     """
-    heartbeat = litellm_service._ResponsesEventHeartbeat()
 
-    async def stream_with_silent_tail():
+    async def stream_with_silent_tail(clock: FakeLLMClock, heartbeat: litellm_service._ResponsesEventHeartbeat):
         yield SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -902,7 +903,7 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
         # The model keeps producing — argument deltas the adapter buffers — so
         # raw events keep arriving while no adapted chunk does.
         for _ in range(6):
-            await asyncio.sleep(0.04)
+            clock.advance(0.0625)
             heartbeat.mark_event_seen("response.function_call_arguments.delta")
         yield SimpleNamespace(
             choices=[],
@@ -914,11 +915,13 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
     response_metadata: dict[str, Any] = {}
 
     with (
+        fake_llm_clock() as clock,
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
+        heartbeat = litellm_service._ResponsesEventHeartbeat()
         wrapped = service._wrap_stream_with_metrics(
-            stream_generator=stream_with_silent_tail(),
+            stream_generator=stream_with_silent_tail(clock, heartbeat),
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-5.4",
             context=None,
@@ -934,8 +937,8 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
 
     spans = {s["name"]: s for s in response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]}
 
-    # ~240ms of the model still generating, and a drain that is ours and tiny.
-    assert spans["post_answer_generation"]["duration_ms"] >= 180
-    assert spans["stream_drain"]["duration_ms"] < 60, (
+    # 375ms of the model still generating, and none of it charged to our drain.
+    assert spans["post_answer_generation"]["duration_ms"] == 375
+    assert spans["stream_drain"]["duration_ms"] == 0, (
         f"drain absorbed provider generation: {spans['stream_drain']['duration_ms']}ms"
     )

@@ -1088,7 +1088,7 @@
       "framework/batch/processor.py": 3874,
       "framework/database/_conversation_parts_mixin.py": 2187,
       "framework/database/postgresql.py": 5663,
-      "framework/llm/litellm_service.py": 6150,
+      "framework/llm/litellm_service.py": 6149,
       "framework/mcp/service.py": 2444,
       "framework/services/conversation_service.py": 2486,
       "framework/services/evaluation_run_service.py": 2876,
@@ -1324,8 +1324,8 @@
       "tests/component/llm/test_bedrock_thinking_tags.py": 9,
       "tests/component/llm/test_gemini_prompt_cache.py": 2,
       "tests/component/llm/test_hot_path_observability.py": 4,
-      "tests/component/llm/test_litellm_responses_api.py": 19,
-      "tests/component/llm/test_litellm_service_core.py": 49,
+      "tests/component/llm/test_litellm_responses_api.py": 18,
+      "tests/component/llm/test_litellm_service_core.py": 47,
       "tests/component/llm/test_litellm_stream_cancellation.py": 1,
       "tests/component/llm/test_native_request_provenance.py": 2,
       "tests/component/llm/test_openai_responses_tuning.py": 7,
@@ -1347,7 +1347,6 @@
       "tests/unit/framework/billing/test_extension_model_pricing_bridge.py": 1,
       "tests/unit/framework/test_agent_core.py": 1,
       "tests/unit/framework/test_dispatch_credentials.py": 1,
-      "tests/unit/framework/test_http_client.py": 2,
       "tests/unit/framework/test_litellm_pricing_guard.py": 38,
       "tests/unit/framework/test_litellm_provider_charge_plans.py": 7,
       "tests/unit/framework/test_litellm_rate_limit.py": 10,
@@ -1744,8 +1743,6 @@
       "tests/unit/framework/test_mcp_token_refresh.py": 1
     },
     "TEST-3/slow-sleep": {
-      "tests/component/llm/test_hot_path_observability.py": 4,
-      "tests/component/llm/test_litellm_service_core.py": 2,
       "tests/unit/framework/test_stream_open_trace_phases.py": 1
     },
     "TEST-3/slow-sleep-waived": {}

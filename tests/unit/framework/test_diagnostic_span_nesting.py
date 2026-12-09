@@ -10,7 +10,6 @@ project once already.
 """
 
 from datetime import datetime, timedelta, timezone
-import time
 
 import pytest
 
@@ -18,6 +17,7 @@ from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase
 from framework.llm import litellm_service as llm
 from framework.models.executable import ExecutionContext
+from tests.fixtures.llm_clock import fake_llm_clock
 
 SECTION = llm._OPEN_PROVIDER_STREAM_DIAGNOSTIC
 
@@ -225,18 +225,19 @@ def test_a_backdated_span_measures_from_the_moment_it_names():
     without it the drain would always read as ~0ms and explain nothing.
     """
     metadata: dict = {}
-    started = datetime.now(timezone.utc) - timedelta(milliseconds=613)
+    started = datetime.now(timezone.utc) - timedelta(milliseconds=625)
 
-    span = llm._start_diagnostic_span(
-        metadata,
-        SECTION,
-        "stream_drain",
-        "Stream drain",
-        started_at=started,
-        started_perf=time.perf_counter() - 0.613,
-    )
-    llm._finish_diagnostic_span(span, result={"provider_chunk_count": 9})
+    with fake_llm_clock() as clock:
+        span = llm._start_diagnostic_span(
+            metadata,
+            SECTION,
+            "stream_drain",
+            "Stream drain",
+            started_at=started,
+            started_perf=clock.now - 0.625,
+        )
+        llm._finish_diagnostic_span(span, result={"provider_chunk_count": 9})
 
     recorded = metadata[llm._TRACE_DIAGNOSTICS_KEY][SECTION]["spans"][0]
     assert recorded["started_at"] == started.isoformat()
-    assert recorded["duration_ms"] >= 600
+    assert recorded["duration_ms"] == 625

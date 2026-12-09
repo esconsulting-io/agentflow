@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from framework.llm import http_client
+from framework.llm.llm_clock import LLMClock, use_llm_clock_for_testing
 from framework.llm.providers import litellm_transport
 
 
@@ -531,7 +532,7 @@ async def test_concurrent_captures_do_not_cross_contaminate():
     assert fast["headers_at"] >= fast["dispatched_at"]
 
 
-def test_provider_open_timing_splits_local_work_from_provider_wait(monkeypatch: pytest.MonkeyPatch):
+def test_provider_open_timing_splits_local_work_from_provider_wait():
     """The split is what decides where to optimize, so it must be arithmetic,
     not a guess: pre-dispatch is ours to fix, provider TTFB is not."""
     from framework.llm import litellm_service
@@ -546,9 +547,8 @@ def test_provider_open_timing_splits_local_work_from_provider_wait(monkeypatch: 
         "first_provider_request_id": "req_eof",
         "first_content_type": "text/event-stream",
     }
-    monkeypatch.setattr(litellm_service.time, "perf_counter", lambda: started + 1.1)
-
-    litellm_service._record_provider_open_timing(span, timing)
+    with use_llm_clock_for_testing(LLMClock(perf_counter=lambda: started + 1.1)):
+        litellm_service._record_provider_open_timing(span, timing)
 
     result = span["result"]
     assert result["pre_dispatch_ms"] == 300.0
@@ -559,15 +559,14 @@ def test_provider_open_timing_splits_local_work_from_provider_wait(monkeypatch: 
     assert result["first_content_type"] == "text/event-stream"
 
 
-def test_provider_open_timing_omits_unmeasured_legs(monkeypatch: pytest.MonkeyPatch):
+def test_provider_open_timing_omits_unmeasured_legs():
     """A hook that never fired must read as unknown, never as zero."""
     from framework.llm import litellm_service
 
     started = 100.0
     span: dict = {"_started_perf": started}
-    monkeypatch.setattr(litellm_service.time, "perf_counter", lambda: started + 1.1)
-
-    litellm_service._record_provider_open_timing(span, {})
+    with use_llm_clock_for_testing(LLMClock(perf_counter=lambda: started + 1.1)):
+        litellm_service._record_provider_open_timing(span, {})
 
     result = span["result"]
     assert "total_ms" in result

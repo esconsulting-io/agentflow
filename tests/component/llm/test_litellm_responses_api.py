@@ -19,6 +19,7 @@ from framework.llm.providers import responses
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 from tests.fixtures.agent_chat import model_turn_inputs
+from tests.fixtures.llm_clock import fake_llm_clock
 
 
 def _assembled_tool_calls(chunks):
@@ -370,10 +371,8 @@ class TestStreamAdapter:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shape", ["empty", "opening_metadata", "partial_text"])
-    async def test_stream_without_terminal_event_is_protocol_error(self, shape, monkeypatch):
+    async def test_stream_without_terminal_event_is_protocol_error(self, shape):
         """EOF preserves protocol failure and distinguishes raw metadata from output."""
-        clock = [100.0]
-        monkeypatch.setattr("framework.llm.litellm_service.time.perf_counter", lambda: clock[0])
 
         async def fake_stream():
             if shape == "opening_metadata":
@@ -382,12 +381,12 @@ class TestStreamAdapter:
                 yield SimpleNamespace(type="response.in_progress", response=response)
             elif shape == "partial_text":
                 yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="partial")
-            clock[0] = 100.25
+            clock.advance(0.25)
 
         service = LiteLLMService()
         meta: dict = {}
         chunks = []
-        with pytest.raises(LLMProtocolError, match="without a terminal event"):
+        with fake_llm_clock() as clock, pytest.raises(LLMProtocolError, match="without a terminal event"):
             async for chunk in service._adapt_responses_stream(fake_stream(), meta, model="openai/gpt-5.4"):
                 chunks.append(chunk)
         fields = meta["_trace_diagnostics"]["stream_model_response"]["fields"]
