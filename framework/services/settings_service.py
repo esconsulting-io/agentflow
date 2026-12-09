@@ -426,12 +426,10 @@ class SettingsService:
         return SettingsDocument.model_validate(merged).model_dump(mode="python", by_alias=True)
 
 
-_settings_service: SettingsService | None = None
+# Stateless; one instance serves the process.
+_settings_service = SettingsService()
 
 
 async def get_settings_service() -> SettingsService:
     """Get global settings service instance."""
-    global _settings_service
-    if _settings_service is None:
-        _settings_service = SettingsService()
     return _settings_service

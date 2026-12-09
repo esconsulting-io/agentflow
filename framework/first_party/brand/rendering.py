@@ -28,8 +28,6 @@ from jinja2.sandbox import SandboxedEnvironment
 from framework.services.brand_value_utils import has_brand_value
 from framework.skills.defaults import SkillDefault
 
-_env: Environment | None = None
-
 # Company name, website, and overview reach the agent through the
 # ``company_context`` prompt block, so they never gate or fill this reference.
 _COMPANY_REFERENCE_PROFILE_FIELDS = ("social_links", "company_links", "hero_image_url")
@@ -84,21 +82,27 @@ def _brand_block_filter(value: Any) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in text.splitlines())
 
 
+def _build_env() -> Environment:
+    env = SandboxedEnvironment(
+        autoescape=False,  # Templates emit markdown, not HTML — no escaping.
+        trim_blocks=True,
+        lstrip_blocks=True,
+        keep_trailing_newline=True,
+    )
+    # Override the built-in ``default`` filter so it also treats
+    # ``None`` as missing (see _default_filter).
+    env.filters["default"] = _default_filter
+    env.filters["d"] = _default_filter
+    env.filters["brand_inline"] = _brand_inline_filter
+    env.filters["brand_block"] = _brand_block_filter
+    return env
+
+
+# Built once at import; the environment is never mutated after this.
+_env = _build_env()
+
+
 def _get_env() -> Environment:
-    global _env
-    if _env is None:
-        _env = SandboxedEnvironment(
-            autoescape=False,  # Templates emit markdown, not HTML — no escaping.
-            trim_blocks=True,
-            lstrip_blocks=True,
-            keep_trailing_newline=True,
-        )
-        # Override the built-in ``default`` filter so it also treats
-        # ``None`` as missing (see _default_filter).
-        _env.filters["default"] = _default_filter
-        _env.filters["d"] = _default_filter
-        _env.filters["brand_inline"] = _brand_inline_filter
-        _env.filters["brand_block"] = _brand_block_filter
     return _env
 
 

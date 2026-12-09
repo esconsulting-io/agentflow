@@ -353,13 +353,11 @@ class PromptConfigService:
         }
 
 
-_prompt_config_service: PromptConfigService | None = None
+# Stateless; one instance serves the process.
+_prompt_config_service = PromptConfigService()
 
 
 async def get_prompt_config_service() -> PromptConfigService:
-    global _prompt_config_service
-    if _prompt_config_service is None:
-        _prompt_config_service = PromptConfigService()
     return _prompt_config_service
 
 
