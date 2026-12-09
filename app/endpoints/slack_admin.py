@@ -14,7 +14,6 @@ from app.endpoints.principal_guards import require_tenant_admin_principal, requi
 from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import MAIN_AGENT_NAME, settings
-from framework.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
@@ -38,6 +37,7 @@ from framework.slack.app_provisioning import (
 )
 from framework.slack.identity import slack_bot_identity
 from framework.slack.provisioning_models import SlackBotUsername, SlackProvisioningStatus
+from framework.slack.records import SlackBotRecord, SlackInstallationRecord, SlackUserLinkRecord
 from framework.slack.workspace_access import SlackWorkspaceAccessService
 
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
@@ -173,7 +173,7 @@ async def _save_bot(bot_id: uuid.UUID, body: SlackBotRequest, user: Authenticate
     return _bot_response(bot, appearance.display_name)
 
 
-def _bot_response(bot: SlackBot, display_name: str) -> SlackBotResponse:
+def _bot_response(bot: SlackBotRecord, display_name: str) -> SlackBotResponse:
     row = cast(Any, bot)
     return SlackBotResponse(
         id=row.id,
@@ -333,7 +333,7 @@ class SlackUserLinkListResponse(BaseModel):
     user_links: list[SlackUserLinkResponse]
 
 
-def _installation_response(installation: SlackInstallation) -> SlackInstallationResponse:
+def _installation_response(installation: SlackInstallationRecord) -> SlackInstallationResponse:
     row = cast(Any, installation)
     return SlackInstallationResponse(
         id=str(row.id),
@@ -357,7 +357,7 @@ def _installation_response(installation: SlackInstallation) -> SlackInstallation
     )
 
 
-def _user_link_response(user_link: SlackUserLink) -> SlackUserLinkResponse:
+def _user_link_response(user_link: SlackUserLinkRecord) -> SlackUserLinkResponse:
     row = cast(Any, user_link)
     return SlackUserLinkResponse(
         id=str(row.id),

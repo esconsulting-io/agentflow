@@ -14,8 +14,6 @@
       "app.endpoints.artifact_types -> sqlalchemy",
       "app.endpoints.cancellation -> sqlalchemy",
       "app.endpoints.integration_actions -> sqlalchemy",
-      "app.endpoints.slack_admin -> framework.database.migration_models",
-      "app.endpoints.slack_user_links -> framework.database.migration_models",
       "app.endpoints.tools -> sqlalchemy",
       "app.endpoints.usage -> sqlalchemy"
     ],

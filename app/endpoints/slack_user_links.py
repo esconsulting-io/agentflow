@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.database.migration_models import SlackUserLink
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.slack.records import SlackUserLinkRecord
 from framework.slack.user_links import (
     SlackUserLinkConfigurationError,
     SlackUserLinkConflictError,
@@ -87,7 +87,7 @@ class SlackUserUnlinkResponse(_StrictModel):
     unlinked: bool
 
 
-def _link_item(link: SlackUserLink) -> SlackUserLinkItem:
+def _link_item(link: SlackUserLinkRecord) -> SlackUserLinkItem:
     row = cast(Any, link)
     return SlackUserLinkItem(
         slack_team_id=row.slack_team_id,
