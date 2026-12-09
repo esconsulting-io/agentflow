@@ -110,7 +110,7 @@ class RecordedHostsResolver(AbstractResolver):
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def tenants() -> AsyncIterator[tuple[str, str]]:
+async def url_context_tenants() -> AsyncIterator[tuple[str, str]]:
     """Provision, migrate, and bootstrap two disposable tenant databases."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("get_url_context integration tests require DATABASE_URL for disposable tenant databases")
@@ -200,14 +200,14 @@ def _error(events: list[Event]) -> dict[str, Any]:
 
 
 async def test_get_url_context_returns_a_typed_page_with_collapsed_whitespace(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
 ) -> None:
     """Fails when the page contract drifts, the title is lost, or whitespace runs reach the model."""
     site.route("www.postgresql.org", _RELEASE_NOTES, _page("postgresql_release_notes.html"))
     url = _url("www.postgresql.org", _RELEASE_NOTES)
 
-    result = _final_result(await _run(tenants[0], {"urls": [url]}))
+    result = _final_result(await _run(url_context_tenants[0], {"urls": [url]}))
 
     assert set(result) == {"type", "content_trust", "pages"}
     assert (result["type"], result["content_trust"]) == ("url_context_result", "untrusted_web")
@@ -229,7 +229,7 @@ async def test_get_url_context_returns_a_typed_page_with_collapsed_whitespace(
 
 
 async def test_get_url_context_pages_a_long_page_from_one_download_and_drops_unfollowable_link_targets(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
 ) -> None:
     """Fails when paging loses or repeats page text, a follow-up page downloads again, or fragment and relative link
@@ -237,11 +237,11 @@ async def test_get_url_context_pages_a_long_page_from_one_download_and_drops_unf
     site.route("www.postgresql.org", _RELEASE_18, _page("postgresql_release_18.html"))
     url = _url("www.postgresql.org", _RELEASE_18)
 
-    first = _final_result(await _run(tenants[0], {"urls": [url], "max_chars": 10_000}))["pages"][0]
+    first = _final_result(await _run(url_context_tenants[0], {"urls": [url], "max_chars": 10_000}))["pages"][0]
     pages = [first]
     while pages[-1]["truncated"]:
         arguments = {"urls": [url], "max_chars": 10_000, "start_char": pages[-1]["next_start_char"]}
-        pages.append(_final_result(await _run(tenants[0], arguments))["pages"][0])
+        pages.append(_final_result(await _run(url_context_tenants[0], arguments))["pages"][0])
 
     total_chars = first["total_chars"]
     assert total_chars > 15000
@@ -268,13 +268,13 @@ _LINKED_ARTICLE = (
 
 
 async def test_get_url_context_keeps_followable_links_and_drops_fragment_and_relative_targets(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
 ) -> None:
     """Fails when fragment or relative link targets reach the model, or an absolute link target is lost."""
     site.route("example.com", "/article/", Reply(200, _LINKED_ARTICLE))
 
-    page = _final_result(await _run(tenants[0], {"urls": [_url("example.com", "/article/")]}))["pages"][0]
+    page = _final_result(await _run(url_context_tenants[0], {"urls": [_url("example.com", "/article/")]}))["pages"][0]
 
     assert page["text"] == (
         "Links\nPostgreSQL is a database system with a long history of development and an active community behind "
@@ -284,7 +284,7 @@ async def test_get_url_context_keeps_followable_links_and_drops_fragment_and_rel
 
 
 async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
@@ -328,7 +328,7 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
     with caplog.at_level(logging.WARNING):
         result = _final_result(
             await _run(
-                tenants[0],
+                url_context_tenants[0],
                 {
                     "urls": [
                         ok_url,
@@ -429,7 +429,7 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
 
 
 async def test_get_url_context_raises_all_urls_failed_when_no_page_is_readable(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -447,7 +447,7 @@ async def test_get_url_context_raises_all_urls_failed_when_no_page_is_readable(
     parser_url = _url("www.postgresql.org", "/invalid-header/")
 
     with caplog.at_level(logging.WARNING):
-        error = _error(await _run(tenants[0], {"urls": [*urls, parser_url]}))
+        error = _error(await _run(url_context_tenants[0], {"urls": [*urls, parser_url]}))
 
     assert (error["error_type"], error["retryable"]) == ("ALL_URLS_FAILED", True)
     pages = error["error_info"]["details"]["pages"]
@@ -502,7 +502,7 @@ async def test_get_url_context_raises_all_urls_failed_when_no_page_is_readable(
 
 
 async def test_get_url_context_follows_a_redirect_and_recovers_from_one_503(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
 ) -> None:
     """Fails when final_url is lost after a redirect or a single transient 503 reaches the model."""
@@ -514,7 +514,7 @@ async def test_get_url_context_follows_a_redirect_and_recovers_from_one_503(
     site.route("example.com", "/new/", Reply(503, b"busy"), _page("example_com.html"))
     url = _url("example.com", "/old/")
 
-    page = _final_result(await _run(tenants[0], {"urls": [url]}))["pages"][0]
+    page = _final_result(await _run(url_context_tenants[0], {"urls": [url]}))["pages"][0]
 
     assert (page["status"], page["url"], page["final_url"], page["title"]) == (
         "ok",
@@ -537,23 +537,23 @@ async def test_get_url_context_follows_a_redirect_and_recovers_from_one_503(
     ],
 )
 async def test_get_url_context_rejects_invalid_urls_before_any_request(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
     urls: list[str],
 ) -> None:
     """Fails when an empty, over-limit, non-http(s), duplicate, or padded URL list reaches the network."""
-    error = _error(await _run(tenants[0], {"urls": urls}))
+    error = _error(await _run(url_context_tenants[0], {"urls": urls}))
 
     assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)
     assert site.requests == []
 
 
 async def test_get_url_context_shares_one_fetch_per_tenant_and_url(
-    tenants: tuple[str, str],
+    url_context_tenants: tuple[str, str],
     site: RecordedSite,
 ) -> None:
     """Fails when identical concurrent reads fetch twice in one tenant, or a page is reused across tenants."""
-    tenant_a, tenant_b = tenants
+    tenant_a, tenant_b = url_context_tenants
     site.route("example.com", "/", _page("example_com.html"))
     url = _url("example.com", "/")
     site.gate = asyncio.Event()
@@ -573,9 +573,9 @@ async def test_get_url_context_shares_one_fetch_per_tenant_and_url(
 
 
 @pytest.mark.real_api
-async def test_get_url_context_live_reads_a_public_page(tenants: tuple[str, str]) -> None:
+async def test_get_url_context_live_reads_a_public_page(url_context_tenants: tuple[str, str]) -> None:
     """Fails when a live page no longer extracts into an ok page with its title."""
-    result = _final_result(await _run(tenants[0], {"urls": ["https://example.com/"]}))
+    result = _final_result(await _run(url_context_tenants[0], {"urls": ["https://example.com/"]}))
     await url_context_module.close_url_context_sessions()
 
     (page,) = result["pages"]

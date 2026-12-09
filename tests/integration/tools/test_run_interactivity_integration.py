@@ -69,7 +69,7 @@ INTERACTIVE_ENTRY_POINTS = ("chat", "slack")
 
 
 @pytest.fixture(autouse=True)
-def _clean_context() -> Iterator[None]:
+def _clear_tool_context() -> Iterator[None]:
     clear_context()
     try:
         yield

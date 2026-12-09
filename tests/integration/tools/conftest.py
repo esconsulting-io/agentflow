@@ -42,7 +42,7 @@ async def budget_runtime() -> AsyncIterator[None]:
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
+async def embedding_provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
     embedding_provider = DeterministicEmbeddingProvider()
     previous = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(embedding_provider.handle))
@@ -62,7 +62,7 @@ async def provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def tenant(provider: DeterministicEmbeddingProvider, budget_runtime: None) -> AsyncIterator[Tenant]:
+async def tenant(embedding_provider: DeterministicEmbeddingProvider, budget_runtime: None) -> AsyncIterator[Tenant]:
     """A disposable tenant database for one test: provisioned, migrated, bootstrapped, then dropped."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("memory and wiki tool integration tests require DATABASE_URL for a disposable tenant database")
@@ -79,16 +79,16 @@ async def tenant(provider: DeterministicEmbeddingProvider, budget_runtime: None)
             assert await reconcile_users(
                 get_async_session, runtime_authority(), tenant_id=name, shard=shard, period_start=period
             )
-        provider.requests.clear()
-        provider.fail_with = None
+        embedding_provider.requests.clear()
+        embedding_provider.fail_with = None
         yield Tenant(
             name=name,
             user_id=canonical_test_user_id(RealTestDataFactory.create_unique_id("memory-wiki-user")),
             other_user_id=canonical_test_user_id(RealTestDataFactory.create_unique_id("memory-wiki-other")),
-            provider=provider,
+            provider=embedding_provider,
         )
     finally:
-        provider.fail_with = None
+        embedding_provider.fail_with = None
         clear_context()
         entry = _tenant_database_registry.detach_for_testing(name)
         if entry is not None:

@@ -104,7 +104,7 @@ class RecordedYouTubeWeb:
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def tenant() -> AsyncIterator[str]:
+async def transcript_tenant() -> AsyncIterator[str]:
     """Provision, migrate, and bootstrap one disposable tenant database."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("YouTube transcript integration tests require DATABASE_URL for disposable tenant databases")
@@ -131,11 +131,11 @@ def youtube_web(monkeypatch: pytest.MonkeyPatch) -> RecordedYouTubeWeb:
     return recorded
 
 
-async def _run(tenant: str, arguments: dict[str, Any], *, conversation_id: str | None = None) -> list[Event]:
-    async with tenant_context(tenant):
+async def _run(transcript_tenant: str, arguments: dict[str, Any], *, conversation_id: str | None = None) -> list[Event]:
+    async with tenant_context(transcript_tenant):
         runtime = build_tool_runtime_context(
             call_id=RealTestDataFactory.create_unique_id("transcript-call"),
-            tenant_id=tenant,
+            tenant_id=transcript_tenant,
             user_id=_USER_ID,
             agent_id="MainAgent",
             conversation_id=conversation_id,
@@ -168,12 +168,12 @@ def _error(events: list[Event]) -> dict[str, Any]:
     ],
 )
 async def test_get_youtube_transcript_returns_the_typed_transcript_for_each_reference_form(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
     video_ref: str,
 ) -> None:
     """Fails when the result contract drifts or a supported URL form does not resolve to its video ID."""
-    result = _final_result(await _run(tenant, {"video_url_or_id": video_ref}))
+    result = _final_result(await _run(transcript_tenant, {"video_url_or_id": video_ref}))
 
     assert result == {
         "videoId": "jNQXAC9IVRw",
@@ -191,17 +191,19 @@ async def test_get_youtube_transcript_returns_the_typed_transcript_for_each_refe
 
 
 async def test_get_youtube_transcript_pages_with_the_cursor_without_gaps_or_repeats(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
 ) -> None:
     """Fails when following next_start_seconds repeats, skips, or reorders a paragraph, or the counts disagree."""
-    pages = [_final_result(await _run(tenant, {"video_url_or_id": "LongTalk001", "max_chars": 4000}))]
+    pages = [_final_result(await _run(transcript_tenant, {"video_url_or_id": "LongTalk001", "max_chars": 4000}))]
     while pages[-1]["next_start_seconds"] is not None:
         assert pages[-1]["truncated"] is True
         cursor = pages[-1]["next_start_seconds"]
         pages.append(
             _final_result(
-                await _run(tenant, {"video_url_or_id": "LongTalk001", "max_chars": 4000, "start_seconds": cursor})
+                await _run(
+                    transcript_tenant, {"video_url_or_id": "LongTalk001", "max_chars": 4000, "start_seconds": cursor}
+                )
             )
         )
 
@@ -219,7 +221,7 @@ async def test_get_youtube_transcript_pages_with_the_cursor_without_gaps_or_repe
 
 @pytest.mark.parametrize("caption_chars", [1500, MAX_YOUTUBE_TRANSCRIPT_CHARS + 1])
 async def test_transcript_never_silently_discards_an_oversized_paragraph(
-    tenant: str, youtube_web: RecordedYouTubeWeb, caption_chars: int
+    transcript_tenant: str, youtube_web: RecordedYouTubeWeb, caption_chars: int
 ) -> None:
     caption = "x" * caption_chars + " END_OF_CAPTION"
     youtube_web.overrides["timedtext"] = (
@@ -227,13 +229,15 @@ async def test_transcript_never_silently_discards_an_oversized_paragraph(
         f'<transcript><text start="1.38" dur="16">{caption}</text></transcript>',
     )
 
-    rejected = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw", "max_chars": 1000}))
+    rejected = _error(await _run(transcript_tenant, {"video_url_or_id": "jNQXAC9IVRw", "max_chars": 1000}))
 
     required_chars = len("[00:01] " + caption)
     if required_chars <= MAX_YOUTUBE_TRANSCRIPT_CHARS:
         assert rejected["error_type"] == "VALIDATION_ERROR"
         assert f"max_chars={required_chars}" in rejected["error_message"]
-        page = _final_result(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw", "max_chars": required_chars}))
+        page = _final_result(
+            await _run(transcript_tenant, {"video_url_or_id": "jNQXAC9IVRw", "max_chars": required_chars})
+        )
         assert page["transcript"] == "[00:01] " + caption
         assert page["truncated"] is False
     else:
@@ -242,14 +246,14 @@ async def test_transcript_never_silently_discards_an_oversized_paragraph(
 
 
 async def test_get_youtube_transcript_largest_page_is_cached_and_readable_through_get_cached_result(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
 ) -> None:
     """The largest recorded download survives its real saved execution and owned cache read."""
     arguments = {"video_url_or_id": "LongTalk001", "max_chars": MAX_YOUTUBE_TRANSCRIPT_CHARS}
-    set_full_context_fixture(None, tenant, _USER_ID)
+    set_full_context_fixture(None, transcript_tenant, _USER_ID)
     try:
-        async with tenant_context(tenant):
+        async with tenant_context(transcript_tenant):
             agent = await (await get_database()).get_agent_by_name("MainAgent")
             assert agent is not None
             conversation = await ConversationService.create_conversation(
@@ -282,7 +286,7 @@ async def test_get_youtube_transcript_largest_page_is_cached_and_readable_throug
                         call_id=call_id,
                         parent_call_id=root_id,
                         root_call_id=root_id,
-                        tenant_id=tenant,
+                        tenant_id=transcript_tenant,
                         user_id=_USER_ID,
                         agent_id=agent.id,
                         conversation_id=conversation.id,
@@ -329,11 +333,11 @@ async def test_get_youtube_transcript_largest_page_is_cached_and_readable_throug
 
 
 async def test_get_youtube_transcript_lists_available_languages_when_none_match(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
 ) -> None:
     """Fails when a missing caption language hides the languages to retry with or leaks library prose."""
-    error = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw", "languages": ["xh", "zu"]}))
+    error = _error(await _run(transcript_tenant, {"video_url_or_id": "jNQXAC9IVRw", "languages": ["xh", "zu"]}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "YOUTUBE_TRANSCRIPT_UNAVAILABLE",
@@ -350,11 +354,11 @@ async def test_get_youtube_transcript_lists_available_languages_when_none_match(
 
 
 async def test_get_youtube_transcript_reports_an_unavailable_video(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
 ) -> None:
     """Fails when a nonexistent video is not a non-retryable YOUTUBE_TRANSCRIPT_UNAVAILABLE with its reason."""
-    error = _error(await _run(tenant, {"video_url_or_id": "AAAAAAAAAAA"}))
+    error = _error(await _run(transcript_tenant, {"video_url_or_id": "AAAAAAAAAAA"}))
 
     assert (error["error_type"], error["retryable"]) == ("YOUTUBE_TRANSCRIPT_UNAVAILABLE", False)
     assert error["error_info"]["details"] == {"video_id": "AAAAAAAAAAA", "reason": "video_unavailable"}
@@ -369,7 +373,7 @@ async def test_get_youtube_transcript_reports_an_unavailable_video(
     ],
 )
 async def test_get_youtube_transcript_maps_provider_http_failures(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
     route: str,
     status: int,
@@ -380,7 +384,7 @@ async def test_get_youtube_transcript_maps_provider_http_failures(
     """Fails when an IP block is retryable, or a YouTube 5xx is non-retryable or loses its status."""
     youtube_web.overrides[route] = (status, "upstream failure")
 
-    error = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw"}))
+    error = _error(await _run(transcript_tenant, {"video_url_or_id": "jNQXAC9IVRw"}))
 
     assert (error["error_type"], error["retryable"]) == (error_type, retryable)
     if http_status is not None:
@@ -388,7 +392,7 @@ async def test_get_youtube_transcript_maps_provider_http_failures(
 
 
 async def test_get_youtube_transcript_reports_bot_detection_as_blocked(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
 ) -> None:
     """Fails when YouTube's bot wall is reported as anything but a non-retryable YOUTUBE_TRANSCRIPT_BLOCKED."""
@@ -399,7 +403,7 @@ async def test_get_youtube_transcript_reports_bot_detection_as_blocked(
         ),
     )
 
-    error = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw"}))
+    error = _error(await _run(transcript_tenant, {"video_url_or_id": "jNQXAC9IVRw"}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "YOUTUBE_TRANSCRIPT_BLOCKED",
@@ -410,21 +414,21 @@ async def test_get_youtube_transcript_reports_bot_detection_as_blocked(
 
 @pytest.mark.parametrize("route", ["player", "timedtext"])
 async def test_transcript_malformed_provider_documents_are_retryable_provider_errors(
-    tenant: str, youtube_web: RecordedYouTubeWeb, route: str
+    transcript_tenant: str, youtube_web: RecordedYouTubeWeb, route: str
 ) -> None:
     youtube_web.overrides[route] = (200, "not a valid provider document")
 
-    error = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw"}))
+    error = _error(await _run(transcript_tenant, {"video_url_or_id": "jNQXAC9IVRw"}))
 
     assert (error["error_type"], error["retryable"]) == ("PROVIDER_ERROR", True)
 
 
 async def test_get_youtube_transcript_rejects_a_start_past_the_last_caption(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
 ) -> None:
     """Fails when a cursor past the end returns an empty success instead of a VALIDATION_ERROR."""
-    error = _error(await _run(tenant, {"video_url_or_id": "jNQXAC9IVRw", "start_seconds": 60}))
+    error = _error(await _run(transcript_tenant, {"video_url_or_id": "jNQXAC9IVRw", "start_seconds": 60}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "VALIDATION_ERROR",
@@ -446,12 +450,12 @@ async def test_get_youtube_transcript_rejects_a_start_past_the_last_caption(
     ],
 )
 async def test_get_youtube_transcript_rejects_invalid_arguments_before_calling_youtube(
-    tenant: str,
+    transcript_tenant: str,
     youtube_web: RecordedYouTubeWeb,
     arguments: dict[str, Any],
 ) -> None:
     """Fails when a non-YouTube URL, padded or duplicate input, or an out-of-range page reaches YouTube."""
-    error = _error(await _run(tenant, arguments))
+    error = _error(await _run(transcript_tenant, arguments))
 
     assert error["retryable"] is False
     assert error["error_type"] in {"ToolValidationError", "VALIDATION_ERROR"}
@@ -459,9 +463,11 @@ async def test_get_youtube_transcript_rejects_invalid_arguments_before_calling_y
 
 
 @pytest.mark.real_api
-async def test_get_youtube_transcript_live_reads_captions(tenant: str) -> None:
+async def test_get_youtube_transcript_live_reads_captions(transcript_tenant: str) -> None:
     """Fails when live captions no longer parse into the transcript contract."""
-    result = _final_result(await _run(tenant, {"video_url_or_id": "https://www.youtube.com/watch?v=jNQXAC9IVRw"}))
+    result = _final_result(
+        await _run(transcript_tenant, {"video_url_or_id": "https://www.youtube.com/watch?v=jNQXAC9IVRw"})
+    )
 
     assert result["videoId"] == "jNQXAC9IVRw"
     assert result["language_code"] == "en"

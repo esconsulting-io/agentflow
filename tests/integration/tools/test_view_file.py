@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import io
 import json
@@ -60,7 +60,7 @@ from tests.integration.tools.kb_files_world import (
     cleanup_created_knowledge_bases as cleanup_created_knowledge_bases,
     create_agent,
     disposable_tenant,
-    isolated_provider_environment,
+    provider_environment as provider_environment,
     publish_user_budget_projection,
     run_tool,
     tool_error,
@@ -128,11 +128,6 @@ class World:
     kb_deck: str
     kb_pdf: str
     capture_id: str
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _provider_environment() -> Iterator[None]:
-    yield from isolated_provider_environment()
 
 
 def _deck(*titles: str) -> bytes:
@@ -244,7 +239,7 @@ def office_processes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def world(
+async def view_file_world(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, office_processes: None
 ) -> AsyncIterator[World]:
     if not _REDIS_URL:
@@ -301,15 +296,15 @@ async def world(
 
 
 async def _view(
-    world: World, *, user_id: str = _U1, request_context: RuntimeContext | None = None, **arguments: Any
+    view_file_world: World, *, user_id: str = _U1, request_context: RuntimeContext | None = None, **arguments: Any
 ) -> list:
     return await run_tool(
         view_file,
         {"previous_observations": "", **arguments},
-        tenant=world.tenant,
+        tenant=view_file_world.tenant,
         user_id=user_id,
-        agent_id=world.agent_x,
-        conversation_id=world.conversation,
+        agent_id=view_file_world.agent_x,
+        conversation_id=view_file_world.conversation,
         request_context=request_context,
     )
 
@@ -332,13 +327,19 @@ def _history(earlier_turns: list[dict[str, Any]], arguments: dict[str, Any], res
 
 
 async def _dispatch(
-    world: World, history: list[dict[str, Any]], *, model: str = _VISION_MODEL, conversation_id: str | None = None
+    view_file_world: World,
+    history: list[dict[str, Any]],
+    *,
+    model: str = _VISION_MODEL,
+    conversation_id: str | None = None,
 ) -> list:
-    async with tenant_context(world.tenant):
-        set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1, agent_id=world.agent_x)
+    async with tenant_context(view_file_world.tenant):
+        set_full_context_fixture(
+            bearer_token=None, tenant_id=view_file_world.tenant, user_id=_U1, agent_id=view_file_world.agent_x
+        )
         try:
             return await file_views.append_view_images(
-                history, model=model, conversation_id=conversation_id or world.conversation
+                history, model=model, conversation_id=conversation_id or view_file_world.conversation
             )
         finally:
             clear_context()
@@ -358,78 +359,80 @@ def _labels(request: list[dict[str, Any]]) -> list[str]:
 
 
 async def test_a_pdf_page_reaches_the_model_as_pixels_and_history_keeps_only_its_reference(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    view_file_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Core visual evidence works without an unrelated integration token and retains reference-only history."""
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
-    arguments = {"source": world.pdf_id, "pages": [2]}
-    result = tool_result(await _view(world, **arguments))
+    arguments = {"source": view_file_world.pdf_id, "pages": [2]}
+    result = tool_result(await _view(view_file_world, **arguments))
     assert result["kind"] == "pdf" and result["page_count"] == 2
     assert "Margin page two" in result["evidence"][0]
 
     history = _history([{"role": "user", "content": "What does page 2 show?"}], arguments, result)
     durable = json.dumps(history)
-    request = await _dispatch(world, history)
+    request = await _dispatch(view_file_world, history)
 
     [image] = _images(request)
     assert max(image.size) == 1600
-    assert any(f"Source: {world.pdf_id}; page 2; full page" == label for label in _labels(request))
+    assert any(f"Source: {view_file_world.pdf_id}; page 2; full page" == label for label in _labels(request))
     assert json.dumps(history) == durable and "data:image" not in durable
 
 
-async def test_an_image_from_an_earlier_turn_is_shown_again_without_pages(world: World) -> None:
+async def test_an_image_from_an_earlier_turn_is_shown_again_without_pages(view_file_world: World) -> None:
     """Fails when an image attached in an earlier turn cannot be shown later, or when pages are accepted for it."""
-    rejected = tool_error(await _view(world, source=world.image_id, pages=[1]))
+    rejected = tool_error(await _view(view_file_world, source=view_file_world.image_id, pages=[1]))
     assert "omit them for an image" in rejected["error_message"]
 
-    arguments = {"source": world.image_id}
-    result = tool_result(await _view(world, **arguments))
+    arguments = {"source": view_file_world.image_id}
+    result = tool_result(await _view(view_file_world, **arguments))
     assert result["kind"] == "image" and "evidence" not in result
     earlier_turns = [
-        {"role": "user", "content": f"Here is the chart (file_id={world.image_id})."},
+        {"role": "user", "content": f"Here is the chart (file_id={view_file_world.image_id})."},
         {"role": "assistant", "content": "Noted."},
         {"role": "user", "content": "What color were the bars in the chart I sent earlier?"},
     ]
-    request = await _dispatch(world, _history(earlier_turns, arguments, result))
+    request = await _dispatch(view_file_world, _history(earlier_turns, arguments, result))
 
     [image] = _images(request)
     assert image.size == (120, 80) and image.convert("RGB").getpixel((5, 5)) == (200, 30, 30)
-    assert f"Source: {world.image_id}; image" in _labels(request)
+    assert f"Source: {view_file_world.image_id}; image" in _labels(request)
 
 
-async def test_attachment_slides_render_from_the_prepared_deck(world: World) -> None:
+async def test_attachment_slides_render_from_the_prepared_deck(view_file_world: World) -> None:
     """Fails when an uploaded deck's slides are not prepared, evidenced and rendered as physical slides."""
-    arguments = {"source": world.deck_id, "pages": [1, 2]}
-    result = tool_result(await _view(world, **arguments))
+    arguments = {"source": view_file_world.deck_id, "pages": [1, 2]}
+    result = tool_result(await _view(view_file_world, **arguments))
     assert result["kind"] == "slides" and result["page_count"] == 2
     assert "Roadmap slide" in result["evidence"][1]
 
-    request = await _dispatch(world, _history([{"role": "user", "content": "Review"}], arguments, result))
+    request = await _dispatch(view_file_world, _history([{"role": "user", "content": "Review"}], arguments, result))
     assert len(_images(request)) == 2
-    assert f"Source: {world.deck_id}; physical slide 2; full slide" in _labels(request)
+    assert f"Source: {view_file_world.deck_id}; physical slide 2; full slide" in _labels(request)
 
 
-async def test_knowledge_base_decks_and_pdfs_are_viewed_by_kb_source(world: World) -> None:
+async def test_knowledge_base_decks_and_pdfs_are_viewed_by_kb_source(view_file_world: World) -> None:
     """Fails when a kb:// deck or PDF cannot be viewed through the same tool and dispatch path."""
-    deck_arguments = {"source": world.kb_deck, "pages": [3]}
-    deck = tool_result(await _view(world, **deck_arguments))
+    deck_arguments = {"source": view_file_world.kb_deck, "pages": [3]}
+    deck = tool_result(await _view(view_file_world, **deck_arguments))
     assert deck["kind"] == "slides" and deck["page_count"] == 3
     assert "KB closing slide" in deck["evidence"][0]
-    request = await _dispatch(world, _history([{"role": "user", "content": "Last slide?"}], deck_arguments, deck))
+    request = await _dispatch(
+        view_file_world, _history([{"role": "user", "content": "Last slide?"}], deck_arguments, deck)
+    )
     assert len(_images(request)) == 1
 
-    pdf_arguments = {"source": world.kb_pdf, "pages": [1]}
-    pdf = tool_result(await _view(world, **pdf_arguments))
+    pdf_arguments = {"source": view_file_world.kb_pdf, "pages": [1]}
+    pdf = tool_result(await _view(view_file_world, **pdf_arguments))
     assert pdf["kind"] == "pdf" and "KB report page" in pdf["evidence"][0]
-    request = await _dispatch(world, _history([{"role": "user", "content": "Report?"}], pdf_arguments, pdf))
+    request = await _dispatch(view_file_world, _history([{"role": "user", "content": "Report?"}], pdf_arguments, pdf))
     assert len(_images(request)) == 1
 
 
-async def test_a_kb_the_selected_scope_does_not_bind_is_not_viewable(world: World) -> None:
+async def test_a_kb_the_selected_scope_does_not_bind_is_not_viewable(view_file_world: World) -> None:
     """Fails when view_file shows a document from a KB that is assigned to the agent and owned by the selected scope
     but left out of that scope's KB bindings, which retrieval and read_kb_document refuse."""
     account = ScopeRef(provider="fake", scope_type="account", scope_id="athens")
-    async with tenant_context(world.tenant):
+    async with tenant_context(view_file_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -437,7 +440,7 @@ async def test_a_kb_the_selected_scope_does_not_bind_is_not_viewable(world: Worl
                     "UPDATE knowledge_bases SET owner_provider = :provider, owner_scope_type = :scope_type, "
                     "owner_scope_id = :scope_id WHERE id = :kb_id"
                 ),
-                {**account.model_dump(), "kb_id": world.kb_id},
+                {**account.model_dump(), "kb_id": view_file_world.kb_id},
             )
             await session.commit()
     kb_registry.clear(global_clear=True)
@@ -452,40 +455,46 @@ async def test_a_kb_the_selected_scope_does_not_bind_is_not_viewable(world: Worl
             ),
         )
 
-    arguments = {"source": world.kb_pdf, "pages": [1]}
-    bound = tool_result(await _view(world, request_context=scope(frozenset({world.kb_id})), **arguments))
+    arguments = {"source": view_file_world.kb_pdf, "pages": [1]}
+    bound = tool_result(
+        await _view(view_file_world, request_context=scope(frozenset({view_file_world.kb_id})), **arguments)
+    )
     assert "KB report page" in bound["evidence"][0]
 
-    error = tool_error(await _view(world, request_context=scope(frozenset()), **arguments))
+    error = tool_error(await _view(view_file_world, request_context=scope(frozenset()), **arguments))
     assert error["error_type"] == "NOT_FOUND"
 
 
-async def test_a_page_beyond_the_file_states_the_page_count(world: World) -> None:
+async def test_a_page_beyond_the_file_states_the_page_count(view_file_world: World) -> None:
     """Fails when an out-of-range page is not rejected with the file's page count."""
-    error = tool_error(await _view(world, source=world.pdf_id, pages=[3]))
+    error = tool_error(await _view(view_file_world, source=view_file_world.pdf_id, pages=[3]))
     assert "This file has 2 pages" in error["error_message"]
 
 
-async def test_an_unsupported_type_names_the_supported_ones_and_points_to_read_attachment(world: World) -> None:
+async def test_an_unsupported_type_names_the_supported_ones_and_points_to_read_attachment(
+    view_file_world: World,
+) -> None:
     """Fails when a text file is accepted, or the error does not name supported types and the text reader."""
-    error = tool_error(await _view(world, source=world.note_id, pages=[1]))
+    error = tool_error(await _view(view_file_world, source=view_file_world.note_id, pages=[1]))
     assert error["error_type"] == "UNSUPPORTED_FILE_TYPE"
     assert ".pptx" in error["error_message"] and ".png" in error["error_message"]
     assert "read_attachment" in error["error_message"]
 
 
-async def test_another_users_attachment_is_not_viewable(world: World) -> None:
+async def test_another_users_attachment_is_not_viewable(view_file_world: World) -> None:
     """Fails when a user without access to the conversation can view its attachment."""
-    error = tool_error(await _view(world, user_id=_U2, source=world.image_id))
+    error = tool_error(await _view(view_file_world, user_id=_U2, source=view_file_world.image_id))
     assert error["error_type"] == "ACCESS_DENIED"
 
 
-async def test_a_model_without_vision_is_told_it_has_not_seen_the_file(world: World) -> None:
+async def test_a_model_without_vision_is_told_it_has_not_seen_the_file(view_file_world: World) -> None:
     """Fails when a text-only model receives pixels or is not told that no image was supplied."""
-    arguments = {"source": world.image_id}
-    result = tool_result(await _view(world, **arguments))
+    arguments = {"source": view_file_world.image_id}
+    result = tool_result(await _view(view_file_world, **arguments))
     request = await _dispatch(
-        world, _history([{"role": "user", "content": "Describe it"}], arguments, result), model="text-only-test"
+        view_file_world,
+        _history([{"role": "user", "content": "Describe it"}], arguments, result),
+        model="text-only-test",
     )
     notice = request[-1]["content"]
     assert isinstance(notice, str)
@@ -510,12 +519,14 @@ def _inspection(file_id: str) -> list[dict[str, Any]]:
     ]
 
 
-async def test_an_artifact_inspection_capture_reaches_the_model_through_the_same_projection(world: World) -> None:
+async def test_an_artifact_inspection_capture_reaches_the_model_through_the_same_projection(
+    view_file_world: World,
+) -> None:
     """Fails when an artifact inspection capture is not loaded at dispatch, or its reference is replaced by pixels
     in history."""
-    history = _inspection(world.capture_id)
+    history = _inspection(view_file_world.capture_id)
     durable = json.dumps(history)
-    request = await _dispatch(world, history)
+    request = await _dispatch(view_file_world, history)
 
     [image] = _images(request)
     assert image.size == (120, 80)
@@ -523,16 +534,18 @@ async def test_an_artifact_inspection_capture_reaches_the_model_through_the_same
     assert json.dumps(history) == durable
 
 
-async def test_an_artifact_inspection_from_another_conversation_or_an_upload_is_not_shown(world: World) -> None:
+async def test_an_artifact_inspection_from_another_conversation_or_an_upload_is_not_shown(
+    view_file_world: World,
+) -> None:
     """Fails when an inspection reference shows a capture outside this conversation or a non-capture upload."""
-    for file_id, conversation_id in ((world.capture_id, "conv_other"), (world.image_id, None)):
-        request = await _dispatch(world, _inspection(file_id), conversation_id=conversation_id)
+    for file_id, conversation_id in ((view_file_world.capture_id, "conv_other"), (view_file_world.image_id, None)):
+        request = await _dispatch(view_file_world, _inspection(file_id), conversation_id=conversation_id)
         assert _images(request) == []
         assert any("missing or inaccessible" in label for label in _labels(request))
 
 
 async def test_a_view_evicted_in_an_earlier_turn_leaves_the_current_view_on_dispatch(
-    world: World, tmp_path: Path
+    view_file_world: World, tmp_path: Path
 ) -> None:
     """Fails when hydration eviction places its plain-text stub inside the turn whose view_file results dispatch
     parses as JSON, or when an evicted earlier view displaces the current turn's view."""
@@ -549,16 +562,16 @@ async def test_a_view_evicted_in_an_earlier_turn_leaves_the_current_view_on_disp
             ]
         )
     )
-    async with tenant_context(world.tenant):
-        set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
+    async with tenant_context(view_file_world.tenant):
+        set_full_context_fixture(bearer_token=None, tenant_id=view_file_world.tenant, user_id=_U1)
         try:
             ledger_id = (
                 await ingest_file(
                     file_path=str(ledger),
                     original_filename="ledger.pdf",
                     agent_id="universal",
-                    conversation_id=world.conversation,
-                    tenant=world.tenant,
+                    conversation_id=view_file_world.conversation,
+                    tenant=view_file_world.tenant,
                     uploaded_by_user_id=_U1,
                 )
             )["file_id"]
@@ -566,11 +579,13 @@ async def test_a_view_evicted_in_an_earlier_turn_leaves_the_current_view_on_disp
             clear_context()
     earlier_arguments = {"source": ledger_id, "pages": [1]}
     earlier_content = tool_result_to_json_string(
-        tool_result(await _view(world, **earlier_arguments)), tool_name="view_file", tool_call_id="earlier_view"
+        tool_result(await _view(view_file_world, **earlier_arguments)),
+        tool_name="view_file",
+        tool_call_id="earlier_view",
     )
     assert len(earlier_content) >= EVICTION_SIZE_THRESHOLD
-    current_arguments = {"source": world.image_id}
-    current_result = tool_result(await _view(world, **current_arguments))
+    current_arguments = {"source": view_file_world.image_id}
+    current_result = tool_result(await _view(view_file_world, **current_arguments))
 
     history: list[dict[str, Any]] = [
         {"role": "user", "content": "Read the ledger page."},
@@ -593,12 +608,12 @@ async def test_a_view_evicted_in_an_earlier_turn_leaves_the_current_view_on_disp
         history + [{"role": "user", "content": "What color are the chart bars?"}], current_arguments, current_result
     )
 
-    async with tenant_context(world.tenant):
+    async with tenant_context(view_file_world.tenant):
         replay_tool_result_evictions(history, evicted_through_seq=3)
     assert history[2]["content"].startswith("[Evicted view_file result.")
 
-    request = await _dispatch(world, history)
+    request = await _dispatch(view_file_world, history)
 
     [image] = _images(request)
     assert image.convert("RGB").getpixel((5, 5)) == (200, 30, 30)
-    assert f"Source: {world.image_id}; image" in _labels(request)
+    assert f"Source: {view_file_world.image_id}; image" in _labels(request)

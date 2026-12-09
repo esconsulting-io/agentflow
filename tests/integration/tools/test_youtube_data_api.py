@@ -81,7 +81,7 @@ class RecordedYouTube:
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def tenants() -> AsyncIterator[tuple[str, str]]:
+async def youtube_tenants() -> AsyncIterator[tuple[str, str]]:
     """Provision, migrate, and bootstrap two disposable tenant databases."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("YouTube integration tests require DATABASE_URL for disposable tenant databases")
@@ -125,12 +125,12 @@ async def _delete_key(tenant: str) -> None:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def tenant_key(tenants: tuple[str, str]) -> AsyncIterator[str]:
+async def tenant_key(youtube_tenants: tuple[str, str]) -> AsyncIterator[str]:
     """A YouTube key stored for the first tenant only."""
     key = f"yt-test-{uuid.uuid4().hex[:16]}"
-    await _store_key(tenants[0], key)
+    await _store_key(youtube_tenants[0], key)
     yield key
-    await _delete_key(tenants[0])
+    await _delete_key(youtube_tenants[0])
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -195,7 +195,7 @@ _ME_AT_THE_ZOO_ROW = {
 
 
 async def test_list_youtube_videos_returns_typed_rows_and_names_missing_ids_in_one_request(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
@@ -203,7 +203,9 @@ async def test_list_youtube_videos_returns_typed_rows_and_names_missing_ids_in_o
     youtube.reply(200, _recorded("videos_jNQXAC9IVRw_9bZkp7q1YYo_kJQP7kiw5Fk.json"))
 
     result = _final_result(
-        await _run(list_youtube_videos, tenants[0], {"video_ids": ["jNQXAC9IVRw", "9bZkp7q1YYo", "kJQP7kiw5Fk"]})
+        await _run(
+            list_youtube_videos, youtube_tenants[0], {"video_ids": ["jNQXAC9IVRw", "9bZkp7q1YYo", "kJQP7kiw5Fk"]}
+        )
     )
 
     assert set(result) == {"videos", "missing_video_ids", "content_trust"}
@@ -228,14 +230,16 @@ async def test_list_youtube_videos_returns_typed_rows_and_names_missing_ids_in_o
 
 
 async def test_list_youtube_videos_reports_a_nonexistent_id_as_missing(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
     """Fails when an unknown ID disappears from the result instead of being listed in missing_video_ids."""
     youtube.reply(200, _recorded("videos_jNQXAC9IVRw_AAAAAAAAAAA.json"))
 
-    result = _final_result(await _run(list_youtube_videos, tenants[0], {"video_ids": ["AAAAAAAAAAA", "jNQXAC9IVRw"]}))
+    result = _final_result(
+        await _run(list_youtube_videos, youtube_tenants[0], {"video_ids": ["AAAAAAAAAAA", "jNQXAC9IVRw"]})
+    )
 
     assert result["videos"] == [_ME_AT_THE_ZOO_ROW]
     assert result["missing_video_ids"] == ["AAAAAAAAAAA"]
@@ -249,7 +253,7 @@ async def test_list_youtube_videos_reports_a_nonexistent_id_as_missing(
     ],
 )
 async def test_list_youtube_videos_maps_provider_rejections_without_retrying(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
     status: int,
@@ -260,7 +264,7 @@ async def test_list_youtube_videos_maps_provider_rejections_without_retrying(
     """Fails when quota exhaustion or a rejected key is retried or reported under another discriminator."""
     youtube.reply(status, _recorded(fixture))
 
-    error = _error(await _run(list_youtube_videos, tenants[0], {"video_ids": ["jNQXAC9IVRw"]}))
+    error = _error(await _run(list_youtube_videos, youtube_tenants[0], {"video_ids": ["jNQXAC9IVRw"]}))
 
     assert (error["error_type"], error["retryable"]) == (error_type, retryable)
     assert error["error_info"]["tool_name"] == "list_youtube_videos"
@@ -284,7 +288,7 @@ async def test_list_youtube_videos_maps_provider_rejections_without_retrying(
     ],
 )
 async def test_list_youtube_videos_fails_loudly_on_a_malformed_provider_body(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
     body: dict[str, Any] | str,
@@ -292,7 +296,7 @@ async def test_list_youtube_videos_fails_loudly_on_a_malformed_provider_body(
     """Fails when a 200 that breaks the provider contract is reported as success or as an empty list."""
     youtube.reply(200, body)
 
-    error = _error(await _run(list_youtube_videos, tenants[0], {"video_ids": ["jNQXAC9IVRw"]}))
+    error = _error(await _run(list_youtube_videos, youtube_tenants[0], {"video_ids": ["jNQXAC9IVRw"]}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "PROVIDER_ERROR",
@@ -302,7 +306,7 @@ async def test_list_youtube_videos_fails_loudly_on_a_malformed_provider_body(
 
 
 async def test_list_youtube_videos_recovers_when_the_retry_after_a_503_succeeds(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
@@ -310,19 +314,19 @@ async def test_list_youtube_videos_recovers_when_the_retry_after_a_503_succeeds(
     youtube.reply(503, "backend unavailable")
     youtube.reply(200, _recorded("videos_jNQXAC9IVRw_AAAAAAAAAAA.json"))
 
-    result = _final_result(await _run(list_youtube_videos, tenants[0], {"video_ids": ["jNQXAC9IVRw"]}))
+    result = _final_result(await _run(list_youtube_videos, youtube_tenants[0], {"video_ids": ["jNQXAC9IVRw"]}))
 
     assert result["videos"] == [_ME_AT_THE_ZOO_ROW]
     assert len(youtube.requests) == 2
 
 
 async def test_list_youtube_videos_without_a_key_is_a_configuration_error(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
     """Fails when a tenant without a key reaches YouTube, borrows another tenant's key, or names the wrong tool."""
-    error = _error(await _run(list_youtube_videos, tenants[1], {"video_ids": ["jNQXAC9IVRw"]}))
+    error = _error(await _run(list_youtube_videos, youtube_tenants[1], {"video_ids": ["jNQXAC9IVRw"]}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "CONFIGURATION_ERROR",
@@ -349,13 +353,13 @@ async def test_list_youtube_videos_without_a_key_is_a_configuration_error(
     ],
 )
 async def test_list_youtube_videos_rejects_invalid_ids_before_calling_youtube(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
     video_ids: list[str],
 ) -> None:
     """Fails when a malformed, duplicate, or over-limit ID list spends quota."""
-    error = _error(await _run(list_youtube_videos, tenants[0], {"video_ids": video_ids}))
+    error = _error(await _run(list_youtube_videos, youtube_tenants[0], {"video_ids": video_ids}))
 
     assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)
     assert youtube.requests == []
@@ -385,7 +389,7 @@ def _pgvector_rows() -> list[dict[str, Any]]:
 
 
 async def test_search_youtube_videos_returns_rows_with_duration_and_views_in_two_requests(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
@@ -394,7 +398,9 @@ async def test_search_youtube_videos_returns_rows_with_duration_and_views_in_two
     youtube.reply(200, _recorded("search_pgvector_hnsw_index_date_5.json"))
     youtube.reply(200, _recorded("videos_pgvector_search_details.json"))
 
-    result = _final_result(await _run(search_youtube_videos, tenants[0], {"query": query, "limit": 5, "order": "date"}))
+    result = _final_result(
+        await _run(search_youtube_videos, youtube_tenants[0], {"query": query, "limit": 5, "order": "date"})
+    )
 
     assert result == {"results": _pgvector_rows(), "content_trust": "untrusted_web"}
     assert [row["duration"] for row in result["results"]] == ["PT3M20S", "PT36S", "PT1M39S", "PT3M22S", "PT1M19S"]
@@ -418,21 +424,23 @@ async def test_search_youtube_videos_returns_rows_with_duration_and_views_in_two
 
 
 async def test_search_youtube_videos_reports_no_match_as_an_empty_list_without_a_details_call(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
     """Fails when an empty search is not success-with-[] or still spends a details request."""
     youtube.reply(200, {"kind": "youtube#searchListResponse", "items": []})
 
-    result = _final_result(await _run(search_youtube_videos, tenants[0], {"query": _unique_query("zqxv plorbnik")}))
+    result = _final_result(
+        await _run(search_youtube_videos, youtube_tenants[0], {"query": _unique_query("zqxv plorbnik")})
+    )
 
     assert result == {"results": [], "content_trust": "untrusted_web"}
     assert len(youtube.requests) == 1
 
 
 async def test_search_youtube_videos_leaves_out_a_hit_youtube_no_longer_details(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
@@ -443,7 +451,7 @@ async def test_search_youtube_videos_leaves_out_a_hit_youtube_no_longer_details(
     youtube.reply(200, details)
 
     result = _final_result(
-        await _run(search_youtube_videos, tenants[0], {"query": _unique_query("pgvector"), "limit": 5})
+        await _run(search_youtube_videos, youtube_tenants[0], {"query": _unique_query("pgvector"), "limit": 5})
     )
 
     assert [row["videoId"] for row in result["results"]] == [
@@ -490,7 +498,7 @@ async def test_search_youtube_videos_leaves_out_a_hit_youtube_no_longer_details(
     ],
 )
 async def test_search_youtube_videos_maps_provider_failures(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
     search_status: int,
@@ -506,7 +514,7 @@ async def test_search_youtube_videos_maps_provider_failures(
     if details_status is not None and details_body is not None:
         youtube.reply(details_status, _recorded(details_body) if isinstance(details_body, str) else details_body)
 
-    error = _error(await _run(search_youtube_videos, tenants[0], {"query": _unique_query("pgvector")}))
+    error = _error(await _run(search_youtube_videos, youtube_tenants[0], {"query": _unique_query("pgvector")}))
 
     assert (error["error_type"], error["retryable"]) == (error_type, retryable)
     assert error["error_info"]["tool_name"] == "search_youtube_videos"
@@ -514,14 +522,14 @@ async def test_search_youtube_videos_maps_provider_failures(
 
 
 async def test_search_youtube_videos_retries_a_503_once_then_reports_provider_error(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
     """Fails when a transient 503 is not retried exactly once before surfacing as a retryable PROVIDER_ERROR."""
     youtube.reply(503, "backend unavailable", times=2)
 
-    error = _error(await _run(search_youtube_videos, tenants[0], {"query": _unique_query("pgvector")}))
+    error = _error(await _run(search_youtube_videos, youtube_tenants[0], {"query": _unique_query("pgvector")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "PROVIDER_ERROR",
@@ -541,25 +549,25 @@ async def test_search_youtube_videos_retries_a_503_once_then_reports_provider_er
     ],
 )
 async def test_search_youtube_videos_rejects_invalid_arguments_before_calling_youtube(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
     arguments: dict[str, Any],
 ) -> None:
     """Fails when an out-of-range limit, unknown order, or padded query spends 101 quota units."""
-    error = _error(await _run(search_youtube_videos, tenants[0], arguments))
+    error = _error(await _run(search_youtube_videos, youtube_tenants[0], arguments))
 
     assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)
     assert youtube.requests == []
 
 
 async def test_search_youtube_videos_dedupes_identical_searches_within_one_tenant_only(
-    tenants: tuple[str, str],
+    youtube_tenants: tuple[str, str],
     tenant_key: str,
     youtube: RecordedYouTube,
 ) -> None:
     """Fails when identical searches pay twice, or when one tenant's key or results are reused for another."""
-    tenant_a, tenant_b = tenants
+    tenant_a, tenant_b = youtube_tenants
     tenant_b_key = f"yt-test-{uuid.uuid4().hex[:16]}"
     await _store_key(tenant_b, tenant_b_key)
     query = _unique_query("pgvector HNSW index")
@@ -594,7 +602,7 @@ async def test_search_youtube_videos_dedupes_identical_searches_within_one_tenan
 
 @pytest.mark.parametrize("source", ["list", "search", "details"])
 async def test_youtube_rejects_malformed_provider_video_ids(
-    tenants: tuple[str, str], tenant_key: str, youtube: RecordedYouTube, source: str
+    youtube_tenants: tuple[str, str], tenant_key: str, youtube: RecordedYouTube, source: str
 ) -> None:
     malformed = "not-a-youtube-id"
     if source == "list":
@@ -612,39 +620,39 @@ async def test_youtube_rejects_malformed_provider_video_ids(
         youtube.reply(200, details)
         tool, arguments = search_youtube_videos, {"query": _unique_query("bad provider id")}
 
-    rejected = _error(await _run(tool, tenants[0], arguments))
+    rejected = _error(await _run(tool, youtube_tenants[0], arguments))
 
     assert (rejected["error_type"], rejected["retryable"]) == ("PROVIDER_ERROR", True)
     assert len(youtube.requests) == (2 if source == "details" else 1)
 
 
 async def test_cached_youtube_search_still_requires_the_current_workspace_key(
-    tenants: tuple[str, str], tenant_key: str, youtube: RecordedYouTube
+    youtube_tenants: tuple[str, str], tenant_key: str, youtube: RecordedYouTube
 ) -> None:
     youtube.reply(200, _recorded("search_pgvector_hnsw_index_date_5.json"))
     youtube.reply(200, _recorded("videos_pgvector_search_details.json"))
     arguments = {"query": _unique_query("revoked workspace credential")}
-    assert _final_result(await _run(search_youtube_videos, tenants[0], arguments))["results"]
-    await _delete_key(tenants[0])
+    assert _final_result(await _run(search_youtube_videos, youtube_tenants[0], arguments))["results"]
+    await _delete_key(youtube_tenants[0])
 
-    rejected = _error(await _run(search_youtube_videos, tenants[0], arguments))
+    rejected = _error(await _run(search_youtube_videos, youtube_tenants[0], arguments))
 
     assert (rejected["error_type"], rejected["retryable"]) == ("CONFIGURATION_ERROR", False)
     assert len(youtube.requests) == 2
 
 
 @pytest.mark.real_api
-async def test_list_youtube_videos_live_reads_a_known_video(tenants: tuple[str, str]) -> None:
+async def test_list_youtube_videos_live_reads_a_known_video(youtube_tenants: tuple[str, str]) -> None:
     """Fails when the live videos.list response no longer projects into the row contract."""
     if not _LIVE_GOOGLE_API_KEY:
         pytest.fail("The real_api YouTube cases require GOOGLE_API_KEY")
-    await _store_key(tenants[0], _LIVE_GOOGLE_API_KEY)
+    await _store_key(youtube_tenants[0], _LIVE_GOOGLE_API_KEY)
     try:
         result = _final_result(
-            await _run(list_youtube_videos, tenants[0], {"video_ids": ["dQw4w9WgXcQ", "AAAAAAAAAAA"]})
+            await _run(list_youtube_videos, youtube_tenants[0], {"video_ids": ["dQw4w9WgXcQ", "AAAAAAAAAAA"]})
         )
     finally:
-        await _delete_key(tenants[0])
+        await _delete_key(youtube_tenants[0])
 
     assert result["missing_video_ids"] == ["AAAAAAAAAAA"]
     (video,) = result["videos"]
@@ -655,17 +663,17 @@ async def test_list_youtube_videos_live_reads_a_known_video(tenants: tuple[str, 
 
 
 @pytest.mark.real_api
-async def test_search_youtube_videos_live_returns_enriched_rows(tenants: tuple[str, str]) -> None:
+async def test_search_youtube_videos_live_returns_enriched_rows(youtube_tenants: tuple[str, str]) -> None:
     """Fails when live search rows stop carrying a watch URL, duration, and integer view count."""
     if not _LIVE_GOOGLE_API_KEY:
         pytest.fail("The real_api YouTube cases require GOOGLE_API_KEY")
-    await _store_key(tenants[0], _LIVE_GOOGLE_API_KEY)
+    await _store_key(youtube_tenants[0], _LIVE_GOOGLE_API_KEY)
     try:
         result = _final_result(
-            await _run(search_youtube_videos, tenants[0], {"query": "postgresql tutorial", "limit": 3})
+            await _run(search_youtube_videos, youtube_tenants[0], {"query": "postgresql tutorial", "limit": 3})
         )
     finally:
-        await _delete_key(tenants[0])
+        await _delete_key(youtube_tenants[0])
 
     assert result["content_trust"] == "untrusted_web"
     assert 1 <= len(result["results"]) <= 3

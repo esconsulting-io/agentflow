@@ -114,7 +114,7 @@ class RecordedProvider:
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def tenants() -> AsyncIterator[tuple[str, str]]:
+async def search_tenants() -> AsyncIterator[tuple[str, str]]:
     """Provision, migrate, and bootstrap two disposable tenant databases."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("search_web integration tests require DATABASE_URL for disposable tenant databases")
@@ -156,7 +156,7 @@ ConfigureWebSearch = Callable[..., Awaitable[dict[str, str]]]
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def configure_web_search(tenants: tuple[str, str]) -> AsyncIterator[ConfigureWebSearch]:
+async def configure_web_search(search_tenants: tuple[str, str]) -> AsyncIterator[ConfigureWebSearch]:
     """Store exactly the given providers' tenant keys and the provider selection; reset both tenants afterwards."""
 
     async def configure(tenant: str, providers: tuple[str, ...], *, selected: str | None = None) -> dict[str, str]:
@@ -172,14 +172,14 @@ async def configure_web_search(tenants: tuple[str, str]) -> AsyncIterator[Config
         return keys
 
     yield configure
-    for tenant in tenants:
+    for tenant in search_tenants:
         await configure(tenant, ())
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def tenant_keys(tenants: tuple[str, str], configure_web_search: ConfigureWebSearch) -> dict[str, str]:
+async def tenant_keys(search_tenants: tuple[str, str], configure_web_search: ConfigureWebSearch) -> dict[str, str]:
     """Both tenants search with their own Perplexity key."""
-    return {tenant: (await configure_web_search(tenant, ("perplexity",)))["perplexity"] for tenant in tenants}
+    return {tenant: (await configure_web_search(tenant, ("perplexity",)))["perplexity"] for tenant in search_tenants}
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -382,14 +382,14 @@ def _search_result(
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
 async def test_search_web_returns_each_providers_ranked_sources_in_the_standard_shape(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     provider: str,
 ) -> None:
     """Fails when a provider's request (endpoint, auth header, body) drifts from its documented standard search, or
     its response is not projected into the standard shape in rank order with uncitable rows skipped."""
-    tenant = tenants[0]
+    tenant = search_tenants[0]
     keys = await configure_web_search(tenant, (provider,))
     query = _unique_query("What is the latest stable release of PostgreSQL?")
     provider_http.reply(200, _recorded("search_postgresql_release.json", provider))
@@ -425,7 +425,7 @@ async def test_search_web_returns_each_providers_ranked_sources_in_the_standard_
 
 
 async def test_search_web_skips_rows_without_a_citable_http_url(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
 ) -> None:
@@ -435,7 +435,7 @@ async def test_search_web_skips_rows_without_a_citable_http_url(
     provider_http.reply(200, payload)
     query = _unique_query("malformed source")
 
-    result = _final_result(await _run_search_web(tenants[0], {"query": query, "limit": 5}))
+    result = _final_result(await _run_search_web(search_tenants[0], {"query": query, "limit": 5}))
 
     assert result["sources"] == _cited_sources(
         *_ranked(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
@@ -446,7 +446,7 @@ async def test_search_web_skips_rows_without_a_citable_http_url(
 @pytest.mark.parametrize("provider", _PROVIDERS)
 @pytest.mark.parametrize(("recency", "days"), [("day", 1), ("week", 7), ("month", 30), ("year", 365)])
 async def test_search_web_sends_recency_as_each_providers_published_after_date(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     provider: str,
@@ -455,11 +455,11 @@ async def test_search_web_sends_recency_as_each_providers_published_after_date(
 ) -> None:
     """Fails when a recency window is not converted to the UTC start date sent as the provider's published-after
     filter in its documented format and echoed in the result, or when a provider recency switch is sent instead."""
-    await configure_web_search(tenants[0], (provider,))
+    await configure_web_search(search_tenants[0], (provider,))
     provider_http.reply(200, _recorded("search_postgresql_release.json", provider))
     query = _unique_query("PostgreSQL release news")
 
-    result = _final_result(await _run_search_web(tenants[0], {"query": query, "recency": recency, "limit": 4}))
+    result = _final_result(await _run_search_web(search_tenants[0], {"query": query, "recency": recency, "limit": 4}))
 
     published_after = datetime.now(UTC).date() - timedelta(days=days)
     assert (result["provider"], result["recency"], result["published_after"]) == (
@@ -471,13 +471,13 @@ async def test_search_web_sends_recency_as_each_providers_published_after_date(
 
 
 async def test_search_web_caches_by_tenant_query_limit_and_published_after_date(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
 ) -> None:
     """Fails when a repeated search pays the provider again, or when a different limit or date filter is served
     from another search's cache entry."""
-    tenant = tenants[0]
+    tenant = search_tenants[0]
     query = _unique_query("latest PostgreSQL release")
     provider_http.reply(200, _recorded("search_postgresql_release.json"), times=3)
 
@@ -499,13 +499,13 @@ async def test_search_web_caches_by_tenant_query_limit_and_published_after_date(
 
 
 async def test_search_web_cache_never_serves_one_providers_response_for_another(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
 ) -> None:
     """Fails when switching the tenant's selected provider serves the previous provider's cached response, or when
     a repeat search on the newly selected provider pays again."""
-    tenant = tenants[0]
+    tenant = search_tenants[0]
     query = _unique_query("latest PostgreSQL release")
     await configure_web_search(tenant, ("perplexity", "exa"), selected="perplexity")
     provider_http.reply(200, _recorded("search_postgresql_release.json", "perplexity"))
@@ -526,7 +526,7 @@ async def test_search_web_cache_never_serves_one_providers_response_for_another(
 
 
 async def test_search_web_reports_no_results_when_the_provider_finds_nothing(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
 ) -> None:
@@ -534,19 +534,19 @@ async def test_search_web_reports_no_results_when_the_provider_finds_nothing(
     query = _unique_query("zqxv plorbnik vemmtrasq")
     provider_http.reply(200, _recorded("search_no_results.json"))
 
-    result = _final_result(await _run_search_web(tenants[0], {"query": query}))
+    result = _final_result(await _run_search_web(search_tenants[0], {"query": query}))
 
     assert result == _search_result(query, [], no_results_reason="no_results_found")
 
 
 async def test_search_web_text_returns_the_standard_shape_without_cite_handles(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
 ) -> None:
     """Fails when the conversation-free helper drifts from the tool's result shape or ignores the tenant's
     provider selection."""
-    tenant = tenants[0]
+    tenant = search_tenants[0]
     await configure_web_search(tenant, ("perplexity", "parallel"), selected="parallel")
     query = _unique_query("PostgreSQL company profile")
     provider_http.reply(200, _recorded("search_postgresql_release.json", "parallel"))
@@ -576,7 +576,7 @@ async def test_search_web_text_returns_the_standard_shape_without_cite_handles(
     ],
 )
 async def test_search_web_maps_non_retried_provider_statuses_naming_the_provider(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     provider: str,
@@ -587,10 +587,10 @@ async def test_search_web_maps_non_retried_provider_statuses_naming_the_provider
 ) -> None:
     """Fails when 401 or 400 maps to another discriminator, is retried inside the tool, or names another
     provider."""
-    await configure_web_search(tenants[0], (provider,))
+    await configure_web_search(search_tenants[0], (provider,))
     provider_http.reply(status, body)
 
-    error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+    error = _error(await _run_search_web(search_tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         error_type,
@@ -601,16 +601,16 @@ async def test_search_web_maps_non_retried_provider_statuses_naming_the_provider
 
 
 async def test_search_web_maps_a_parallel_422_to_a_rejected_request(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
 ) -> None:
     """Fails when Parallel's request-validation status is reported as a provider failure instead of a rejected
     request."""
-    await configure_web_search(tenants[0], ("parallel",))
+    await configure_web_search(search_tenants[0], ("parallel",))
     provider_http.reply(422, '{"type":"error","error":{"ref_id":"r1","message":"invalid"}}')
 
-    error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+    error = _error(await _run_search_web(search_tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "VALIDATION_ERROR",
@@ -620,14 +620,14 @@ async def test_search_web_maps_a_parallel_422_to_a_rejected_request(
 
 
 async def test_search_web_waits_out_429s_then_reports_rate_limited(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
 ) -> None:
     """Fails when a 429 is not retried after Retry-After up to the bound before surfacing as RATE_LIMITED."""
     provider_http.reply(429, '{"error":"rate limit"}', times=3, headers={"retry-after": "0"})
 
-    error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+    error = _error(await _run_search_web(search_tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "RATE_LIMITED",
@@ -638,7 +638,7 @@ async def test_search_web_waits_out_429s_then_reports_rate_limited(
 
 
 async def test_search_web_recovers_when_a_429_clears_within_the_retry_bound(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
 ) -> None:
@@ -646,7 +646,9 @@ async def test_search_web_recovers_when_a_429_clears_within_the_retry_bound(
     provider_http.reply(429, '{"error":"rate limit"}', headers={"retry-after": "0"})
     provider_http.reply(200, _recorded("search_postgresql_release.json"))
 
-    result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+    result = _final_result(
+        await _run_search_web(search_tenants[0], {"query": _unique_query("latest PostgreSQL release")})
+    )
 
     assert result["sources"] == _cited_sources(*_ranked(_HOMEPAGE_SOURCE, _RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE))
     assert len(provider_http.requests) == 2
@@ -654,17 +656,17 @@ async def test_search_web_recovers_when_a_429_clears_within_the_retry_bound(
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
 async def test_search_web_retries_a_503_once_then_reports_provider_error_naming_the_provider(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     provider: str,
 ) -> None:
     """Fails when a transient 503 is not retried exactly once before surfacing as a retryable PROVIDER_ERROR that
     names the provider."""
-    await configure_web_search(tenants[0], (provider,))
+    await configure_web_search(search_tenants[0], (provider,))
     provider_http.reply(503, "upstream unavailable", times=2)
 
-    error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+    error = _error(await _run_search_web(search_tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "PROVIDER_ERROR",
@@ -675,7 +677,7 @@ async def test_search_web_retries_a_503_once_then_reports_provider_error_naming_
 
 
 async def test_search_web_recovers_when_the_retry_after_a_503_succeeds(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
 ) -> None:
@@ -683,7 +685,9 @@ async def test_search_web_recovers_when_the_retry_after_a_503_succeeds(
     provider_http.reply(503, "upstream unavailable")
     provider_http.reply(200, _recorded("search_postgresql_release.json"))
 
-    result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+    result = _final_result(
+        await _run_search_web(search_tenants[0], {"query": _unique_query("latest PostgreSQL release")})
+    )
 
     assert result["sources"] == _cited_sources(*_ranked(_HOMEPAGE_SOURCE, _RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE))
     assert len(provider_http.requests) == 2
@@ -712,7 +716,7 @@ async def test_search_web_recovers_when_the_retry_after_a_503_succeeds(
     ],
 )
 async def test_search_web_fails_loudly_on_a_malformed_provider_body(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     provider: str,
@@ -720,10 +724,10 @@ async def test_search_web_fails_loudly_on_a_malformed_provider_body(
     message: str,
 ) -> None:
     """Fails when a 200 body that breaks the provider contract is reported as an empty search."""
-    await configure_web_search(tenants[0], (provider,))
+    await configure_web_search(search_tenants[0], (provider,))
     provider_http.reply(200, body)
 
-    error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+    error = _error(await _run_search_web(search_tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == ("PROVIDER_ERROR", True, message)
 
@@ -738,7 +742,7 @@ async def test_search_web_fails_loudly_on_a_malformed_provider_body(
     ],
 )
 async def test_search_web_uses_the_selected_provider_else_the_only_configured_one(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     providers: tuple[str, ...],
@@ -747,10 +751,12 @@ async def test_search_web_uses_the_selected_provider_else_the_only_configured_on
 ) -> None:
     """Fails when the tenant's selected provider is not the one called, or when a tenant with exactly one configured
     provider and no selection does not search with it."""
-    keys = await configure_web_search(tenants[1], providers, selected=selected)
+    keys = await configure_web_search(search_tenants[1], providers, selected=selected)
     provider_http.reply(200, _recorded("search_postgresql_release.json", expected_provider))
 
-    result = _final_result(await _run_search_web(tenants[1], {"query": _unique_query("latest PostgreSQL release")}))
+    result = _final_result(
+        await _run_search_web(search_tenants[1], {"query": _unique_query("latest PostgreSQL release")})
+    )
 
     assert result["provider"] == expected_provider
     [request] = provider_http.requests
@@ -768,7 +774,7 @@ async def test_search_web_uses_the_selected_provider_else_the_only_configured_on
     ],
 )
 async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_the_only_platform_key(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     monkeypatch: pytest.MonkeyPatch,
@@ -779,14 +785,16 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
 ) -> None:
     """Fails when platform keys outrank the tenant's own key, when the deployment default is ignored for a tenant
     without keys, or when a single platform key does not count as the configured provider."""
-    keys = await configure_web_search(tenants[1], tenant_providers)
+    keys = await configure_web_search(search_tenants[1], tenant_providers)
     for provider in platform_providers:
         monkeypatch.setenv(_PLATFORM_ENV_VARS[provider], f"{provider}-platform-key")
-    await converge_platform_keys(tenants[1])
+    await converge_platform_keys(search_tenants[1])
     monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", default)
     provider_http.reply(200, _recorded("search_postgresql_release.json", expected_provider))
 
-    result = _final_result(await _run_search_web(tenants[1], {"query": _unique_query("latest PostgreSQL release")}))
+    result = _final_result(
+        await _run_search_web(search_tenants[1], {"query": _unique_query("latest PostgreSQL release")})
+    )
 
     assert result["provider"] == expected_provider
     auth_header, auth_value = _expected_auth_header(
@@ -854,7 +862,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
     ],
 )
 async def test_search_web_reports_an_unresolvable_provider_as_a_configuration_error(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     provider_http: RecordedProvider,
     monkeypatch: pytest.MonkeyPatch,
@@ -868,13 +876,13 @@ async def test_search_web_reports_an_unresolvable_provider_as_a_configuration_er
     """Fails when a selected or default provider without a key falls over to another provider, when no or several
     candidate providers reach any provider or produce a retryable error, or when the error does not name the
     integration (or, when any web search integration would do, the capability) an admin must set up."""
-    await configure_web_search(tenants[1], tenant_providers, selected=selected)
+    await configure_web_search(search_tenants[1], tenant_providers, selected=selected)
     for provider in platform_providers:
         monkeypatch.setenv(_PLATFORM_ENV_VARS[provider], f"{provider}-platform-key")
-    await converge_platform_keys(tenants[1])
+    await converge_platform_keys(search_tenants[1])
     monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", default)
 
-    error = _error(await _run_search_web(tenants[1], {"query": _unique_query("latest PostgreSQL release")}))
+    error = _error(await _run_search_web(search_tenants[1], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == ("CONFIGURATION_ERROR", False, message)
     assert error["error_info"]["details"] == details
@@ -893,25 +901,25 @@ async def test_search_web_reports_an_unresolvable_provider_as_a_configuration_er
     ],
 )
 async def test_search_web_rejects_invalid_arguments_before_calling_the_provider(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
     arguments: dict[str, Any],
 ) -> None:
     """Fails when an over-long, blank, out-of-range, or unknown-recency argument reaches the paid provider."""
-    error = _error(await _run_search_web(tenants[0], arguments))
+    error = _error(await _run_search_web(search_tenants[0], arguments))
 
     assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)
     assert provider_http.requests == []
 
 
 async def test_search_web_dedupes_identical_concurrent_queries_within_one_tenant_only(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     provider_http: RecordedProvider,
 ) -> None:
     """Fails when identical concurrent searches pay twice, or when one tenant's response is reused for another."""
-    tenant_a, tenant_b = tenants
+    tenant_a, tenant_b = search_tenants
     query = _unique_query("latest PostgreSQL release")
     provider_http.gate = asyncio.Event()
     provider_http.reply(200, _recorded("search_postgresql_release.json"), times=2)
@@ -934,11 +942,11 @@ async def test_search_web_dedupes_identical_concurrent_queries_within_one_tenant
 
 
 @pytest.mark.real_api
-async def test_search_web_live_perplexity_returns_resolvable_citations(tenants: tuple[str, str]) -> None:
+async def test_search_web_live_perplexity_returns_resolvable_citations(search_tenants: tuple[str, str]) -> None:
     """Fails when the live Perplexity Search API response no longer projects into the cited-source contract."""
     if not _LIVE_PERPLEXITY_KEY:
         pytest.fail("The real_api search_web case requires PERPLEXITY_API_KEY")
-    tenant = tenants[0]
+    tenant = search_tenants[0]
     await store_workspace_key(tenant, "perplexity", {"api_key": _LIVE_PERPLEXITY_KEY})
     try:
         query = f"What is the latest stable release of PostgreSQL? ({uuid.uuid4().hex[:6]})"
@@ -961,11 +969,11 @@ _SIBLING_HEDGE = re.compile(r"When you have them: (?P<hedged>[^.]*)\.")
     "agent_name", ["MainAgent", "ResearchAgent", "DefaultSubAgent", "ResourceAuthorAgent", "ModelCouncilAgent"]
 )
 async def test_search_web_definition_names_unhedged_only_siblings_the_agent_is_offered(
-    tenants: tuple[str, str], tenant_keys: dict[str, str], agent_name: str
+    search_tenants: tuple[str, str], tenant_keys: dict[str, str], agent_name: str
 ) -> None:
     """Fails when an agent offered search_web (the tenant has a web search key) reads a sibling tool name outside
     the 'When you have them' clause that the same agent is not offered."""
-    async with tenant_context(tenants[0]):
+    async with tenant_context(search_tenants[0]):
         agent = await DatabaseBackedRegistry(cache_enabled=False).get_agent_by_name(agent_name, use_cache=False)
     assert agent is not None
     definitions = {definition["function"]["name"]: definition for definition in agent.tool_definitions}
@@ -991,18 +999,18 @@ async def test_search_web_definition_names_unhedged_only_siblings_the_agent_is_o
     [(("perplexity",), True), (("exa",), True), (("parallel",), True), (("exa", "parallel"), True), ((), False)],
 )
 async def test_search_web_is_offered_when_any_web_search_provider_is_configured(
-    tenants: tuple[str, str],
+    search_tenants: tuple[str, str],
     configure_web_search: ConfigureWebSearch,
     providers: tuple[str, ...],
     offered: bool,
 ) -> None:
     """Fails when search_web is hidden from an agent while some web search provider is configured for the tenant,
     or offered when none is."""
-    await configure_web_search(tenants[1], providers)
+    await configure_web_search(search_tenants[1], providers)
 
     token = current_request_cache.set({})
     try:
-        async with tenant_context(tenants[1]):
+        async with tenant_context(search_tenants[1]):
             registry = DatabaseBackedRegistry(cache_enabled=False)
             agent = await registry.get_agent_by_name("ResearchAgent", use_cache=False)
     finally:

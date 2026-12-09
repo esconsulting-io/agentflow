@@ -47,7 +47,7 @@ _TEST_USER_ID = canonical_test_user_id("approval-preview-tester")
 
 
 @pytest.fixture(autouse=True)
-async def _principal_context(processing_tenant: str):
+async def _bind_preview_tester(processing_tenant: str):
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_TEST_USER_ID)
     async with tenant_context(processing_tenant):

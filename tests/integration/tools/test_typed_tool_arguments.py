@@ -138,7 +138,7 @@ def _error(events: list[Event]) -> dict[str, Any]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Tenant]:
+async def typed_arguments_tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Tenant]:
     """A disposable tenant database for one test: provisioned, migrated, bootstrapped, then dropped."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("typed tool argument integration tests require DATABASE_URL for a disposable tenant database")
@@ -165,11 +165,11 @@ async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Tenant]:
         await provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
 
 
-async def test_approved_edit_settings_applies_the_change_set(tenant: Tenant) -> None:
+async def test_approved_edit_settings_applies_the_change_set(typed_arguments_tenant: Tenant) -> None:
     """Fails when edit_settings receives its ``changes`` as plain dicts and the approved write never happens."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await typed_arguments_tenant.create_conversation()
 
-    events = await tenant.run(
+    events = await typed_arguments_tenant.run(
         edit_settings.get(),
         {
             "scope": "user",
@@ -178,7 +178,7 @@ async def test_approved_edit_settings_applies_the_change_set(tenant: Tenant) -> 
                 {"path": "appearance.chatBackgroundCss", "value": "#0b1f3a"},
             ],
         },
-        tenant.runtime(conversation_id),
+        typed_arguments_tenant.runtime(conversation_id),
         approval=ApprovalStatus.APPROVED,
     )
 
@@ -190,30 +190,30 @@ async def test_approved_edit_settings_applies_the_change_set(tenant: Tenant) -> 
         {"path": "personalization.nickname", "value": "Uma"},
         {"path": "appearance.chatBackgroundCss", "value": "#0b1f3a"},
     ]
-    async with tenant_context(tenant.name):
-        stored = await (await get_settings_service()).get_settings(tenant.user_id)
+    async with tenant_context(typed_arguments_tenant.name):
+        stored = await (await get_settings_service()).get_settings(typed_arguments_tenant.user_id)
     assert stored["personalization"]["nickname"] == "Uma"
     assert stored["appearance"]["chatBackgroundCss"] == "#0b1f3a"
 
 
-async def test_goal_tools_receive_their_criterion_and_evidence_models(tenant: Tenant) -> None:
+async def test_goal_tools_receive_their_criterion_and_evidence_models(typed_arguments_tenant: Tenant) -> None:
     """Fails when update_goal_criteria, wait_for_any, checkpoint_goal or complete_goal receive dicts."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await typed_arguments_tenant.create_conversation()
     started = _result(
-        await tenant.run(
+        await typed_arguments_tenant.run(
             start_goal.get(),
             {"objective": "Confirm the ACME renewal terms.", "criteria": ["Renewal date confirmed"]},
-            tenant.runtime(conversation_id),
+            typed_arguments_tenant.runtime(conversation_id),
         )
     )
     goal_id = started["goal_id"]
-    async with tenant_context(tenant.name):
+    async with tenant_context(typed_arguments_tenant.name):
         snapshot = await GoalService.get_goal(goal_id)
     assert snapshot is not None
     [criterion] = snapshot.criteria
 
     updated = _result(
-        await tenant.run(
+        await typed_arguments_tenant.run(
             update_goal_criteria.get(),
             {
                 "summary": "Renewal date work started and pricing is now tracked.",
@@ -222,17 +222,17 @@ async def test_goal_tools_receive_their_criterion_and_evidence_models(tenant: Te
                     {"criterion_id": criterion.id, "status": "in_progress", "note": "Asked the account owner."}
                 ],
             },
-            tenant.runtime(conversation_id, goal_mode=True),
+            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
         )
     )
     assert updated["criteria_count"] == 2
-    async with tenant_context(tenant.name):
+    async with tenant_context(typed_arguments_tenant.name):
         snapshot = await GoalService.get_goal(goal_id)
     assert snapshot is not None
     [pricing] = [item for item in snapshot.criteria if item.title == "Pricing confirmed"]
 
     waiting = _result(
-        await tenant.run(
+        await typed_arguments_tenant.run(
             wait_for_any.get(),
             {
                 "purpose": "Wait for the account owner to reply, or check back tomorrow.",
@@ -241,17 +241,17 @@ async def test_goal_tools_receive_their_criterion_and_evidence_models(tenant: Te
                     {"id": "tomorrow", "wait_type": "timer", "duration_value": 1, "duration_unit": "days"},
                 ],
             },
-            tenant.runtime(conversation_id, goal_mode=True),
+            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
         )
     )
     assert waiting["status"] == "waiting"
-    async with tenant_context(tenant.name):
+    async with tenant_context(typed_arguments_tenant.name):
         [continuation] = await GoalService.list_continuations(goal_id)
     branches = continuation.extra_metadata["waitSignature"]["config"]["branches"]
     assert [branch["id"] for branch in branches] == ["quick_check", "tomorrow"]
 
     checkpointed = _result(
-        await tenant.run(
+        await typed_arguments_tenant.run(
             checkpoint_goal.get(),
             {
                 "outcome": "block",
@@ -274,13 +274,13 @@ async def test_goal_tools_receive_their_criterion_and_evidence_models(tenant: Te
                     {"source_type": "tool_result", "source_id": "call_crm_lookup", "summary": "Owner not replied."}
                 ],
             },
-            tenant.runtime(conversation_id, goal_mode=True),
+            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
         )
     )
     assert checkpointed["outcome"] == "block"
 
     completed = _result(
-        await tenant.run(
+        await typed_arguments_tenant.run(
             complete_goal.get(),
             {
                 "summary": "Renewal terms confirmed by the account owner.",
@@ -306,11 +306,11 @@ async def test_goal_tools_receive_their_criterion_and_evidence_models(tenant: Te
                     {"criterion_id": pricing.id, "status": "skipped", "note": "Pricing is unchanged at list."},
                 ],
             },
-            tenant.runtime(conversation_id, goal_mode=True),
+            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
         )
     )
     assert completed["status"] == "completed"
-    async with tenant_context(tenant.name):
+    async with tenant_context(typed_arguments_tenant.name):
         final = await GoalService.get_goal(goal_id)
     assert final is not None
     assert {item.title: item.status for item in final.criteria} == {
@@ -320,20 +320,20 @@ async def test_goal_tools_receive_their_criterion_and_evidence_models(tenant: Te
     assert [evidence.source_id for evidence in final.criteria[0].evidence] == ["call_crm_lookup", "msg_owner_reply"]
 
 
-async def test_plan_is_updated_through_ordinary_artifact_edits(tenant: Tenant) -> None:
+async def test_plan_is_updated_through_ordinary_artifact_edits(typed_arguments_tenant: Tenant) -> None:
     """A plan edit must preserve its artifact identity, step IDs and server version."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await typed_arguments_tenant.create_conversation()
     created = _result(
-        await tenant.run(
+        await typed_arguments_tenant.run(
             planning.get(),
             {"title": "Onboard ACME", "steps": ["Pull ACME's ARR", "Compute the health score"]},
-            tenant.runtime(conversation_id),
+            typed_arguments_tenant.runtime(conversation_id),
         )
     )
     [artifact_id] = created["artifact_ids"]
 
     _result(
-        await tenant.run(
+        await typed_arguments_tenant.run(
             update_artifact.get(),
             {
                 "artifact_id": artifact_id,
@@ -356,11 +356,11 @@ async def test_plan_is_updated_through_ordinary_artifact_edits(tenant: Tenant) -
                     ],
                 },
             },
-            tenant.runtime(conversation_id),
+            typed_arguments_tenant.runtime(conversation_id),
         )
     )
 
-    async with tenant_context(tenant.name):
+    async with tenant_context(typed_arguments_tenant.name):
         artifact = await ArtifactService.get_artifact(artifact_id)
     assert artifact is not None
     assert artifact.content["version"] == 2
@@ -377,9 +377,9 @@ async def _lookup_record(record_id: str, *, runtime: ToolRuntimeContext) -> dict
     raise LookupError(f"record {record_id} vanished while {runtime.execution.call_id} was reading it")
 
 
-async def test_a_failing_tool_surfaces_its_own_error(tenant: Tenant) -> None:
+async def test_a_failing_tool_surfaces_its_own_error(typed_arguments_tenant: Tenant) -> None:
     """Fails when the failure handler serialises the injected runtime and replaces the tool's error."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await typed_arguments_tenant.create_conversation()
     lookup_record = Tool(
         name="typed_args_lookup_record",
         description="Look up one CRM record by exact ID.",
@@ -387,9 +387,9 @@ async def test_a_failing_tool_surfaces_its_own_error(tenant: Tenant) -> None:
         auth="internal",
         supports_async=False,
     )
-    runtime = tenant.runtime(conversation_id, cancellation_token=asyncio.Event())
+    runtime = typed_arguments_tenant.runtime(conversation_id, cancellation_token=asyncio.Event())
 
-    error = _error(await tenant.run(lookup_record, {"record_id": "rec_42"}, runtime))
+    error = _error(await typed_arguments_tenant.run(lookup_record, {"record_id": "rec_42"}, runtime))
 
     assert "record rec_42 vanished" in error["error_message"]
     assert error["retryable"] is False

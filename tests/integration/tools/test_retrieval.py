@@ -94,6 +94,7 @@ from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.retrieval_metrics import labelled_relevance_metrics
 from tests.fixtures.session_database import clone_migrated_tenant
+from tests.integration.tools.kb_files_world import cleanup_created_knowledge_bases as cleanup_created_knowledge_bases
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, retrieval
 
@@ -230,14 +231,8 @@ class Seeded:
     provider: DeterministicEmbeddingProvider
 
 
-@pytest.fixture
-def cleanup_created_knowledge_bases() -> Iterator[None]:
-    """The seeded fixture drops its entire tenant; row cleanup cannot run afterwards."""
-    yield
-
-
 @pytest.fixture(scope="module", autouse=True)
-def _provider_environment() -> Iterator[None]:
+def _retrieval_provider_environment() -> Iterator[None]:
     """Use a test platform key and give boto3 no credentials at all, so no AWS service is ever reached."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("OPENAI_API_KEY", _PROVIDER_KEY)
@@ -270,7 +265,7 @@ async def budget_runtime(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]
 
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def provider(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DeterministicEmbeddingProvider]:
+async def retrieval_provider(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DeterministicEmbeddingProvider]:
     from framework.llm import http_client as provider_http
 
     embedding_provider = DeterministicEmbeddingProvider()
@@ -326,7 +321,7 @@ async def _create_kb(
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def seeded(
-    provider: DeterministicEmbeddingProvider,
+    retrieval_provider: DeterministicEmbeddingProvider,
     budget_runtime: None,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> AsyncIterator[Seeded]:
@@ -435,7 +430,7 @@ async def seeded(
             kb_ledger=kb_ledger,
             agent_ledger=agent_ledger,
             document_id=document_id,
-            provider=provider,
+            provider=retrieval_provider,
         )
     finally:
         clear_context()

@@ -138,7 +138,7 @@ def _error(events: list[Event]) -> dict[str, Any]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def tenant() -> AsyncIterator[Tenant]:
+async def settings_tenant() -> AsyncIterator[Tenant]:
     """A disposable tenant database for one test: provisioned, migrated, bootstrapped, then dropped."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("settings agent-access integration tests require DATABASE_URL for a disposable tenant database")
@@ -167,15 +167,18 @@ async def tenant() -> AsyncIterator[Tenant]:
         await provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
 
 
-async def test_read_settings_hides_admin_only_agent_from_non_admin(tenant: Tenant) -> None:
+async def test_read_settings_hides_admin_only_agent_from_non_admin(settings_tenant: Tenant) -> None:
     """Fails when a non-admin principal can read an admin-only agent's configuration by naming its id."""
-    unknown = await tenant.run(
-        read_settings, {**_READ_RESPONSE, "agent_id": str(uuid.uuid4())}, tenant.runtime(), agentflow_admin=False
-    )
-    hidden = await tenant.run(
+    unknown = await settings_tenant.run(
         read_settings,
-        {**_READ_RESPONSE, "agent_id": tenant.admin_only_agent_id},
-        tenant.runtime(),
+        {**_READ_RESPONSE, "agent_id": str(uuid.uuid4())},
+        settings_tenant.runtime(),
+        agentflow_admin=False,
+    )
+    hidden = await settings_tenant.run(
+        read_settings,
+        {**_READ_RESPONSE, "agent_id": settings_tenant.admin_only_agent_id},
+        settings_tenant.runtime(),
         agentflow_admin=False,
     )
 
@@ -185,43 +188,43 @@ async def test_read_settings_hides_admin_only_agent_from_non_admin(tenant: Tenan
     assert hidden_error == unknown_error
 
 
-async def test_read_settings_returns_admin_only_agent_to_admin(tenant: Tenant) -> None:
+async def test_read_settings_returns_admin_only_agent_to_admin(settings_tenant: Tenant) -> None:
     """Fails when the admin-only gate also refuses principals with AgentFlow admin access."""
-    events = await tenant.run(
+    events = await settings_tenant.run(
         read_settings,
-        {**_READ_RESPONSE, "agent_id": tenant.admin_only_agent_id},
-        tenant.runtime(),
+        {**_READ_RESPONSE, "agent_id": settings_tenant.admin_only_agent_id},
+        settings_tenant.runtime(),
         agentflow_admin=True,
     )
 
     result = _result(events)
-    assert result["agent_id"] == tenant.admin_only_agent_id
+    assert result["agent_id"] == settings_tenant.admin_only_agent_id
     assert result["agent_name"] == _ADMIN_ONLY_AGENT
     assert result["values"] == [{"path": "response.verbosity", "value": "low"}]
 
 
-async def test_read_settings_returns_executing_agent_to_non_admin(tenant: Tenant) -> None:
+async def test_read_settings_returns_executing_agent_to_non_admin(settings_tenant: Tenant) -> None:
     """Fails when the gate refuses a non-admin principal its own executing agent's configuration."""
-    events = await tenant.run(read_settings, _READ_RESPONSE, tenant.runtime(), agentflow_admin=False)
+    events = await settings_tenant.run(read_settings, _READ_RESPONSE, settings_tenant.runtime(), agentflow_admin=False)
 
     result = _result(events)
-    assert result["agent_id"] == tenant.main_agent_id
+    assert result["agent_id"] == settings_tenant.main_agent_id
     assert result["agent_name"] == "MainAgent"
 
 
-async def test_edit_settings_hides_admin_only_agent_before_approval(tenant: Tenant) -> None:
+async def test_edit_settings_hides_admin_only_agent_before_approval(settings_tenant: Tenant) -> None:
     """Fails when a tenant admin without AgentFlow admin access can target an admin-only agent for an edit."""
-    conversation_id = await tenant.create_conversation()
-    before = await tenant.agent_max_turns(tenant.admin_only_agent_id)
+    conversation_id = await settings_tenant.create_conversation()
+    before = await settings_tenant.agent_max_turns(settings_tenant.admin_only_agent_id)
 
-    events = await tenant.run(
+    events = await settings_tenant.run(
         edit_settings,
         {
             "scope": "agent",
-            "agent_id": tenant.admin_only_agent_id,
+            "agent_id": settings_tenant.admin_only_agent_id,
             "changes": [{"path": "model.maxTurns", "value": before + 1}],
         },
-        tenant.runtime(conversation_id),
+        settings_tenant.runtime(conversation_id),
         agentflow_admin=False,
         is_tenant_admin=True,
     )
@@ -230,26 +233,26 @@ async def test_edit_settings_hides_admin_only_agent_before_approval(tenant: Tena
     error = _error(events)
     assert error["error_type"] == "AGENT_NOT_FOUND"
     assert error["error_message"] == "Agent not found or unavailable."
-    assert await tenant.agent_max_turns(tenant.admin_only_agent_id) == before
+    assert await settings_tenant.agent_max_turns(settings_tenant.admin_only_agent_id) == before
 
 
-async def test_edit_settings_lets_admin_reach_the_admin_only_agent(tenant: Tenant) -> None:
+async def test_edit_settings_lets_admin_reach_the_admin_only_agent(settings_tenant: Tenant) -> None:
     """Fails when the admin-only gate also hides the agent from a principal with AgentFlow admin access, or when the
     edit of a locked system agent setting is applied."""
-    conversation_id = await tenant.create_conversation()
-    before = await tenant.agent_max_turns(tenant.admin_only_agent_id)
+    conversation_id = await settings_tenant.create_conversation()
+    before = await settings_tenant.agent_max_turns(settings_tenant.admin_only_agent_id)
 
-    events = await tenant.run(
+    events = await settings_tenant.run(
         edit_settings,
         {
             "scope": "agent",
-            "agent_id": tenant.admin_only_agent_id,
+            "agent_id": settings_tenant.admin_only_agent_id,
             "changes": [{"path": "model.maxTurns", "value": before + 1}],
         },
-        tenant.runtime(conversation_id),
+        settings_tenant.runtime(conversation_id),
         agentflow_admin=True,
         is_tenant_admin=True,
     )
 
     assert _error(events)["error_type"] == "SYSTEM_AGENT_SETTING_LOCKED"
-    assert await tenant.agent_max_turns(tenant.admin_only_agent_id) == before
+    assert await settings_tenant.agent_max_turns(settings_tenant.admin_only_agent_id) == before

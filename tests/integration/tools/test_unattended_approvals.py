@@ -39,7 +39,7 @@ _OWNER = canonical_test_user_id("automation-owner")
 
 
 @pytest.fixture(autouse=True)
-async def _owner_context(processing_tenant: str):
+async def _bind_automation_owner(processing_tenant: str):
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_OWNER)
     try:

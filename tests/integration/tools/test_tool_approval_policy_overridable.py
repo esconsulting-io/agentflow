@@ -38,7 +38,7 @@ _MANDATORY = ApprovalConfig(enabled=True, policy_overridable=False)
 
 
 @pytest.fixture(autouse=True)
-async def _principal_context(processing_tenant: str):
+async def _bind_policy_tester(processing_tenant: str):
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_TEST_USER_ID)
     try:

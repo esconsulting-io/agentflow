@@ -8,7 +8,7 @@ ledger), KB C (U2, private) and KB W (U1, website-sourced). KB D (U1) is not ass
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import hashlib
 from io import BytesIO
@@ -58,7 +58,7 @@ from tests.integration.tools.kb_files_world import (
     create_agent,
     disposable_tenant,
     in_memory_s3,
-    isolated_provider_environment,
+    provider_environment as provider_environment,
     publish_user_budget_projection,
     run_tool,
     tool_error,
@@ -115,11 +115,6 @@ class World:
     documents: dict[str, str]
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _provider_environment() -> Iterator[None]:
-    yield from isolated_provider_environment()
-
-
 async def _create_kb(
     tenant: str, source_dir: Path, *, name: str, owner: str, documents: dict[str, str]
 ) -> KnowledgeBase:
@@ -155,7 +150,9 @@ async def _document_ids(kb_id: str) -> dict[str, str]:
 
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+async def kb_document_world(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[World]:
     if not _REDIS_URL:
         pytest.fail("KB document integration tests require REDIS_URL for admission")
     monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
@@ -262,7 +259,7 @@ async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
 
 
 async def _read(
-    world: World,
+    kb_document_world: World,
     source: str,
     *,
     auth_principal: AuthenticatedPrincipal | None = None,
@@ -272,16 +269,16 @@ async def _read(
     return await run_tool(
         read_kb_document,
         {"source": source, **arguments},
-        tenant=world.tenant,
+        tenant=kb_document_world.tenant,
         user_id=_U1,
-        agent_id=world.agent_x,
+        agent_id=kb_document_world.agent_x,
         auth_principal=auth_principal,
         request_context=request_context,
     )
 
 
-def _source(world: World, kb: KnowledgeBase, key: str) -> str:
-    return build_kb_document_locator(kb.id, world.documents[key])
+def _source(kb_document_world: World, kb: KnowledgeBase, key: str) -> str:
+    return build_kb_document_locator(kb.id, kb_document_world.documents[key])
 
 
 def _numbered_body(page: str) -> str:
@@ -303,36 +300,38 @@ def _numbered(lines: list[str], *, start_line: int, total: int) -> str:
     return "\n".join(f"{start_line + index:>{width}}\t{line}" for index, line in enumerate(lines))
 
 
-async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> None:
+async def test_a_short_document_is_one_page_named_by_its_file(kb_document_world: World) -> None:
     """Fails when the page header changes shape, shows the server ingestion path, or the text is altered."""
     # The long-id case renames the document, so it runs last.
     for long_source_id in (False, True):
         if long_source_id:
-            old_id = world.documents["A/kestrel_restart.md"]
+            old_id = kb_document_world.documents["A/kestrel_restart.md"]
             document_id = "源" * 255
-            async with tenant_context(world.tenant):
+            async with tenant_context(kb_document_world.tenant):
                 db = await get_database()
                 async with db.async_session_factory() as session:
                     await session.execute(
                         sa.text("UPDATE kb_documents SET document_id = :new WHERE kb_id = :kb AND document_id = :old"),
-                        {"new": document_id, "kb": world.kb_a.id, "old": old_id},
+                        {"new": document_id, "kb": kb_document_world.kb_a.id, "old": old_id},
                     )
                     await session.commit()
-            world.documents["A/kestrel_restart.md"] = document_id
-        page = tool_result(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
+            kb_document_world.documents["A/kestrel_restart.md"] = document_id
+        page = tool_result(
+            await _read(kb_document_world, _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"))
+        )
 
         assert page == "\n".join(
             [
                 "**Knowledge Base Document:** kestrel_restart.md",
-                f"**KB ID:** {world.kb_a.id}",
-                f"**Document ID:** {world.documents['A/kestrel_restart.md']}",
+                f"**KB ID:** {kb_document_world.kb_a.id}",
+                f"**Document ID:** {kb_document_world.documents['A/kestrel_restart.md']}",
                 "**Citation:** "
                 + json.dumps(
                     {
                         "type": "kb_document",
-                        "url": _source(world, world.kb_a, "A/kestrel_restart.md"),
+                        "url": _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"),
                         "file": "kestrel_restart.md",
-                        "kb_name": world.kb_a.name,
+                        "kb_name": kb_document_world.kb_a.name,
                         "start_line": "1",
                         "end_line": str(len(_HANDBOOK_LINES)),
                         "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
@@ -344,24 +343,24 @@ async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> N
                 _numbered(_HANDBOOK_LINES, start_line=1, total=len(_HANDBOOK_LINES)),
             ]
         ), f"long_source_id={long_source_id}"
-        assert str(world.source_dir) not in page, f"long_source_id={long_source_id}"
+        assert str(kb_document_world.source_dir) not in page, f"long_source_id={long_source_id}"
 
 
-async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_and_egress(world: World):
-    async with tenant_context(world.tenant):
+async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_and_egress(kb_document_world: World):
+    async with tenant_context(kb_document_world.tenant):
         conversation = await ConversationService.create_conversation(owner_user_id=_U1, title="KB page citation")
     ordinals = []
     for start_line in (1, 3):
         events = await run_tool(
             read_kb_document,
             {
-                "source": _source(world, world.kb_a, "A/kestrel_restart.md"),
+                "source": _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"),
                 "start_line": start_line,
                 "max_lines": 2,
             },
-            tenant=world.tenant,
+            tenant=kb_document_world.tenant,
             user_id=_U1,
-            agent_id=world.agent_x,
+            agent_id=kb_document_world.agent_x,
             conversation_id=conversation.id,
         )
         page = tool_result(events)
@@ -376,7 +375,7 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
             [message], conversation_id=conversation.id, call_id=f"reader-{start_line}"
         )
         assert authority.ordinals == tuple(hint["ordinals"])
-        async with tenant_context(world.tenant):
+        async with tenant_context(kb_document_world.tenant):
             invocation = await prepare_citation_invocation(authority, surface="test")
             copied = await expand_owned_citation_messages([message], surface="test")
         assert CITATION_SOURCE_HINT_KEY not in copied[0]
@@ -387,9 +386,9 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
         tag = ElementTree.fromstring(invocation.expand(f'<cite ref="c{authority.ordinals[0]}"/>'))
         assert tag.attrib == {
             "type": "kb_document",
-            "url": _source(world, world.kb_a, "A/kestrel_restart.md"),
+            "url": _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"),
             "file": "kestrel_restart.md",
-            "kb_name": world.kb_a.name,
+            "kb_name": kb_document_world.kb_a.name,
             "start_line": str(start_line),
             "end_line": str(start_line + 1),
             "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
@@ -406,17 +405,17 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
     application = FastAPI()
     application.include_router(router, prefix="/api/v1")
     application.add_exception_handler(ApiError, api_error_handler)
-    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=kb_document_world.tenant)
     application.dependency_overrides[get_current_user] = lambda: principal
     params = {
-        "kb_id": world.kb_a.id,
-        "document_id": world.documents["A/kestrel_restart.md"],
+        "kb_id": kb_document_world.kb_a.id,
+        "document_id": kb_document_world.documents["A/kestrel_restart.md"],
         "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
         "start_line": 3,
         "end_line": 4,
     }
     async with (
-        tenant_context(world.tenant),
+        tenant_context(kb_document_world.tenant),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client,
     ):
         exact = await client.get("/api/v1/documents/citation-text", params=params)
@@ -433,13 +432,15 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
         updated_text = _HANDBOOK.replace(
             "1. Announce the restart in #ops.", "1. Announce the revised restart in #safety."
         )
-        [source_path] = [Path(path) for path in world.kb_a.source_paths if Path(path).name == "kestrel_restart.md"]
+        [source_path] = [
+            Path(path) for path in kb_document_world.kb_a.source_paths if Path(path).name == "kestrel_restart.md"
+        ]
         source_path.write_text(updated_text)
-        set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
-        await world.kb_a.build_or_load(force_rebuild=True)
+        set_full_context_fixture(bearer_token=None, tenant_id=kb_document_world.tenant, user_id=_U1)
+        await kb_document_world.kb_a.build_or_load(force_rebuild=True)
         changed = await client.get("/api/v1/documents/citation-text", params=params)
         assert changed.status_code == 404 and changed.json()["code"] == "document_citation_unavailable"
-        document_ids = await _document_ids(world.kb_a.id)
+        document_ids = await _document_ids(kb_document_world.kb_a.id)
         params = {
             **params,
             "document_id": document_ids["kestrel_restart.md"],
@@ -448,10 +449,10 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
         fresh = await client.get("/api/v1/documents/citation-text", params=params)
         assert fresh.status_code == 200, fresh.text
         assert fresh.json()["content"] == "\n".join(updated_text.splitlines()[2:4])
-        principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+        principal = authenticated_principal_fixture(user_id=_U2, tenant_name=kb_document_world.tenant)
         denied = await client.get("/api/v1/documents/citation-text", params=params)
         assert denied.status_code == 404
-        principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+        principal = authenticated_principal_fixture(user_id=_U1, tenant_name=kb_document_world.tenant)
         db = await get_database()
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
@@ -463,13 +464,13 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
 
 
 async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each_header(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    kb_document_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Concurrent Tool/viewer reads share extraction, retain per-reader access, and preserve every paged line."""
     from framework.knowledge import kb_document_reader
 
-    source = _source(world, world.kb_a, "A/calibration_ledger.md")
-    async with tenant_context(world.tenant):
+    source = _source(kb_document_world, kb_document_world.kb_a, "A/calibration_ledger.md")
+    async with tenant_context(kb_document_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -477,7 +478,10 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
                     "UPDATE kb_documents SET chunk_metadata = chunk_metadata - 'kb_source_text' "
                     "WHERE kb_id = :kb_id AND document_id = :document_id"
                 ),
-                {"kb_id": world.kb_a.id, "document_id": world.documents["A/calibration_ledger.md"]},
+                {
+                    "kb_id": kb_document_world.kb_a.id,
+                    "document_id": kb_document_world.documents["A/calibration_ledger.md"],
+                },
             )
             await session.commit()
     extract = kb_document_reader.extract_file_bytes
@@ -503,11 +507,11 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
     application = FastAPI()
     application.include_router(router, prefix="/api/v1")
     application.add_exception_handler(ApiError, api_error_handler)
-    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=kb_document_world.tenant)
     application.dependency_overrides[get_current_user] = lambda: principal
     params = {
-        "kb_id": world.kb_a.id,
-        "document_id": world.documents["A/calibration_ledger.md"],
+        "kb_id": kb_document_world.kb_a.id,
+        "document_id": kb_document_world.documents["A/calibration_ledger.md"],
         "text_sha256": hashlib.sha256(_LEDGER.encode()).hexdigest(),
         "start_line": 1,
         "end_line": 2,
@@ -515,12 +519,12 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
 
     async def citation_page(**overrides):
         async with (
-            tenant_context(world.tenant),
+            tenant_context(kb_document_world.tenant),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client,
         ):
             return await client.get("/api/v1/documents/citation-text", params={**params, **overrides})
 
-    reads_before = world.s3.reads()
+    reads_before = kb_document_world.s3.reads()
     from app.endpoints import document_viewer
 
     load = kb_document_reader.load_kb_document_text
@@ -535,19 +539,19 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
 
     monkeypatch.setattr(kb_document_reader, "load_kb_document_text", observe_load)
     monkeypatch.setattr(document_viewer, "load_kb_document_text", observe_load)
-    tool_read = asyncio.create_task(_read(world, source, start_line=1))
+    tool_read = asyncio.create_task(_read(kb_document_world, source, start_line=1))
     viewer_read = None
     try:
         async with asyncio.timeout(10):
             await parsing.wait()
             viewer_read = asyncio.create_task(citation_page())
             await both_readers.wait()
-            principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+            principal = authenticated_principal_fixture(user_id=_U2, tenant_name=kb_document_world.tenant)
             denied_during_load = await citation_page()
             assert denied_during_load.status_code == 404
             assert entered == 2 and extractions == 1
-            assert world.s3.reads() - reads_before == 2
-            principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+            assert kb_document_world.s3.reads() - reads_before == 2
+            principal = authenticated_principal_fixture(user_id=_U1, tenant_name=kb_document_world.tenant)
             tool_read.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await tool_read
@@ -563,19 +567,19 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
                 task.cancel()
         await asyncio.gather(*(task for task in (tool_read, viewer_read) if task is not None), return_exceptions=True)
     assert extractions == 1
-    assert world.s3.reads() - reads_before == 2
+    assert kb_document_world.s3.reads() - reads_before == 2
 
     lines: list[str] = []
     start_line = 1
     pages = 0
     while True:
-        page = tool_result(await _read(world, source, start_line=start_line))
+        page = tool_result(await _read(kb_document_world, source, start_line=start_line))
         pages += 1
         content = _content_lines(page)
         assert len(_numbered_body(page)) <= READ_PAGE_CHARS
         assert [number for number, _ in _numbered_lines(page)] == list(range(start_line, start_line + len(content)))
         assert f"**Lines:** {start_line}-{start_line + len(content) - 1} of {len(_LEDGER_LINES)}" in page
-        assert str(world.source_dir) not in page
+        assert str(kb_document_world.source_dir) not in page
         lines.extend(content)
         header_next = next((line for line in page.splitlines() if line.startswith("**Next:**")), None)
         if header_next is None:
@@ -587,39 +591,42 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
     assert lines == _LEDGER_LINES
     assert pages > 5
     assert extractions == 1
-    assert world.s3.reads() - reads_before == 2  # One authoritative HEAD+GET, independent of page count.
+    assert kb_document_world.s3.reads() - reads_before == 2  # One authoritative HEAD+GET, independent of page count.
     for first in (1, 1000):
         viewed = await citation_page(start_line=first, end_line=first + 1)
         assert viewed.status_code == 200, viewed.text
         assert viewed.json()["content"] == "\n".join(_LEDGER_LINES[first - 1 : first + 1])
     assert extractions == 1
-    assert world.s3.reads() - reads_before == 2
-    principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+    assert kb_document_world.s3.reads() - reads_before == 2
+    principal = authenticated_principal_fixture(user_id=_U2, tenant_name=kb_document_world.tenant)
     denied_view = await citation_page()
     assert denied_view.status_code == 404
-    assert extractions == 1 and world.s3.reads() - reads_before == 2
-    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+    assert extractions == 1 and kb_document_world.s3.reads() - reads_before == 2
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=kb_document_world.tenant)
 
     # A newly published original checksum must invalidate the prior extraction even at the same locator.
     from hashlib import sha256
 
     replacement = "Refreshed ledger first line\n" + "\n".join(_LEDGER_LINES[1:])
-    async with tenant_context(world.tenant):
+    async with tenant_context(kb_document_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             key = await session.scalar(
                 sa.text("SELECT MIN(s3_key) FROM kb_documents WHERE kb_id = :kb_id AND document_id = :document_id"),
-                {"kb_id": world.kb_a.id, "document_id": world.documents["A/calibration_ledger.md"]},
+                {
+                    "kb_id": kb_document_world.kb_a.id,
+                    "document_id": kb_document_world.documents["A/calibration_ledger.md"],
+                },
             )
-            world.s3.objects["/" + key] = replacement.encode()
+            kb_document_world.s3.objects["/" + key] = replacement.encode()
             await session.execute(
                 sa.text(
                     "UPDATE kb_documents SET file_hash = :checksum WHERE kb_id = :kb_id AND document_id = :document_id"
                 ),
                 {
                     "checksum": sha256(replacement.encode()).hexdigest(),
-                    "kb_id": world.kb_a.id,
-                    "document_id": world.documents["A/calibration_ledger.md"],
+                    "kb_id": kb_document_world.kb_a.id,
+                    "document_id": kb_document_world.documents["A/calibration_ledger.md"],
                 },
             )
             await session.commit()
@@ -629,11 +636,11 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
     fresh_view = await citation_page(text_sha256=sha256(replacement.encode()).hexdigest())
     assert fresh_view.status_code == 200, fresh_view.text
     assert fresh_view.json()["content"] == "Refreshed ledger first line\n" + _LEDGER_LINES[1]
-    refreshed = tool_result(await _read(world, source, start_line=1, max_lines=1))
+    refreshed = tool_result(await _read(kb_document_world, source, start_line=1, max_lines=1))
     assert _content_lines(refreshed) == ["Refreshed ledger first line"]
     assert extractions == 2
-    assert world.s3.reads() - reads_before == 4
-    async with tenant_context(world.tenant):
+    assert kb_document_world.s3.reads() - reads_before == 4
+    async with tenant_context(kb_document_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -641,18 +648,23 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
                     "UPDATE agent_knowledge_bases SET is_active = false "
                     "WHERE agent_id = :agent_id AND knowledge_base_id = :kb_id"
                 ),
-                {"agent_id": world.agent_x, "kb_id": world.kb_a.id},
+                {"agent_id": kb_document_world.agent_x, "kb_id": kb_document_world.kb_a.id},
             )
             await session.commit()
-    denied = tool_error(await _read(world, source, start_line=1))
+    denied = tool_error(await _read(kb_document_world, source, start_line=1))
     assert denied["error_type"] == "NOT_FOUND"
-    assert world.s3.reads() - reads_before == 4
+    assert kb_document_world.s3.reads() - reads_before == 4
 
 
-async def test_max_lines_and_start_line_select_a_window_with_its_continuation(world: World) -> None:
+async def test_max_lines_and_start_line_select_a_window_with_its_continuation(kb_document_world: World) -> None:
     """Fails when max_lines/start_line read the wrong window or the header misstates it."""
     page = tool_result(
-        await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md"), start_line=3, max_lines=5)
+        await _read(
+            kb_document_world,
+            _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"),
+            start_line=3,
+            max_lines=5,
+        )
     )
 
     assert page.splitlines()[4:6] == [
@@ -664,9 +676,9 @@ async def test_max_lines_and_start_line_select_a_window_with_its_continuation(wo
     )
     assert citation == {
         "type": "kb_document",
-        "url": _source(world, world.kb_a, "A/kestrel_restart.md"),
+        "url": _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"),
         "file": "kestrel_restart.md",
-        "kb_name": world.kb_a.name,
+        "kb_name": kb_document_world.kb_a.name,
         "start_line": "3",
         "end_line": "7",
         "text_sha256": hashlib.sha256(_HANDBOOK.encode()).hexdigest(),
@@ -675,9 +687,15 @@ async def test_max_lines_and_start_line_select_a_window_with_its_continuation(wo
     assert page.splitlines()[-1] == "**Next:** start_line=8"
 
 
-async def test_a_start_line_past_the_end_names_the_document_range(world: World) -> None:
+async def test_a_start_line_past_the_end_names_the_document_range(kb_document_world: World) -> None:
     """Fails when a start_line past the end returns an empty page or an untyped error."""
-    error = tool_error(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md"), start_line=5000))
+    error = tool_error(
+        await _read(
+            kb_document_world,
+            _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"),
+            start_line=5000,
+        )
+    )
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "VALIDATION_ERROR",
@@ -686,33 +704,33 @@ async def test_a_start_line_past_the_end_names_the_document_range(world: World) 
     )
 
 
-async def test_a_source_that_is_not_a_kb_uri_is_rejected_before_any_lookup(world: World) -> None:
+async def test_a_source_that_is_not_a_kb_uri_is_rejected_before_any_lookup(kb_document_world: World) -> None:
     """Fails when a workspace path or a non-UUID KB id reaches the database or storage."""
     for source in ("notes.md", "kb://not-a-uuid/doc-1"):
-        reads_before = world.s3.reads()
+        reads_before = kb_document_world.s3.reads()
 
-        error = tool_error(await _read(world, source))
+        error = tool_error(await _read(kb_document_world, source))
 
         assert (error["error_type"], error["retryable"]) == ("VALIDATION_ERROR", False), source
-        assert world.s3.reads() == reads_before, source
+        assert kb_document_world.s3.reads() == reads_before, source
 
 
-async def test_missing_unreadable_and_unassigned_documents_are_the_same_not_found(world: World) -> None:
+async def test_missing_unreadable_and_unassigned_documents_are_the_same_not_found(kb_document_world: World) -> None:
     """Fails when another user's private KB or an unassigned KB is readable, or its refusal differs from a missing
     document's (an existence leak), or storage is read before authorization."""
-    reads_before = world.s3.reads()
+    reads_before = kb_document_world.s3.reads()
     sources = [
-        f"kb://{world.kb_a.id}/no-such-document",
-        _source(world, world.kb_c, "C/plover.md"),
-        _source(world, world.kb_d, "D/archive.md"),
+        f"kb://{kb_document_world.kb_a.id}/no-such-document",
+        _source(kb_document_world, kb_document_world.kb_c, "C/plover.md"),
+        _source(kb_document_world, kb_document_world.kb_d, "D/archive.md"),
     ]
 
-    errors = [tool_error(await _read(world, source)) for source in sources]
+    errors = [tool_error(await _read(kb_document_world, source)) for source in sources]
 
     assert [(error["error_type"], error["error_message"]) for error in errors] == [
         ("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE)
     ] * 3
-    assert world.s3.reads() == reads_before
+    assert kb_document_world.s3.reads() == reads_before
 
 
 _ATHENS = {"provider": "fake", "scopeType": "account", "scopeId": "athens"}
@@ -733,19 +751,19 @@ def _kb_decision(resource_type: str, resource_id: str) -> dict[str, object]:
     }
 
 
-def _athens_reader(world: World, detail: dict[str, object] | None = None) -> AuthenticatedPrincipal:
+def _athens_reader(kb_document_world: World, detail: dict[str, object] | None = None) -> AuthenticatedPrincipal:
     """U1 at the verified Athens scope, with an optional signed effective-config detail."""
     return authenticated_principal_fixture(
         user_id=_U1,
-        tenant_name=world.tenant,
+        tenant_name=kb_document_world.tenant,
         runtime_provider="fake",
         runtime_scope_path=(_ATHENS,),
         **({"runtime_context": {"effectiveConfigDetail": detail}} if detail is not None else {}),
     )
 
 
-async def _own(world: World, kb: KnowledgeBase, scope_id: str) -> None:
-    async with tenant_context(world.tenant):
+async def _own(kb_document_world: World, kb: KnowledgeBase, scope_id: str) -> None:
+    async with tenant_context(kb_document_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -757,74 +775,86 @@ async def _own(world: World, kb: KnowledgeBase, scope_id: str) -> None:
     kb_registry.clear(global_clear=True)
 
 
-async def test_the_run_scope_and_signed_runtime_scope_refuse_kb_documents_before_storage(world: World) -> None:
+async def test_the_run_scope_and_signed_runtime_scope_refuse_kb_documents_before_storage(
+    kb_document_world: World,
+) -> None:
     """Fails when read_kb_document serves a document outside an empty run allowlist, a governed empty KB catalog, a
     KB disabled by name, a sibling owner's KB even with a signed binding, a scoped KB to a caller with no runtime
     scope, or a managed file the signed decisions disable; or reads storage before refusing."""
-    source = _source(world, world.kb_a, "A/kestrel_restart.md")
-    document_id = world.documents["A/kestrel_restart.md"]
-    await _own(world, world.kb_a, "athens")
-    assert "Kestrel Restart Procedure" in tool_result(await _read(world, source, auth_principal=_athens_reader(world)))
+    source = _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md")
+    document_id = kb_document_world.documents["A/kestrel_restart.md"]
+    await _own(kb_document_world, kb_document_world.kb_a, "athens")
+    assert "Kestrel Restart Procedure" in tool_result(
+        await _read(kb_document_world, source, auth_principal=_athens_reader(kb_document_world))
+    )
 
     governed = {"effectiveResourceBindings": [], "governedResourceTypes": ["knowledge_base"], "resourceDecisions": []}
     cases: dict[str, dict[str, object]] = {
         "empty run allowlist": {"request_context": RuntimeContext(memory_enabled=True, knowledge_bases=[])},
-        "governed empty catalog": {"auth_principal": _athens_reader(world, governed)},
+        "governed empty catalog": {"auth_principal": _athens_reader(kb_document_world, governed)},
         "disabled by name": {
             "auth_principal": _athens_reader(
-                world, {"resourceDecisions": [_kb_decision("knowledge_base", world.kb_a.name)]}
+                kb_document_world, {"resourceDecisions": [_kb_decision("knowledge_base", kb_document_world.kb_a.name)]}
             )
         },
         "managed file disabled": {
-            "auth_principal": _athens_reader(world, {"resourceDecisions": [_kb_decision("managed_file", document_id)]})
+            "auth_principal": _athens_reader(
+                kb_document_world, {"resourceDecisions": [_kb_decision("managed_file", document_id)]}
+            )
         },
         "no runtime scope": {},
     }
-    reads_before = world.s3.reads()
+    reads_before = kb_document_world.s3.reads()
     for case, scope in cases.items():
-        error = tool_error(await _read(world, source, **scope))
+        error = tool_error(await _read(kb_document_world, source, **scope))
         assert (error["error_type"], error["error_message"]) == ("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE), case
-    assert world.s3.reads() == reads_before
+    assert kb_document_world.s3.reads() == reads_before
 
-    await _own(world, world.kb_w, "sparta")
+    await _own(kb_document_world, kb_document_world.kb_w, "sparta")
     signed_binding = {
-        "effectiveResourceBindings": [{"resourceType": "knowledge_base", "resourceId": world.kb_w.id}],
+        "effectiveResourceBindings": [{"resourceType": "knowledge_base", "resourceId": kb_document_world.kb_w.id}],
         "governedResourceTypes": ["knowledge_base"],
         "resourceDecisions": [],
     }
-    sibling = _source(world, world.kb_w, "W/site.md")
-    error = tool_error(await _read(world, sibling, auth_principal=_athens_reader(world, signed_binding)))
+    sibling = _source(kb_document_world, kb_document_world.kb_w, "W/site.md")
+    error = tool_error(
+        await _read(kb_document_world, sibling, auth_principal=_athens_reader(kb_document_world, signed_binding))
+    )
     assert (error["error_type"], error["error_message"]) == ("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE)
-    assert world.s3.reads() == reads_before
+    assert kb_document_world.s3.reads() == reads_before
 
 
-async def test_an_indexed_source_key_outside_its_kb_is_a_source_integrity_error(world: World) -> None:
+async def test_an_indexed_source_key_outside_its_kb_is_a_source_integrity_error(kb_document_world: World) -> None:
     """Fails when a document whose indexed source key points outside its KB's storage prefix is read, or the
     failure is not a non-retryable integrity error telling the user to refresh."""
-    async with tenant_context(world.tenant):
+    async with tenant_context(kb_document_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text("UPDATE kb_documents SET s3_key = 'elsewhere/kestrel_restart.md' WHERE document_id = :doc"),
-                {"doc": world.documents["A/kestrel_restart.md"]},
+                {"doc": kb_document_world.documents["A/kestrel_restart.md"]},
             )
             await session.commit()
-    reads_before = world.s3.reads()
+    reads_before = kb_document_world.s3.reads()
 
-    error = tool_error(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
+    error = tool_error(
+        await _read(kb_document_world, _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"))
+    )
 
     assert (error["error_type"], error["retryable"]) == ("SOURCE_INTEGRITY", False)
     assert "Refresh or re-ingest" in error["error_message"]
-    assert world.s3.reads() == reads_before
+    assert kb_document_world.s3.reads() == reads_before
 
 
-async def test_an_unreachable_object_store_is_a_retryable_storage_error(world: World) -> None:
+async def test_an_unreachable_object_store_is_a_retryable_storage_error(kb_document_world: World) -> None:
     """Fails when a storage outage is reported as permanent or leaks the exception or endpoint."""
-    world.s3.failing = True
+    kb_document_world.s3.failing = True
     try:
-        error = tool_error(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
+        error = tool_error(
+            await _read(kb_document_world, _source(kb_document_world, kb_document_world.kb_a, "A/kestrel_restart.md"))
+        )
     finally:
-        world.s3.failing = False
+        kb_document_world.s3.failing = False
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "STORAGE_UNAVAILABLE",
@@ -833,14 +863,14 @@ async def test_an_unreachable_object_store_is_a_retryable_storage_error(world: W
     )
 
 
-async def test_a_website_sourced_document_is_marked_untrusted_and_named_by_its_url(world: World) -> None:
+async def test_a_website_sourced_document_is_marked_untrusted_and_named_by_its_url(kb_document_world: World) -> None:
     """Fails when web-sourced KB text reaches the model unlabelled, unlike the same text through retrieval."""
-    page = tool_result(await _read(world, _source(world, world.kb_w, "W/site.md")))
+    page = tool_result(await _read(kb_document_world, _source(kb_document_world, kb_document_world.kb_w, "W/site.md")))
 
     assert page.splitlines()[:5] == [
         "**Knowledge Base Document:** https://kestrel.example/restart.md",
-        f"**KB ID:** {world.kb_w.id}",
-        f"**Document ID:** {world.documents['W/site.md']}",
+        f"**KB ID:** {kb_document_world.kb_w.id}",
+        f"**Document ID:** {kb_document_world.documents['W/site.md']}",
         next(line for line in page.splitlines() if line.startswith("**Citation:**")),
         "**Content trust:** untrusted_reference",
     ]
@@ -869,9 +899,11 @@ def _structured_source(name: str) -> bytes:
     return buffer.getvalue()
 
 
-async def test_structured_sources_are_read_from_their_persisted_bytes(world: World) -> None:
+async def test_structured_sources_are_read_from_their_persisted_bytes(kb_document_world: World) -> None:
     """Fails when a PDF, DOCX, XLSX or PPTX KB source cannot be read back as text from its stored object."""
     for name, sentinel in _STRUCTURED_SENTINELS.items():
-        page = tool_result(await _read(world, _source(world, world.kb_s, f"S/{name}")))
+        page = tool_result(
+            await _read(kb_document_world, _source(kb_document_world, kb_document_world.kb_s, f"S/{name}"))
+        )
         assert page.splitlines()[0] == f"**Knowledge Base Document:** {name}"
         assert sentinel in page

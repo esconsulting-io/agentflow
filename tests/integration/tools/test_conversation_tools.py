@@ -58,7 +58,7 @@ class Tenant:
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def tenant() -> AsyncIterator[Tenant]:
+async def conversation_tools_tenant() -> AsyncIterator[Tenant]:
     """Provision, migrate, and bootstrap one disposable tenant database."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("conversation tool integration tests require DATABASE_URL for a disposable tenant database")
@@ -256,28 +256,38 @@ async def _search_current(env: Tenant, query: str, conversation_id: str, user: s
 # --------------------------------------------------------------------------- read_conversation
 
 
-async def test_read_conversation_pages_whole_records_with_exact_markers(tenant: Tenant) -> None:
+async def test_read_conversation_pages_whole_records_with_exact_markers(conversation_tools_tenant: Tenant) -> None:
     """Fails when a page drifts from the canonical record lines or its [next_seq] cursor."""
     user = _user_id("read-page")
-    conversation_id = await _conversation(tenant, "Kestrel spares", owner=user)
+    conversation_id = await _conversation(conversation_tools_tenant, "Kestrel spares", owner=user)
     draft = "Draft: " + " ".join(f"clause-{n}" for n in range(100))
-    await _user(tenant, conversation_id, 0, "List the Kestrel spare parts we stock.")
+    await _user(conversation_tools_tenant, conversation_id, 0, "List the Kestrel spare parts we stock.")
     await _tool_pair(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         1,
         "search_web",
         {"query": "Kestrel spares", "limit": 3},
         {"type": "search_web_result", "query": "Kestrel spares", "sources": [], "content_trust": "untrusted_web"},
     )
-    await _assistant(tenant, conversation_id, 3, draft)
-    await _user(tenant, conversation_id, 4, "Thanks.")
+    await _assistant(conversation_tools_tenant, conversation_id, 3, draft)
+    await _user(conversation_tools_tenant, conversation_id, 4, "Thanks.")
 
     first = _result(
-        await _run(read_conversation, {"target_conversation_id": conversation_id, "limit": 3}, tenant, user=user)
+        await _run(
+            read_conversation,
+            {"target_conversation_id": conversation_id, "limit": 3},
+            conversation_tools_tenant,
+            user=user,
+        )
     )
     rest = _result(
-        await _run(read_conversation, {"target_conversation_id": conversation_id, "from_seq": 3}, tenant, user=user)
+        await _run(
+            read_conversation,
+            {"target_conversation_id": conversation_id, "from_seq": 3},
+            conversation_tools_tenant,
+            user=user,
+        )
     )
 
     assert len(draft) == 996
@@ -294,15 +304,17 @@ async def test_read_conversation_pages_whole_records_with_exact_markers(tenant: 
     )
 
 
-async def test_read_conversation_omits_the_source_conversations_citation_handles(tenant: Tenant) -> None:
+async def test_read_conversation_omits_the_source_conversations_citation_handles(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when a copied search result keeps a handle that names a different source in the reading conversation."""
     user = _user_id("read-citations")
-    conversation_id = await _conversation(tenant, "Pump research", owner=user)
+    conversation_id = await _conversation(conversation_tools_tenant, "Pump research", owner=user)
     kb_citation = {"type": "kb", "id": "chunk-1", "chunk_index": 4}
     neighbor_citation = {"type": "kb", "id": "chunk-2", "chunk_index": 5}
     web_citation = {"type": "web", "url": "https://pumps.test/spec", "title": "Pump spec"}
     await _tool_pair(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         0,
         "retrieval",
@@ -320,7 +332,7 @@ async def test_read_conversation_omits_the_source_conversations_citation_handles
         },
     )
     await _tool_pair(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         2,
         "search_web",
@@ -332,7 +344,9 @@ async def test_read_conversation_omits_the_source_conversations_citation_handles
         },
     )
 
-    page = _result(await _run(read_conversation, {"target_conversation_id": conversation_id}, tenant, user=user))
+    page = _result(
+        await _run(read_conversation, {"target_conversation_id": conversation_id}, conversation_tools_tenant, user=user)
+    )
 
     retrieval = {"results": [{"chunk": {"citation": kb_citation, "context_chunks": [{"citation": neighbor_citation}]}}]}
     web = {
@@ -353,20 +367,22 @@ async def test_read_conversation_omits_the_source_conversations_citation_handles
     )
 
 
-async def test_read_conversation_reaches_every_character_of_an_oversized_record(tenant: Tenant) -> None:
+async def test_read_conversation_reaches_every_character_of_an_oversized_record(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when a record longer than a page loses, repeats, or straddles characters across part_offset pages."""
     user = _user_id("read-offset")
-    conversation_id = await _conversation(tenant, "Long draft", owner=user)
+    conversation_id = await _conversation(conversation_tools_tenant, "Long draft", owner=user)
     big = "".join(f"<{n:05d}>" for n in range(2_143))[:15_000]
     medium = "m" * 8_000
-    await _user(tenant, conversation_id, 0, "Write the long draft.")
-    await _assistant(tenant, conversation_id, 1, medium)
-    await _assistant(tenant, conversation_id, 2, big)
+    await _user(conversation_tools_tenant, conversation_id, 0, "Write the long draft.")
+    await _assistant(conversation_tools_tenant, conversation_id, 1, medium)
+    await _assistant(conversation_tools_tenant, conversation_id, 2, big)
 
     pages: list[str] = []
     arguments: dict[str, Any] = {"target_conversation_id": conversation_id}
     while True:
-        page = _result(await _run(read_conversation, arguments, tenant, user=user))
+        page = _result(await _run(read_conversation, arguments, conversation_tools_tenant, user=user))
         pages.append(page)
         marker = page.rsplit("\n", 1)[-1]
         if marker == "[end_of_conversation]":
@@ -391,13 +407,13 @@ async def test_read_conversation_reaches_every_character_of_an_oversized_record(
     assert "".join(slices) == big
 
 
-async def test_read_conversation_reads_only_the_root_thread(tenant: Tenant) -> None:
+async def test_read_conversation_reads_only_the_root_thread(conversation_tools_tenant: Tenant) -> None:
     """Fails when nested sub-agent internals interleave with the root conversation."""
     user = _user_id("read-root")
-    conversation_id = await _conversation(tenant, "Delegated research", owner=user)
-    await _user(tenant, conversation_id, 0, "Research Acme.")
+    conversation_id = await _conversation(conversation_tools_tenant, "Delegated research", owner=user)
+    await _user(conversation_tools_tenant, conversation_id, 0, "Research Acme.")
     await _part(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         1,
         "sub_agent_request",
@@ -407,9 +423,17 @@ async def test_read_conversation_reads_only_the_root_thread(tenant: Tenant) -> N
         tool_name="ResearchAgent",
         input_data={"task": "Acme"},
     )
-    await _tool_pair(tenant, conversation_id, 2, "search_web", {"query": "Acme"}, {"answer": "inner"}, parent="sub_1")
+    await _tool_pair(
+        conversation_tools_tenant,
+        conversation_id,
+        2,
+        "search_web",
+        {"query": "Acme"},
+        {"answer": "inner"},
+        parent="sub_1",
+    )
     await _part(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         4,
         "sub_agent_response",
@@ -420,7 +444,9 @@ async def test_read_conversation_reads_only_the_root_thread(tenant: Tenant) -> N
         output_data={"finding": "Acme renews in May"},
     )
 
-    page = _result(await _run(read_conversation, {"target_conversation_id": conversation_id}, tenant, user=user))
+    page = _result(
+        await _run(read_conversation, {"target_conversation_id": conversation_id}, conversation_tools_tenant, user=user)
+    )
 
     assert page == (
         f"{_PREFACE}\n\n"
@@ -431,20 +457,24 @@ async def test_read_conversation_reads_only_the_root_thread(tenant: Tenant) -> N
     )
 
 
-async def test_read_conversation_hides_existence_of_conversations_it_may_not_read(tenant: Tenant) -> None:
+async def test_read_conversation_hides_existence_of_conversations_it_may_not_read(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when another agent's, another user's, or an unknown id gets a different or untyped error."""
     user = _user_id("read-scope")
-    own = await _conversation(tenant, "Own", owner=user)
-    other_agent = await _conversation(tenant, "Other agent", owner=user, agent=tenant.other_agent)
-    other_user = await _conversation(tenant, "Other user", owner=_user_id("read-scope-foreign"))
-    for conversation_id in (own, other_agent, other_user):
-        await _user(tenant, conversation_id, 0, "Acme renewal")
-
-    assert _result(await _run(read_conversation, {"target_conversation_id": own}, tenant, user=user)).endswith(
-        "[end_of_conversation]"
+    own = await _conversation(conversation_tools_tenant, "Own", owner=user)
+    other_agent = await _conversation(
+        conversation_tools_tenant, "Other agent", owner=user, agent=conversation_tools_tenant.other_agent
     )
+    other_user = await _conversation(conversation_tools_tenant, "Other user", owner=_user_id("read-scope-foreign"))
+    for conversation_id in (own, other_agent, other_user):
+        await _user(conversation_tools_tenant, conversation_id, 0, "Acme renewal")
+
+    assert _result(
+        await _run(read_conversation, {"target_conversation_id": own}, conversation_tools_tenant, user=user)
+    ).endswith("[end_of_conversation]")
     errors = [
-        _error(await _run(read_conversation, {"target_conversation_id": target}, tenant, user=user))
+        _error(await _run(read_conversation, {"target_conversation_id": target}, conversation_tools_tenant, user=user))
         for target in (other_agent, other_user, f"conv_{uuid.uuid4().hex[:12]}")
     ]
     assert {(error["error_type"], error["retryable"], error["error_message"]) for error in errors} == {
@@ -468,23 +498,28 @@ async def test_read_conversation_hides_existence_of_conversations_it_may_not_rea
     ],
 )
 async def test_read_conversation_rejects_out_of_contract_arguments(
-    tenant: Tenant, arguments: dict[str, Any], error_type: str
+    conversation_tools_tenant: Tenant, arguments: dict[str, Any], error_type: str
 ) -> None:
     """Fails when an out-of-range page argument is accepted or reported with the wrong type."""
     user = _user_id("read-args")
-    conversation_id = await _conversation(tenant, "Args", owner=user)
-    await _user(tenant, conversation_id, 0, "short")
+    conversation_id = await _conversation(conversation_tools_tenant, "Args", owner=user)
+    await _user(conversation_tools_tenant, conversation_id, 0, "short")
 
     error = _error(
-        await _run(read_conversation, {"target_conversation_id": conversation_id, **arguments}, tenant, user=user)
+        await _run(
+            read_conversation,
+            {"target_conversation_id": conversation_id, **arguments},
+            conversation_tools_tenant,
+            user=user,
+        )
     )
 
     assert (error["error_type"], error["retryable"]) == (error_type, False)
 
 
-async def test_read_conversation_rejects_a_padded_id_in_the_schema(tenant: Tenant) -> None:
+async def test_read_conversation_rejects_a_padded_id_in_the_schema(conversation_tools_tenant: Tenant) -> None:
     """Fails when a whitespace-padded id reaches the database instead of failing schema validation."""
-    error = _error(await _run(read_conversation, {"target_conversation_id": " conv_x "}, tenant))
+    error = _error(await _run(read_conversation, {"target_conversation_id": " conv_x "}, conversation_tools_tenant))
 
     assert (error["error_type"], error["error_info"]["details"]["validation_errors"][0]["field"]) == (
         "ToolValidationError",
@@ -492,20 +527,22 @@ async def test_read_conversation_rejects_a_padded_id_in_the_schema(tenant: Tenan
     )
 
 
-async def test_read_conversation_honours_chat_search_consent_for_past_conversations_only(tenant: Tenant) -> None:
+async def test_read_conversation_honours_chat_search_consent_for_past_conversations_only(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """The run's history opt-out overrides stored consent without blocking its current conversation."""
     user = _user_id("read-memory")
-    past = await _conversation(tenant, "Past", owner=user)
-    current = await _conversation(tenant, "Current", owner=user)
-    await _user(tenant, past, 0, "past turn")
-    await _user(tenant, current, 0, "current turn")
-    await _set_memory(tenant, user, enabled=True)
+    past = await _conversation(conversation_tools_tenant, "Past", owner=user)
+    current = await _conversation(conversation_tools_tenant, "Current", owner=user)
+    await _user(conversation_tools_tenant, past, 0, "past turn")
+    await _user(conversation_tools_tenant, current, 0, "current turn")
+    await _set_memory(conversation_tools_tenant, user, enabled=True)
 
     error = _error(
         await _run(
             read_conversation,
             {"target_conversation_id": past},
-            tenant,
+            conversation_tools_tenant,
             user=user,
             conversation_id=current,
             memory_enabled=False,
@@ -516,7 +553,7 @@ async def test_read_conversation_honours_chat_search_consent_for_past_conversati
         await _run(
             read_conversation,
             {"target_conversation_id": current},
-            tenant,
+            conversation_tools_tenant,
             user=user,
             conversation_id=current,
             memory_enabled=False,
@@ -535,11 +572,13 @@ async def test_read_conversation_honours_chat_search_consent_for_past_conversati
 # --------------------------------------------------------------------------- search_current_conversation
 
 
-async def test_search_current_conversation_returns_merged_match_windows_in_rank_order(tenant: Tenant) -> None:
+async def test_search_current_conversation_returns_merged_match_windows_in_rank_order(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when windows grow past ±2 records, overlapping windows are not merged, or groups lose rank order."""
     user = _user_id("current-windows")
     conversation_id = await _seed_conversation(
-        tenant,
+        conversation_tools_tenant,
         user,
         "Fleet planning",
         {
@@ -550,13 +589,13 @@ async def test_search_current_conversation_returns_merged_match_windows_in_rank_
         40,
     )
 
-    body = _result(await _search_current(tenant, "Kestrel warranty", conversation_id, user))
+    body = _result(await _search_current(conversation_tools_tenant, "Kestrel warranty", conversation_id, user))
 
     assert body == "\n".join(
         [
             _PREFACE,
             "",
-            await _header(tenant, conversation_id, "Fleet planning"),
+            await _header(conversation_tools_tenant, conversation_id, "Fleet planning"),
             _filler_line(4),
             _filler_line(5),
             _user_line(6, "The Kestrel warranty is 37 months.", "match"),
@@ -576,26 +615,30 @@ async def test_search_current_conversation_returns_merged_match_windows_in_rank_
     )
 
 
-async def test_search_current_conversation_matches_tool_args_and_keeps_tool_pairs(tenant: Tenant) -> None:
+async def test_search_current_conversation_matches_tool_args_and_keeps_tool_pairs(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when a hit inside tool args is missed or a window edge splits a tool call from its result."""
     user = _user_id("current-tools")
-    conversation_id = await _conversation(tenant, "Invoices", owner=user)
-    await _user(tenant, conversation_id, 0, "Check overdue invoices.")
-    await _assistant(tenant, conversation_id, 1, "Searching now.")
-    await _tool_pair(tenant, conversation_id, 2, "search_web", {"query": "kumquat pricing"}, {"answer": "none"})
-    await _assistant(tenant, conversation_id, 4, "No kumquat prices found.")
-    await _user(tenant, conversation_id, 5, "Looks fine to me.")
-    await _user(tenant, conversation_id, 6, "Thanks for checking.")
+    conversation_id = await _conversation(conversation_tools_tenant, "Invoices", owner=user)
+    await _user(conversation_tools_tenant, conversation_id, 0, "Check overdue invoices.")
+    await _assistant(conversation_tools_tenant, conversation_id, 1, "Searching now.")
+    await _tool_pair(
+        conversation_tools_tenant, conversation_id, 2, "search_web", {"query": "kumquat pricing"}, {"answer": "none"}
+    )
+    await _assistant(conversation_tools_tenant, conversation_id, 4, "No kumquat prices found.")
+    await _user(conversation_tools_tenant, conversation_id, 5, "Looks fine to me.")
+    await _user(conversation_tools_tenant, conversation_id, 6, "Thanks for checking.")
 
-    by_args = _result(await _search_current(tenant, "kumquat pricing", conversation_id, user))
-    by_text = _result(await _search_current(tenant, "overdue", conversation_id, user))
-    after_result = _result(await _search_current(tenant, "fine", conversation_id, user))
+    by_args = _result(await _search_current(conversation_tools_tenant, "kumquat pricing", conversation_id, user))
+    by_text = _result(await _search_current(conversation_tools_tenant, "overdue", conversation_id, user))
+    after_result = _result(await _search_current(conversation_tools_tenant, "fine", conversation_id, user))
 
     tool_lines = [
         '[seq:2 | Tool:search_web] args={"query": "kumquat pricing"}',
         '[seq:3 | ToolResult:search_web] {"answer": "none"}',
     ]
-    header = await _header(tenant, conversation_id, "Invoices")
+    header = await _header(conversation_tools_tenant, conversation_id, "Invoices")
     assert by_args == "\n".join(
         [
             _PREFACE,
@@ -633,16 +676,18 @@ async def test_search_current_conversation_matches_tool_args_and_keeps_tool_pair
     )
 
 
-async def test_search_current_conversation_shows_the_match_inside_a_long_record(tenant: Tenant) -> None:
+async def test_search_current_conversation_shows_the_match_inside_a_long_record(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when the anchor of a long record omits the matched words or the way to read the whole record."""
     user = _user_id("current-long")
-    conversation_id = await _conversation(tenant, "Contract draft", owner=user)
+    conversation_id = await _conversation(conversation_tools_tenant, "Contract draft", owner=user)
     long_draft = " ".join(["Standard boilerplate clause text."] * 200) + " The Kestrel warranty runs 37 months. "
     long_draft += " ".join(["Closing boilerplate clause text."] * 30)
-    await _user(tenant, conversation_id, 0, "Draft the contract.")
-    await _assistant(tenant, conversation_id, 1, long_draft.strip())
+    await _user(conversation_tools_tenant, conversation_id, 0, "Draft the contract.")
+    await _assistant(conversation_tools_tenant, conversation_id, 1, long_draft.strip())
 
-    body = _result(await _search_current(tenant, "Kestrel warranty", conversation_id, user))
+    body = _result(await _search_current(conversation_tools_tenant, "Kestrel warranty", conversation_id, user))
 
     anchor = body.split("\n")[4]
     assert anchor.startswith("[seq:1 | Assistant | match] ")
@@ -651,14 +696,23 @@ async def test_search_current_conversation_shows_the_match_inside_a_long_record(
     assert len(anchor) < 1_000
 
 
-async def test_search_current_conversation_scopes_a_sub_agent_to_its_own_thread(tenant: Tenant) -> None:
+async def test_search_current_conversation_scopes_a_sub_agent_to_its_own_thread(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when a sub-agent sees the parent thread's records, or the root agent misses delegated results."""
     user = _user_id("current-subagent")
-    conversation_id = await _conversation(tenant, "Delegation", owner=user)
-    await _user(tenant, conversation_id, 0, "Look up the zephyr renewal.")
-    await _tool_pair(tenant, conversation_id, 10, "renewal_lookup", {"q": "zephyr"}, {"marker": "zephyr-tool-result"})
+    conversation_id = await _conversation(conversation_tools_tenant, "Delegation", owner=user)
+    await _user(conversation_tools_tenant, conversation_id, 0, "Look up the zephyr renewal.")
+    await _tool_pair(
+        conversation_tools_tenant,
+        conversation_id,
+        10,
+        "renewal_lookup",
+        {"q": "zephyr"},
+        {"marker": "zephyr-tool-result"},
+    )
     await _part(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         12,
         "sub_agent_response",
@@ -670,15 +724,17 @@ async def test_search_current_conversation_scopes_a_sub_agent_to_its_own_thread(
     )
 
     root_view = _result(
-        await _search_current(tenant, "zephyr", conversation_id, user, parent_call_id="root_2", root_call_id="root_2")
+        await _search_current(
+            conversation_tools_tenant, "zephyr", conversation_id, user, parent_call_id="root_2", root_call_id="root_2"
+        )
     )
     sub_view = _result(
         await _search_current(
-            tenant,
+            conversation_tools_tenant,
             "zephyr",
             conversation_id,
             user,
-            agent=tenant.other_agent,
+            agent=conversation_tools_tenant.other_agent,
             parent_call_id="sub_agent_call_1",
             root_call_id="root_1",
         )
@@ -689,37 +745,41 @@ async def test_search_current_conversation_scopes_a_sub_agent_to_its_own_thread(
         [
             _PREFACE,
             "",
-            await _header(tenant, conversation_id, "Delegation"),
+            await _header(conversation_tools_tenant, conversation_id, "Delegation"),
             '[seq:12 | ToolResult:ResearchAgent | match] {"finding": "quasar-sub-agent-result zephyr"}',
         ]
     )
 
 
-async def test_search_current_conversation_never_shows_hidden_records(tenant: Tenant) -> None:
+async def test_search_current_conversation_never_shows_hidden_records(conversation_tools_tenant: Tenant) -> None:
     """Fails when hidden, UI-hidden or injected records appear as match or window context."""
     user = _user_id("current-hidden")
-    conversation_id = await _conversation(tenant, "Hidden", owner=user)
-    await _user(tenant, conversation_id, 0, "When does Acme renewal close?")
+    conversation_id = await _conversation(conversation_tools_tenant, "Hidden", owner=user)
+    await _user(conversation_tools_tenant, conversation_id, 0, "When does Acme renewal close?")
     for seq, flag in enumerate(("ui_hidden", "hidden", "injected"), start=1):
         await _user(
-            tenant, conversation_id, seq, f"Private Acme renewal record for {flag}", extra_metadata={flag: True}
+            conversation_tools_tenant,
+            conversation_id,
+            seq,
+            f"Private Acme renewal record for {flag}",
+            extra_metadata={flag: True},
         )
-    await _assistant(tenant, conversation_id, 4, "It closes in May.")
+    await _assistant(conversation_tools_tenant, conversation_id, 4, "It closes in May.")
 
-    body = _result(await _search_current(tenant, "Acme renewal", conversation_id, user))
+    body = _result(await _search_current(conversation_tools_tenant, "Acme renewal", conversation_id, user))
 
     assert body == "\n".join(
         [
             _PREFACE,
             "",
-            await _header(tenant, conversation_id, "Hidden"),
+            await _header(conversation_tools_tenant, conversation_id, "Hidden"),
             _user_line(0, "When does Acme renewal close?", "match"),
             _assistant_line(4, "It closes in May."),
         ]
     )
 
 
-async def test_search_current_conversation_reports_left_out_groups(tenant: Tenant) -> None:
+async def test_search_current_conversation_reports_left_out_groups(conversation_tools_tenant: Tenant) -> None:
     """Fails when groups beyond the 6,000-char budget are dropped silently or cut mid-line."""
     user = _user_id("current-budget")
     anchors = (2, 12, 22, 32, 42)
@@ -729,9 +789,9 @@ async def test_search_current_conversation_reports_left_out_groups(tenant: Tenan
         for seq in range(anchor - 2, anchor + 3)
     }
     special.update({seq: ("user", f"Nimbus checkpoint {seq}. {'x' * 640}") for seq in anchors})
-    conversation_id = await _seed_conversation(tenant, user, "Budget", special, 46)
+    conversation_id = await _seed_conversation(conversation_tools_tenant, user, "Budget", special, 46)
 
-    body = _result(await _search_current(tenant, "Nimbus checkpoint", conversation_id, user))
+    body = _result(await _search_current(conversation_tools_tenant, "Nimbus checkpoint", conversation_id, user))
 
     lines = body.split("\n")
     assert "\n---\n" not in body
@@ -743,35 +803,37 @@ async def test_search_current_conversation_reports_left_out_groups(tenant: Tenan
     assert len(body) <= 6_000
 
 
-async def test_search_current_conversation_loads_windows_in_constant_statements(tenant: Tenant) -> None:
+async def test_search_current_conversation_loads_windows_in_constant_statements(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when the window load issues one query per match instead of one for all matches."""
     user = _user_id("current-statements")
     special = {seq: ("user", f"Orion milestone {seq}.") for seq in (2, 12, 22, 32, 42)}
-    five = await _seed_conversation(tenant, user, "Five", special, 46)
-    one = await _seed_conversation(tenant, user, "One", {2: ("user", "Orion milestone 2.")}, 46)
-    async with tenant_context(tenant.name):
+    five = await _seed_conversation(conversation_tools_tenant, user, "Five", special, 46)
+    one = await _seed_conversation(conversation_tools_tenant, user, "One", {2: ("user", "Orion milestone 2.")}, 46)
+    async with tenant_context(conversation_tools_tenant.name):
         db = await get_database()
 
     with _StatementCounter(db.engine) as five_matches:
-        five_body = _result(await _search_current(tenant, "Orion milestone", five, user))
+        five_body = _result(await _search_current(conversation_tools_tenant, "Orion milestone", five, user))
     with _StatementCounter(db.engine) as one_match:
-        one_body = _result(await _search_current(tenant, "Orion milestone", one, user))
+        one_body = _result(await _search_current(conversation_tools_tenant, "Orion milestone", one, user))
 
     assert five_body.count("| match]") == 5 and one_body.count("| match]") == 1
     assert five_matches.count == one_match.count
 
 
-async def test_search_current_conversation_errors(tenant: Tenant) -> None:
+async def test_search_current_conversation_errors(conversation_tools_tenant: Tenant) -> None:
     """Fails when an unreadable runtime conversation reads as 'no match' or blank queries pass the schema."""
     user = _user_id("current-errors")
-    foreign = await _conversation(tenant, "Foreign", owner=_user_id("current-errors-foreign"))
-    await _user(tenant, foreign, 0, "Foreign renewal secret")
-    own = await _conversation(tenant, "Own", owner=user)
-    await _user(tenant, own, 0, "Nothing relevant here.")
+    foreign = await _conversation(conversation_tools_tenant, "Foreign", owner=_user_id("current-errors-foreign"))
+    await _user(conversation_tools_tenant, foreign, 0, "Foreign renewal secret")
+    own = await _conversation(conversation_tools_tenant, "Own", owner=user)
+    await _user(conversation_tools_tenant, own, 0, "Nothing relevant here.")
 
-    foreign_error = _error(await _search_current(tenant, "renewal secret", foreign, user))
-    no_match = _result(await _search_current(tenant, "renewal secret", own, user))
-    blank_errors = [_error(await _search_current(tenant, query, own, user)) for query in ("", "   ")]
+    foreign_error = _error(await _search_current(conversation_tools_tenant, "renewal secret", foreign, user))
+    no_match = _result(await _search_current(conversation_tools_tenant, "renewal secret", own, user))
+    blank_errors = [_error(await _search_current(conversation_tools_tenant, query, own, user)) for query in ("", "   ")]
 
     assert (foreign_error["error_type"], foreign_error["retryable"], foreign_error["error_message"]) == (
         "CONVERSATION_NOT_FOUND",
@@ -813,29 +875,31 @@ async def _acme_section(env: Tenant, conversation_id: str, title: str = "Acme re
     )
 
 
-async def test_search_past_conversations_returns_the_scoped_section(tenant: Tenant) -> None:
+async def test_search_past_conversations_returns_the_scoped_section(conversation_tools_tenant: Tenant) -> None:
     """Fails when the section drifts from the canonical shape or another agent's or user's conversation leaks."""
     user = _user_id("past-scope")
-    own = await _acme_conversation(tenant, user)
-    await _acme_conversation(tenant, user, agent=tenant.other_agent)
-    await _acme_conversation(tenant, _user_id("past-scope-foreign"))
+    own = await _acme_conversation(conversation_tools_tenant, user)
+    await _acme_conversation(conversation_tools_tenant, user, agent=conversation_tools_tenant.other_agent)
+    await _acme_conversation(conversation_tools_tenant, _user_id("past-scope-foreign"))
 
-    body = _result(await _search_past(tenant, {"query": "Acme renewal pricing"}, user))
+    body = _result(await _search_past(conversation_tools_tenant, {"query": "Acme renewal pricing"}, user))
 
-    assert body == f"{_PREFACE}\n\n{await _acme_section(tenant, own)}"
+    assert body == f"{_PREFACE}\n\n{await _acme_section(conversation_tools_tenant, own)}"
 
 
-async def test_search_past_conversations_ranks_all_term_matches_first_and_signals_more(tenant: Tenant) -> None:
+async def test_search_past_conversations_ranks_all_term_matches_first_and_signals_more(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when a single-term match outranks an all-terms match or unrendered matches go unsignalled."""
     user = _user_id("past-rank")
     # Repeating two of the three terms out-scores one mention of all three on ts_rank alone.
     for index in range(3):
-        conversation_id = await _conversation(tenant, f"Orchard {index}", owner=user)
-        await _user(tenant, conversation_id, 0, " ".join(["Acme orchard"] * 50))
-    all_terms = await _conversation(tenant, "Kumquat", owner=user)
-    await _user(tenant, all_terms, 0, "Acme orchard kumquat order placed.")
+        conversation_id = await _conversation(conversation_tools_tenant, f"Orchard {index}", owner=user)
+        await _user(conversation_tools_tenant, conversation_id, 0, " ".join(["Acme orchard"] * 50))
+    all_terms = await _conversation(conversation_tools_tenant, "Kumquat", owner=user)
+    await _user(conversation_tools_tenant, all_terms, 0, "Acme orchard kumquat order placed.")
 
-    body = _result(await _search_past(tenant, {"query": "acme kumquat orchard"}, user))
+    body = _result(await _search_past(conversation_tools_tenant, {"query": "acme kumquat orchard"}, user))
 
     sections = body.split("\n\n---\n\n")
     assert len(sections) == 3
@@ -843,26 +907,32 @@ async def test_search_past_conversations_ranks_all_term_matches_first_and_signal
     assert body.endswith("\n[more_matches_omitted: narrow the query or add start_datetime/end_datetime]")
 
 
-async def test_search_past_conversations_date_window_and_current_exclusion(tenant: Tenant) -> None:
+async def test_search_past_conversations_date_window_and_current_exclusion(conversation_tools_tenant: Tenant) -> None:
     """Fails when the date window mis-filters or the current conversation is searched."""
     user = _user_id("past-window")
-    past = await _acme_conversation(tenant, user)
-    current = await _conversation(tenant, "Current", owner=user)
-    await _user(tenant, current, 0, "Zephyrine codename only here.")
+    past = await _acme_conversation(conversation_tools_tenant, user)
+    current = await _conversation(conversation_tools_tenant, "Current", owner=user)
+    await _user(conversation_tools_tenant, current, 0, "Zephyrine codename only here.")
     empty = (
         "No matching past conversations. The current conversation is not searched here; "
         "use search_current_conversation for it."
     )
 
     inside = _result(
-        await _search_past(tenant, {"query": "Acme renewal", "end_datetime": "2026-09-01T00:00:00Z"}, user)
+        await _search_past(
+            conversation_tools_tenant, {"query": "Acme renewal", "end_datetime": "2026-09-01T00:00:00Z"}, user
+        )
     )
     outside = _result(
-        await _search_past(tenant, {"query": "Acme renewal", "start_datetime": "2026-09-01T00:00:00Z"}, user)
+        await _search_past(
+            conversation_tools_tenant, {"query": "Acme renewal", "start_datetime": "2026-09-01T00:00:00Z"}, user
+        )
     )
-    only_current = _result(await _search_past(tenant, {"query": "Zephyrine"}, user, conversation_id=current))
+    only_current = _result(
+        await _search_past(conversation_tools_tenant, {"query": "Zephyrine"}, user, conversation_id=current)
+    )
 
-    assert inside == f"{_PREFACE}\n\n{await _acme_section(tenant, past)}"
+    assert inside == f"{_PREFACE}\n\n{await _acme_section(conversation_tools_tenant, past)}"
     assert (outside, only_current) == (empty, empty)
 
 
@@ -878,21 +948,25 @@ async def test_search_past_conversations_date_window_and_current_exclusion(tenan
     ],
 )
 async def test_search_past_conversations_rejects_invalid_arguments(
-    tenant: Tenant, arguments: dict[str, Any], error_type: str
+    conversation_tools_tenant: Tenant, arguments: dict[str, Any], error_type: str
 ) -> None:
     """Fails when a blank query, naive datetime, or inverted window is accepted."""
-    error = _error(await _search_past(tenant, arguments, _user_id("past-args")))
+    error = _error(await _search_past(conversation_tools_tenant, arguments, _user_id("past-args")))
 
     assert (error["error_type"], error["retryable"]) == (error_type, False)
 
 
-async def test_search_past_conversations_refuses_when_the_runs_chat_search_is_off(tenant: Tenant) -> None:
+async def test_search_past_conversations_refuses_when_the_runs_chat_search_is_off(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Stored saved-memory consent cannot override a run's past-chat opt-out."""
     user = _user_id("past-memory")
-    await _acme_conversation(tenant, user)
-    await _set_memory(tenant, user, enabled=True)
+    await _acme_conversation(conversation_tools_tenant, user)
+    await _set_memory(conversation_tools_tenant, user, enabled=True)
 
-    error = _error(await _search_past(tenant, {"query": "Acme renewal"}, user, chat_search_enabled=False))
+    error = _error(
+        await _search_past(conversation_tools_tenant, {"query": "Acme renewal"}, user, chat_search_enabled=False)
+    )
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "CHAT_SEARCH_DISABLED",
@@ -901,12 +975,14 @@ async def test_search_past_conversations_refuses_when_the_runs_chat_search_is_of
     )
 
 
-async def test_search_past_conversations_fails_loudly_when_no_match_can_be_rebuilt(tenant: Tenant) -> None:
+async def test_search_past_conversations_fails_loudly_when_no_match_can_be_rebuilt(
+    conversation_tools_tenant: Tenant,
+) -> None:
     """Fails when matches whose history cannot be rebuilt come back as the 'no match' sentinel."""
     user = _user_id("past-corrupt")
-    conversation_id = await _acme_conversation(tenant, user)
-    await _tool_pair(tenant, conversation_id, 3, "search_web", {"query": "acme"}, {"answer": "8%"})
-    async with tenant_context(tenant.name):
+    conversation_id = await _acme_conversation(conversation_tools_tenant, user)
+    await _tool_pair(conversation_tools_tenant, conversation_id, 3, "search_web", {"query": "acme"}, {"answer": "8%"})
+    async with tenant_context(conversation_tools_tenant.name):
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -918,7 +994,7 @@ async def test_search_past_conversations_fails_loudly_when_no_match_can_be_rebui
             )
             await session.commit()
 
-    error = _error(await _search_past(tenant, {"query": "Acme renewal"}, user))
+    error = _error(await _search_past(conversation_tools_tenant, {"query": "Acme renewal"}, user))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "CONVERSATION_RECALL_FAILED",
@@ -927,34 +1003,37 @@ async def test_search_past_conversations_fails_loudly_when_no_match_can_be_rebui
     )
 
 
-async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: Tenant) -> None:
+async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(conversation_tools_tenant: Tenant) -> None:
     """Fails when per-turn auto-recall crosses agents or renders a different record shape than the tool."""
     user = _user_id("auto-recall")
-    own = await _acme_conversation(tenant, user)
-    other = await _acme_conversation(tenant, user, agent=tenant.other_agent)
+    own = await _acme_conversation(conversation_tools_tenant, user)
+    other = await _acme_conversation(conversation_tools_tenant, user, agent=conversation_tools_tenant.other_agent)
     policy = MemoryPolicy(conversation_auto_recall=True)
 
-    async with tenant_context(tenant.name):
+    async with tenant_context(conversation_tools_tenant.name):
         own_recall = await auto_recall_conversations(
-            memory_policy=policy, user_id=user, agent_id=tenant.agent, query="Acme renewal pricing"
+            memory_policy=policy, user_id=user, agent_id=conversation_tools_tenant.agent, query="Acme renewal pricing"
         )
         other_recall = await auto_recall_conversations(
-            memory_policy=policy, user_id=user, agent_id=tenant.other_agent, query="Acme renewal pricing"
+            memory_policy=policy,
+            user_id=user,
+            agent_id=conversation_tools_tenant.other_agent,
+            query="Acme renewal pricing",
         )
         own_matches, other_matches = list(own_recall.matches), list(other_recall.matches)
         reminder = await format_conversation_recall(own_matches, max_total_chars=3_000, max_matches=1)
 
     assert [match.conversation.id for match in own_matches] == [own]
     assert [match.conversation.id for match in other_matches] == [other]
-    assert reminder == f"{_PREFACE}\n\n{await _acme_section(tenant, own)}"
+    assert reminder == f"{_PREFACE}\n\n{await _acme_section(conversation_tools_tenant, own)}"
 
     for seq in range(3, 10):
-        await _user(tenant, own, seq, f"Unrelated planning turn {seq}")
-    await _user(tenant, own, 10, "The final approver is Mira.")
-    async with tenant_context(tenant.name):
+        await _user(conversation_tools_tenant, own, seq, f"Unrelated planning turn {seq}")
+    await _user(conversation_tools_tenant, own, 10, "The final approver is Mira.")
+    async with tenant_context(conversation_tools_tenant.name):
         excerpt = await format_conversation_recall(own_matches, max_total_chars=500, max_matches=1)
         system = await ConversationService.create_conversation(
-            owner_user_id=user, agent_id=tenant.agent, origin_type=SYSTEM_CHAT_ORIGIN_TYPE
+            owner_user_id=user, agent_id=conversation_tools_tenant.agent, origin_type=SYSTEM_CHAT_ORIGIN_TYPE
         )
         await ConversationService.add_user_message_part(
             conversation_id=system.id, content="Acme renewal pricing", seq=0
@@ -962,26 +1041,26 @@ async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: T
         excluded = await auto_recall_conversations(
             memory_policy=policy,
             user_id=user,
-            agent_id=tenant.agent,
+            agent_id=conversation_tools_tenant.agent,
             query="Acme renewal pricing",
             exclude_conversation_id=own,
         )
     assert excerpt is not None
     assert re.findall(r'\[Conversation\] id="([^"]+)"', excerpt) == [own]
     assert "The final approver is Mira." not in excerpt
-    page = _result(await _run(read_conversation, {"target_conversation_id": own}, tenant, user=user))
+    page = _result(await _run(read_conversation, {"target_conversation_id": own}, conversation_tools_tenant, user=user))
     assert "The final approver is Mira." in page and page.endswith("[end_of_conversation]")
     assert excluded.matches == ()
 
 
-async def test_current_search_bounds_one_large_merged_window(tenant: Tenant) -> None:
+async def test_current_search_bounds_one_large_merged_window(conversation_tools_tenant: Tenant) -> None:
     """Dense matches must not turn one merged window into an unbounded tool result."""
     user = _user_id("dense-budget")
     special = {seq: ("user", f"Ordinary context {seq}. " + "x" * 640) for seq in range(21)}
     special.update({seq: ("user", f"Nimbus checkpoint {seq}. " + "x" * 640) for seq in (2, 6, 10, 14, 18)})
-    conversation_id = await _seed_conversation(tenant, user, "Dense" * 100, special, 21)
+    conversation_id = await _seed_conversation(conversation_tools_tenant, user, "Dense" * 100, special, 21)
 
-    body = _result(await _search_current(tenant, "Nimbus checkpoint", conversation_id, user))
+    body = _result(await _search_current(conversation_tools_tenant, "Nimbus checkpoint", conversation_id, user))
 
     assert len(body) <= 6_000
     assert f'[Conversation] id="{conversation_id}"' in body
@@ -989,13 +1068,13 @@ async def test_current_search_bounds_one_large_merged_window(tenant: Tenant) -> 
     assert "[omitted:" in body and "read_conversation(" in body
 
 
-async def test_current_search_drill_in_reads_only_the_delegated_thread(tenant: Tenant) -> None:
+async def test_current_search_drill_in_reads_only_the_delegated_thread(conversation_tools_tenant: Tenant) -> None:
     """The child must be able to read a search hit without gaining access to root records."""
     user = _user_id("delegated-drill")
-    conversation_id = await _conversation(tenant, "Root and delegate", owner=user)
-    await _user(tenant, conversation_id, 0, "Root private planning")
+    conversation_id = await _conversation(conversation_tools_tenant, "Root and delegate", owner=user)
+    await _user(conversation_tools_tenant, conversation_id, 0, "Root private planning")
     await _part(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         10,
         AGENT_TEXT_PART_TYPE,
@@ -1005,7 +1084,7 @@ async def test_current_search_drill_in_reads_only_the_delegated_thread(tenant: T
         call_id="delegate_1",
     )
     await _part(
-        tenant,
+        conversation_tools_tenant,
         conversation_id,
         11,
         AGENT_TEXT_PART_TYPE,
@@ -1016,22 +1095,32 @@ async def test_current_search_drill_in_reads_only_the_delegated_thread(tenant: T
     )
     runtime = {
         "conversation_id": conversation_id,
-        "agent": tenant.other_agent,
+        "agent": conversation_tools_tenant.other_agent,
         "parent_call_id": "delegate_1",
         "root_call_id": "root_1",
     }
-    body = _result(await _search_current(tenant, "Nimbus delegated", user=user, **runtime))
+    body = _result(await _search_current(conversation_tools_tenant, "Nimbus delegated", user=user, **runtime))
     assert f'id="{conversation_id}"' in body and "read_conversation from_seq=10" in body
 
     page = _result(
         await _run(
-            read_conversation, {"target_conversation_id": conversation_id, "from_seq": 10}, tenant, user=user, **runtime
+            read_conversation,
+            {"target_conversation_id": conversation_id, "from_seq": 10},
+            conversation_tools_tenant,
+            user=user,
+            **runtime,
         )
     )
     assert "Nimbus delegated fact. " + "z" * 900 in page
     assert "Root private planning" not in page and "Sibling private planning" not in page
     whole_thread = _result(
-        await _run(read_conversation, {"target_conversation_id": conversation_id}, tenant, user=user, **runtime)
+        await _run(
+            read_conversation,
+            {"target_conversation_id": conversation_id},
+            conversation_tools_tenant,
+            user=user,
+            **runtime,
+        )
     )
     assert "Root private planning" not in whole_thread and "Sibling private planning" not in whole_thread
     assert "Nimbus delegated fact." in whole_thread

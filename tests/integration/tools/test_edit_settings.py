@@ -169,7 +169,7 @@ def _error(events: list[Event]) -> dict[str, Any]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def tenant() -> AsyncIterator[Tenant]:
+async def edit_settings_tenant() -> AsyncIterator[Tenant]:
     """A disposable tenant database for one test: provisioned, migrated, bootstrapped, then dropped."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("edit_settings integration tests require DATABASE_URL for a disposable tenant database")
@@ -195,14 +195,14 @@ async def tenant() -> AsyncIterator[Tenant]:
         await provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
 
 
-async def test_non_admin_agent_edit_fails_without_an_approval_request(tenant: Tenant) -> None:
+async def test_non_admin_agent_edit_fails_without_an_approval_request(edit_settings_tenant: Tenant) -> None:
     """Fails when the admin check runs only after the user has been asked to approve."""
-    conversation_id = await tenant.create_conversation()
-    before = await tenant.agent_verbosity()
+    conversation_id = await edit_settings_tenant.create_conversation()
+    before = await edit_settings_tenant.agent_verbosity()
 
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "agent", "changes": [{"path": "response.verbosity", "value": "low"}]},
-        tenant.runtime(conversation_id),
+        edit_settings_tenant.runtime(conversation_id),
         is_tenant_admin=False,
     )
 
@@ -210,20 +210,20 @@ async def test_non_admin_agent_edit_fails_without_an_approval_request(tenant: Te
     error = _error(events)
     assert error["error_type"] == "PERMISSION_DENIED"
     assert error["retryable"] is False
-    assert await tenant.agent_verbosity() == before
+    assert await edit_settings_tenant.agent_verbosity() == before
 
 
-async def test_unknown_target_agent_fails_without_an_approval_request(tenant: Tenant) -> None:
+async def test_unknown_target_agent_fails_without_an_approval_request(edit_settings_tenant: Tenant) -> None:
     """Fails when the target-agent check runs only after approval."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await edit_settings_tenant.create_conversation()
 
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {
             "scope": "agent",
             "agent_id": str(uuid.uuid4()),
             "changes": [{"path": "response.verbosity", "value": "low"}],
         },
-        tenant.runtime(conversation_id),
+        edit_settings_tenant.runtime(conversation_id),
         is_tenant_admin=True,
     )
 
@@ -233,30 +233,30 @@ async def test_unknown_target_agent_fails_without_an_approval_request(tenant: Te
     assert error["retryable"] is False
 
 
-async def test_invalid_value_fails_without_an_approval_request(tenant: Tenant) -> None:
+async def test_invalid_value_fails_without_an_approval_request(edit_settings_tenant: Tenant) -> None:
     """Fails when an out-of-range value reaches the approval card."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await edit_settings_tenant.create_conversation()
 
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "user", "changes": [{"path": "autocomplete.triggerThreshold", "value": -5}]},
-        tenant.runtime(conversation_id),
+        edit_settings_tenant.runtime(conversation_id),
     )
 
     assert _approval_events(events) == []
     error = _error(events)
     assert error["retryable"] is False
     assert "triggerThreshold" in error["error_message"]
-    assert (await tenant.stored_settings())["autocomplete"]["triggerThreshold"] != -5
+    assert (await edit_settings_tenant.stored_settings())["autocomplete"]["triggerThreshold"] != -5
 
 
-async def test_admin_agent_edit_succeeds_after_approval_and_persists(tenant: Tenant) -> None:
+async def test_admin_agent_edit_succeeds_after_approval_and_persists(edit_settings_tenant: Tenant) -> None:
     """Fails when a checked, approved agent change does not reach the stored agent."""
-    conversation_id = await tenant.create_conversation()
-    assert await tenant.agent_verbosity() != "low"
+    conversation_id = await edit_settings_tenant.create_conversation()
+    assert await edit_settings_tenant.agent_verbosity() != "low"
 
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "agent", "changes": [{"path": "response.verbosity", "value": "low"}]},
-        tenant.runtime(conversation_id),
+        edit_settings_tenant.runtime(conversation_id),
         is_tenant_admin=True,
         approval=ApprovalStatus.APPROVED,
     )
@@ -264,23 +264,23 @@ async def test_admin_agent_edit_succeeds_after_approval_and_persists(tenant: Ten
     assert _approval_events(events) == [EventType.APPROVAL_REQUIRED, EventType.APPROVAL_APPROVED]
     result = _result(events)
     assert result["scope"] == "agent"
-    assert result["agent_id"] == tenant.main_agent_id
+    assert result["agent_id"] == edit_settings_tenant.main_agent_id
     assert result["values"] == [{"path": "response.verbosity", "value": "low"}]
-    assert await tenant.agent_verbosity() == "low"
+    assert await edit_settings_tenant.agent_verbosity() == "low"
 
 
-async def test_permission_revoked_while_waiting_is_rechecked_at_execution(tenant: Tenant) -> None:
+async def test_permission_revoked_while_waiting_is_rechecked_at_execution(edit_settings_tenant: Tenant) -> None:
     """Fails when the approved call trusts the pre-approval check instead of re-checking at execution."""
-    conversation_id = await tenant.create_conversation()
-    before = await tenant.agent_verbosity()
+    conversation_id = await edit_settings_tenant.create_conversation()
+    before = await edit_settings_tenant.agent_verbosity()
     assert before != "low"
 
     async def revoke_admin() -> None:
-        tenant.bind(is_tenant_admin=False)
+        edit_settings_tenant.bind(is_tenant_admin=False)
 
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "agent", "changes": [{"path": "response.verbosity", "value": "low"}]},
-        tenant.runtime(conversation_id),
+        edit_settings_tenant.runtime(conversation_id),
         is_tenant_admin=True,
         approval=ApprovalStatus.APPROVED,
         while_waiting=revoke_admin,
@@ -288,17 +288,17 @@ async def test_permission_revoked_while_waiting_is_rechecked_at_execution(tenant
 
     assert _approval_events(events) == [EventType.APPROVAL_REQUIRED, EventType.APPROVAL_APPROVED]
     assert _error(events)["error_type"] == "PERMISSION_DENIED"
-    assert await tenant.agent_verbosity() == before
+    assert await edit_settings_tenant.agent_verbosity() == before
 
 
-async def test_headless_call_fails_fast_without_an_approval_request(tenant: Tenant) -> None:
+async def test_headless_call_fails_fast_without_an_approval_request(edit_settings_tenant: Tenant) -> None:
     """Fails when a run nobody can approve registers an approval and waits for it."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await edit_settings_tenant.create_conversation()
 
     started = time.monotonic()
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "user", "changes": [{"path": "personalization.role", "value": "Headless"}]},
-        tenant.runtime(conversation_id, interactive=False),
+        edit_settings_tenant.runtime(conversation_id, interactive=False),
     )
     elapsed = time.monotonic() - started
 
@@ -307,64 +307,66 @@ async def test_headless_call_fails_fast_without_an_approval_request(tenant: Tena
     error = _error(events)
     assert error["error_type"] == "APPROVAL_REQUIRES_INTERACTIVE_USER"
     assert error["retryable"] is False
-    async with tenant_context(tenant.name):
-        assert await get_approval_manager().get_pending_approvals(approver_id=tenant.user_id) == []
-    assert (await tenant.stored_settings())["personalization"]["role"] != "Headless"
+    async with tenant_context(edit_settings_tenant.name):
+        assert await get_approval_manager().get_pending_approvals(approver_id=edit_settings_tenant.user_id) == []
+    assert (await edit_settings_tenant.stored_settings())["personalization"]["role"] != "Headless"
 
 
-async def test_background_job_for_a_delegated_user_still_requests_approval(tenant: Tenant) -> None:
+async def test_background_job_for_a_delegated_user_still_requests_approval(edit_settings_tenant: Tenant) -> None:
     """Fails when the headless fail-fast also cuts off background jobs whose approvals reach their user."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await edit_settings_tenant.create_conversation()
 
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "user", "changes": [{"path": "personalization.role", "value": "Background"}]},
-        tenant.runtime(conversation_id, interactive=False),
+        edit_settings_tenant.runtime(conversation_id, interactive=False),
         background_job=True,
         approval=ApprovalStatus.DENIED,
     )
 
     assert _approval_events(events) == [EventType.APPROVAL_REQUIRED, EventType.APPROVAL_DENIED]
-    assert (await tenant.stored_settings())["personalization"]["role"] != "Background"
+    assert (await edit_settings_tenant.stored_settings())["personalization"]["role"] != "Background"
 
 
-async def test_remote_background_is_rejected_before_approval(tenant: Tenant) -> None:
+async def test_remote_background_is_rejected_before_approval(edit_settings_tenant: Tenant) -> None:
     """Fails when edit_settings accepts a chat background that would load remote content."""
     for background in _REMOTE_BACKGROUNDS:
-        conversation_id = await tenant.create_conversation()
+        conversation_id = await edit_settings_tenant.create_conversation()
 
-        events = await tenant.run(
+        events = await edit_settings_tenant.run(
             {"scope": "user", "changes": [{"path": "appearance.chatBackgroundCss", "value": background}]},
-            tenant.runtime(conversation_id),
+            edit_settings_tenant.runtime(conversation_id),
         )
 
         assert _approval_events(events) == [], background
         assert "chatBackgroundCss must be a CSS colour" in _error(events)["error_message"], background
-        assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == "", background
+        assert (await edit_settings_tenant.stored_settings())["appearance"]["chatBackgroundCss"] == "", background
 
 
-async def test_gradient_background_is_applied_after_approval(tenant: Tenant) -> None:
+async def test_gradient_background_is_applied_after_approval(edit_settings_tenant: Tenant) -> None:
     """Fails when the background allowlist rejects a colour-only gradient."""
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await edit_settings_tenant.create_conversation()
 
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "user", "changes": [{"path": "appearance.chatBackgroundCss", "value": _GRADIENT}]},
-        tenant.runtime(conversation_id),
+        edit_settings_tenant.runtime(conversation_id),
         approval=ApprovalStatus.APPROVED,
     )
 
     assert _result(events)["values"] == [{"path": "appearance.chatBackgroundCss", "value": _GRADIENT}]
-    assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == _GRADIENT
+    assert (await edit_settings_tenant.stored_settings())["appearance"]["chatBackgroundCss"] == _GRADIENT
 
 
-async def test_settings_patch_applies_the_same_background_allowlist(tenant: Tenant) -> None:
+async def test_settings_patch_applies_the_same_background_allowlist(edit_settings_tenant: Tenant) -> None:
     """Fails when the HTTP settings PATCH stores a background that edit_settings would reject."""
-    principal = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
+    principal = authenticated_principal_fixture(
+        user_id=edit_settings_tenant.user_id, tenant_name=edit_settings_tenant.name
+    )
     app = FastAPI()
     app.include_router(settings_endpoint.router)
     app.dependency_overrides[get_current_user] = lambda: principal
 
     async with (
-        tenant_context(tenant.name),
+        tenant_context(edit_settings_tenant.name),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client,
     ):
         for background in _REMOTE_BACKGROUNDS:
@@ -377,18 +379,18 @@ async def test_settings_patch_applies_the_same_background_allowlist(tenant: Tena
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()["settings"]["appearance"]["chatBackgroundCss"] == _GRADIENT
 
-    assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == _GRADIENT
+    assert (await edit_settings_tenant.stored_settings())["appearance"]["chatBackgroundCss"] == _GRADIENT
 
 
 @pytest.mark.parametrize("change_while_waiting", [False, True])
 async def test_resource_approval_names_scope_changes_and_refuses_stale_replacement(
-    tenant: Tenant, change_while_waiting
+    edit_settings_tenant: Tenant, change_while_waiting
 ):
     from framework.database.migration_models import SkillModel
     from framework.services.artifact_service import ArtifactService
 
     skill_a, skill_b, skill_c = [str(uuid.uuid4()) for _ in range(3)]
-    async with tenant_context(tenant.name):
+    async with tenant_context(edit_settings_tenant.name):
         db = await get_database()
         async with db.async_session_factory() as session:
             session.add_all(
@@ -404,18 +406,18 @@ async def test_resource_approval_names_scope_changes_and_refuses_stale_replaceme
                 ]
             )
             await session.commit()
-        await db.assign_skill(tenant.main_agent_id, skill_a)
-        initial = await db.get_skills(tenant.main_agent_id)
+        await db.assign_skill(edit_settings_tenant.main_agent_id, skill_a)
+        initial = await db.get_skills(edit_settings_tenant.main_agent_id)
 
     async def concurrent_change():
         db = await get_database()
-        await db.assign_skill(tenant.main_agent_id, skill_c)
+        await db.assign_skill(edit_settings_tenant.main_agent_id, skill_c)
 
-    conversation_id = await tenant.create_conversation()
+    conversation_id = await edit_settings_tenant.create_conversation()
     requested = [ident for ident in initial if ident != skill_a] + [skill_b]
-    events = await tenant.run(
+    events = await edit_settings_tenant.run(
         {"scope": "agent", "changes": [{"path": "resources.skillIds", "value": requested}]},
-        tenant.runtime(conversation_id),
+        edit_settings_tenant.runtime(conversation_id),
         is_tenant_admin=True,
         approval=ApprovalStatus.APPROVED,
         while_waiting=concurrent_change if change_while_waiting else None,
@@ -433,10 +435,10 @@ async def test_resource_approval_names_scope_changes_and_refuses_stale_replaceme
             "after_count": len(requested),
         }
     ]
-    async with tenant_context(tenant.name):
+    async with tenant_context(edit_settings_tenant.name):
         approval = await ArtifactService.get_approval_request(required.content["id"])
         assert approval.server_evidence.value["resources"] == {"resources.skillIds": sorted(initial)}
-        actual = set(await (await get_database()).get_skills(tenant.main_agent_id))
+        actual = set(await (await get_database()).get_skills(edit_settings_tenant.main_agent_id))
     if change_while_waiting:
         assert _error(events)["error_type"] == "APPROVAL_SCOPE_CHANGED"
         assert actual == set(initial) | {skill_c}

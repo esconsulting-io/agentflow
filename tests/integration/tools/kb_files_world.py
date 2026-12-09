@@ -154,6 +154,12 @@ def isolated_provider_environment() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(scope="module", autouse=True)
+def provider_environment() -> Iterator[None]:
+    """Module-wide isolated provider environment for every test module that imports this fixture."""
+    yield from isolated_provider_environment()
+
+
 @asynccontextmanager
 async def disposable_tenant(prefix: str) -> AsyncIterator[str]:
     """Provision, migrate and bootstrap a tenant database, and drop it afterwards."""

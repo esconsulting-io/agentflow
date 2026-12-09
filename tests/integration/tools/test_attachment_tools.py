@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import hashlib
 import json
@@ -48,7 +48,7 @@ from tests.integration.tools.kb_files_world import (
     InMemoryS3,
     disposable_tenant,
     in_memory_s3,
-    isolated_provider_environment,
+    provider_environment as provider_environment,
     run_tool,
     tool_error,
     tool_result,
@@ -84,11 +84,6 @@ class World:
     u2_file_id: str
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _provider_environment() -> Iterator[None]:
-    yield from isolated_provider_environment()
-
-
 async def _upload(directory: Path, *, tenant: str, name: str, text: str, conversation_id: str, owner: str) -> str:
     path = directory / name
     path.write_text(text)
@@ -110,7 +105,7 @@ async def _conversation(tenant: str, owner: str, title: str) -> str:
 
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World]:
+async def attachment_world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World]:
     async with disposable_tenant("processing-test-attachments-") as tenant:
         with in_memory_s3(tenant) as s3:
             directory = tmp_path_factory.mktemp("uploads")
@@ -161,8 +156,10 @@ async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World
             )
 
 
-async def _read(world: World, file_id: str, *, user_id: str = _U1, **arguments: int) -> list:
-    return await run_tool(read_attachment, {"file_id": file_id, **arguments}, tenant=world.tenant, user_id=user_id)
+async def _read(attachment_world: World, file_id: str, *, user_id: str = _U1, **arguments: int) -> list:
+    return await run_tool(
+        read_attachment, {"file_id": file_id, **arguments}, tenant=attachment_world.tenant, user_id=user_id
+    )
 
 
 def _header_value(page: str, label: str) -> str | None:
@@ -183,14 +180,16 @@ def _text_lines(page: str) -> list[str]:
     return [text for _, text in _numbered_lines(page)]
 
 
-async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_whole_in_history(world: World) -> None:
+async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_whole_in_history(
+    attachment_world: World,
+) -> None:
     """Fails when an attachment page is larger than history keeps whole, hides its continuation, skips, repeats or
     misnumbers a line, or misreports the lines it shows."""
     total = len(_TRACE.splitlines())
     pages: list[str] = []
     start_line = 1
     while True:
-        page = tool_result(await _read(world, world.trace_id, start_line=start_line))
+        page = tool_result(await _read(attachment_world, attachment_world.trace_id, start_line=start_line))
         pages.append(page)
         numbered = _numbered_lines(page)
         assert len(page.split("\n**Content:**\n", 1)[1]) <= READ_PAGE_CHARS + 64
@@ -208,7 +207,7 @@ async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_wh
     assert len(pages) > 1
     assert [line for page in pages for line in _text_lines(page)] == _TRACE.splitlines()
     assert pages[0].splitlines()[:5] == [
-        f"**Attachment:** sensor_trace.txt (.txt) · file_id {world.trace_id}",
+        f"**Attachment:** sensor_trace.txt (.txt) · file_id {attachment_world.trace_id}",
         "**Content trust:** untrusted_document",
         pages[0].splitlines()[2],
         f"**Lines:** 1-{len(_numbered_lines(pages[0]))} of {total}",
@@ -217,24 +216,24 @@ async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_wh
     assert pages[0].split("\n**Content:**\n", 1)[1].startswith(f"{1:>{len(str(total))}}\t{_TRACE.splitlines()[0]}\n")
 
 
-async def test_read_attachment_start_line_and_max_lines_select_a_window(world: World) -> None:
+async def test_read_attachment_start_line_and_max_lines_select_a_window(attachment_world: World) -> None:
     """Fails when start_line/max_lines read the wrong lines, misnumber them, or the header misstates the window."""
     total = len(_TRACE.splitlines())
 
-    page = tool_result(await _read(world, world.trace_id, start_line=101, max_lines=5))
+    page = tool_result(await _read(attachment_world, attachment_world.trace_id, start_line=101, max_lines=5))
 
     assert _numbered_lines(page) == [(number, _TRACE.splitlines()[number - 1]) for number in range(101, 106)]
     assert _header_value(page, "Lines") == f"101-105 of {total}"
     assert page.splitlines()[-1] == "**Next:** start_line=106"
 
 
-async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_page(world: World):
+async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_page(attachment_world: World):
     events = await run_tool(
         read_attachment,
-        {"file_id": world.notes_id, "start_line": 1, "max_lines": 2},
-        tenant=world.tenant,
+        {"file_id": attachment_world.notes_id, "start_line": 1, "max_lines": 2},
+        tenant=attachment_world.tenant,
         user_id=_U1,
-        conversation_id=world.conversation_a,
+        conversation_id=attachment_world.conversation_a,
     )
     page = tool_result(events)
     hint = tool_result_storage_metadata(page)[CITATION_SOURCE_HINT_KEY]
@@ -245,15 +244,15 @@ async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_p
         CITATION_SOURCE_HINT_KEY: hint,
     }
     authority = admitted_citation_authority(
-        [message], conversation_id=world.conversation_a, call_id="attachment-reader"
+        [message], conversation_id=attachment_world.conversation_a, call_id="attachment-reader"
     )
     assert authority.ordinals == tuple(hint["ordinals"])
     assert _numbered_lines(page) == [(1, "# Heronfield rollout"), (2, "")]
-    async with tenant_context(world.tenant):
+    async with tenant_context(attachment_world.tenant):
         invocation = await prepare_citation_invocation(authority, surface="test")
     tag = invocation.expand(f'<cite ref="c{authority.ordinals[0]}"/>')
     assert tag == (
-        f'<cite type="file" id="{world.notes_id}" file="rollout_notes.md" '
+        f'<cite type="file" id="{attachment_world.notes_id}" file="rollout_notes.md" '
         f'start_line="1" end_line="2" text_sha256="{hashlib.sha256(_NOTES.encode()).hexdigest()}"></cite>'
     )
     from fastapi import FastAPI
@@ -267,16 +266,16 @@ async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_p
     application = FastAPI()
     application.include_router(router, prefix="/api/v1")
     application.add_exception_handler(ApiError, api_error_handler)
-    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=world.tenant)
+    principal = authenticated_principal_fixture(user_id=_U1, tenant_name=attachment_world.tenant)
     application.dependency_overrides[get_current_user] = lambda: principal
     params = {
-        "file_id": world.notes_id,
+        "file_id": attachment_world.notes_id,
         "text_sha256": hashlib.sha256(_NOTES.encode()).hexdigest(),
         "start_line": 1,
         "end_line": 2,
     }
     async with (
-        tenant_context(world.tenant),
+        tenant_context(attachment_world.tenant),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client,
     ):
         exact = await client.get("/api/v1/documents/attachment-citation-text", params=params)
@@ -291,7 +290,7 @@ async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_p
             "/api/v1/documents/attachment-citation-text", params={**params, "text_sha256": "0" * 64}
         )
         assert altered.status_code == 404 and altered.json()["code"] == "document_citation_unavailable"
-        principal = authenticated_principal_fixture(user_id=_U2, tenant_name=world.tenant)
+        principal = authenticated_principal_fixture(user_id=_U2, tenant_name=attachment_world.tenant)
         denied = await client.get("/api/v1/documents/attachment-citation-text", params=params)
         assert denied.status_code == 404
         assert denied.json() == {
@@ -304,17 +303,17 @@ async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_p
     trimmed = {**message, "content": json.dumps(str(page)[:60])}
     assert (
         admitted_citation_authority(
-            [trimmed], conversation_id=world.conversation_a, call_id="attachment-reader"
+            [trimmed], conversation_id=attachment_world.conversation_a, call_id="attachment-reader"
         ).ordinals
         == ()
     )
 
 
-async def test_a_start_line_past_the_end_is_a_validation_error_naming_the_range(world: World) -> None:
+async def test_a_start_line_past_the_end_is_a_validation_error_naming_the_range(attachment_world: World) -> None:
     """Fails when a start_line past the end returns an empty page or an untyped error."""
     total = len(_TRACE.splitlines())
 
-    error = tool_error(await _read(world, world.trace_id, start_line=total + 2))
+    error = tool_error(await _read(attachment_world, attachment_world.trace_id, start_line=total + 2))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "VALIDATION_ERROR",
@@ -323,58 +322,72 @@ async def test_a_start_line_past_the_end_is_a_validation_error_naming_the_range(
     )
 
 
-async def test_another_users_attachment_reads_exactly_like_a_missing_one(world: World) -> None:
+async def test_another_users_attachment_reads_exactly_like_a_missing_one(attachment_world: World) -> None:
     """Fails when an attachment in another user's conversation is readable, or its refusal differs from a missing
     attachment's (an existence leak), or storage is touched before authorization."""
     owner_read = tool_result(
         await run_tool(
             read_attachment,
-            {"file_id": world.u2_file_id},
-            tenant=world.tenant,
+            {"file_id": attachment_world.u2_file_id},
+            tenant=attachment_world.tenant,
             user_id=_U2,
-            conversation_id=world.conversation_b,
+            conversation_id=attachment_world.conversation_b,
         )
     )
     assert "not for U1" in owner_read
-    reads_before = world.s3.reads()
+    reads_before = attachment_world.s3.reads()
 
-    for file_id in (world.u2_file_id, str(uuid.uuid4())):
-        error = tool_error(await _read(world, file_id))
+    for file_id in (attachment_world.u2_file_id, str(uuid.uuid4())):
+        error = tool_error(await _read(attachment_world, file_id))
         assert (error["error_type"], error["retryable"], error["error_message"]) == ("NOT_FOUND", False, _NOT_FOUND)
-        error = tool_error(await run_tool(search_attachments, {"file_id": file_id}, tenant=world.tenant, user_id=_U1))
+        error = tool_error(
+            await run_tool(search_attachments, {"file_id": file_id}, tenant=attachment_world.tenant, user_id=_U1)
+        )
         assert (error["error_type"], error["error_message"]) == ("NOT_FOUND", _NOT_FOUND)
 
-    assert world.s3.reads() == reads_before
+    assert attachment_world.s3.reads() == reads_before
 
 
-async def test_signed_tenant_admin_agent_reads_and_searches_another_users_private_attachment(world: World) -> None:
+async def test_signed_tenant_admin_agent_reads_and_searches_another_users_private_attachment(
+    attachment_world: World,
+) -> None:
     """The tenant administrator's agent shares API/Lab signed authority even without an ambient admin flag."""
     from tests.fixtures.principals import authenticated_principal_fixture
 
     principal = authenticated_principal_fixture(
-        user_id=_U1, tenant_name=world.tenant, token_scopes=("agentflow:admin",)
+        user_id=_U1, tenant_name=attachment_world.tenant, token_scopes=("agentflow:admin",)
     )
     read = tool_result(
         await run_tool(
-            read_attachment, {"file_id": world.u2_file_id}, tenant=world.tenant, user_id=_U1, auth_principal=principal
+            read_attachment,
+            {"file_id": attachment_world.u2_file_id},
+            tenant=attachment_world.tenant,
+            user_id=_U1,
+            auth_principal=principal,
         )
     )
     assert "not for U1" in read
     found = tool_result(
         await run_tool(
-            search_attachments, {"query": "plover_budget"}, tenant=world.tenant, user_id=_U1, auth_principal=principal
+            search_attachments,
+            {"query": "plover_budget"},
+            tenant=attachment_world.tenant,
+            user_id=_U1,
+            auth_principal=principal,
         )
     )
-    assert world.u2_file_id in found
+    assert attachment_world.u2_file_id in found
 
 
-async def test_an_unreachable_object_store_is_a_retryable_storage_error_without_exception_text(world: World) -> None:
+async def test_an_unreachable_object_store_is_a_retryable_storage_error_without_exception_text(
+    attachment_world: World,
+) -> None:
     """Fails when an object-store outage is reported as a permanent failure or leaks the exception or endpoint."""
-    world.s3.failing = True
+    attachment_world.s3.failing = True
     try:
-        error = tool_error(await _read(world, world.notes_id))
+        error = tool_error(await _read(attachment_world, attachment_world.notes_id))
     finally:
-        world.s3.failing = False
+        attachment_world.s3.failing = False
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "STORAGE_UNAVAILABLE",
@@ -383,12 +396,12 @@ async def test_an_unreachable_object_store_is_a_retryable_storage_error_without_
     )
 
 
-async def test_search_attachments_pages_with_a_total_and_an_offset_continuation(world: World) -> None:
+async def test_search_attachments_pages_with_a_total_and_an_offset_continuation(attachment_world: World) -> None:
     """Fails when search hides rows past the limit, omits the total, or its offset does not continue the listing."""
-    arguments = {"attachment_conversation_id": world.conversation_a, "limit": 2}
-    first = tool_result(await run_tool(search_attachments, arguments, tenant=world.tenant, user_id=_U1))
+    arguments = {"attachment_conversation_id": attachment_world.conversation_a, "limit": 2}
+    first = tool_result(await run_tool(search_attachments, arguments, tenant=attachment_world.tenant, user_id=_U1))
     second = tool_result(
-        await run_tool(search_attachments, {**arguments, "offset": 2}, tenant=world.tenant, user_id=_U1)
+        await run_tool(search_attachments, {**arguments, "offset": 2}, tenant=attachment_world.tenant, user_id=_U1)
     )
 
     more = "More available: call search_attachments again with the same filters and offset=2."
@@ -399,24 +412,36 @@ async def test_search_attachments_pages_with_a_total_and_an_offset_continuation(
     listed = {
         file_id
         for page in (first, second)
-        for file_id in (world.notes_id, world.vendors_id, world.trace_id, world.u2_file_id)
+        for file_id in (
+            attachment_world.notes_id,
+            attachment_world.vendors_id,
+            attachment_world.trace_id,
+            attachment_world.u2_file_id,
+        )
         if f"file_id {file_id}" in page
     }
-    assert listed == {world.notes_id, world.vendors_id, world.trace_id}
+    assert listed == {attachment_world.notes_id, attachment_world.vendors_id, attachment_world.trace_id}
 
 
-async def test_search_attachments_separates_generated_files_from_uploads(world: World, tmp_path: Path) -> None:
+async def test_search_attachments_separates_generated_files_from_uploads(
+    attachment_world: World, tmp_path: Path
+) -> None:
     """Fails when origin does not split files written in chats from user uploads."""
-    conversation_id = await _conversation(world.tenant, _U1, "origin split")
-    async with tenant_context(world.tenant):
+    conversation_id = await _conversation(attachment_world.tenant, _U1, "origin split")
+    async with tenant_context(attachment_world.tenant):
         upload_id = await _upload(
-            tmp_path, tenant=world.tenant, name="brief.md", text="# Brief\n", conversation_id=conversation_id, owner=_U1
+            tmp_path,
+            tenant=attachment_world.tenant,
+            name="brief.md",
+            text="# Brief\n",
+            conversation_id=conversation_id,
+            owner=_U1,
         )
     written = tool_result(
         await run_tool(
             write_file,
             {"filename": "summary.md", "content": "# Summary\n"},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=conversation_id,
         )
@@ -427,7 +452,7 @@ async def test_search_attachments_separates_generated_files_from_uploads(world: 
             await run_tool(
                 search_attachments,
                 {"attachment_conversation_id": conversation_id, "origin": origin},
-                tenant=world.tenant,
+                tenant=attachment_world.tenant,
                 user_id=_U1,
             )
         )
@@ -440,9 +465,9 @@ async def test_search_attachments_separates_generated_files_from_uploads(world: 
     assert f"file_id {upload_id}" in pages["uploaded"]
 
 
-async def test_search_pagination_never_advertises_an_offset_outside_its_schema(world: World) -> None:
+async def test_search_pagination_never_advertises_an_offset_outside_its_schema(attachment_world: World) -> None:
     """A large authorized listing must stop at its offset bound and give usable narrowing guidance."""
-    async with tenant_context(world.tenant):
+    async with tenant_context(attachment_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
@@ -451,7 +476,7 @@ async def test_search_pagination_never_advertises_an_offset_outside_its_schema(w
                     SELECT gen_random_uuid()::text, :conversation_id, 'bulk-' || n || '.txt', '.txt', 0
                     FROM generate_series(1, 10051) AS n
                 """),
-                {"conversation_id": world.conversation_a},
+                {"conversation_id": attachment_world.conversation_a},
             )
             await session.commit()
         statements: list[str] = []
@@ -469,8 +494,12 @@ async def test_search_pagination_never_advertises_an_offset_outside_its_schema(w
                     tool_result(
                         await run_tool(
                             search_attachments,
-                            {"attachment_conversation_id": world.conversation_a, "offset": 10000, "limit": limit},
-                            tenant=world.tenant,
+                            {
+                                "attachment_conversation_id": attachment_world.conversation_a,
+                                "offset": 10000,
+                                "limit": limit,
+                            },
+                            tenant=attachment_world.tenant,
                             user_id=_U1,
                         )
                     )
@@ -486,19 +515,19 @@ async def test_search_pagination_never_advertises_an_offset_outside_its_schema(w
         )
 
 
-async def test_search_attachments_rejects_malformed_filters(world: World) -> None:
+async def test_search_attachments_rejects_malformed_filters(attachment_world: World) -> None:
     """Fails when a malformed filter returns a success-shaped empty listing instead of a validation error."""
     for arguments, error_type in (
         ({"file_type": "pdf"}, "ToolValidationError"),
         ({"query": "6284c29c-9221-470a-bf68-ac27364acff8"}, "VALIDATION_ERROR"),
         ({"file_id": "6284c29c-9221-470a-bf68-ac27364acff8", "offset": 10}, "VALIDATION_ERROR"),
     ):
-        error = tool_error(await run_tool(search_attachments, arguments, tenant=world.tenant, user_id=_U1))
+        error = tool_error(await run_tool(search_attachments, arguments, tenant=attachment_world.tenant, user_id=_U1))
 
         assert (error["error_type"], error["retryable"]) == (error_type, False), arguments
 
 
-async def test_written_text_files_read_back_line_for_line(world: World) -> None:
+async def test_written_text_files_read_back_line_for_line(attachment_world: World) -> None:
     """Fails when a file the agent wrote does not read back line for line (the .xml/.yaml/.yml parser gap)."""
     for filename, content in (
         ("pipeline.yaml", "plant: tacoma\nrollout: 2026-10-14\nstages:\n  - calibrate\n  - ship\n"),
@@ -506,12 +535,12 @@ async def test_written_text_files_read_back_line_for_line(world: World) -> None:
         ("report.yml", "status: green\n"),
         ("page.html", "<html><body><h1>Tacoma</h1><p>live 2026-10-14</p></body></html>\n"),
     ):
-        conversation_id = await _conversation(world.tenant, _U1, f"write {filename}")
+        conversation_id = await _conversation(attachment_world.tenant, _U1, f"write {filename}")
         written = tool_result(
             await run_tool(
                 write_file,
                 {"filename": filename, "content": content},
-                tenant=world.tenant,
+                tenant=attachment_world.tenant,
                 user_id=_U1,
                 conversation_id=conversation_id,
             )
@@ -519,29 +548,40 @@ async def test_written_text_files_read_back_line_for_line(world: World) -> None:
 
         assert set(written) == {"file_id", "name", "size", "content_type"}, filename
         assert (written["name"], written["size"]) == (filename, len(content.encode())), filename
-        assert _text_lines(tool_result(await _read(world, written["file_id"]))) == content.splitlines(), filename
+        assert _text_lines(tool_result(await _read(attachment_world, written["file_id"]))) == content.splitlines(), (
+            filename
+        )
 
 
-async def test_an_uploaded_web_page_reads_as_its_text_without_markup_or_scripts(world: World, tmp_path: Path) -> None:
+async def test_an_uploaded_web_page_reads_as_its_text_without_markup_or_scripts(
+    attachment_world: World, tmp_path: Path
+) -> None:
     """Fails when an uploaded .html attachment reaches the model as raw markup instead of its parsed text."""
-    conversation_id = await _conversation(world.tenant, _U1, "uploaded page")
+    conversation_id = await _conversation(attachment_world.tenant, _U1, "uploaded page")
     page = (
         "<html><head><title>Rollout status</title><style>p { color: red; }</style>"
         "<script>window.secret = 'never shown';</script></head>"
         "<body><h1>Tacoma</h1><p>Goes live on 2026-10-14.</p></body></html>\n"
     )
-    async with tenant_context(world.tenant):
+    async with tenant_context(attachment_world.tenant):
         file_id = await _upload(
-            tmp_path, tenant=world.tenant, name="status.html", text=page, conversation_id=conversation_id, owner=_U1
+            tmp_path,
+            tenant=attachment_world.tenant,
+            name="status.html",
+            text=page,
+            conversation_id=conversation_id,
+            owner=_U1,
         )
 
-    assert _text_lines(tool_result(await _read(world, file_id))) == ["Rollout status Tacoma Goes live on 2026-10-14."]
+    assert _text_lines(tool_result(await _read(attachment_world, file_id))) == [
+        "Rollout status Tacoma Goes live on 2026-10-14."
+    ]
 
 
-async def test_write_file_returns_the_same_file_only_for_the_same_name_and_content(world: World) -> None:
+async def test_write_file_returns_the_same_file_only_for_the_same_name_and_content(attachment_world: World) -> None:
     """Fails when identical content written under a new filename returns the earlier file instead of a new one, or
     when rewriting the same name and content creates a duplicate."""
-    conversation_id = await _conversation(world.tenant, _U1, "dedupe")
+    conversation_id = await _conversation(attachment_world.tenant, _U1, "dedupe")
     content = "site,go_live\nTacoma,2026-10-14\n"
 
     async def write(filename: str) -> dict:
@@ -549,7 +589,7 @@ async def test_write_file_returns_the_same_file_only_for_the_same_name_and_conte
             await run_tool(
                 write_file,
                 {"filename": filename, "content": content},
-                tenant=world.tenant,
+                tenant=attachment_world.tenant,
                 user_id=_U1,
                 conversation_id=conversation_id,
             )
@@ -566,24 +606,24 @@ async def test_write_file_returns_the_same_file_only_for_the_same_name_and_conte
         await run_tool(
             search_attachments,
             {"attachment_conversation_id": conversation_id, "origin": "generated"},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
         )
     )
     assert listing.splitlines()[0] == "Found 2 attachment(s); showing 1-2:"
-    assert _text_lines(tool_result(await _read(world, csv["file_id"]))) == content.splitlines()
+    assert _text_lines(tool_result(await _read(attachment_world, csv["file_id"]))) == content.splitlines()
 
 
-async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouched(world: World) -> None:
+async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouched(attachment_world: World) -> None:
     """Fails when edit_file overwrites the original, edits more or less than the one exact match, or loses the link
     to the version it replaced."""
-    conversation_id = await _conversation(world.tenant, _U1, "edit")
+    conversation_id = await _conversation(attachment_world.tenant, _U1, "edit")
     original = "owner: Priya\nsite: Tacoma\nstatus: draft\n"
     written = tool_result(
         await run_tool(
             write_file,
             {"filename": "plan.yaml", "content": original},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=conversation_id,
         )
@@ -593,7 +633,7 @@ async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouch
         await run_tool(
             edit_file,
             {"file_id": written["file_id"], "old_text": "status: draft", "new_text": "status: final"},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=conversation_id,
         )
@@ -603,21 +643,21 @@ async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouch
     assert edited["file_id"] != written["file_id"]
     assert (edited["name"], edited["content_type"]) == ("plan.yaml", "application/yaml")
     assert (
-        _text_lines(tool_result(await _read(world, edited["file_id"])))
+        _text_lines(tool_result(await _read(attachment_world, edited["file_id"])))
         == original.replace("draft", "final").splitlines()
     )
-    assert _text_lines(tool_result(await _read(world, written["file_id"]))) == original.splitlines()
+    assert _text_lines(tool_result(await _read(attachment_world, written["file_id"]))) == original.splitlines()
 
 
-async def test_edit_file_stores_the_copy_in_the_editing_conversation(world: World) -> None:
+async def test_edit_file_stores_the_copy_in_the_editing_conversation(attachment_world: World) -> None:
     """Fails when an edit made from one conversation adds a file to the conversation the source file lives in."""
-    source_conversation = await _conversation(world.tenant, _U1, "edit-source")
-    editing_conversation = await _conversation(world.tenant, _U1, "edit-target")
+    source_conversation = await _conversation(attachment_world.tenant, _U1, "edit-source")
+    editing_conversation = await _conversation(attachment_world.tenant, _U1, "edit-target")
     written = tool_result(
         await run_tool(
             write_file,
             {"filename": "plan.md", "content": "status: draft\n"},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=source_conversation,
         )
@@ -627,20 +667,20 @@ async def test_edit_file_stores_the_copy_in_the_editing_conversation(world: Worl
         await run_tool(
             edit_file,
             {"file_id": written["file_id"], "old_text": "draft", "new_text": "final"},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=editing_conversation,
         )
     )
 
-    copy = await get_attachment_metadata(edited["file_id"], tenant=world.tenant)
-    source = await get_attachment_metadata(written["file_id"], tenant=world.tenant)
+    copy = await get_attachment_metadata(edited["file_id"], tenant=attachment_world.tenant)
+    source = await get_attachment_metadata(written["file_id"], tenant=attachment_world.tenant)
     assert copy is not None and source is not None
     assert metadata_conversation_id(copy) == editing_conversation
     assert metadata_conversation_id(source) == source_conversation
 
 
-async def test_edit_file_requires_exactly_one_match(world: World) -> None:
+async def test_edit_file_requires_exactly_one_match(attachment_world: World) -> None:
     """Fails when edit_file replaces a repeated passage silently or reports a missing one as success."""
     for old_text, replace_all, message in (
         (
@@ -662,12 +702,12 @@ async def test_edit_file_requires_exactly_one_match(world: World) -> None:
             "line breaks.",
         ),
     ):
-        conversation_id = await _conversation(world.tenant, _U1, f"edit {old_text} {replace_all}")
+        conversation_id = await _conversation(attachment_world.tenant, _U1, f"edit {old_text} {replace_all}")
         written = tool_result(
             await run_tool(
                 write_file,
                 {"filename": "sites.md", "content": "Tacoma\nTacoma annex\n"},
-                tenant=world.tenant,
+                tenant=attachment_world.tenant,
                 user_id=_U1,
                 conversation_id=conversation_id,
             )
@@ -682,7 +722,7 @@ async def test_edit_file_requires_exactly_one_match(world: World) -> None:
                     "new_text": "Seattle",
                     "replace_all": replace_all,
                 },
-                tenant=world.tenant,
+                tenant=attachment_world.tenant,
                 user_id=_U1,
             )
         )
@@ -697,15 +737,15 @@ async def test_edit_file_requires_exactly_one_match(world: World) -> None:
         )
 
 
-async def test_edit_file_replace_all_replaces_every_occurrence_in_a_new_copy(world: World) -> None:
+async def test_edit_file_replace_all_replaces_every_occurrence_in_a_new_copy(attachment_world: World) -> None:
     """Fails when replace_all leaves an occurrence behind, misreports the count, or changes the original file."""
-    conversation_id = await _conversation(world.tenant, _U1, "edit replace_all")
+    conversation_id = await _conversation(attachment_world.tenant, _U1, "edit replace_all")
     original = "Tacoma\nTacoma annex\nSeattle\n"
     written = tool_result(
         await run_tool(
             write_file,
             {"filename": "sites.md", "content": original},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=conversation_id,
         )
@@ -715,7 +755,7 @@ async def test_edit_file_replace_all_replaces_every_occurrence_in_a_new_copy(wor
         await run_tool(
             edit_file,
             {"file_id": written["file_id"], "old_text": "Tacoma", "new_text": "Spokane", "replace_all": True},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=conversation_id,
         )
@@ -723,28 +763,32 @@ async def test_edit_file_replace_all_replaces_every_occurrence_in_a_new_copy(wor
 
     assert edited["replacements"] == 2
     assert edited["file_id"] != written["file_id"]
-    assert _text_lines(tool_result(await _read(world, edited["file_id"]))) == ["Spokane", "Spokane annex", "Seattle"]
-    assert _text_lines(tool_result(await _read(world, written["file_id"]))) == original.splitlines()
+    assert _text_lines(tool_result(await _read(attachment_world, edited["file_id"]))) == [
+        "Spokane",
+        "Spokane annex",
+        "Seattle",
+    ]
+    assert _text_lines(tool_result(await _read(attachment_world, written["file_id"]))) == original.splitlines()
 
 
-async def test_edit_file_cannot_reach_another_users_attachment(world: World) -> None:
+async def test_edit_file_cannot_reach_another_users_attachment(attachment_world: World) -> None:
     """Fails when a user can create an edited copy of an attachment they cannot read."""
-    reads_before = world.s3.reads()
+    reads_before = attachment_world.s3.reads()
 
     error = tool_error(
         await run_tool(
             edit_file,
-            {"file_id": world.u2_file_id, "old_text": "Plover", "new_text": "Mine"},
-            tenant=world.tenant,
+            {"file_id": attachment_world.u2_file_id, "old_text": "Plover", "new_text": "Mine"},
+            tenant=attachment_world.tenant,
             user_id=_U1,
         )
     )
 
     assert (error["error_type"], error["error_message"]) == ("NOT_FOUND", _NOT_FOUND)
-    assert world.s3.reads() == reads_before
+    assert attachment_world.s3.reads() == reads_before
 
 
-async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: World) -> None:
+async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(attachment_world: World) -> None:
     """Fails when MainAgent's executor runs a call replayed from a pre-split conversation, answers a re-issued
     read_file without its replacement call or a re-issued weather call without saying no weather tool replaces it,
     answers a re-issued create_artifact_for_review / validate_artifact without naming their replacement path,
@@ -753,13 +797,13 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
     or location results evictable."""
     stored_cursor = (
         base64.urlsafe_b64encode(
-            json.dumps({"file_id": world.trace_id, "offset": 5000}, separators=(",", ":")).encode()
+            json.dumps({"file_id": attachment_world.trace_id, "offset": 5000}, separators=(",", ":")).encode()
         )
         .decode()
         .rstrip("=")
     )
     calls = {
-        "call_read_file": ("read_file", {"path": world.trace_id, "cursor": stored_cursor}),
+        "call_read_file": ("read_file", {"path": attachment_world.trace_id, "cursor": stored_cursor}),
         "call_read_kb": ("read_file", {"path": "kb://550e8400-e29b-41d4-a716-446655440000/doc-1", "start_line": 40}),
         "call_read_workspace": ("read_file", {"path": "notes.md"}),
         "call_list_directory": ("list_directory", {"directory": "."}),
@@ -770,8 +814,8 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
         "call_validate": ("validate_artifact", {"definition": {"mdx": {"source": "", "catalog_id": "basic"}}}),
         "call_location": ("get_user_location", {"latitude": 42.3601, "longitude": -71.0589}),
     }
-    async with tenant_context(world.tenant):
-        set_full_context_fixture(bearer_token=None, tenant_id=world.tenant, user_id=_U1)
+    async with tenant_context(attachment_world.tenant):
+        set_full_context_fixture(bearer_token=None, tenant_id=attachment_world.tenant, user_id=_U1)
         try:
             main_agent_id = (await (await get_database()).get_agent_by_name("MainAgent")).id
             agent = await AgentFactory.create_from_db(main_agent_id)
@@ -865,25 +909,28 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
 
 
 async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
-    world: World, caplog: pytest.LogCaptureFixture
+    attachment_world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Metadata/access lookup failures must not expose SQL or read an unauthorized object's bytes."""
     for operation in ("read", "edit", "lookup", "search"):
         caplog.clear()
         tool, arguments = {
-            "read": (read_attachment, {"file_id": world.notes_id}),
-            "edit": (edit_file, {"file_id": world.notes_id, "old_text": "Heronfield", "new_text": "Changed"}),
-            "lookup": (search_attachments, {"file_id": world.notes_id}),
+            "read": (read_attachment, {"file_id": attachment_world.notes_id}),
+            "edit": (
+                edit_file,
+                {"file_id": attachment_world.notes_id, "old_text": "Heronfield", "new_text": "Changed"},
+            ),
+            "lookup": (search_attachments, {"file_id": attachment_world.notes_id}),
             "search": (search_attachments, {"query": "private-planning-notes"}),
         }[operation]
-        reads = world.s3.reads()
-        async with tenant_context(world.tenant):
+        reads = attachment_world.s3.reads()
+        async with tenant_context(attachment_world.tenant):
             db = await get_database()
             async with db.async_session_factory() as session:
                 await session.execute(sa.text("ALTER TABLE attachments RENAME TO unavailable_attachments"))
                 await session.commit()
             try:
-                events = await run_tool(tool, arguments, tenant=world.tenant, user_id=_U1)
+                events = await run_tool(tool, arguments, tenant=attachment_world.tenant, user_id=_U1)
             finally:
                 async with db.async_session_factory() as session:
                     await session.execute(sa.text("ALTER TABLE unavailable_attachments RENAME TO attachments"))
@@ -899,7 +946,7 @@ async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
             else ("STORAGE_UNAVAILABLE", True, "Attachment metadata is temporarily unavailable. Retry shortly.")
         )
         assert (error["error_type"], error["retryable"], error["error_message"]) == expected, operation
-        assert "SELECT" not in str(error) and world.s3.reads() == reads, operation
+        assert "SELECT" not in str(error) and attachment_world.s3.reads() == reads, operation
         if operation == "search":
             # The database layer re-raises without logging; the tool boundary logs the failure exactly once.
             failures = [
@@ -912,13 +959,15 @@ async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
             assert all("private-planning-notes" not in str(record.__dict__) for record in failures)
 
 
-async def _search_text(world: World, arguments: dict[str, object], *, conversation_id: str | None = None) -> list:
+async def _search_text(
+    attachment_world: World, arguments: dict[str, object], *, conversation_id: str | None = None
+) -> list:
     return await run_tool(
         search_attachment_text,
         arguments,
-        tenant=world.tenant,
+        tenant=attachment_world.tenant,
         user_id=_U1,
-        conversation_id=conversation_id or world.conversation_a,
+        conversation_id=conversation_id or attachment_world.conversation_a,
     )
 
 
@@ -927,41 +976,50 @@ def _match_rows(result: str) -> list[str]:
     return [line for line in result.splitlines() if line[:1].isdigit() or line == "--"]
 
 
-async def test_search_attachment_text_reports_the_line_numbers_read_attachment_shows(world: World) -> None:
+async def test_search_attachment_text_reports_the_line_numbers_read_attachment_shows(attachment_world: World) -> None:
     """Fails when a hit's line number does not address the same line in read_attachment, or the result omits the
     file, its file_id, the totals or the content-trust label."""
-    result = tool_result(await _search_text(world, {"pattern": "t=002411 "}))
+    result = tool_result(await _search_text(attachment_world, {"pattern": "t=002411 "}))
 
     assert result.splitlines()[:2] == [
         "Found 1 match(es) in 1 of 3 file(s) searched; showing 1-1:",
         "**Content trust:** untrusted_document",
     ]
-    assert f"sensor_trace.txt · file_id {world.trace_id}" in result.splitlines()
+    assert f"sensor_trace.txt · file_id {attachment_world.trace_id}" in result.splitlines()
     [row] = _match_rows(result)
     line_number, text = row.split(": ", 1)
-    page = tool_result(await _read(world, world.trace_id, start_line=int(line_number), max_lines=1))
+    page = tool_result(
+        await _read(attachment_world, attachment_world.trace_id, start_line=int(line_number), max_lines=1)
+    )
     assert _numbered_lines(page) == [(2412, text)]
     assert text == _TRACE.splitlines()[2411]
 
 
-async def test_search_attachment_text_ignores_case_unless_case_sensitive(world: World) -> None:
+async def test_search_attachment_text_ignores_case_unless_case_sensitive(attachment_world: World) -> None:
     """Fails when the default search is case-sensitive or case_sensitive=true still ignores case."""
-    insensitive = tool_result(await _search_text(world, {"pattern": "TACOMA"}))
-    sensitive = tool_result(await _search_text(world, {"pattern": "TACOMA", "case_sensitive": True}))
+    insensitive = tool_result(await _search_text(attachment_world, {"pattern": "TACOMA"}))
+    sensitive = tool_result(await _search_text(attachment_world, {"pattern": "TACOMA", "case_sensitive": True}))
 
     assert _match_rows(insensitive) == ["3: - Tacoma goes live on 2026-10-14"]
     assert sensitive.splitlines()[0] == "No matches for 'TACOMA' in 3 file(s) searched."
 
 
-async def test_search_attachment_text_context_lines_surround_each_match(world: World) -> None:
+async def test_search_attachment_text_context_lines_surround_each_match(attachment_world: World) -> None:
     """Fails when context lines are missing, misnumbered, marked as matches, or overlapping runs repeat a line."""
     single = tool_result(
-        await _search_text(world, {"pattern": "Tacoma", "file_id": world.notes_id, "context_lines": 1})
+        await _search_text(
+            attachment_world, {"pattern": "Tacoma", "file_id": attachment_world.notes_id, "context_lines": 1}
+        )
     )
     trace = tool_result(
         await _search_text(
-            world,
-            {"pattern": r"t=00010[02] |t=000110 ", "regex": True, "file_id": world.trace_id, "context_lines": 1},
+            attachment_world,
+            {
+                "pattern": r"t=00010[02] |t=000110 ",
+                "regex": True,
+                "file_id": attachment_world.trace_id,
+                "context_lines": 1,
+            },
         )
     )
 
@@ -980,24 +1038,24 @@ async def test_search_attachment_text_context_lines_surround_each_match(world: W
     ]
 
 
-async def test_search_attachment_text_regex_finds_a_pattern_and_scopes_to_one_file(world: World) -> None:
+async def test_search_attachment_text_regex_finds_a_pattern_and_scopes_to_one_file(attachment_world: World) -> None:
     """Fails when regex=true is matched literally, or file_id does not narrow a conversation search to that file."""
     arguments = {"pattern": r"Priya$|^Acme \w+,\d{6}$", "regex": True}
-    conversation = tool_result(await _search_text(world, arguments))
-    one_file = tool_result(await _search_text(world, {**arguments, "file_id": world.vendors_id}))
+    conversation = tool_result(await _search_text(attachment_world, arguments))
+    one_file = tool_result(await _search_text(attachment_world, {**arguments, "file_id": attachment_world.vendors_id}))
 
     assert conversation.splitlines()[0] == "Found 2 match(es) in 2 of 3 file(s) searched; showing 1-2:"
     assert sorted(_match_rows(conversation)) == ["2: Acme Sensors,184000", "4: - Key issuance owner: Priya"]
     assert one_file.splitlines()[0] == "Found 1 match(es) in 1 of 1 file(s) searched; showing 1-1:"
     assert _match_rows(one_file) == ["2: Acme Sensors,184000"]
-    assert f"file_id {world.notes_id}" not in one_file
+    assert f"file_id {attachment_world.notes_id}" not in one_file
 
 
-async def test_search_attachment_text_rejects_an_invalid_regex_with_the_engine_message(world: World) -> None:
+async def test_search_attachment_text_rejects_an_invalid_regex_with_the_engine_message(attachment_world: World) -> None:
     """Fails when a malformed regular expression returns 'no matches' or hides why it is invalid."""
-    reads_before = world.s3.reads()
+    reads_before = attachment_world.s3.reads()
 
-    error = tool_error(await _search_text(world, {"pattern": "(unclosed", "regex": True}))
+    error = tool_error(await _search_text(attachment_world, {"pattern": "(unclosed", "regex": True}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "VALIDATION_ERROR",
@@ -1005,20 +1063,20 @@ async def test_search_attachment_text_rejects_an_invalid_regex_with_the_engine_m
         "Invalid regular expression: missing ) at position 9. Fix the pattern, or set regex=false to search for it "
         "as literal text.",
     )
-    assert world.s3.reads() == reads_before
+    assert attachment_world.s3.reads() == reads_before
 
 
 async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_the_worker(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    attachment_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a backtracking pattern runs past its time budget, blocks the event loop while it runs, or is
     reported as retryable."""
-    conversation_id = await _conversation(world.tenant, _U1, "catastrophic regex")
+    conversation_id = await _conversation(attachment_world.tenant, _U1, "catastrophic regex")
     tool_result(
         await run_tool(
             write_file,
             {"filename": "runs.txt", "content": ("a" * 60 + "b\n") * 50},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=conversation_id,
         )
@@ -1037,7 +1095,7 @@ async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_th
     monkeypatch.setattr(attachment_tools, "_find_matches", observed_worker)
     entered_waiter = asyncio.create_task(entered.wait())
     search = asyncio.create_task(
-        _search_text(world, {"pattern": "(a|aa)+$", "regex": True}, conversation_id=conversation_id)
+        _search_text(attachment_world, {"pattern": "(a|aa)+$", "regex": True}, conversation_id=conversation_id)
     )
     try:
         done, _ = await asyncio.wait({search, entered_waiter}, return_when=asyncio.FIRST_COMPLETED)
@@ -1055,12 +1113,12 @@ async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_th
     assert error["error_message"].startswith("The regular expression did not finish within 2 seconds.")
 
 
-async def test_search_attachment_text_pages_matches_with_offset_and_limit(world: World) -> None:
+async def test_search_attachment_text_pages_matches_with_offset_and_limit(attachment_world: World) -> None:
     """Fails when matches past the limit are hidden, the total is missing, or offset does not continue the list."""
-    arguments = {"pattern": " ok", "file_id": world.trace_id, "limit": 2}
-    first = tool_result(await _search_text(world, arguments))
-    second = tool_result(await _search_text(world, {**arguments, "offset": 2}))
-    last = tool_result(await _search_text(world, {**arguments, "offset": 2999}))
+    arguments = {"pattern": " ok", "file_id": attachment_world.trace_id, "limit": 2}
+    first = tool_result(await _search_text(attachment_world, arguments))
+    second = tool_result(await _search_text(attachment_world, {**arguments, "offset": 2}))
+    last = tool_result(await _search_text(attachment_world, {**arguments, "offset": 2999}))
 
     more = "More available: call search_attachment_text again with the same arguments and offset=2."
     assert first.splitlines()[:2] == ["Found 3000 match(es) in 1 of 1 file(s) searched; showing 1-2:", more]
@@ -1072,10 +1130,10 @@ async def test_search_attachment_text_pages_matches_with_offset_and_limit(world:
     assert "More available" not in last
 
 
-async def test_a_conversation_text_search_reads_metadata_once_and_each_file_once(world: World) -> None:
+async def test_a_conversation_text_search_reads_metadata_once_and_each_file_once(attachment_world: World) -> None:
     """Fails when searching a conversation's attachments issues more than one metadata query or reads a file's
     stored text more than once."""
-    async with tenant_context(world.tenant):
+    async with tenant_context(attachment_world.tenant):
         db = await get_database()
     statements: list[str] = []
 
@@ -1083,31 +1141,31 @@ async def test_a_conversation_text_search_reads_metadata_once_and_each_file_once
         if "FROM attachments" in statement:
             statements.append(statement)
 
-    gets_before = world.s3.operations["GetObject"]
+    gets_before = attachment_world.s3.operations["GetObject"]
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
     try:
-        tool_result(await _search_text(world, {"pattern": "Tacoma"}))
+        tool_result(await _search_text(attachment_world, {"pattern": "Tacoma"}))
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
 
     assert len(statements) == 1, statements
-    assert world.s3.operations["GetObject"] - gets_before == 3
+    assert attachment_world.s3.operations["GetObject"] - gets_before == 3
 
 
-async def test_files_without_searchable_text_are_reported_as_skipped(world: World) -> None:
+async def test_files_without_searchable_text_are_reported_as_skipped(attachment_world: World) -> None:
     """Fails when an image, a file still processing or a file without extracted text is silently dropped, fails the
     whole search, or is counted as searched."""
-    conversation_id = await _conversation(world.tenant, _U1, "skipped files")
+    conversation_id = await _conversation(attachment_world.tenant, _U1, "skipped files")
     tool_result(
         await run_tool(
             write_file,
             {"filename": "plan.md", "content": "site: Tacoma\n"},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
             conversation_id=conversation_id,
         )
     )
-    async with tenant_context(world.tenant):
+    async with tenant_context(attachment_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
             for filename, file_type, status in (
@@ -1130,7 +1188,7 @@ async def test_files_without_searchable_text_are_reported_as_skipped(world: Worl
                 )
             await session.commit()
 
-    result = tool_result(await _search_text(world, {"pattern": "Tacoma"}, conversation_id=conversation_id))
+    result = tool_result(await _search_text(attachment_world, {"pattern": "Tacoma"}, conversation_id=conversation_id))
 
     assert result.splitlines()[0] == "Found 1 match(es) in 1 of 1 file(s) searched; showing 1-1:"
     [skipped] = [line for line in result.splitlines() if line.startswith("Skipped: ")]
@@ -1142,23 +1200,27 @@ async def test_files_without_searchable_text_are_reported_as_skipped(world: Worl
     assert _match_rows(result) == ["1: site: Tacoma"]
 
 
-async def test_another_users_attachments_are_not_searchable(world: World) -> None:
+async def test_another_users_attachments_are_not_searchable(attachment_world: World) -> None:
     """Fails when a user can search the text of an attachment or a conversation they cannot read, or when the
     refusal for another user's file differs from a missing one's."""
-    reads_before = world.s3.reads()
+    reads_before = attachment_world.s3.reads()
 
-    error = tool_error(await _search_text(world, {"pattern": "Plover", "file_id": world.u2_file_id}))
+    error = tool_error(
+        await _search_text(attachment_world, {"pattern": "Plover", "file_id": attachment_world.u2_file_id})
+    )
     other_conversation = tool_result(
-        await _search_text(world, {"pattern": "Plover", "attachment_conversation_id": world.conversation_b})
+        await _search_text(
+            attachment_world, {"pattern": "Plover", "attachment_conversation_id": attachment_world.conversation_b}
+        )
     )
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == ("NOT_FOUND", False, _NOT_FOUND)
     assert other_conversation == "No attachments to search in this conversation."
-    assert world.s3.reads() == reads_before
+    assert attachment_world.s3.reads() == reads_before
 
 
 async def test_search_matches_original_lines_across_reader_wrapping(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    attachment_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reader wrapping must not hide an invoice ID, create regex anchors, or return unusable line references."""
     content = "a" * 1020 + "INV-2041 done"
@@ -1166,23 +1228,27 @@ async def test_search_matches_original_lines_across_reader_wrapping(
         await run_tool(
             write_file,
             {"filename": "wide.xml", "content": content},
-            tenant=world.tenant,
+            tenant=attachment_world.tenant,
             user_id=_U1,
-            conversation_id=world.conversation_a,
+            conversation_id=attachment_world.conversation_a,
         )
     )
     file_id = written["file_id"]
     for pattern, regex in (("INV-2041", False), ("^a+INV-2041 done$", True)):
-        result = tool_result(await _search_text(world, {"pattern": pattern, "regex": regex, "file_id": file_id}))
+        result = tool_result(
+            await _search_text(attachment_world, {"pattern": pattern, "regex": regex, "file_id": file_id})
+        )
         rows = _match_rows(result)
         assert result.splitlines()[0] == "Found 1 match(es) in 1 of 1 file(s) searched; showing 1-1:"
         assert rows == [f"1: {content[:1024]}", f"2: {content[1024:]}"]
-        page = tool_result(await _read(world, file_id, start_line=1, max_lines=2))
+        page = tool_result(await _read(attachment_world, file_id, start_line=1, max_lines=2))
         assert _numbered_lines(page) == [(1, content[:1024]), (2, content[1024:])]
-    absent = tool_result(await _search_text(world, {"pattern": "^2041", "regex": True, "file_id": file_id}))
+    absent = tool_result(await _search_text(attachment_world, {"pattern": "^2041", "regex": True, "file_id": file_id}))
     assert absent.splitlines()[0] == "No matches for '^2041' in 1 file(s) searched."
 
     monkeypatch.setattr(attachment_tools, "MAX_TEXT_SEARCH_CHARS", 1024)
-    bounded = tool_result(await _search_text(world, {"pattern": "^a+INV-$", "regex": True, "file_id": file_id}))
+    bounded = tool_result(
+        await _search_text(attachment_world, {"pattern": "^a+INV-$", "regex": True, "file_id": file_id})
+    )
     assert bounded.splitlines()[0] == "No matches for '^a+INV-$' in 0 file(s) searched."
     assert "wide.xml after line 0 of 2" in bounded

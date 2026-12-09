@@ -29,10 +29,10 @@ from tests.fixtures.principals import authenticated_principal_fixture, set_full_
 from tests.integration.tools.test_retrieval import (  # noqa: F401
     _U1,
     Seeded,
-    _provider_environment,
+    _retrieval_provider_environment,
     budget_runtime,
     cleanup_created_knowledge_bases,
-    provider,
+    retrieval_provider,
     seeded,
 )
 

@@ -38,7 +38,7 @@ UTC_Z = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
+async def memory_routes_client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
     app = FastAPI()
     app.include_router(memory.router, prefix="/api/v1")
     app.add_exception_handler(ApiError, api_error_handler)
@@ -76,11 +76,11 @@ async def _stored(tenant: Tenant, memory_id: str) -> dict[str, Any] | None:
 
 
 async def test_create_returns_utc_z_timestamps_and_resolves_duplicates_with_200(
-    tenant: Tenant, client: AsyncClient
+    tenant: Tenant, memory_routes_client: AsyncClient
 ) -> None:
     """Fails when timestamps lack the ``Z`` UTC marker or name another instant than the row stores, when an identical
     create is 201 or adds a row, or when an agent-scope create is accepted."""
-    created = await client.post(
+    created = await memory_routes_client.post(
         "/api/v1/memories",
         json={"content": "Board review on Friday.", "kind": "archival", "valid_until": "2099-01-01T09:00:00-05:00"},
     )
@@ -94,7 +94,7 @@ async def test_create_returns_utc_z_timestamps_and_resolves_duplicates_with_200(
     assert stored is not None
     assert datetime.fromisoformat(body["updated_at"]) == stored["updated_at"]
 
-    again = await client.post(
+    again = await memory_routes_client.post(
         "/api/v1/memories",
         json={"content": "Board review on Friday.", "kind": "archival", "valid_until": "2099-01-01T14:00:00Z"},
     )
@@ -102,75 +102,83 @@ async def test_create_returns_utc_z_timestamps_and_resolves_duplicates_with_200(
     assert again.json() == body
     assert len(await tenant.sql("SELECT id FROM memories WHERE owner_user_id = :o", {"o": tenant.user_id})) == 1
 
-    agent_scope = await client.post("/api/v1/memories", json={"content": "x", "scope": "agent", "agent_id": "a1"})
+    agent_scope = await memory_routes_client.post(
+        "/api/v1/memories", json={"content": "x", "scope": "agent", "agent_id": "a1"}
+    )
     assert agent_scope.status_code == 422
 
 
 async def test_edit_takes_back_the_read_updated_at_and_reports_conflict_and_invalid_input(
-    tenant: Tenant, client: AsyncClient
+    tenant: Tenant, memory_routes_client: AsyncClient
 ) -> None:
     """Fails when the ``updated_at`` a read returned is not accepted as ``expected_updated_at``, when any other
     spelling of it is accepted, when a stale version is not 409 ``memory_conflict``, or when rewriting a core memory
     into another one's content is not 422 ``memory_invalid``; no refused edit may write."""
     other = await tenant.seed_memory("User prefers metric units.", kind="core")
     target = await tenant.seed_memory("User prefers dark mode.", kind="core")
-    read = (await client.get(f"/api/v1/memories/{target}")).json()
+    read = (await memory_routes_client.get(f"/api/v1/memories/{target}")).json()
     token = read["updated_at"]
 
     naive = token.removesuffix("Z")
     offset = naive + "+00:00"
     for spelled in (naive, offset, "yesterday"):
-        refused = await client.patch(
+        refused = await memory_routes_client.patch(
             f"/api/v1/memories/{target}", json={"content": "User prefers light mode.", "expected_updated_at": spelled}
         )
         assert refused.status_code == 422, (spelled, refused.text)
     assert (await _stored(tenant, target))["content"] == "User prefers dark mode."
 
-    duplicate = await client.patch(
+    duplicate = await memory_routes_client.patch(
         f"/api/v1/memories/{target}", json={"content": "User prefers metric units.", "expected_updated_at": token}
     )
     assert _api_error(duplicate, 422, "memory_invalid") is None
     assert other in duplicate.json()["message"]
     assert (await _stored(tenant, target))["content"] == "User prefers dark mode."
 
-    edited = await client.patch(
+    edited = await memory_routes_client.patch(
         f"/api/v1/memories/{target}", json={"content": "User prefers light mode.", "expected_updated_at": token}
     )
     assert edited.status_code == 200, edited.text
     assert edited.json()["content"] == "User prefers light mode."
     assert edited.json()["updated_at"] != token
 
-    stale = await client.patch(
+    stale = await memory_routes_client.patch(
         f"/api/v1/memories/{target}", json={"content": "User prefers sepia mode.", "expected_updated_at": token}
     )
     assert _api_error(stale, 409, "memory_conflict") == {"memory_id": target}
     assert (await _stored(tenant, target))["content"] == "User prefers light mode."
 
 
-async def test_missing_rows_are_memory_not_found_and_delete_is_204(tenant: Tenant, client: AsyncClient) -> None:
+async def test_missing_rows_are_memory_not_found_and_delete_is_204(
+    tenant: Tenant, memory_routes_client: AsyncClient
+) -> None:
     """Fails when delete answers with anything but an empty 204, leaves the row, or when a read, edit or delete of a
     missing or foreign memory is not 404 ``memory_not_found``."""
     memory_id = await tenant.seed_memory("Acme renewal closes on September 30.")
     foreign = await tenant.seed_memory("Foreign fact.", owner=tenant.other_user_id)
-    token = (await client.get(f"/api/v1/memories/{memory_id}")).json()["updated_at"]
+    token = (await memory_routes_client.get(f"/api/v1/memories/{memory_id}")).json()["updated_at"]
 
-    deleted = await client.delete(f"/api/v1/memories/{memory_id}")
+    deleted = await memory_routes_client.delete(f"/api/v1/memories/{memory_id}")
     assert deleted.status_code == 204
     assert deleted.content == b""
     assert await _stored(tenant, memory_id) is None
 
     for response in (
-        await client.get(f"/api/v1/memories/{memory_id}"),
-        await client.delete(f"/api/v1/memories/{memory_id}"),
-        await client.patch(f"/api/v1/memories/{memory_id}", json={"content": "x", "expected_updated_at": token}),
-        await client.delete(f"/api/v1/memories/{foreign}"),
+        await memory_routes_client.get(f"/api/v1/memories/{memory_id}"),
+        await memory_routes_client.delete(f"/api/v1/memories/{memory_id}"),
+        await memory_routes_client.patch(
+            f"/api/v1/memories/{memory_id}", json={"content": "x", "expected_updated_at": token}
+        ),
+        await memory_routes_client.delete(f"/api/v1/memories/{foreign}"),
     ):
         details = _api_error(response, 404, "memory_not_found")
         assert details is not None and details["memory_id"] in {memory_id, foreign}
     assert await _stored(tenant, foreign) is not None
 
 
-async def test_list_shows_expired_archival_rows_with_their_expiry(tenant: Tenant, client: AsyncClient) -> None:
+async def test_list_shows_expired_archival_rows_with_their_expiry(
+    tenant: Tenant, memory_routes_client: AsyncClient
+) -> None:
     """Fails when an expired archival memory is hidden from the list or count (so it cannot be deleted), or listed
     without its ``Z`` expiry, or when an agent listing without ``agent_id`` is not 422 ``memory_invalid``."""
     expired = await tenant.seed_memory("Offsite in Lisbon last spring.")
@@ -178,22 +186,22 @@ async def test_list_shows_expired_archival_rows_with_their_expiry(tenant: Tenant
         "UPDATE memories SET valid_until = TIMESTAMP '2020-03-01 12:00:00' WHERE id = CAST(:id AS uuid)",
         {"id": expired},
     )
-    listed = await client.get("/api/v1/memories", params={"scope": "all"})
+    listed = await memory_routes_client.get("/api/v1/memories", params={"scope": "all"})
     assert listed.status_code == 200, listed.text
     [row] = [entry for entry in listed.json()["memories"] if entry["id"] == expired]
     assert row["valid_until"] == "2020-03-01T12:00:00Z"
     assert listed.json()["total"] == 1
 
-    _api_error(await client.get("/api/v1/memories", params={"scope": "agent"}), 422, "memory_invalid")
+    _api_error(await memory_routes_client.get("/api/v1/memories", params={"scope": "agent"}), 422, "memory_invalid")
 
 
 async def test_recall_memory_emits_the_route_format_and_save_memory_takes_it_back(
-    tenant: Tenant, client: AsyncClient
+    tenant: Tenant, memory_routes_client: AsyncClient
 ) -> None:
     """Fails when ``recall_memory`` reports ``updated_at`` in a different format than the routes, or when a
     ``save_memory`` correction refuses that string or accepts the naive spelling."""
     memory_id = await tenant.seed_memory("Project BLUEHERON launches in Rotterdam.")
-    route_token = (await client.get(f"/api/v1/memories/{memory_id}")).json()["updated_at"]
+    route_token = (await memory_routes_client.get(f"/api/v1/memories/{memory_id}")).json()["updated_at"]
 
     recalled = json.loads(tool_result(await tenant.run(recall_memory, {"query": "BLUEHERON Rotterdam"})))
     [item] = [entry for entry in recalled["memories"] if entry["id"] == memory_id]
@@ -227,7 +235,7 @@ async def test_recall_memory_emits_the_route_format_and_save_memory_takes_it_bac
 
 
 async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibility(
-    tenant: Tenant, client: AsyncClient
+    tenant: Tenant, memory_routes_client: AsyncClient
 ):
     from uuid import uuid4
 
@@ -247,15 +255,15 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
             )
     foreign = await tenant.seed_memory("Other owner cursor evidence", owner=tenant.other_user_id)
     partitioned = await tenant.seed_memory("Other partition cursor evidence", partition="separate-partition")
-    legacy = (await client.get("/api/v1/memories", params={"scope": "all", "limit": 200})).json()
+    legacy = (await memory_routes_client.get("/api/v1/memories", params={"scope": "all", "limit": 200})).json()
     expected = [row["id"] for row in legacy["memories"]]
     assert set(expected) == set(ids)
     assert foreign not in expected and partitioned not in expected
-    first = (await client.get("/api/v1/memories", params={"scope": "all", "limit": 3})).json()
+    first = (await memory_routes_client.get("/api/v1/memories", params={"scope": "all", "limit": 3})).json()
     assert [row["id"] for row in first["memories"]] == expected[:3]
     cursor = first["next_cursor"]
     assert isinstance(cursor, str)
-    assert (await client.delete("/api/v1/memories/" + expected[2])).status_code == 204
+    assert (await memory_routes_client.delete("/api/v1/memories/" + expected[2])).status_code == 204
     await tenant.seed_memory(
         "A concurrent new head", kind="core", updated_at=datetime(2026, 11, 30, tzinfo=timezone.utc)
     )
@@ -264,9 +272,9 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
         {"scope": "all", "kind": "core", "after": cursor},
         {"scope": "all", "after": cursor + "="},
     ):
-        rejected = await client.get("/api/v1/memories", params=params)
+        rejected = await memory_routes_client.get("/api/v1/memories", params=params)
         _api_error(rejected, 422, "memory_invalid")
-    transport = client._transport
+    transport = memory_routes_client._transport
     assert isinstance(transport, ASGITransport)
     app = transport.app
     assert isinstance(app, FastAPI)
@@ -284,22 +292,24 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
             app.dependency_overrides[get_personal_resource_context] = context_dependency(
                 PersonalResourceContext(principal=principal, scope_partition_key=partition)
             )
-            denied = await client.get("/api/v1/memories", params={"scope": "all", "after": cursor})
+            denied = await memory_routes_client.get("/api/v1/memories", params={"scope": "all", "after": cursor})
             _api_error(denied, 422, "memory_invalid")
-            allowed = await client.get("/api/v1/memories", params={"scope": "all"})
+            allowed = await memory_routes_client.get("/api/v1/memories", params={"scope": "all"})
             assert [row["id"] for row in allowed.json()["memories"]] == [visible]
     finally:
         app.dependency_overrides[get_personal_resource_context] = original_context
     remaining = []
     while cursor is not None:
-        response = await client.get("/api/v1/memories", params={"scope": "all", "limit": 2, "after": cursor})
+        response = await memory_routes_client.get(
+            "/api/v1/memories", params={"scope": "all", "limit": 2, "after": cursor}
+        )
         assert response.status_code == 200, response.text
         page = response.json()
         remaining.extend(row["id"] for row in page["memories"])
         cursor = page["next_cursor"]
     assert remaining == expected[3:]
-    # Offsets are retired: a client still skipping rows gets a validation error, not page one again.
-    skipped = await client.get("/api/v1/memories", params={"scope": "all", "offset": 1, "limit": 2})
+    # Offsets are retired: a memory_routes_client still skipping rows gets a validation error, not page one again.
+    skipped = await memory_routes_client.get("/api/v1/memories", params={"scope": "all", "offset": 1, "limit": 2})
     assert skipped.status_code == 422, skipped.text
 
 
@@ -414,22 +424,22 @@ async def test_memory_cursor_seek_avoids_deep_offset_scan_with_matching_index(te
 
 
 async def test_manual_content_edit_clears_source_and_inaccessible_sources_are_hidden(
-    tenant: Tenant, client: AsyncClient
+    tenant: Tenant, memory_routes_client: AsyncClient
 ):
     source = await tenant.create_conversation()
     foreign = await tenant.create_conversation(user_id=tenant.other_user_id)
     tool_result(await tenant.run(save_memory, {"content": "User prefers metric units."}, conversation_id=source))
-    rows = (await client.get("/api/v1/memories", params={"scope": "all"})).json()["memories"]
+    rows = (await memory_routes_client.get("/api/v1/memories", params={"scope": "all"})).json()["memories"]
     assert len(rows) == 1
     row = rows[0]
     assert row["source_conversation_id"] == source
-    unchanged = await client.patch(
+    unchanged = await memory_routes_client.patch(
         f"/api/v1/memories/{row['id']}", json={"expected_updated_at": row["updated_at"], "content": row["content"]}
     )
     assert unchanged.status_code == 200, unchanged.text
     assert unchanged.json()["source_conversation_id"] == source
     row = unchanged.json()
-    response = await client.patch(
+    response = await memory_routes_client.patch(
         f"/api/v1/memories/{row['id']}",
         json={"expected_updated_at": row["updated_at"], "content": "User prefers imperial units."},
     )
@@ -439,4 +449,4 @@ async def test_manual_content_edit_clears_source_and_inaccessible_sources_are_hi
         "UPDATE memories SET source_conversation_id = :source WHERE id = CAST(:id AS uuid)",
         {"source": foreign, "id": row["id"]},
     )
-    assert (await client.get(f"/api/v1/memories/{row['id']}")).json()["source_conversation_id"] is None
+    assert (await memory_routes_client.get(f"/api/v1/memories/{row['id']}")).json()["source_conversation_id"] is None
