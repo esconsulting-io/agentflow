@@ -7,6 +7,7 @@ import copy
 from typing import Any
 
 from framework.database.connection import get_database
+from framework.json_types import JsonObject
 from framework.plugins.contracts import ScopeRef
 
 DatabaseProvider = Callable[[], Awaitable[Any]]
@@ -37,7 +38,7 @@ def validate_optional_string(value: object, field_name: str, *, max_length: int 
     return validate_required_string(value, field_name, max_length=max_length)
 
 
-def validate_json_object(value: object, field_name: str) -> dict[str, Any]:
+def validate_json_object(value: object, field_name: str) -> JsonObject:
     if not isinstance(value, dict):
         raise ValueError(f"{field_name} must be a JSON object")
     return copy.deepcopy(value)

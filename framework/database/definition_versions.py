@@ -23,6 +23,7 @@ from framework.database.migration_models import (
     SkillDefinitionVersion,
     ToolDefinitionVersion,
 )
+from framework.json_types import JsonObject
 
 DefinitionKind = Literal["agent", "artifact_type", "prompt_block", "skill", "tool"]
 
@@ -97,10 +98,10 @@ class AuthoredAgent:
         return cast(int, self._row.revision)
 
     @property
-    def llm_config(self) -> dict[str, Any]:
-        return cast(dict[str, Any], self._row.llm_config)
+    def llm_config(self) -> JsonObject:
+        return self._row.llm_config
 
-    def definition(self) -> dict[str, Any]:
+    def definition(self) -> JsonObject:
         """The current authored definition, shaped like a retained one."""
         return agent_definition_document(self._row)["definition"]
 

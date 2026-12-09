@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import math
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NotRequired, TypedDict, get_args
 
 from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, MissingConnectionReason
 from framework.exceptions import ToolError
@@ -55,6 +55,20 @@ AgentChatErrorCategory = Literal[
     "validation_error",
 ]
 AGENT_CHAT_ERROR_CATEGORIES: frozenset[str] = frozenset(get_args(AgentChatErrorCategory))
+
+
+class AgentChatErrorClassification(TypedDict):
+    """The public classification fields :func:`classify_agent_chat_error` adds to a root chat error."""
+
+    error_source: str
+    error_category: AgentChatErrorCategory
+    retryable: bool
+    user_message: NotRequired[str]
+    provider: NotRequired[str]
+    model: NotRequired[str]
+    retry_after_seconds: NotRequired[int]
+    request_id: NotRequired[str]
+
 
 _DOMAIN_OPERATION_CATEGORIES: dict[str, AgentChatErrorCategory] = {
     "DomainOperationError.invalid_request": "validation_error",
@@ -495,7 +509,7 @@ def _provider_rate_limit_user_message(
 
 
 def _apply_retry_aware_user_message(
-    result: dict[str, Any],
+    result: AgentChatErrorClassification,
     *,
     category: str,
     effective_error_type: str,
@@ -541,7 +555,9 @@ def _apply_retry_aware_user_message(
     return True, retry_after_seconds
 
 
-def _apply_static_user_message(result: dict[str, Any], effective_error_type: str, effective_error_message: str) -> None:
+def _apply_static_user_message(
+    result: AgentChatErrorClassification, effective_error_type: str, effective_error_message: str
+) -> None:
     """Second half of the user-message precedence, for fixed or sanitized messages."""
     if effective_error_type in _APPROVAL_USER_MESSAGES:
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
@@ -571,7 +587,7 @@ def classify_agent_chat_error(
     provider: str | None = None,
     model: str | None = None,
     prefer_status_code: bool = False,
-) -> dict[str, Any]:
+) -> AgentChatErrorClassification:
     """Return optional public classification fields for a root chat error."""
 
     effective_error_type, transported_error_type = _effective_error_type(error_type, exc)
@@ -591,7 +607,7 @@ def classify_agent_chat_error(
     if explicit_retryable is None and isinstance(exc, ToolError):
         explicit_retryable = exc.is_retryable
 
-    result: dict[str, Any] = {
+    result: AgentChatErrorClassification = {
         "error_source": _source_for_category(category),
         "error_category": category,
         "retryable": _default_retryable(category) if explicit_retryable is None else bool(explicit_retryable),
@@ -789,8 +805,12 @@ def _public_connection_required(error_type: object, error_info: object) -> list[
     return public
 
 
-def project_public_error_content(content: Mapping[str, Any], *, request_id: str | None = None) -> dict[str, Any]:
-    """Share one bounded public error envelope between live events and saved history."""
+def project_public_error_content(content: Mapping[str, Any], *, request_id: str | None = None) -> JsonObject:
+    """Share one bounded public error envelope between live events and saved history.
+
+    The envelope is redacted JSON: the declared diagnostic keys plus ``code``/``message``, with values the
+    error's producer owns (``details`` and ``error_info`` keep their own nested shapes).
+    """
     category = content.get("error_category")
     if not isinstance(category, str) or category not in AGENT_CHAT_ERROR_CATEGORIES or category == "internal_error":
         content = enrich_error_info(content, request_id=request_id)

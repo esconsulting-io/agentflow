@@ -19,9 +19,11 @@ table directly so the body never drifts from the structured profile.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 import json
-from typing import Any
+from typing import Any, TypedDict
 
+from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 
 from framework.context.tool_context import get_auth_principal
@@ -30,6 +32,7 @@ from framework.execution.scoped_runtime import has_runtime_scope_context, runtim
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError, require_brand_capability
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_template_renderer import render_brand_reference, render_brand_skill
 from framework.services.tenant_config_store import (
@@ -94,20 +97,62 @@ def _jsonb_default(field: str) -> Any:
     return json.loads(json.dumps(_JSONB_DEFAULTS[field]))
 
 
-def _row_to_profile(row: Any) -> dict[str, Any]:
-    """Project a SELECT * row into a stable BrandProfile dict shape.
+class BrandProfileRecord(TypedDict):
+    """The persisted ``brand_profile`` singleton: every managed column plus the audit pair.
+
+    Scalar columns may be None; JSONB columns hold their default (``[]``, or the empty token groups) when unset.
+    """
+
+    company_name: str | None
+    overview: str | None
+    colors: list[JsonValue]
+    color_blends: list[JsonValue]
+    color_usage_rules: list[JsonValue]
+    typography: list[JsonValue]
+    hierarchy: list[JsonValue]
+    social_links: list[JsonValue]
+    company_links: list[JsonValue]
+    hero_image_url: str | None
+    design_tokens: dict[str, JsonValue]
+    updated_by_user_id: str | None
+    updated_at: datetime | None
+
+
+def _row_to_profile(row: Any) -> BrandProfileRecord:
+    """Project a brand_profile row (or None for a missing singleton) into a stable BrandProfile shape.
 
     JSONB columns come back as Python lists; scalar columns may be None.
     """
-    profile: dict[str, Any] = {}
-    for field in BRAND_PROFILE_FIELDS:
-        value = getattr(row, field)
-        profile[field] = _jsonb_default(field) if field in _JSONB_FIELDS and value is None else value
-    return profile
+
+    def scalar(field: str) -> Any:
+        return None if row is None else getattr(row, field)
+
+    def jsonb(field: str) -> Any:
+        value = scalar(field)
+        return _jsonb_default(field) if value is None else value
+
+    return BrandProfileRecord(
+        company_name=scalar("company_name"),
+        overview=scalar("overview"),
+        colors=jsonb("colors"),
+        color_blends=jsonb("color_blends"),
+        color_usage_rules=jsonb("color_usage_rules"),
+        typography=jsonb("typography"),
+        hierarchy=jsonb("hierarchy"),
+        social_links=jsonb("social_links"),
+        company_links=jsonb("company_links"),
+        hero_image_url=scalar("hero_image_url"),
+        design_tokens=jsonb("design_tokens"),
+        updated_by_user_id=scalar("updated_by_user_id"),
+        updated_at=scalar("updated_at"),
+    )
 
 
-def apply_runtime_brand_profile(profile: dict[str, Any], principal: AuthenticatedPrincipal | None) -> dict[str, Any]:
-    """Overlay display-safe scoped brand fields for the authenticated runtime session."""
+def apply_runtime_brand_profile(profile: JsonObject, principal: AuthenticatedPrincipal | None) -> JsonObject:
+    """Overlay display-safe scoped brand fields for the authenticated runtime session.
+
+    The result is open: the runtime host owns the overlaid values, which are not re-validated here.
+    """
     if not has_runtime_scope_context(principal):
         return profile
     effective_config = principal.runtime_effective_config
@@ -129,7 +174,7 @@ def apply_runtime_brand_profile(profile: dict[str, Any], principal: Authenticate
     return {**profile, **json.loads(json.dumps(overlay))}
 
 
-async def get_persisted_brand_profile() -> dict[str, Any]:
+async def get_persisted_brand_profile() -> BrandProfileRecord:
     """Return the singleton brand profile for the current tenant DB.
 
     Always returns a dict with every field populated (NULL for unset
@@ -157,24 +202,14 @@ async def get_persisted_brand_profile() -> dict[str, Any]:
             event="brand_profile.singleton.missing",
             data={"id": _SINGLETON_ID},
         )
-        empty_profile = {
-            field: (_jsonb_default(field) if field in _JSONB_FIELDS else None) for field in BRAND_PROFILE_FIELDS
-        }
-        profile = empty_profile | {
-            "updated_by_user_id": None,
-            "updated_at": None,
-        }
-        return profile
+        return _row_to_profile(None)
 
-    profile = _row_to_profile(row)
-    profile["updated_by_user_id"] = row.updated_by_user_id
-    profile["updated_at"] = row.updated_at
-    return profile
+    return _row_to_profile(row)
 
 
-async def get_brand_profile() -> dict[str, Any]:
+async def get_brand_profile() -> JsonObject:
     """Read the brand profile visible to this authenticated session."""
-    return apply_runtime_brand_profile(await get_persisted_brand_profile(), get_auth_principal())
+    return apply_runtime_brand_profile(dict(await get_persisted_brand_profile()), get_auth_principal())
 
 
 async def get_tenant_overview() -> dict[str, str | None]:
@@ -211,7 +246,7 @@ async def update_brand_profile(
     *,
     updated_by: str | None,
     _render: bool = True,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Partial update of the brand profile.
 
     Only keys present in ``fields`` are written; omitted fields stay as-is.
@@ -266,7 +301,7 @@ async def update_brand_profile(
     return await get_brand_profile()
 
 
-async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
+async def reset_brand_profile(*, updated_by: str | None) -> JsonObject:
     """Clear every editable column to NULL / empty array, then re-render.
 
     Restores the placeholder body and the template-default reference
@@ -300,7 +335,7 @@ async def reset_brand_profile(*, updated_by: str | None) -> dict[str, Any]:
     return await get_brand_profile()
 
 
-async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> dict[str, Any]:
+async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> JsonObject:
     """Synchronously re-scrape the tenant's website and overwrite the saved profile.
 
     Drives the "Regenerate" button in the Brand settings page. Pulls the

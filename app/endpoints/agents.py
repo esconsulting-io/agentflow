@@ -514,8 +514,8 @@ async def _catalog(
             decisions, executable=entry, resource_name=entry.name
         ):
             continue
-        catalog[payload["id"]] = (entry, payload)
-        parents[payload["id"]] = listed["parent_ids"]
+        catalog[listed["id"]] = (entry, payload)
+        parents[listed["id"]] = listed["parent_ids"]
     return catalog, parents
 
 

@@ -107,7 +107,7 @@ async def interact_artifact(
         asyncio.create_task(runtime.cancellation_token.wait()) if runtime.cancellation_token is not None else None
     )
     try:
-        yield request
+        yield dict(request)
         if cancellation is not None:
             done, _ = await asyncio.wait([response_task, cancellation], return_when=asyncio.FIRST_COMPLETED)
             if cancellation in done:

@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from framework.agents.trace_phases import TracePhase
     from framework.models.executable import ExecutionContext, ExecutionMetrics
     from framework.observability.llmobs import LLMObsSpanHandle
+    from framework.services.agent_chat_error_classifier import AgentChatErrorClassification
 
 logger = get_logger()
 
@@ -351,4 +352,4 @@ class FailureReport:
     safe_error_type: str
     safe_error_message: str
     structured_error_info: dict[str, Any]
-    error_classification: dict[str, Any]
+    error_classification: AgentChatErrorClassification

@@ -213,7 +213,7 @@ class SettingsService:
     def _require_tenant_context(operation: str) -> str:
         return require_current_tenant(f"SettingsService.{operation} requires an active tenant context")
 
-    async def get_settings(self, user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:
+    async def get_settings(self, user_id: str, *, session: AsyncSession | None = None) -> JsonObject:
         """Get application defaults plus the installation-selected user or tenant overrides.
 
         Args:
@@ -259,7 +259,7 @@ class SettingsService:
 
     async def update_settings(
         self, user_id: str, settings: SettingsPatch, *, is_tenant_admin: bool = False
-    ) -> dict[str, Any]:
+    ) -> JsonObject:
         """
         Update settings at the configured scope; shared writes require tenant-admin authority.
 
@@ -308,7 +308,7 @@ class SettingsService:
 
         return merged
 
-    async def reset_settings(self, user_id: str, *, is_tenant_admin: bool = False) -> dict[str, Any]:
+    async def reset_settings(self, user_id: str, *, is_tenant_admin: bool = False) -> JsonObject:
         """Reset settings at the configured scope to application defaults.
 
         Args:
@@ -411,7 +411,7 @@ class SettingsService:
         )
         invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
 
-    def get_default_settings(self) -> dict[str, Any]:
+    def get_default_settings(self) -> JsonObject:
         """Get default application settings (freshly owned copy)."""
         return self._complete_settings({})
 
@@ -421,7 +421,8 @@ class SettingsService:
         return StoredSettings.model_validate(settings).to_update_dict()
 
     @staticmethod
-    def _complete_settings(override: dict[str, Any]) -> dict[str, Any]:
+    def _complete_settings(override: dict[str, Any]) -> JsonObject:
+        """The canonical document: ``SettingsDocument`` dumped by alias, the JSON form runtime overlays merge into."""
         merged = merge_settings_objects(DEFAULT_SETTINGS, override)
         return SettingsDocument.model_validate(merged).model_dump(mode="python", by_alias=True)
 

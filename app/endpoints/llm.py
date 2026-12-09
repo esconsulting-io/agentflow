@@ -760,7 +760,7 @@ async def llm_chat(
                     seq=ctx.next_seq(),
                 )
                 cast(dict[str, Any], error_event.content).update(
-                    {key: classification[key] for key in ERROR_CLASSIFICATION_KEYS if key in classification}
+                    {key: value for key, value in classification.items() if key in ERROR_CLASSIFICATION_KEYS}
                 )
                 yield error_event
                 return

@@ -3,7 +3,8 @@
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from pydantic import ValidationError
 from sqlalchemy import RowMapping, text
@@ -22,11 +23,18 @@ from framework.database.connection import get_database
 from framework.domain_errors import DomainOperationError
 from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
+from framework.json_types import JsonObject
+from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.models import parse_mcp_tool_configuration
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
-from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
+from framework.models.prompt_chips import (
+    DEFAULT_PROMPT_CHIPS,
+    PromptChipSource,
+    effective_prompt_chips,
+    prompt_chip_source,
+)
 from framework.observability.metrics import safe_increment
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
 from framework.security.redaction import redact_text
@@ -308,6 +316,43 @@ async def _catalog_child_count(row: Any, parent_agent_name: str) -> int:
     return child_count
 
 
+class AgentCatalogPayload(TypedDict):
+    """One listed agent's summary values, as the /agents endpoints project them into ``AgentSummary``."""
+
+    id: str
+    name: str
+    label: str | None
+    display_name: str
+    default_display_name: str
+    display_name_override: str | None
+    description: str
+    source: Literal["system", "custom"]
+    available: bool
+    created_by_user_id: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    icon: str | None
+    icon_url: str | None
+    icon_display: str | None
+    icon_color: str | None
+    role: str
+    can_be_chat_root: bool
+    performance_stats: JsonObject
+    sub_agent_count: int
+    parent_ids: list[str]
+    knowledge_base_count: int
+    tool_count: int
+    skill_count: int
+    llm_config: JsonObject
+    memory_policy: JsonObject
+    retrieval_mode: RetrievalMode
+    kb_retrieval_options: JsonObject
+    prompt_chips: list[JsonObject]
+    prompt_chips_source: PromptChipSource
+    default_prompt_chips: list[JsonObject]
+    tool_definition: JsonObject | None
+
+
 def _catalog_payload(
     registry: "DatabaseBackedRegistry",
     row: Any,
@@ -316,7 +361,7 @@ def _catalog_payload(
     overrides: dict[str, str],
     tool_names: list[str],
     child_count: int,
-) -> dict[str, Any]:
+) -> AgentCatalogPayload:
     cfg = entry.config
     assert cfg.id is not None
     icon = get_icon_metadata(cfg.icon or getattr(entry.implementation, "_default_icon", None))
@@ -374,7 +419,7 @@ def _catalog_payload(
 
 async def _catalog_row_entry(
     registry: "DatabaseBackedRegistry", row: Any, config: AgentConfig, overrides: dict[str, str]
-) -> tuple[AgentCatalogEntry, dict[str, Any]] | None:
+) -> tuple[AgentCatalogEntry, AgentCatalogPayload] | None:
     """Enrich one validated row; None for a system sub-agent with no parents."""
     entry = agent_catalog_entry(config)
     if (
@@ -414,7 +459,7 @@ def _record_skipped_catalog_row(row: Any, exc: Exception) -> None:
 
 async def list_agent_catalog(
     registry: "DatabaseBackedRegistry", *, detail_agent_id: str | None = None
-) -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
+) -> list[tuple[AgentCatalogEntry, AgentCatalogPayload]]:
     """Two projected metadata reads on one short lease, then enrich.
 
     Each payload carries ``parent_ids``: the active parents the agent is assigned to as a sub-agent.

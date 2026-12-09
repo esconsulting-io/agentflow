@@ -6,7 +6,7 @@ import hashlib
 import json
 import secrets
 import time
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
@@ -23,6 +23,27 @@ class ArtifactViewerRecord(TypedDict):
     targets: list[JsonObject]
     user: str
     token_hash: str
+
+
+class ArtifactViewCommand(TypedDict):
+    """A view command as queued in Redis and streamed to the viewer: the target's identity plus the operation."""
+
+    type: Literal["artifact_view_command"]
+    command_id: str
+    viewer_id: str
+    conversation_id: str
+    artifact_id: str
+    kind: str
+    component_id: str
+    incarnation: str
+    interaction_revision: int
+    definition_hash: str
+    current_view: dict[str, JsonValue] | None
+    updated_at: str
+    sequence: int
+    operation: str
+    arguments: dict[str, JsonValue]
+    expires_at: float
 
 
 def _key(tenant: str, kind: str, identity: str) -> str:
@@ -98,7 +119,7 @@ async def create_view_request(
     target: ViewTarget,
     operation: str,
     arguments: dict[str, JsonValue],
-) -> dict[str, Any]:
+) -> ArtifactViewCommand:
     redis = await view_redis()
     command_id = str(uuid4())
     sequence_key = _key(tenant, "sequence", f"{viewer_id}:{target.incarnation}")
@@ -106,17 +127,24 @@ async def create_view_request(
     async with redis.pipeline(transaction=True) as pipeline:
         pipeline.incr(sequence_key).expire(sequence_key, 1800)
         sequence, _ = await pipeline.execute()
-    request = {
-        "type": "artifact_view_command",
-        "command_id": command_id,
-        "viewer_id": viewer_id,
-        "conversation_id": conversation_id,
-        **target.model_dump(mode="json"),
-        "sequence": sequence,
-        "operation": operation,
-        "arguments": arguments,
-        "expires_at": time.time() + 25,
-    }
+    request = ArtifactViewCommand(
+        type="artifact_view_command",
+        command_id=command_id,
+        viewer_id=viewer_id,
+        conversation_id=conversation_id,
+        artifact_id=target.artifact_id,
+        kind=target.kind,
+        component_id=target.component_id,
+        incarnation=str(target.incarnation),
+        interaction_revision=target.interaction_revision,
+        definition_hash=target.definition_hash,
+        current_view=target.current_view,
+        updated_at=target.updated_at,
+        sequence=sequence,
+        operation=operation,
+        arguments=arguments,
+        expires_at=time.time() + 25,
+    )
     await redis.set(_key(tenant, "request", command_id), json.dumps(request), ex=30)
     return request
 

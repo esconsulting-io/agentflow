@@ -4,7 +4,7 @@ Question API endpoints for structured ask_question responses.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
@@ -43,7 +43,7 @@ async def respond_to_question(
     response_data: QuestionResponseRequest,
     question_id: str = Path(..., description="Question request ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> dict[str, Any]:
+) -> QuestionAnswerReceipt:
     """
     Answer a structured question, or skip a live blocking request.
 
@@ -74,9 +74,9 @@ async def respond_to_question(
     if not success:
         raise HTTPException(status_code=404, detail="Question request not found, expired, or already processed")
 
-    return {
-        "success": True,
-        "question_id": question_id,
-        "responder": current_user.user_id,
-        "status": "skipped" if skipped else "answered",
-    }
+    return QuestionAnswerReceipt(
+        success=True,
+        question_id=question_id,
+        responder=current_user.user_id,
+        status="skipped" if skipped else "answered",
+    )

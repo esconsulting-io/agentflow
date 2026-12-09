@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Literal
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request
@@ -78,7 +78,7 @@ class SlackEventAcknowledgement(BaseModel):
 
 
 @router.post("/events", response_model=SlackChallengeResponse | SlackEventAcknowledgement)
-async def receive_slack_event(request: Request) -> dict[str, Any]:
+async def receive_slack_event(request: Request) -> SlackChallengeResponse | SlackEventAcknowledgement:
     body = await _verified_slack_body(request, signing_secret=_signing_secret())
     payload = parse_slack_json_body(body)
 
@@ -87,12 +87,12 @@ async def receive_slack_event(request: Request) -> dict[str, Any]:
         challenge = payload.get("challenge")
         if not isinstance(challenge, str) or not challenge:
             raise HTTPException(status_code=400, detail="Slack URL verification challenge is missing.")
-        return {"challenge": challenge}
+        return SlackChallengeResponse(challenge=challenge)
     if callback_type != "event_callback":
-        return {"ok": True}
+        return SlackEventAcknowledgement(ok=True)
 
     await get_slack_http_dispatcher().enqueue_event_callback(payload)
-    return {"ok": True}
+    return SlackEventAcknowledgement(ok=True)
 
 
 @router.post("/interactivity")
@@ -112,7 +112,7 @@ async def receive_tenant_slack_event(
     tenant_id: str,
     request: Request,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
-) -> dict[str, Any]:
+) -> SlackChallengeResponse | SlackEventAcknowledgement:
     tenant = _validated_tenant_path(tenant_id)
     signing_secret = await get_slack_integration_service(bot_id).get_app_signing_secret(tenant_id=tenant)
     body = await _verified_slack_body(request, signing_secret=signing_secret, tenant_id=tenant)
@@ -123,12 +123,12 @@ async def receive_tenant_slack_event(
         challenge = payload.get("challenge")
         if not isinstance(challenge, str) or not challenge:
             raise HTTPException(status_code=400, detail="Slack URL verification challenge is missing.")
-        return {"challenge": challenge}
+        return SlackChallengeResponse(challenge=challenge)
     if callback_type != "event_callback":
-        return {"ok": True}
+        return SlackEventAcknowledgement(ok=True)
 
     await get_slack_http_dispatcher(bot_id).enqueue_event_callback(payload, tenant)
-    return {"ok": True}
+    return SlackEventAcknowledgement(ok=True)
 
 
 @router.post("/tenants/{tenant_id}/interactivity", name="receive_tenant_slack_interactivity")

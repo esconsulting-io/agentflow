@@ -1,6 +1,6 @@
 """Conservative final-turn selection for connection-owned snapshot projection."""
 
-from typing import Any
+from collections.abc import Mapping
 
 from framework.database._conversation_recovery_mixin import ConversationRecoverySource
 from framework.database.base import (
@@ -34,20 +34,39 @@ def tail_scope(parts: list[ConversationPartData]) -> tuple[str, int, str] | None
     return anchor.id, anchor.seq, root
 
 
+def _snapshot_scope(value: object) -> tuple[str, int, str] | None:
+    """The ``tail_scope`` a previous snapshot recorded, or None when it recorded none."""
+    match value:
+        case (str() as anchor_id, int() as anchor_seq, str() as root):
+            return anchor_id, anchor_seq, root
+        case _:
+            return None
+
+
 def incremental_tail_parts(
-    source: ConversationRecoverySource, previous: dict[str, Any] | None, controls: dict[str, Any]
+    source: ConversationRecoverySource, previous: Mapping[str, object] | None, controls: Mapping[str, object]
 ) -> list[ConversationPartData] | None:
+    """The final turn's parts when only it changed since ``previous``; None to project the whole conversation.
+
+    ``previous`` is the last emitted snapshot (its ``_projection_*``, ``_recovery_source`` and ``_tail_scope`` keys)
+    and ``controls`` the projection controls this snapshot is built with.
+    """
     if previous is None or previous.get("_projection_controls") != controls or source.changed_metric_ids:
         return None
     preceding_source = previous.get("_recovery_source")
-    if preceding_source is None or preceding_source.trace_references != source.trace_references:
+    if (
+        not isinstance(preceding_source, ConversationRecoverySource)
+        or preceding_source.trace_references != source.trace_references
+    ):
         return None
-    scope = previous.get("_tail_scope")
+    scope = _snapshot_scope(previous.get("_tail_scope"))
     if scope is None:
         return None
-    if any(
-        run["status"] in CONVERSATION_RUN_OPEN_STATUSES and run.get("root_call_id") != scope[2]
-        for run in controls["runs"]
+    runs = controls["runs"]
+    if not isinstance(runs, list) or any(
+        not isinstance(run, Mapping)
+        or (run["status"] in CONVERSATION_RUN_OPEN_STATUSES and run.get("root_call_id") != scope[2])
+        for run in runs
     ):
         return None
     if any(
@@ -61,7 +80,12 @@ def incremental_tail_parts(
     current = [part for part in source.hydrated_parts if part.seq >= scope[1]]
     if tail_scope(current) != scope:
         return None
-    old_ids = {part.id for part in previous["_projection_parts"].values() if part.seq >= scope[1]}
+    projected_parts = previous["_projection_parts"]
+    if not isinstance(projected_parts, Mapping):
+        return None
+    old_ids = {
+        part.id for part in projected_parts.values() if isinstance(part, ConversationPartData) and part.seq >= scope[1]
+    }
     if source.changed_part_ids - old_ids - {part.id for part in current}:
         return None
     return current

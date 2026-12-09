@@ -18,6 +18,7 @@ in case a future template includes user-provided fragments.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import re
 from typing import Any
 
@@ -106,19 +107,19 @@ def _get_env() -> Environment:
     return _env
 
 
-def _has_any(fields: tuple[str, ...], values: dict[str, Any]) -> bool:
+def _has_any(fields: tuple[str, ...], values: Mapping[str, object]) -> bool:
     return any(has_brand_value(values.get(field)) for field in fields)
 
 
-def _has_company_reference_data(profile: dict[str, Any]) -> bool:
+def _has_company_reference_data(profile: Mapping[str, object]) -> bool:
     return _has_any(_COMPANY_REFERENCE_PROFILE_FIELDS, profile)
 
 
-def _has_visual_reference_data(profile: dict[str, Any], assets: dict[str, Any]) -> bool:
+def _has_visual_reference_data(profile: Mapping[str, object], assets: dict[str, Any]) -> bool:
     return _has_any(_VISUAL_REFERENCE_PROFILE_FIELDS, profile) or _has_any(_VISUAL_REFERENCE_ASSET_FIELDS, assets)
 
 
-def _should_render_file(path: str, profile: dict[str, Any], assets: dict[str, Any]) -> bool:
+def _should_render_file(path: str, profile: Mapping[str, object], assets: dict[str, Any]) -> bool:
     normalized = path.replace("\\", "/")
     if normalized == "references/company-context.md":
         return _has_company_reference_data(profile)
@@ -128,7 +129,7 @@ def _should_render_file(path: str, profile: dict[str, Any], assets: dict[str, An
 
 
 def render_brand_reference(
-    path: str, profile: dict[str, Any], assets: dict[str, Any], default: SkillDefault
+    path: str, profile: Mapping[str, object], assets: dict[str, Any], default: SkillDefault
 ) -> str | None:
     template = default.files.get(path)
     if template is None or not _should_render_file(path, profile, assets):
@@ -137,7 +138,7 @@ def render_brand_reference(
 
 
 def render_brand_skill(
-    profile: dict[str, Any],
+    profile: Mapping[str, object],
     assets: dict[str, Any] | None,
     default: SkillDefault,
 ) -> tuple[str, dict[str, str]]:
