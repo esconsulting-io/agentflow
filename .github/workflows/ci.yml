@@ -392,22 +392,21 @@ jobs:
       - name: Check extension, transport, streaming and tool type contracts
         run: uv run pyright --project pyright-contracts.json
 
+  # tests/unit and tests/component in ONE job across pytest-xdist workers: one environment sync and one check
+  # instead of a shard matrix. These tests use no services, so workers share nothing but the machine.
   test-unit:
-    name: test / unit shard ${{ matrix.shard_number }}
+    name: test / unit
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
+    timeout-minutes: 20
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        # The unit shard count is the length of this list; the run step and
-        # the report merge read it back through strategy.job-total.
-        shard_number: [1, 2, 3, 4]
     env:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
+      # One worker per core. Fork pull requests get a 4-core GitHub runner.
+      WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '8' || '4' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -416,30 +415,31 @@ jobs:
 
       - uses: ./.github/actions/test-environment
 
-      - name: Run isolated unit shard
+      - name: Run unit and component tests across ${{ env.WORKERS }} workers
         env:
           CI_TEST_SHARD: unit
           # C30 gate: unit and component runs must ignore a configured database. Port 1 refuses, so any
-          # attempt to provision or connect fails the shard instead of passing against a developer's server.
+          # attempt to provision or connect fails the run instead of passing against a developer's server.
           DATABASE_URL: postgresql+asyncpg://unreachable@127.0.0.1:1/unreachable
-          CI_UNIT_SHARD_INDEX: ${{ strategy.job-index }}
-          CI_UNIT_SHARD_TOTAL: ${{ strategy.job-total }}
-          CI_REPORT_DIR: test-reports/unit-${{ matrix.shard_number }}
+          CI_UNIT_SHARD_INDEX: '0'
+          CI_UNIT_SHARD_TOTAL: '1'
+          CI_REPORT_DIR: test-reports/unit
           # Pull requests collect line coverage for Bugspray's merge risk check; the test job combines it.
-          COVERAGE_FILE: test-reports/unit-${{ matrix.shard_number }}/.coverage
+          COVERAGE_FILE: test-reports/unit/.coverage
           CI_COVERAGE_ARGS: ${{ github.event_name == 'pull_request' && '--cov --cov-report=' || '' }}
         run: |
           mkdir -p "$CI_REPORT_DIR"
-          echo "$CI_UNIT_SHARD_TOTAL" > "$CI_REPORT_DIR/unit-shard-total"
+          start=$SECONDS
           # shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
-          uv run bash scripts/run_ci_tests.sh $CI_COVERAGE_ARGS
+          uv run bash scripts/run_ci_tests.sh -n "$WORKERS" --dist worksteal $CI_COVERAGE_ARGS
+          echo "Unit and component tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload unit shard reports
+      - name: Upload unit reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ci-test-reports-unit-${{ matrix.shard_number }}
-          path: test-reports/unit-${{ matrix.shard_number }}
+          name: ci-test-reports-unit
+          path: test-reports/unit
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 14
@@ -631,19 +631,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          mapfile -t unit_totals < <(cat test-reports/shards/ci-test-reports-unit-*/unit-shard-total | sort -u)
-          if (( ${#unit_totals[@]} != 1 )); then
-            echo "::error::Unit shards disagree on or never recorded their shard count: ${unit_totals[*]:-none}."
-            exit 1
-          fi
-          if [[ ! -f test-reports/shards/ci-test-reports-integration/pytest-junit.xml ]]; then
-            echo "::error::The integration job recorded no JUnit report."
-            exit 1
-          fi
-          expected_reports=$(( unit_totals[0] + 1 ))
+          for job in unit integration; do
+            if [[ ! -f "test-reports/shards/ci-test-reports-${job}/pytest-junit.xml" ]]; then
+              echo "::error::The ${job} job recorded no JUnit report."
+              exit 1
+            fi
+          done
           mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
-          if (( ${#junit_reports[@]} != expected_reports )); then
-            echo "::error::Expected ${expected_reports} JUnit reports (${unit_totals[0]} unit, 1 integration), found ${#junit_reports[@]}."
+          if (( ${#junit_reports[@]} != 2 )); then
+            echo "::error::Expected 2 JUnit reports (unit, integration), found ${#junit_reports[@]}."
             exit 1
           fi
 
