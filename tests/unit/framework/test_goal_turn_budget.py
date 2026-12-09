@@ -130,7 +130,7 @@ async def test_daily_budget_records_needs_reply_waiting_checkpoint_and_uses_roll
     assert result is waiting
     count_turns.assert_awaited_once_with(
         snapshot.goal.conversation_id,
-        since=_NOW - timedelta(hours=24),
+        since=_NOW.replace(tzinfo=timezone.utc) - timedelta(hours=24),
         exclude_root_call_id=root_call_id,
         exclude_seed_part_id=None,
     )

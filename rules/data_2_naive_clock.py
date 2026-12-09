@@ -31,7 +31,7 @@ RULE = Rule(
     id="DATA-2/naive-clock",
     title="UTC-naive clock helper",
     detector=Visitor(check),
-    mode="ratchet",
+    mode="block",
     scope=PRODUCTION.but(exclude=sorted(_OWNERS)),
     fix=(
         "Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / "

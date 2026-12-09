@@ -69,7 +69,7 @@ from framework.services.execution_contract import (
 from framework.services.execution_service import ExecutionService
 from framework.services.retained_run_cancellation import stop_retained_run
 from framework.services.system_events import SystemEventKind, write_system_event
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
@@ -215,10 +215,10 @@ async def _record_user_cancellation_event(
     the in-memory synthesized pill is the only surviving signal.
     """
     try:
-        now = utc_now_naive()
+        now = utc_now_aware()
         scope_label = _SCOPE_LABELS.get(scope, scope)
         actor_label = "A tenant admin" if authority == "tenant_admin" else "User"
-        body = f"{actor_label} cancelled the in-flight {scope_label} at {now.isoformat()} UTC."
+        body = f"{actor_label} cancelled the in-flight {scope_label} at {now.isoformat()}."
         if cancelled_call_ids:
             body += f" Cancelled call IDs: {', '.join(cancelled_call_ids)}."
         trigger_display = f"{actor_label} cancelled {scope_label}"

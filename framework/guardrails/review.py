@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 from framework.database.base import ConversationRunData
 from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE, GUARDRAIL_CLEAR_STATE, GuardrailEvaluationStatus
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 _STATUS_PRIORITY: dict[str, int] = {
     GuardrailEvaluationStatus.CAUTION: 1,
@@ -77,7 +77,7 @@ def build_guardrail_evaluation_record(
         "status": status,
         "guardrail_ids": list(guardrail_ids),
         "latency_ms": latency_ms,
-        "evaluated_at": utc_now_naive().isoformat(),
+        "evaluated_at": utc_now_aware().isoformat(),
     }
     if stage is not None:
         record["stage"] = stage

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -885,8 +885,8 @@ async def test_cancel_execution_event_part_id_is_deterministic_within_millisecon
     cancellation_harness["is_call_active_map"][call_id] = [False, False]
     cancellation_harness["parts_by_call_id"][call_id] = "conv-idempotent"
 
-    fixed_now = datetime(2026, 5, 14, 12, 34, 56, 789000)
-    monkeypatch.setattr(cancellation_endpoints, "utc_now_naive", lambda: fixed_now)
+    fixed_now = datetime(2026, 5, 14, 12, 34, 56, 789000, tzinfo=timezone.utc)
+    monkeypatch.setattr(cancellation_endpoints, "utc_now_aware", lambda: fixed_now)
 
     first = await asgi_client.post(f"/api/v1/cancel/{call_id}")
     second = await asgi_client.post(f"/api/v1/cancel/{call_id}")
@@ -912,12 +912,12 @@ async def test_cancel_execution_event_part_id_distinguishes_across_milliseconds(
 
     fixed_times = iter(
         [
-            datetime(2026, 5, 14, 12, 34, 56, 100000),
-            datetime(2026, 5, 14, 12, 34, 56, 101000),
+            datetime(2026, 5, 14, 12, 34, 56, 100000, tzinfo=timezone.utc),
+            datetime(2026, 5, 14, 12, 34, 56, 101000, tzinfo=timezone.utc),
         ]
     )
 
-    monkeypatch.setattr(cancellation_endpoints, "utc_now_naive", lambda: next(fixed_times))
+    monkeypatch.setattr(cancellation_endpoints, "utc_now_aware", lambda: next(fixed_times))
 
     first = await asgi_client.post(f"/api/v1/cancel/{call_id}")
     second = await asgi_client.post(f"/api/v1/cancel/{call_id}")

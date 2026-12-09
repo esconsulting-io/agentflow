@@ -30,9 +30,9 @@ async def _record_and_capture_body(monkeypatch: pytest.MonkeyPatch, cancelled_ca
 async def test_cancellation_body_marks_timestamp_as_utc(monkeypatch: pytest.MonkeyPatch) -> None:
     body = await _record_and_capture_body(monkeypatch, ["call_1", "call_2"])
 
-    # The stored timestamp is naive; the replayed body must carry an explicit
-    # timezone marker so the model does not read it as local time.
-    assert " UTC." in body
+    # The replayed body must carry an explicit UTC offset so the model does not
+    # read the timestamp as local time.
+    assert "+00:00." in body
     assert "Cancelled call IDs: call_1, call_2." in body
 
 
@@ -40,4 +40,4 @@ async def test_cancellation_body_omits_call_ids_clause_when_empty(monkeypatch: p
     body = await _record_and_capture_body(monkeypatch, [])
 
     assert "Cancelled call IDs" not in body
-    assert body.endswith(" UTC.")
+    assert body.endswith("+00:00.")

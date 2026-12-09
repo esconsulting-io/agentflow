@@ -34,7 +34,7 @@ from framework.guardrails.prompt_block import PromptGuardrailJob
 from framework.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY, claim_block_application
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.guardrail_conversations import (
     bound_session_tenant,
     conversation_messages,
@@ -246,9 +246,9 @@ async def test_recovered_guardrail_worker_cannot_later_replace_the_answer(
         assert snapshot.metadata["guardrails"]["evaluations"][PROMPT_BACKGROUND_EVALUATION_KEY]["status"] == (
             GuardrailEvaluationStatus.BLOCK_APPLYING
         )
-        future = utc_now_naive() + settlement.STALE_SETTLEMENT_AFTER + timedelta(minutes=1)
+        future = utc_now_aware() + settlement.STALE_SETTLEMENT_AFTER + timedelta(minutes=1)
         with monkeypatch.context() as clock:
-            clock.setattr(settlement, "utc_now_naive", lambda: future)
+            clock.setattr(settlement, "utc_now_aware", lambda: future)
             assert await settlement.recover_stale_settlements([snapshot]) is True
         versions = await conversation_versions(turn.conversation_id)
         allow_replace.set()

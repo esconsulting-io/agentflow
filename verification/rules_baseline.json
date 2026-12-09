@@ -140,13 +140,6 @@
       "tools/youtube/client_singleton.py": 1
     },
     "CONN-3/http-client-waived": {},
-    "DATA-2/naive-clock": {
-      "app/endpoints/cancellation.py": 1,
-      "framework/guardrails/review.py": 1,
-      "framework/guardrails/settlement.py": 4,
-      "framework/services/goal_background_run_guard.py": 1
-    },
-    "DATA-2/naive-clock-waived": {},
     "DATA-4/tenant-column": {
       "client_request_cancellation_fences.tenant_id": 1,
       "conversation_runs.retained_stop_tenant_id": 1,

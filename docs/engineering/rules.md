@@ -29,7 +29,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
-| [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | ratchet | visitor |
+| [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | block | visitor |
 | [DATA-3/promoted-jsonb-key](#data_3_promoted_jsonb_key) | SQL reads a JSONB key promoted to a column | block | visitor |
 | [DATA-4/tenant-column](#data_4_tenant_column) | tenant identity column in the tenant schema outside the provenance allowlist | ratchet | script |
 | [DATA-4/tenant-filter](#data_4_tenant_filter) | SQL filter on a tenant identity column inside a tenant database | ratchet | visitor |
@@ -1433,10 +1433,10 @@ class Tool:
 
 ## DATA-2/naive-clock: UTC-naive clock helper
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/data_2_naive_clock.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/clock.py, framework/utils/datetime_utils.py
-- Waiver: `# allow[DATA-2/naive-clock:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[DATA-2/naive-clock:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host.
 - Fix: Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / `as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another.
 - Good example in the tree: `framework/services/outbox_handlers.py:220`

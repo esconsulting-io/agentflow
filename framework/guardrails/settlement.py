@@ -19,7 +19,7 @@ from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import bounded_gather
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 
 logger = get_logger()
 
@@ -58,7 +58,7 @@ async def claim_block_application(run_id: str | None) -> bool:
     """Move ``block_pending`` to ``block_applying``; a run without a record has nothing to fence."""
     if run_id is None:
         return True
-    started_at = utc_now_naive().isoformat()
+    started_at = utc_now_aware().isoformat()
     return await _transition(
         run_id,
         expected=GuardrailEvaluationStatus.BLOCK_PENDING,
@@ -77,7 +77,7 @@ async def renew_block_application(run_id: str | None) -> bool:
     return await _transition(
         run_id,
         expected=GuardrailEvaluationStatus.BLOCK_APPLYING,
-        updates={"apply_heartbeat_at": utc_now_naive().isoformat()},
+        updates={"apply_heartbeat_at": utc_now_aware().isoformat()},
     )
 
 
@@ -131,15 +131,13 @@ def _settlement_activity_at(record: Mapping[str, Any]) -> datetime:
     value = record[key]
     if not isinstance(value, str):
         raise ValueError(f"Guardrail settlement {key} must be an ISO timestamp")
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is not None:
-        raise ValueError(f"Guardrail settlement {key} must be naive UTC")
-    return parsed
+    # Records written before CQ-038 carry naive UTC wall-clock strings; newer ones carry the +00:00 offset.
+    return as_utc_aware(datetime.fromisoformat(value))
 
 
 async def _recover_stale_settlement(run: ConversationRunData) -> bool:
     record = _pending_record(run)
-    if record is None or utc_now_naive() - _settlement_activity_at(record) <= STALE_SETTLEMENT_AFTER:
+    if record is None or utc_now_aware() - _settlement_activity_at(record) <= STALE_SETTLEMENT_AFTER:
         return False
     if run.root_call_id is not None and not await wait_for_call_inactive(
         run.root_call_id, timeout=0.0, poll_interval=0.05
@@ -153,7 +151,7 @@ async def _recover_stale_settlement(run: ConversationRunData) -> bool:
             "status": GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED,
             "error_type": "GuardrailSettlementInterrupted",
             "error_message": "Guardrail settlement was interrupted after cancellation and could not be resumed.",
-            "recovered_at": utc_now_naive().isoformat(),
+            "recovered_at": utc_now_aware().isoformat(),
         },
     )
     if recovered:
