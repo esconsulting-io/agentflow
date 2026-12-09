@@ -4,6 +4,7 @@ Candidate writes/repeated slots and catalog visibility/counts live in the named
 integration suites; see docs/agent-lab-provenance.md for regression ownership.
 """
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import importlib
@@ -67,6 +68,7 @@ from framework.services.agent_lab_conversations import (
 from framework.services.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tool_service import ToolData
+from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 
 agent_lab_origin_migration = importlib.import_module("migrations.versions.0104_agent_lab_origin_types")
@@ -80,17 +82,45 @@ def _assignment_snapshots(**counts: int) -> dict[str, int]:
     return counts
 
 
+@asynccontextmanager
+async def _no_created_agents_session():
+    """A database session in which no active agent was promoted from the Lab session."""
+    rows = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+    yield SimpleNamespace(execute=AsyncMock(return_value=rows))
+
+
 @pytest.fixture
-def message_transaction_boundary(monkeypatch):
-    """PG owns the configuration lock/commit; these units own message projection and title orchestration."""
-    from app.endpoints import agent_lab
+def message_transaction_boundary(monkeypatch) -> AsyncMock:
+    """PG owns the configuration lock, request dedup read and lane enqueue; these units own message projection.
 
-    async def persist(conversation, **message):
-        for key in ("principal", "request_id", "request_claims"):
-            message.pop(key, None)
-        return await agent_lab._persist_agent_lab_message(session_id=conversation.id, **message)
+    Title generation is a no-op unless a test installs its own title fakes. Returns the lane enqueue.
+    """
+    session = SimpleNamespace(scalar=AsyncMock(return_value=None))
 
-    monkeypatch.setattr(agent_lab, "_persist_current_agent_lab_message", persist)
+    @asynccontextmanager
+    async def transaction():
+        yield session
+
+    session.begin = transaction
+
+    @asynccontextmanager
+    async def session_factory():
+        yield session
+
+    enqueue_lane = AsyncMock()
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_database",
+        AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory)),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.lock_candidate_configuration", AsyncMock())
+    monkeypatch.setattr("app.endpoints.agent_lab.enqueue_lane_in_session", enqueue_lane)
+    monkeypatch.setattr("app.endpoints.agent_lab.notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.conversation_title_store.reset_auto_title", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.generate_title_background", Mock())
+    monkeypatch.setattr("app.endpoints.agent_lab.fire_and_forget", Mock())
+    return enqueue_lane
 
 
 @pytest.fixture(autouse=True)
@@ -501,7 +531,7 @@ async def test_candidate_mutations_reject_sent_prompts_and_original_seed_slot(mo
         seeded=False,
     )
     sent_part = _seed_message_part([])
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    require_access = serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=[sent_part]),
@@ -510,6 +540,8 @@ async def test_candidate_mutations_reject_sent_prompts_and_original_seed_slot(mo
     with pytest.raises(HTTPException) as sent_error:
         await _require_configurable_agent_lab_session("conv_lab", "auth0|user")
     assert sent_error.value.status_code == 409
+    assert sent_error.value.detail == "Agent Lab candidates can only be changed before comparison prompts are sent"
+    require_access.assert_awaited_once_with("conv_lab", "auth0|user", required_access_level="editor")
 
     seeded_conversation = _mutation_conversation(
         [_mutation_candidate("main"), _mutation_candidate("research")],
@@ -518,15 +550,9 @@ async def test_candidate_mutations_reject_sent_prompts_and_original_seed_slot(mo
             CandidateConversation(candidate_id="research", conversation_id="lane-research"),
         ],
     )
+    serve_agent_lab_sessions(monkeypatch, seeded_conversation)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab._require_configurable_agent_lab_session",
-        AsyncMock(
-            return_value=(
-                seeded_conversation,
-                seeded_conversation.metadata[AGENT_LAB_METADATA_KEY],
-                [],
-            )
-        ),
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts", AsyncMock(return_value=[])
     )
     with pytest.raises(HTTPException) as baseline_error:
         await remove_agent_lab_candidate(
@@ -537,6 +563,7 @@ async def test_candidate_mutations_reject_sent_prompts_and_original_seed_slot(mo
             ),
         )
     assert baseline_error.value.status_code == 409
+    assert baseline_error.value.detail == "The original Agent Lab response is read-only"
 
 
 def _strict_response_format() -> dict[str, object]:
@@ -725,10 +752,7 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
     )
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab._require_agent_lab_session",
-        AsyncMock(return_value=conversation),
-    )
+    serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
@@ -800,10 +824,7 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
     )
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab._require_agent_lab_session",
-        AsyncMock(return_value=conversation),
-    )
+    serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
@@ -832,8 +853,7 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
         update_conversation,
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab._session_messages",
-        AsyncMock(return_value=([], None)),
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts", AsyncMock(return_value=[])
     )
 
     await update_agent_lab_candidate_overrides(
@@ -875,10 +895,7 @@ async def test_update_candidate_overrides_rejects_candidate_outside_session(monk
         updated_at=now,
         is_active=True,
     )
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab._require_agent_lab_session",
-        AsyncMock(return_value=conversation),
-    )
+    serve_agent_lab_sessions(monkeypatch, conversation)
     update_conversation = AsyncMock()
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.update_conversation",
@@ -1295,22 +1312,19 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
         "app.endpoints.agent_lab.get_agent_lab_run_states",
         AsyncMock(return_value={("conv_lane_main", "labmsg_one_0"): AgentLabRunState(run_status, run_error)}),
     )
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    require_access = serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=[message_part]),
     )
-    schedule_title_generation = AsyncMock()
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab._schedule_agent_lab_title_generation",
-        schedule_title_generation,
-    )
+    schedule_title_generation = Mock()
+    monkeypatch.setattr("app.endpoints.agent_lab.fire_and_forget", schedule_title_generation)
     from framework.models.evaluation_lab import EvaluationLabRunReference
 
     references = [
         EvaluationLabRunReference(run_id="eval-validation", scope="question_set", candidate_ids=["agent-main"])
     ]
-    monkeypatch.setattr("app.endpoints.agent_lab._created_agents_for_session", AsyncMock(return_value=[]))
+    monkeypatch.setattr("app.endpoints.agent_lab.get_async_session", _no_created_agents_session)
     saved_runs = AsyncMock(return_value=references)
     monkeypatch.setattr(
         "framework.services.evaluation_run_service.EvaluationRunService.list_lab_evaluations", saved_runs
@@ -1323,8 +1337,10 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
     assert lane.error_info == run_error
     assert session.evaluation_runs == references
     assert session.evaluation_source.run_id == "eval-original"
+    assert session.created_agents == []
     saved_runs.assert_awaited_once_with(session_id="conv_lab")
-    schedule_title_generation.assert_not_awaited()
+    require_access.assert_awaited_once_with("conv_lab", "auth0|user", required_access_level="viewer")
+    schedule_title_generation.assert_not_called()
 
 
 async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispatch(monkeypatch):
@@ -1399,8 +1415,9 @@ async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispa
     )
 
 
-@pytest.mark.usefixtures("message_transaction_boundary")
-async def test_create_message_returns_timezone_aware_created_at(monkeypatch, lab_attachment):
+async def test_create_message_returns_timezone_aware_created_at(
+    monkeypatch, lab_attachment, message_transaction_boundary
+):
     now = datetime.utcnow()
     session = ConversationData(
         id="conv_lab",
@@ -1438,13 +1455,7 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch, lab
     )
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
-    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
-        assert session_id == "conv_lab"
-        assert user_id == "auth0|user"
-        assert access_level == "editor"
-        return session
-
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    require_access = serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
 
     metadata = AsyncMock(return_value={lab_attachment["file_id"]: lab_attachment})
@@ -1456,7 +1467,12 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch, lab
     )
 
     assert response.message.created_at.endswith("+00:00")
-    assert all(lane.status == "dispatch_pending" for lane in response.message.responses)
+    require_access.assert_awaited_once_with("conv_lab", "auth0|user", required_access_level="editor")
+    assert all(lane.status == "queued" for lane in response.message.responses)
+    assert [call.kwargs["candidate_id"] for call in message_transaction_boundary.await_args_list] == [
+        "agent-main",
+        "agent-research",
+    ]
     persisted_lanes = add_system_event_part.await_args.kwargs["extra_metadata"]["responses"]
     assert persisted_lanes[0]["runtime_overrides"] == {"temperature": 0.2}
     assert add_system_event_part.await_count == 1
@@ -1485,9 +1501,8 @@ async def test_create_message_runs_all_configured_lanes(monkeypatch):
     conversation = _mutation_conversation(candidates, lanes, seeded=False)
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
-    monkeypatch.setattr("app.endpoints.agent_lab._schedule_agent_lab_title_generation", AsyncMock())
 
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every configured lane"),
@@ -1513,9 +1528,8 @@ async def test_create_seeded_message_scope_always_includes_original_lane(monkeyp
     conversation = _mutation_conversation(candidates, lanes, seeded=True)
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
-    monkeypatch.setattr("app.endpoints.agent_lab._schedule_agent_lab_title_generation", AsyncMock())
 
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every seeded lane"),
@@ -1540,7 +1554,7 @@ async def test_create_message_rejects_experiments_over_six_candidates(monkeypatc
     ]
     conversation = _mutation_conversation(candidates, lanes, seeded=False)
 
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(
         "app.agent_lab_sessions.available_agent_lab_agent_ids",
         AsyncMock(return_value={candidate.agent_id for candidate in candidates}),
@@ -1595,12 +1609,6 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
     scheduled = []
     warnings = []
 
-    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
-        assert session_id == "conv_lab"
-        assert user_id == "auth0|user"
-        assert access_level == "editor"
-        return session
-
     async def fake_generate_title_background(conversation_id, seed_message, *, budget_context):
         _ = budget_context
         generated_titles.append((conversation_id, seed_message))
@@ -1615,7 +1623,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
     reset_title = AsyncMock(return_value=True)
 
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    require_access = serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
     monkeypatch.setattr("app.endpoints.agent_lab.conversation_title_store.reset_auto_title", reset_title)
     monkeypatch.setattr("app.endpoints.agent_lab.generate_title_background", fake_generate_title_background)
@@ -1628,6 +1636,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
 
+    require_access.assert_awaited_once_with("conv_lab", "auth0|user", required_access_level="editor")
     reset_title.assert_awaited_once_with("conv_lab")
     assert len(scheduled) == 1
     coro, description, on_error = scheduled[0]
@@ -1690,14 +1699,11 @@ async def test_create_message_keeps_manual_title(monkeypatch):
         is_active=True,
     )
 
-    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
-        return session
-
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
     update_conversation = AsyncMock(return_value=None)
     fire_and_forget = Mock()
 
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.fire_and_forget", fire_and_forget)
@@ -1732,10 +1738,7 @@ async def test_create_message_rejects_invalid_lane_count_before_persisting(monke
     )
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
-    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
-        return session
-
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -1900,7 +1903,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
     if summary_location == "effective":
         effective = AgentLabEffectiveConfig(runtime_overrides={"reasoning_summary": "detailed"})
         part.extra_metadata["responses"][0]["effective_config"] = effective.model_dump(mode="json")
-        monkeypatch.setattr(agent_lab, "_resolve_agent_lab_effective_config", AsyncMock(return_value=effective))
+        _stub_agent_lab_override_validation(monkeypatch, "openai/gpt-5.4")
     db = SimpleNamespace(
         get_agent=AsyncMock(return_value=source),
         get_skills=AsyncMock(return_value=[]),
@@ -1909,7 +1912,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
         list_agent_guardrail_instances=AsyncMock(return_value=[]),
     )
     create = AsyncMock(return_value=AgentConfig(id="promoted", name="Promoted", description="Tested agent"))
-    monkeypatch.setattr(agent_lab, "_require_agent_lab_session", AsyncMock(return_value=session))
+    serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr(agent_lab, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_part", AsyncMock(return_value=part))
     monkeypatch.setattr(
@@ -2017,16 +2020,12 @@ async def test_update_candidate_overrides_validates_reasoning_and_preserves_type
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "xai/grok-4-1-fast-non-reasoning"}))
     )
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab._require_agent_lab_session",
-        AsyncMock(return_value=conversation),
-    )
+    serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr("app.agent_lab_sessions.require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     _stub_agent_lab_override_validation(monkeypatch, "xai/grok-4-1-fast-non-reasoning")
     update_conversation = AsyncMock(return_value=conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab._session_messages", AsyncMock(return_value=([], None)))
 
     with pytest.raises(ReasoningNotSupportedError, match="cannot prove support for explicit reasoning controls"):
         await update_agent_lab_candidate_overrides(
@@ -2058,25 +2057,29 @@ def lab_attachment():
 
 
 async def test_lab_attachment_authorization_precedes_prompt_persistence(monkeypatch, lab_attachment):
-    principal = SimpleNamespace(user_id="test-user")
-    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=SimpleNamespace()))
-    monkeypatch.setattr("app.agent_lab_sessions.require_writable_agent_lab_session", AsyncMock())
-    monkeypatch.setattr(
-        "app.agent_lab_sessions.stored_candidates", lambda _: [SimpleNamespace(id="lane", runtime_overrides=None)]
+    principal = SimpleNamespace(user_id="auth0|user")
+    conversation = _mutation_conversation(
+        [_mutation_candidate("main")],
+        [CandidateConversation(candidate_id="main", conversation_id="lane-main")],
+        seeded=False,
     )
+    serve_agent_lab_sessions(monkeypatch, conversation)
     authorize = AsyncMock(side_effect=HTTPException(status_code=404, detail="Attachment not found"))
-    persist = AsyncMock()
+    lock_configuration = AsyncMock()
+    add_system_event_part = AsyncMock()
     monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", authorize)
-    monkeypatch.setattr("app.endpoints.agent_lab._persist_current_agent_lab_message", persist)
+    monkeypatch.setattr("app.endpoints.agent_lab.lock_candidate_configuration", lock_configuration)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
     with pytest.raises(HTTPException) as error:
         await create_agent_lab_message(
             AgentLabCreateMessageRequest(message="Inspect", attachment_ids=[lab_attachment["file_id"]]),
-            "lab",
+            "conv_lab",
             principal,
         )
     assert error.value.status_code == 404
     authorize.assert_awaited_once_with([lab_attachment["file_id"]], principal)
-    persist.assert_not_awaited()
+    lock_configuration.assert_not_awaited()
+    add_system_event_part.assert_not_awaited()
 
 
 @pytest.mark.parametrize("attachment_ids", [["bad-id"], ["94ac076b-2cf1-4774-9f81-fabbdce424ef"] * 2])
@@ -2166,9 +2169,15 @@ async def test_owner_can_delete_lab_even_when_source_configuration_is_read_only(
     delete = AsyncMock(return_value=True)
     monkeypatch.setattr(conversations, "require_conversation_access", access)
     monkeypatch.setattr(conversations.ConversationService, "delete_conversation", delete)
+    lab = _mutation_conversation(
+        [_mutation_candidate("main")],
+        [CandidateConversation(candidate_id="main", conversation_id="lane-main")],
+        seeded=False,
+    ).model_copy(update={"id": "session"})
+    monkeypatch.setattr(conversations.ConversationService, "get_conversation", AsyncMock(return_value=lab))
     monkeypatch.setattr(
-        conversations,
-        "_require_conversation_mutation_access",
+        agent_lab_sessions,
+        "require_writable_agent_lab_conversation",
         AsyncMock(side_effect=AssertionError("Configuration immutability must not prevent erasure")),
     )
     if denied:

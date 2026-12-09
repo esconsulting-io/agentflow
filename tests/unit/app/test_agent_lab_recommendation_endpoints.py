@@ -18,6 +18,7 @@ from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, 
 from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from framework.services.agent_lab_resource_reads import AgentLabResourceCatalog
 from framework.services.tool_service import ToolData
+from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -361,7 +362,7 @@ async def test_generation_conflict_identifies_the_active_job_without_starting_an
         "attempt": {"id": "active-attempt", "job_id": "active-job", "status": "processing"},
         "proposals": [],
     }
-    monkeypatch.setattr(agent_lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
+    require_access = serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(agent_lab, "expire_agent_lab_recommendation_if_stale", AsyncMock(return_value=False))
     enqueue = AsyncMock()
@@ -380,6 +381,7 @@ async def test_generation_conflict_identifies_the_active_job_without_starting_an
         "details": {"attempt_id": "active-attempt"},
     }
     enqueue.assert_not_awaited()
+    require_access.assert_awaited_once_with(conversation.id, _test_principal().user_id, required_access_level="editor")
     assert agent_lab.agent_lab_auto_state(conversation).attempt.id == "active-attempt"
 
 
@@ -407,12 +409,25 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
         "attempt": {"id": "winning-attempt", "job_id": "winning-job", "status": winning_status},
         "proposals": [],
     }
-    load_session = AsyncMock(side_effect=[conversation, winner])
-    monkeypatch.setattr(agent_lab, "_require_agent_lab_session", load_session)
+    source_user, source_assistant = _source_user(seq=1), _source_assistant(seq=2)
+    _install_evidence_sources(
+        monkeypatch,
+        source_user=source_user,
+        source_assistant=source_assistant,
+        transcript=[source_user, source_assistant],
+        trace={"conversation_id": "source-conversation", "call_count": 0, "calls": []},
+    )
+    read_source_conversation = agent_lab.ConversationService.get_conversation
+    session_reads = iter([conversation, winner])
+
+    async def get_conversation(conversation_id):
+        if conversation_id == conversation.id:
+            return next(session_reads)
+        return await read_source_conversation(conversation_id)
+
+    monkeypatch.setattr(agent_lab.ConversationService, "get_conversation", get_conversation)
     monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(agent_lab, "get_execution_principal", AsyncMock(return_value=_test_principal()))
-    evidence = SimpleNamespace(source_conversation_id="source-conversation", model_dump_json=lambda: "{}")
-    monkeypatch.setattr(agent_lab, "_build_agent_lab_recommendation_evidence", AsyncMock(return_value=evidence))
     monkeypatch.setattr(agent_lab.ConversationService, "add_system_event_part", AsyncMock())
     persist = AsyncMock(side_effect=ValueError("Concurrent state change"))
     monkeypatch.setattr(agent_lab, "update_agent_lab_auto_state", persist)
