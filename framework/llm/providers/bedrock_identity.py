@@ -21,9 +21,13 @@ _TTL_SECONDS = 30.0
 _IDENTITY_STALE_MAX_AGE_SECONDS = 300.0
 _MAX_ENTRIES = 32
 _lock = Lock()
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: under _lock; evicts past _MAX_ENTRIES
 _sessions: OrderedDict[str, tuple[float, Any]] = OrderedDict()
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: under _lock; pruned to _MAX_ENTRIES
 _identities: OrderedDict[str, tuple[float, dict[str, str]]] = OrderedDict()
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: under _lock; one thread per cached identity
 _identity_refreshes: dict[str, Thread] = {}
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: under _lock; evicts past _MAX_ENTRIES
 _credential_presence: OrderedDict[str, tuple[float, bool]] = OrderedDict()
 
 

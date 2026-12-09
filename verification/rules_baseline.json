@@ -60,7 +60,6 @@
       "framework/llm/litellm_service.py": 2,
       "framework/llm/provider_metadata_http.py": 1,
       "framework/llm/provider_model_access.py": 3,
-      "framework/llm/providers/bedrock_identity.py": 4,
       "framework/logging/enhanced_logger.py": 1,
       "framework/mcp/session_pool.py": 1,
       "framework/memory/sleep_time.py": 2,
