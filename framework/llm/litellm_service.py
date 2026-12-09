@@ -3280,7 +3280,7 @@ class LiteLLMService:
                         event="llm.stream.terminal_billing_drain_timeout",
                         data={"model": model, "timeout_seconds": LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT},
                     )
-                except asyncio.CancelledError:
+                except asyncio.CancelledError:  # allow[ASYNC-2/cancel-swallow:process-boundary]: shutdown drain
                     # Shutdown may stop receipt collection. Close the provider
                     # and record unresolved evidence so durable recovery retains
                     # ownership of the charge instead of dropping accounting.

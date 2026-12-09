@@ -189,7 +189,7 @@ async def run(
 ) -> AsyncGenerator[Event, None]:
 ```
 - Streaming by default via async generators
-- Always handle `asyncio.CancelledError` in long operations
+- Never swallow `asyncio.CancelledError`: clean up in its own `except` clause, then `raise` (rule ASYNC-2). A write that must finish goes through `await_cancellation_safe`; owned child tasks are stopped with `cancel_and_drain`
 - Proper `call_id` / `parent_call_id` / `root_call_id` propagation for request lifecycle tracking
 - `cancellation_token` for cooperative cancellation via `asyncio.Event`
 - Reasoning deltas use `EventMetadata(content_type="reasoning")` and stay separate from answer text.

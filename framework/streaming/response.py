@@ -95,13 +95,13 @@ async def _shielded_bounded_cleanup(
     task = asyncio.ensure_future(cleanup)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
-    cancelled = False
+    cancelled: asyncio.CancelledError | None = None
     with anyio.CancelScope(shield=True):
         while not task.done() and (remaining := deadline - loop.time()) > 0:
             try:
                 await asyncio.wait({task}, timeout=remaining)
-            except asyncio.CancelledError:
-                cancelled = True
+            except asyncio.CancelledError as exc:
+                cancelled = cancelled or exc
     if not task.done():
         task.cancel()
         logger.warning(
@@ -115,8 +115,8 @@ async def _shielded_bounded_cleanup(
             event="sse.cleanup_failed",
             data={"step": step, "error_type": type(exc).__name__},
         )
-    if cancelled:
-        raise asyncio.CancelledError
+    if cancelled is not None:
+        raise cancelled
 
 
 SSE_RESPONSE: dict[int | str, dict[str, Any]] = {

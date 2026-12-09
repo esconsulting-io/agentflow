@@ -14,6 +14,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [AF-7/app-dependency-override](#af_7_app_dependency_override) | hand-written override on the shared app | block | visitor |
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
+| [ASYNC-2/cancel-swallow](#async_2_cancel_swallow) | CancelledError caught on its own and not re-raised | block | visitor |
 | [ASYNC-2/cancelled-with-others](#async_2_cancelled_with_others) | cancellation caught with ordinary errors and not re-raised | block | visitor |
 | [ASYNC-2/suppressed-cancellation](#async_2_suppressed_cancellation) | streaming cleanup swallows cancellation | block | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
@@ -430,6 +431,107 @@ def main() -> None:
 
 
 async def serve() -> None: ...
+```
+
+<a id="async_2_cancel_swallow"></a>
+
+## ASYNC-2/cancel-swallow: CancelledError caught on its own and not re-raised
+
+- Mode: block
+- Detector: visitor in `rules/async_2_cancel_swallow.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[ASYNC-2/cancel-swallow:<case>]: <reason>` on the line or the comment line above; allowed cases: `process-boundary`: the last step of a detached shutdown-drained task, where cancellation means shutdown and the handler records what it has and returns. A waiver without an allowed case is debt (a violation).
+- Why: A swallowed CancelledError turns a user stop, a client disconnect or a shutdown into a silent no-op: the task keeps running, TaskGroup and timeout() lose track of it, and the caller never learns it was cancelled.
+- Fix: Let cancellation propagate: catch `asyncio.CancelledError` in its own clause, do the cleanup, then `raise`. A write that must finish even when cancelled goes through `await_cancellation_safe(...)`; owned child tasks are stopped with `cancel_and_drain(...)` (framework.utils.async_tasks). To carry the exception across a task or generator boundary, bind it (`as exc`) and hand it to the owner that re-raises it.
+- Good example in the tree: `framework/agents/agent.py:4831`
+
+Violation (`framework/streaming/example_middleware.py`):
+
+```python
+import asyncio
+
+
+async def wait_for_timeout(seconds: float) -> None:
+    try:
+        await asyncio.sleep(seconds)
+    except asyncio.CancelledError:
+        return
+
+
+async def cleanup_then_continue(step, cleanup) -> None:
+    try:
+        await step()
+    except asyncio.CancelledError:
+        await cleanup()
+
+
+async def flag_only(step) -> bool:
+    try:
+        await step()
+    except asyncio.CancelledError:
+        return False
+    return True
+```
+
+Compliant (`framework/streaming/example_middleware.py`):
+
+```python
+import asyncio
+
+
+async def persist(write, logger) -> None:
+    try:
+        await write()
+    except asyncio.CancelledError:
+        logger.warning("Persist cancelled")
+        raise
+    except ValueError as e:
+        logger.warning(f"Failed to persist: {e}")
+
+
+async def forward(source, queue) -> None:
+    # The exception is handed to the consumer, which re-raises it on its side of the task boundary.
+    try:
+        async for item in source:
+            await queue.put(item)
+    except asyncio.CancelledError as exc:
+        await queue.put(exc)
+
+
+async def deferred(step) -> None:
+    pending: asyncio.CancelledError | None = None
+    try:
+        await step()
+    except asyncio.CancelledError as exc:
+        pending = exc
+    if pending is not None:
+        raise pending
+
+
+async def mixed_is_another_rule(step, logger) -> None:
+    # ASYNC-2/cancelled-with-others owns tuples, BaseException and bare except.
+    try:
+        await step()
+    except (asyncio.CancelledError, ValueError):
+        logger.warning("failed")
+
+
+async def release(claim, finish, logger) -> None:
+    try:
+        await claim()
+    except (asyncio.CancelledError, Exception):
+        try:
+            await finish()
+        except (asyncio.CancelledError, Exception):  # the outer handler re-raises the original failure
+            logger.warning("release interrupted")
+        raise
+
+
+def sync_callback(future) -> None:
+    try:
+        future.result()
+    except asyncio.CancelledError:
+        return
 ```
 
 <a id="async_2_cancelled_with_others"></a>

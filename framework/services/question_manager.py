@@ -225,6 +225,7 @@ class QuestionManager:
         except asyncio.CancelledError:
             if state is not None:
                 await self._cleanup_request(state)
+            raise
 
     async def _peek_redis_response(self, request_id: str) -> QuestionResponse | None:
         """Best-effort read of a mirrored cross-worker response, used to resolve timeout races."""
@@ -373,6 +374,7 @@ class QuestionManager:
         except asyncio.CancelledError:
             if state is not None:
                 await self._cleanup_request(state)
+            raise
 
     async def _mirror_request_and_poll_response_inner(
         self,

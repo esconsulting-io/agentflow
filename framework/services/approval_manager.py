@@ -530,11 +530,9 @@ class ApprovalManager:
         Redis/db error inside _resolve_request) — the finally block is the
         guarantee that the future is set no matter what.
         """
-        try:
-            await asyncio.sleep(timeout_seconds)
-        except asyncio.CancelledError:
-            # Request was resolved normally before the timeout fired.
-            return
+        # A request resolved before the timeout fires cancels this task here;
+        # the cancellation ends it.
+        await asyncio.sleep(timeout_seconds)
 
         rearmed = False
         try:

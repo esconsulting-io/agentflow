@@ -376,6 +376,6 @@ async def test_response_wins_while_timeout_is_peeking_without_orphans(
     assert accepted is True
     assert future.result().answers == {"q1": "b"}
     assert request.id not in manager._pending_questions
-    assert state.timeout_task.done()
-    assert state.timeout_task.cancelled() is False
+    # The winning response cancels the timeout task, and that cancellation ends it.
+    assert state.timeout_task.cancelled()
     assert state.redis_task.done()
