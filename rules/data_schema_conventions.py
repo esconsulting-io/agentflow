@@ -13,7 +13,9 @@ fails, so new tables and columns follow the conventions while existing ones are 
   provenance only, never needed to find a row.
 - ``DATA-5/fk-or-exempt``: a column ``<entity>_id`` whose entity names a table here has a ``ForeignKey`` or
   ``info={"fk_exempt": "<case>: <reason>"}`` naming one of the declared ``FK_EXEMPT_CASES``.
-- ``DATA-5/lifecycle-flag``: no new ``is_active``/``is_deleted``/``deleted_at``; soft delete is ``archived_at``.
+- ``DATA-5/lifecycle-flag``: no new ``is_active``/``is_deleted``/``deleted_at``; soft delete is ``archived_at``. A
+  flag that is not lifecycle state declares ``info={"lifecycle_exempt": "<case>: <reason>"}`` naming one of the
+  declared ``LIFECYCLE_EXEMPT_CASES``.
 - ``DATA-6/float-money``: columns matching ``cost|usd|price|charge`` are exact ``Numeric``, never ``Float``.
 
 Exemptions are declared on the column itself (``info=``), never as comments, so these rules take no waivers.
@@ -45,7 +47,10 @@ FK_EXEMPT_CASES: dict[str, str] = {
     "runtime-identity": "a runtime agent identity, which may be a code-defined config id or name, not an agents row",
     "backfill-state": "one-time migration bookkeeping that records ids as they were before the migration",
 }
-_FK_EXEMPT = re.compile(r"(?P<case>[a-z-]+):\s*\S")
+LIFECYCLE_EXEMPT_CASES: dict[str, str] = {
+    "operational-toggle": "an on/off switch an operator sets and clears again; the row is not being retired",
+}
+_EXEMPT_CASE = re.compile(r"(?P<case>[a-z-]+):\s*\S")
 
 # What the metadata is built from: the model modules and the schema contract.
 SCOPE = Scope(include=("framework/**", "migrations/schema_contract.py"))
@@ -94,14 +99,19 @@ def _fk_or_exempt(table: sa.Table, column: sa.Column) -> bool:
     if match is None or column.foreign_keys:
         return True
     exempt = column.info.get("fk_exempt")
-    if isinstance(exempt, str) and (case := _FK_EXEMPT.match(exempt)) and case["case"] in FK_EXEMPT_CASES:
+    if isinstance(exempt, str) and (case := _EXEMPT_CASE.match(exempt)) and case["case"] in FK_EXEMPT_CASES:
         return True
     tables = frozenset(other.name for other in (table.metadata.tables.values() if table.metadata else ()))
     return _referenced_table(match["entity"], tables) is None
 
 
 def _no_lifecycle_flag(_table: sa.Table, column: sa.Column) -> bool:
-    return column.name not in _LIFECYCLE_FLAGS
+    if column.name not in _LIFECYCLE_FLAGS:
+        return True
+    exempt = column.info.get("lifecycle_exempt")
+    return (
+        isinstance(exempt, str) and bool(case := _EXEMPT_CASE.match(exempt)) and case["case"] in LIFECYCLE_EXEMPT_CASES
+    )
 
 
 def _exact_money(_table: sa.Table, column: sa.Column) -> bool:
@@ -224,7 +234,9 @@ RULES = [
             "DATA-5/lifecycle-flag",
             "is_active/is_deleted/deleted_at lifecycle flag",
             _no_lifecycle_flag,
-            "soft delete is archived_at timestamptz; one flag per state",
+            "soft delete is archived_at timestamptz; one flag per state "
+            '(a flag that is not lifecycle state declares info={"lifecycle_exempt": "<case>: <why>"} with a case '
+            "from LIFECYCLE_EXEMPT_CASES (" + ", ".join(LIFECYCLE_EXEMPT_CASES) + "))",
             "Several overlapping lifecycle flags drift apart; "
             "one archived_at timestamp is the single soft-delete state.",
         ),

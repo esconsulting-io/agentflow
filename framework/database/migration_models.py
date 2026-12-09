@@ -1561,7 +1561,13 @@ class SlackBot(Base):
     bot_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     encrypted_credentials: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     credentials_metadata: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    # An admin can switch a bot off and on again through the API; it is not soft delete.
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=sa.text("true"),
+        info={"lifecycle_exempt": "operational-toggle: an admin switches the bot off and on again; not lifecycle"},
+    )
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_test_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

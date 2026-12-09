@@ -209,7 +209,6 @@
       "mention_types.is_active": 1,
       "prompt_blocks.is_active": 1,
       "skills.is_active": 1,
-      "slack_bots.is_active": 1,
       "slack_user_links.is_active": 1
     },
     "ERR-1/HTTPException": {

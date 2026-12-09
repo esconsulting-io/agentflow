@@ -872,3 +872,39 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
     resolved = await handler._resolve_turn_context(slack_team_id=team, slack_user_id=member_id)
     assert resolved.principal_user_id is None
     get_encryption_service.cache_clear()
+
+
+async def test_admin_bot_on_off_switch_round_trips(processing_tenant, monkeypatch):
+    """Fails when the admin API loses a bot's on/off switch: set false, read false, set true, read true.
+
+    ``slack_bots.is_active`` is an operational toggle, not lifecycle state (exempt from DATA-5/lifecycle-flag)."""
+    from fastapi import FastAPI
+    import httpx
+
+    from app.endpoints import slack_admin
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    agent_id = str(uuid.uuid4())
+    async with get_async_session() as session:
+        session.add(Agent(id=agent_id, name="Toggle bot agent"))
+        await session.commit()
+    admin = authenticated_principal_fixture(
+        user_id="owner", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
+    api = FastAPI()
+    api.include_router(slack_admin.router)
+    api.dependency_overrides[slack_admin.get_current_principal] = lambda: admin
+    body = {"agent_id": agent_id, "name": "Toggle bot", "commands": [], "bot_scopes": ["chat:write"]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:
+        created = await client.post("/admin/slack/bots", json={**body, "is_active": True})
+        assert created.status_code == 201, created.text
+        bot_id = created.json()["id"]
+        for state in (False, True):
+            saved = await client.put(f"/admin/slack/bots/{bot_id}", json={**body, "is_active": state})
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["is_active"] is state
+            listed = await client.get("/admin/slack/bots")
+            assert listed.status_code == 200, listed.text
+            assert {bot["id"]: bot["is_active"] for bot in listed.json()}[bot_id] is state

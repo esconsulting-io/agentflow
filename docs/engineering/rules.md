@@ -2005,7 +2005,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 - Scope: framework/**, migrations/schema_contract.py
 - Waiver: none
 - Why: Several overlapping lifecycle flags drift apart; one archived_at timestamp is the single soft-delete state.
-- Fix: soft delete is archived_at timestamptz; one flag per state
+- Fix: soft delete is archived_at timestamptz; one flag per state (a flag that is not lifecycle state declares info={"lifecycle_exempt": "<case>: <why>"} with a case from LIFECYCLE_EXEMPT_CASES (operational-toggle))
 - Good example in the tree: `framework/database/migration_models.py`
 
 <a id="data_6_float_money"></a>
