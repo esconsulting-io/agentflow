@@ -1153,6 +1153,7 @@ class SlackIntegrationService:
     ) -> bool:
         """Deactivate a workspace link accessible through this bot's installations."""
         actor = _normalize_non_empty(updated_by_user_id, field_name="updated_by_user_id", max_length=255)
+        now = utc_now_aware()
         async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             result = await session.execute(
                 sa.update(SlackUserLink)
@@ -1162,7 +1163,12 @@ class SlackIntegrationService:
                         sa.select(SlackInstallation.slack_team_id).where(SlackInstallation.bot_id == self.bot_id)
                     ),
                 )
-                .values(is_active=False, linked_by_user_id=actor, updated_at=utc_now_aware())
+                .values(
+                    # Unlinking an already unlinked row keeps when it was first archived.
+                    archived_at=sa.func.coalesce(SlackUserLink.__table__.c.archived_at, now),
+                    linked_by_user_id=actor,
+                    updated_at=now,
+                )
                 .returning(SlackUserLink.id)
             )
             matched = result.scalar_one_or_none() is not None
@@ -1185,7 +1191,7 @@ class SlackIntegrationService:
                         sa.select(SlackUserLink).where(
                             SlackUserLink.slack_team_id == team_id,
                             SlackUserLink.slack_user_id == user_id,
-                            SlackUserLink.is_active,
+                            SlackUserLink.live(),
                         )
                     )
                     return result.scalar_one_or_none()
@@ -1204,7 +1210,7 @@ class SlackIntegrationService:
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with session_scope(db, session) as read_session:
-                    query = sa.select(SlackUserLink).where(SlackUserLink.is_active)
+                    query = sa.select(SlackUserLink).where(SlackUserLink.live())
                     if team_id is not None:
                         query = query.where(SlackUserLink.slack_team_id == team_id)
                     query = query.order_by(SlackUserLink.updated_at.desc())

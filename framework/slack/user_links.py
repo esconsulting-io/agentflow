@@ -294,7 +294,7 @@ class SlackUserLinkService:
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
                 sa.select(SlackUserLink)
-                .where(SlackUserLink.principal_id == exact_principal_id, SlackUserLink.is_active)
+                .where(SlackUserLink.principal_id == exact_principal_id, SlackUserLink.live())
                 .order_by(SlackUserLink.slack_team_id)
             )
             return list(result.scalars().all())
@@ -314,7 +314,7 @@ class SlackUserLinkService:
                 .where(
                     SlackUserLink.slack_team_id == exact_team_id,
                     SlackUserLink.principal_id == exact_principal_id,
-                    SlackUserLink.is_active,
+                    SlackUserLink.live(),
                 )
                 .with_for_update()
             )
@@ -322,8 +322,9 @@ class SlackUserLinkService:
             if link is None:
                 raise SlackUserLinkNotFoundError("No active Slack user link exists for the current principal.")
             link_row = cast(Any, link)
-            link_row.is_active = False
-            link_row.updated_at = utc_now_aware()
+            now = utc_now_aware()
+            link_row.archived_at = now
+            link_row.updated_at = now
             await session.commit()
             await session.refresh(link)
             return link

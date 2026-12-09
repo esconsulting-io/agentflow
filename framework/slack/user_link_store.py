@@ -8,6 +8,9 @@ from framework.database._sqlstate import constraint_name
 from framework.database.migration_models import SlackUserLink
 from framework.utils.datetime_utils import utc_now_aware
 
+# The archived_at index and, until the contract revision drops it, the is_active index cover the same rows.
+_LIVE_PRINCIPAL_INDEXES = frozenset({"uq_slack_user_links_live_principal", "uq_slack_user_links_active_principal"})
+
 
 class WorkspaceIdentityConflict(ValueError):
     """This Slack user or principal is already bound to another active identity."""
@@ -31,21 +34,20 @@ async def bind_workspace_identity(
         slack_user_id=slack_user_id,
         principal_id=principal_id,
         **profile,
-        is_active=True,
         updated_at=now,
     )
     try:
         link = await session.scalar(
             statement.on_conflict_do_update(
                 index_elements=[SlackUserLink.slack_team_id, SlackUserLink.slack_user_id],
-                index_where=SlackUserLink.is_active.expression,
+                index_where=SlackUserLink.live(),
                 # Exact concurrent retries converge. A different principal can never take this row.
                 where=SlackUserLink.principal_id == statement.excluded.principal_id,
                 set_={"updated_at": now, **(profile if refresh_profile else {})},
             ).returning(SlackUserLink)
         )
     except IntegrityError as exc:
-        if constraint_name(exc) != "uq_slack_user_links_active_principal":
+        if constraint_name(exc) not in _LIVE_PRINCIPAL_INDEXES:
             raise
         raise WorkspaceIdentityConflict from exc
     if link is None:

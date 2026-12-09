@@ -225,11 +225,11 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(pr
         assert statements[0].startswith("UPDATE slack_user_links ")
         async with get_async_session() as session:
             inactive = await session.get(SlackUserLink, shared.id)
-            assert inactive.is_active is False
+            assert inactive.archived_at is not None and inactive.legacy_is_active is False
             assert inactive.linked_by_user_id == "unlink-admin"
             assert inactive.updated_at > original_time
             untouched = await session.get(SlackUserLink, other.id)
-            assert (untouched.is_active, untouched.linked_by_user_id) == (True, "other-admin")
+            assert (untouched.archived_at, untouched.linked_by_user_id) == (None, "other-admin")
         assert (
             await bots[1].deactivate_user_link(
                 tenant_id=processing_tenant, link_id=shared.id, updated_by_user_id="second-admin"
@@ -266,6 +266,89 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(pr
             )
             await session.execute(sa.delete(SlackBot).where(SlackBot.id.in_([bot.bot_id for bot in bots])))
             await session.execute(sa.delete(Agent).where(Agent.id.in_(agent_ids)))
+            await session.commit()
+
+
+async def test_unlinked_user_link_is_hidden_from_readers_and_relinking_makes_the_user_live(processing_tenant):
+    """Fails when an unlinked Slack user link still reaches a reader (bot lookup, admin list, the principal's own
+    links, email matching), when the slack_admin response stops computing ``is_active`` from ``archived_at``, when the
+    legacy ``is_active`` column stops following ``archived_at``, or when linking again does not make the user live
+    (CQ-093)."""
+    import sqlalchemy as sa
+
+    from app.endpoints import slack_admin
+    from framework.database.migration_models import SlackUserLink
+    from framework.slack.user_links import SlackUserLinkNotFoundError, SlackUserLinkService
+    from framework.slack.workspace_access import SlackWorkspaceAccessService
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    bot = SlackIntegrationService(bot_id=uuid.uuid4())
+    team = f"T{uuid.uuid4().hex[:12].upper()}"
+    principal = canonical_test_user_id(f"archived-{team}")
+    email = f"{team.lower()}@example.test"
+    admin = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("slack-admin"), tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
+    links = SlackUserLinkService()
+
+    async def link() -> SlackUserLink:
+        return await bot.upsert_user_link(
+            tenant_id=processing_tenant,
+            slack_team_id=team,
+            slack_user_id="UARCHIVE",
+            principal_id=principal,
+            email=email,
+            linked_by_user_id="slack-admin",
+        )
+
+    async def readers() -> tuple[bool, int, list[bool], list[str], bool]:
+        found = await bot.find_user_link_by_slack_user(
+            tenant_id=processing_tenant, slack_team_id=team, slack_user_id="UARCHIVE"
+        )
+        listed = await bot.list_user_links(tenant_id=processing_tenant, slack_team_id=team)
+        response = await slack_admin.list_slack_user_links(slack_team_id=team, current_user=admin, bot_id=bot.bot_id)
+        own = await links.list_current(tenant_id=processing_tenant, principal_id=principal)
+        matched = await SlackWorkspaceAccessService().matching_principal(
+            tenant_id=processing_tenant, team_id=team, user_id="UNEWCOMER", email=email
+        )
+        return (
+            found is not None,
+            len(listed),
+            [item.is_active for item in response.user_links],
+            [row.slack_team_id for row in own],
+            matched == principal,
+        )
+
+    async def stored() -> list[tuple[bool, bool]]:
+        async with get_async_session() as session:
+            rows = await session.execute(
+                sa.text(
+                    "SELECT archived_at IS NULL, is_active FROM slack_user_links "
+                    "WHERE slack_team_id = :team ORDER BY created_at"
+                ),
+                {"team": team},
+            )
+            return [tuple(row) for row in rows]
+
+    try:
+        first = await link()
+        assert await readers() == (True, 1, [True], [team], True)
+
+        unlinked = await links.unlink_current(tenant_id=processing_tenant, principal_id=principal, slack_team_id=team)
+        assert unlinked.id == first.id and unlinked.archived_at is not None
+        assert slack_admin._user_link_response(unlinked).is_active is False
+        assert await readers() == (False, 0, [], [], False)
+        with pytest.raises(SlackUserLinkNotFoundError):
+            await links.unlink_current(tenant_id=processing_tenant, principal_id=principal, slack_team_id=team)
+        assert await stored() == [(False, False)]
+
+        relinked = await link()
+        assert relinked.id != first.id and relinked.archived_at is None
+        assert await readers() == (True, 1, [True], [team], True)
+        assert await stored() == [(False, False), (True, True)]
+    finally:
+        async with get_async_session() as session:
+            await session.execute(sa.delete(SlackUserLink).where(SlackUserLink.slack_team_id == team))
             await session.commit()
 
 

@@ -446,7 +446,7 @@ def test_admin_account_link_requires_selected_installation_and_preserves_identit
                 principal_id=principal_id,
                 email="admin@example.com",
                 display_name="Admin User",
-                is_active=True,
+                archived_at=None,
             )
         ),
     )

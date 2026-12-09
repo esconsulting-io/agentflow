@@ -1727,13 +1727,36 @@ class SlackUserLink(Base):
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     linked_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    # NULL = linked; set = unlinked (the row stays; linking again inserts a new row). Migration 0494 keeps the legacy
+    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.text("true"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a Slack user link is live until archived (unlinked)."""
+        return cls.archived_at.is_(None)
+
     __table_args__ = (
+        Index(
+            "uq_slack_user_links_live_user",
+            "slack_team_id",
+            "slack_user_id",
+            unique=True,
+            postgresql_where=sa.text("archived_at IS NULL"),
+        ),
+        Index(
+            "uq_slack_user_links_live_principal",
+            "slack_team_id",
+            "principal_id",
+            unique=True,
+            postgresql_where=sa.text("archived_at IS NULL"),
+        ),
+        # The previous release's ON CONFLICT arbiter; the contract revision drops these with is_active.
         Index(
             "uq_slack_user_links_active_user",
             "slack_team_id",

@@ -54,7 +54,7 @@ class SlackWorkspaceAccessService:
                     await session.scalars(
                         select(SlackUserLink.principal_id)
                         .where(
-                            SlackUserLink.is_active,
+                            SlackUserLink.live(),
                             func.lower(SlackUserLink.email) == email.lower(),
                         )
                         .distinct()

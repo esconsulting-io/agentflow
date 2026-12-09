@@ -366,7 +366,8 @@ def _user_link_response(user_link: SlackUserLinkRecord) -> SlackUserLinkResponse
         principal_id=row.principal_id,
         email=row.email,
         display_name=row.display_name,
-        is_active=bool(row.is_active),
+        # Wire contract: is_active stays, computed from the lifecycle column.
+        is_active=row.archived_at is None,
     )
 
 
