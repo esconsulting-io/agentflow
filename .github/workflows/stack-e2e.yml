@@ -68,6 +68,15 @@ jobs:
       DEV_AUTH_BYPASS: "true"
       PLATFORM_LLM_API_KEY_SOURCE: environment
     steps:
+      - name: quota-start
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -82,6 +91,15 @@ jobs:
       - run: uv sync --locked
       - name: Check the registered suites still collect
         run: scripts/run_registered_suite.sh --check
+      - name: quota-end
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
   stack-e2e:
     if: >-
@@ -120,6 +138,15 @@ jobs:
       PLATFORM_LLM_API_KEY_SOURCE: environment
 
     steps:
+      - name: quota-start
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -323,3 +350,12 @@ jobs:
           path: bugspray-ci/result.json
           if-no-files-found: error
           retention-days: 14
+      - name: quota-end
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"

@@ -29,6 +29,15 @@ jobs:
     runs-on: ubicloud-standard-2
     timeout-minutes: 10
     steps:
+      - name: quota-start
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - name: Check out trusted comment renderer
         uses: actions/checkout@v6
         with:
@@ -131,3 +140,12 @@ jobs:
             } catch (error) {
               core.warning(`Skipping API contract comment: GitHub API ${error.status ?? "error"}: ${error.message}`);
             }
+      - name: quota-end
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
