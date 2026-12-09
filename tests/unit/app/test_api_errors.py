@@ -227,7 +227,7 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(
     # Own local admission state; Redis is an external boundary, not the failure under test.
     monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "")
     monkeypatch.setattr(request_lock, "get_shared_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(request_lock, "_local_locks", {})
+    monkeypatch.setattr(request_lock._local, "entries", {})
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
     monkeypatch.setattr(capacity, "_shutting_down", threading.Event())

@@ -73,9 +73,18 @@ _FALLBACK_MAX_ENTRIES = 10_000
 _REQUEST_LOCK_RETRY_AFTER_SECONDS = 1
 REQUEST_LOCK_UNAVAILABLE_MESSAGE = "Request coordination is temporarily unavailable. Retry shortly."
 
-# In-process lock used only when Redis is not configured. Values are
-# ``(expires_at_monotonic, owner_token)``.
-_local_locks: OrderedDict[str, tuple[float, str]] = OrderedDict()
+
+class _FallbackLocks:
+    """In-process locks used only when Redis is not configured, oldest first, at most _FALLBACK_MAX_ENTRIES."""
+
+    __slots__ = ("entries",)
+
+    def __init__(self) -> None:
+        # Values are ``(expires_at_monotonic, owner_token)``.
+        self.entries: OrderedDict[str, tuple[float, str]] = OrderedDict()
+
+
+_local = _FallbackLocks()
 
 
 class RequestLockUnavailable(RuntimeError):
@@ -110,13 +119,13 @@ def _local_acquire(key: str, ttl_sec: float) -> str | None:
     now = time.monotonic()
     # Opportunistic cleanup: drop expired entries while we're walking the
     # front of the OrderedDict. Avoids an unbounded scan on every call.
-    while _local_locks:
-        oldest_key, (oldest_expiry, _) = next(iter(_local_locks.items()))
+    while _local.entries:
+        oldest_key, (oldest_expiry, _) = next(iter(_local.entries.items()))
         if oldest_expiry > now:
             break
-        _local_locks.pop(oldest_key, None)
+        _local.entries.pop(oldest_key, None)
 
-    existing_entry = _local_locks.get(key)
+    existing_entry = _local.entries.get(key)
     existing_expiry = existing_entry[0] if existing_entry is not None else None
     if existing_expiry is not None and existing_expiry > now:
         return None
@@ -127,21 +136,21 @@ def _local_acquire(key: str, ttl_sec: float) -> str | None:
     # "entries ordered by expiry" invariant the cleanup scan depends
     # on, so genuinely-expired entries behind it stay reachable.
     if existing_entry is not None:
-        _local_locks.pop(key, None)
+        _local.entries.pop(key, None)
 
     # Bounded growth: drop oldest entry if we're at the cap.
-    while len(_local_locks) >= _FALLBACK_MAX_ENTRIES:
-        _local_locks.popitem(last=False)
+    while len(_local.entries) >= _FALLBACK_MAX_ENTRIES:
+        _local.entries.popitem(last=False)
 
     token = _new_owner_token()
-    _local_locks[key] = (now + ttl_sec, token)
+    _local.entries[key] = (now + ttl_sec, token)
     return token
 
 
 def _local_release(key: str, owner_token: str) -> None:
-    existing_entry = _local_locks.get(key)
+    existing_entry = _local.entries.get(key)
     if existing_entry is not None and existing_entry[1] == owner_token:
-        _local_locks.pop(key, None)
+        _local.entries.pop(key, None)
 
 
 async def _compare_and_delete_redis_lock(redis_client: Any, key: str, owner_token: str) -> None:
@@ -283,4 +292,4 @@ async def try_acquire_request_lock(
 
 def _reset_for_testing() -> None:
     """Drop all in-process state. Tests call this between cases."""
-    _local_locks.clear()
+    _local.entries.clear()

@@ -100,7 +100,7 @@ def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float
     assert _local_acquire("k3", 5) is not None
 
     # Order after initial inserts: k1, k2, k3
-    assert list(request_lock._local_locks.keys()) == ["k1", "k2", "k3"]
+    assert list(request_lock._local.entries.keys()) == ["k1", "k2", "k3"]
 
     # Advance past k2's expiry without waiting on the wall clock.
     _monotonic_clock(0.08)
@@ -110,7 +110,7 @@ def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float
     assert _local_acquire("k2", 5) is not None
 
     # k2 must now be at the tail, not in its old middle position.
-    assert list(request_lock._local_locks.keys()) == ["k1", "k3", "k2"]
+    assert list(request_lock._local.entries.keys()) == ["k1", "k3", "k2"]
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +357,7 @@ async def test_configured_redis_error_fails_closed(monkeypatch, _mock_metrics_cl
             message_id="msg-1",
         )
 
-    assert _build_key("tenant-a", "conv-1", "msg-1") not in request_lock._local_locks
+    assert _build_key("tenant-a", "conv-1", "msg-1") not in request_lock._local.entries
     _mock_metrics_client.increment.assert_not_called()
 
 
@@ -418,7 +418,7 @@ async def test_ambiguous_redis_acquire_never_falls_back_locally(
             message_id=message_id,
         )
 
-    assert key not in request_lock._local_locks
+    assert key not in request_lock._local.entries
     assert (key in ambiguous_redis.values) is not command_applied
 
 
@@ -461,7 +461,7 @@ async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, 
         await acquisition
 
     assert key not in redis.values
-    assert key not in request_lock._local_locks
+    assert key not in request_lock._local.entries
     _mock_metrics_client.increment.assert_not_called()
 
 
@@ -603,7 +603,7 @@ async def test_lease_releases_redis_lock_from_another_task(monkeypatch):
     await asyncio.create_task(lease.release())
 
     assert key not in fake._store
-    assert key not in request_lock._local_locks
+    assert key not in request_lock._local.entries
 
 
 async def test_lease_releases_local_lock_from_another_task(_force_redis_none):
@@ -612,11 +612,11 @@ async def test_lease_releases_local_lock_from_another_task(_force_redis_none):
     )
     assert lease is not None
     key = _build_key("tenant-a", "conv-1", "msg-1")
-    assert lease.owner_token == request_lock._local_locks[key][1]
+    assert lease.owner_token == request_lock._local.entries[key][1]
 
     await asyncio.create_task(lease.release())
 
-    assert key not in request_lock._local_locks
+    assert key not in request_lock._local.entries
 
 
 async def test_foreign_release_cannot_clobber_other_requests_redis_lock(monkeypatch):
@@ -702,15 +702,15 @@ async def test_foreign_release_cannot_clobber_other_requests_local_lock(_force_r
 
     a_task = asyncio.create_task(_request_a())
     await a_holding.wait()
-    assert key in request_lock._local_locks
-    a_entry = request_lock._local_locks[key]
+    assert key in request_lock._local.entries
+    a_entry = request_lock._local.entries[key]
 
     await asyncio.create_task(_request_b_foreign_release())
 
-    assert key in request_lock._local_locks, "foreign releaser popped another request's local lock"
-    assert request_lock._local_locks[key] == a_entry  # unchanged
+    assert key in request_lock._local.entries, "foreign releaser popped another request's local lock"
+    assert request_lock._local.entries[key] == a_entry  # unchanged
 
     # A's own release DOES drop it.
     a_may_release.set()
     await a_task
-    assert key not in request_lock._local_locks
+    assert key not in request_lock._local.entries
