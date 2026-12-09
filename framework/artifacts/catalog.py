@@ -123,11 +123,18 @@ _COLUMNS = (
 )
 
 
+def _column(column: str, *, prefix: str, include_body: bool) -> str:
+    if column == "body" and not include_body:
+        return "'' AS body"
+    if column == "is_active":
+        # archived_at is the lifecycle column (CQ-093); the catalog entry keeps is_active, derived from it.
+        return f"({prefix}archived_at IS NULL) AS is_active"
+    return f"{prefix}{column}"
+
+
 def _projection(*, prefix: str = "", include_body: bool = True) -> str:
     """Catalog column list; ``include_body=False`` selects an empty teaching body."""
-    return ", ".join(
-        "'' AS body" if column == "body" and not include_body else f"{prefix}{column}" for column in _COLUMNS
-    )
+    return ", ".join(_column(column, prefix=prefix, include_body=include_body) for column in _COLUMNS)
 
 
 _SELECT = f"SELECT {_projection()} FROM artifacts"  # noqa: S608  # QRY-5[module-constant]: _projection() joins the fixed _COLUMNS tuple
@@ -168,14 +175,14 @@ async def list_artifacts(
                 f"SELECT {_projection(prefix='a.', include_body=include_body)} "  # noqa: S608  # QRY-5[sql-builder]: _COLUMNS projection; filters are literal clauses
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "
-                "WHERE j.agent_id = :agent_id AND j.archived_at IS NULL AND a.is_active = true "
+                "WHERE j.agent_id = :agent_id AND j.archived_at IS NULL AND a.archived_at IS NULL "
                 f"{availability_filter} {name_filter} "
                 "ORDER BY a.name"
             )
             result = await scoped_session.execute(sa_text(sql), {**params, "agent_id": agent_id})
         else:
             availability_filter = "" if include_unavailable else "AND available = true"
-            active_filter = "true" if include_archived else "is_active = true"
+            active_filter = "true" if include_archived else "archived_at IS NULL"
             name_filter = "" if names is None else "AND name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(
@@ -211,7 +218,7 @@ async def get_artifact_labels(db, names: list[str]) -> dict[str, str]:
                 SELECT DISTINCT ON (name) id::text AS id, name, label
                 FROM artifacts
                 WHERE name = ANY(CAST(:names AS text[]))
-                ORDER BY name, is_active DESC, updated_at DESC
+                ORDER BY name, (archived_at IS NULL) DESC, updated_at DESC
             """),
             {"names": list(dict.fromkeys(names))},
         )
@@ -235,11 +242,11 @@ async def get_artifact(
     """Look up an artifact by id (UUID) or name, optionally including archives."""
     async with session_scope(db, session) as session:
         availability_filter = "" if include_unavailable else "AND available = true"
-        active_filter = "true" if include_archived else "is_active = true"
+        active_filter = "true" if include_archived else "archived_at IS NULL"
         row = await session.execute(
             sa_text(
                 f"{_SELECT} WHERE (name = :v OR id::text = :v) AND {active_filter} {availability_filter} "
-                "ORDER BY (id::text = :v) DESC, is_active DESC, updated_at DESC LIMIT 1"
+                "ORDER BY (id::text = :v) DESC, (archived_at IS NULL) DESC, updated_at DESC LIMIT 1"
             ),
             {"v": id_or_name},
         )

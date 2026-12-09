@@ -162,7 +162,6 @@ async def _catalog_skill_and_artifact(db, suffix: str) -> tuple[str, str]:
                 description="Handoff round-trip artifact probe",
                 label="Handoff Probe",
                 available=True,
-                is_active=True,
             )
         )
         await session.commit()

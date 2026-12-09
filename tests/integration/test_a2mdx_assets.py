@@ -112,7 +112,6 @@ async def asset_world():
                 example_data=content,
                 supports_streaming=False,
                 available=True,
-                is_active=True,
             )
         )
         await session.commit()

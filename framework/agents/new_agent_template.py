@@ -130,7 +130,7 @@ async def build_new_agent_template(db: Any, *, session: AsyncSession | None = No
             await scoped.execute(
                 select(ArtifactModel.id, ArtifactModel.name).where(
                     ArtifactModel.id.in_(default_artifact_ids),
-                    ArtifactModel.is_active.is_(True),
+                    ArtifactModel.live(),
                     ArtifactModel.available.is_(True),
                 )
             )

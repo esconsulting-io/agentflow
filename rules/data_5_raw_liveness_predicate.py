@@ -30,6 +30,7 @@ PAIRED_LIFECYCLE_COLUMNS: dict[str, frozenset[str]] = {
     "SkillModel": frozenset({"archived_at", "is_active"}),
     "SlackUserLink": frozenset({"archived_at", "is_active"}),
     "PromptBlock": frozenset({"archived_at", "is_active"}),
+    "ArtifactModel": frozenset({"archived_at", "is_active"}),
 }
 
 # Entity -> its table, for raw SQL. tests/unit/rules/test_data_5_raw_liveness_predicate.py keeps it in step with
@@ -50,6 +51,7 @@ PAIRED_LIFECYCLE_TABLES: dict[str, str] = {
     "SkillModel": "skills",
     "SlackUserLink": "slack_user_links",
     "PromptBlock": "prompt_blocks",
+    "ArtifactModel": "artifacts",
 }
 
 # Table -> the legacy columns a raw query must not read (``archived_at`` is the one it should).

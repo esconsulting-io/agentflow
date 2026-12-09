@@ -150,7 +150,7 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
         db = cast(Any, await get_database())
         async with db.async_session_factory() as session:
             result = await session.execute(
-                sa.text("SELECT name, supports_streaming FROM artifacts WHERE is_active = true")
+                sa.text("SELECT name, supports_streaming FROM artifacts WHERE archived_at IS NULL")
             )
             rows = result.all()
 

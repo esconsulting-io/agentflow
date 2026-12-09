@@ -82,7 +82,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                     example_data={"data": "x" * 6000},
                     supports_streaming=False,
                     available=index != 1,
-                    is_active=index != 2,
+                    archived_at=None if index != 2 else datetime.now(UTC),
                 )
                 for index, ident in enumerate(artifacts)
             ]
@@ -292,7 +292,7 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
                         label="Clone artifact",
                         description="Clone artifact",
                         available=index != 1,
-                        is_active=index != 2,
+                        archived_at=None if index != 2 else datetime.now(UTC),
                     )
                 )
             await session.flush()

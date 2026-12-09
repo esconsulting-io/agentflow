@@ -157,7 +157,6 @@ async def preparation_fixture(monkeypatch, count):
                             label="Artifact fixture",
                             description="Fixture",
                             body="Spec",
-                            is_active=True,
                         ),
                         KnowledgeBaseModel(
                             id=ident,

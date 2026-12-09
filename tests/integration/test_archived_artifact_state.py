@@ -49,7 +49,7 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
         try:
             await connection.execute(
                 text(
-                    "CREATE TEMP TABLE artifacts (name text PRIMARY KEY, is_active boolean NOT NULL, "
+                    "CREATE TEMP TABLE artifacts (name text PRIMARY KEY, archived_at timestamptz, "
                     "updated_at timestamptz NOT NULL)"
                 )
             )
@@ -69,7 +69,7 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
                 )
             )
             await connection.execute(
-                text("INSERT INTO artifacts VALUES (:name, false, :updated_at)"),
+                text("INSERT INTO artifacts VALUES (:name, :updated_at, :updated_at)"),
                 {"name": spec.name, "updated_at": catalog_time},
             )
             await connection.execute(text("INSERT INTO conversations (id) VALUES (:id)"), {"id": conversation_id})

@@ -2803,12 +2803,20 @@ class ArtifactModel(Base):
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # NULL = live; deleting archives and upserting the same id restores. Migration 0496 keeps the legacy is_active
+    # column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: an artifact type is live until archived (deleted)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         sa.CheckConstraint("revision > 0", name="ck_artifacts_revision"),
         sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_artifacts_owner_scope"),
-        Index("idx_artifacts_active_name", "name", unique=True, postgresql_where=sa.text("is_active = true")),
+        Index("idx_artifacts_live_name", "name", unique=True, postgresql_where=sa.text("archived_at IS NULL")),
         sa.CheckConstraint("display_mode IN ('panel', 'inline')", name="check_artifacts_display_mode"),
         sa.CheckConstraint(
             "(render_spec IS NULL) = (example_content IS NULL)",
@@ -2834,8 +2842,7 @@ class ArtifactModel(Base):
             "render_spec IS NULL AND example_content IS NULL",
             name="ck_artifacts_legacy_renderer_retired",
         ),
-        Index("idx_artifacts_available_active", "available", "is_active"),
-        Index("idx_artifacts_is_active", "is_active"),
+        Index("idx_artifacts_available_live", "available", postgresql_where=sa.text("archived_at IS NULL")),
         Index("idx_artifacts_created_at", "created_at"),
         Index("idx_artifacts_created_by", "created_by_user_id"),
     )

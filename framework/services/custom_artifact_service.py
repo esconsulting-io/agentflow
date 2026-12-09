@@ -388,7 +388,6 @@ def _new_catalog_artifact(
         created_by_user_id=user_id,
         owner_scope=catalog_scope_path[-1].model_dump() if catalog_scope_path else None,
         available=True,
-        is_active=True,
     )
 
 

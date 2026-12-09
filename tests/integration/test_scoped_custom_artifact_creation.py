@@ -3,7 +3,7 @@
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, event, select, text
+from sqlalchemy import delete, event, func, select, text
 
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -340,10 +340,10 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
             private = await session.get(ArtifactModel, resource_id)
             private_name = private.name
             private_label = private.label
-            private.is_active = False
+            private.archived_at = func.now()
             private.available = False
             global_row = await session.scalar(select(ArtifactModel).where(ArtifactModel.name == next(iter(labels))))
-            global_row.is_active = False
+            global_row.archived_at = func.now()
             global_row.available = False
     get = (
         get_artifact

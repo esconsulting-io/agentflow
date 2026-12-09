@@ -232,7 +232,7 @@ async def validate_artifact_ids(
             rows = await session.execute(
                 select(ArtifactModel.id, ArtifactModel.name, ArtifactModel.available).where(
                     ArtifactModel.id.in_(uuid_ids),
-                    ArtifactModel.is_active.is_(True),
+                    ArtifactModel.live(),
                     ArtifactModel.available.is_(True),
                 )
             )
@@ -250,7 +250,7 @@ async def validate_artifact_ids(
                               AND existing.archived_at IS NULL
                         ) AS actively_assigned
                     FROM artifacts a
-                    WHERE a.is_active = true
+                    WHERE a.archived_at IS NULL
                       AND (
                           a.id = ANY(CAST(:artifact_ids AS uuid[]))
                           OR EXISTS (

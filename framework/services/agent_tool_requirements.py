@@ -120,7 +120,7 @@ async def require_resource_not_included(
             WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND s.archived_at IS NULL
             UNION ALL
             SELECT 'artifact', r.name FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id
-            WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND r.is_active = true
+            WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND r.archived_at IS NULL
         """),
         {"agent_id": agent_id},
     )
@@ -216,10 +216,10 @@ async def get_agent_tool_requirements(
                 UNION
                 SELECT 'artifact', a.name, 'tool', authoring.name, 'Artifacts'
                 FROM artifacts a CROSS JOIN unnest(CAST(:artifact_authoring AS text[])) authoring(name)
-                WHERE a.is_active = true AND a.name <> ALL(CAST(:non_authored AS text[]))
+                WHERE a.archived_at IS NULL AND a.name <> ALL(CAST(:non_authored AS text[]))
                 UNION
                 SELECT 'artifact', name, 'tool', :artifact_creator, 'Artifact templates' FROM artifacts
-                WHERE is_active = true AND mdx_source IS NOT NULL AND example_data IS NOT NULL
+                WHERE archived_at IS NULL AND mdx_source IS NOT NULL AND example_data IS NOT NULL
                 UNION
                 SELECT 'tool', t.name, 'tool', reader.name, 'MCP servers'
                 FROM tools t CROSS JOIN unnest(CAST(:mcp_readers AS text[])) reader(name)
@@ -267,7 +267,7 @@ async def get_agent_tool_requirements(
                 SELECT a.id, 'artifact', artifact.name, 'Selected artifact', 'artifact', artifact.name
                 FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.archived_at IS NULL
                 JOIN artifacts artifact ON artifact.id = r.artifact_id
-                    AND artifact.is_active = true AND artifact.available = true
+                    AND artifact.archived_at IS NULL AND artifact.available = true
             ), expanded AS (
                 SELECT * FROM roots
                 UNION

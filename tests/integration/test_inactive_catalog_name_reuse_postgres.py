@@ -8,7 +8,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from framework.artifacts import get_artifact
+from framework.artifacts import get_artifact, list_artifacts
+from framework.artifacts.catalog import get_artifact_labels
 from framework.database.catalog_origins import read_active_definition_id
 from framework.database.connection import get_database
 from framework.services.agent_tool_requirements import read_resource_graph
@@ -173,4 +174,104 @@ async def test_deleted_skill_is_hidden_from_readers_and_can_be_restored_or_its_n
     finally:
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM skills WHERE id = ANY(:ids)"), {"ids": skill_ids})
+
+
+async def test_archived_artifact_type_is_hidden_and_its_name_restorable(processing_tenant: str) -> None:
+    """Fails when an artifact type archived through archived_at still reads as live, the legacy is_active flag stops
+    following archived_at, or the archived id or name cannot be live again (CQ-093 expand)."""
+    database = await get_database()
+    name = f"archived_at_artifact_{uuid4().hex}"
+    ids: list[UUID] = []
+
+    async def legacy_flags() -> dict[str, tuple[bool, bool]]:
+        async with database.async_session_factory() as session:
+            rows = await session.execute(
+                text("SELECT id::text, archived_at IS NULL, is_active FROM artifacts WHERE id = ANY(:ids)"),
+                {"ids": ids},
+            )
+            return {row[0]: (row[1], row[2]) for row in rows}
+
+    async def streaming_names() -> set[str]:
+        async with database.async_session_factory() as session:
+            rows = await session.execute(text("SELECT name FROM artifacts WHERE archived_at IS NULL"))
+            return {row[0] for row in rows}
+
+    try:
+        created = await database.create_db_artifact(
+            name=name,
+            description="Archived type",
+            body="Teaching prompt",
+            label="Archived label",
+            created_by_user_id="integration-test",
+            available=True,
+        )
+        artifact_id = created["id"]
+        ids.append(UUID(artifact_id))
+        assert created["is_active"] is True
+        assert await legacy_flags() == {artifact_id: (True, True)}
+
+        assert await database.archive_db_artifact(artifact_id, name)
+        assert await legacy_flags() == {artifact_id: (False, False)}
+        assert not await database.archive_db_artifact(artifact_id, name)
+
+        # Every live reader hides it.
+        assert await database.get_db_artifact(id=artifact_id, include_unavailable=True) is None
+        assert await database.get_db_artifact(name=name, include_unavailable=True) is None
+        assert await get_artifact(database, artifact_id, include_unavailable=True) is None
+        assert name not in {a.name for a in await list_artifacts(db=database, include_unavailable=True)}
+        assert name not in await streaming_names()
+        assert await database.update_db_artifact(artifact_id, name, None, description="Edited") is None
+
+        # Readers that list archived types show it as archived (the wire's computed ``archived``).
+        archived_row = await database.get_db_artifact(id=artifact_id, include_unavailable=True, include_archived=True)
+        assert archived_row is not None and archived_row["is_active"] is False
+        listed = {
+            a.id: a
+            for a in await list_artifacts(db=database, include_unavailable=True, include_archived=True, names=[name])
+        }
+        assert listed[artifact_id].is_active is False
+        assert (await get_artifact_labels(database, [name])) == {name: "Archived label"}
+
+        # The pre-expand writer (rolling deploy) flips is_active; archived_at follows.
+        async with database.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE artifacts SET is_active = true WHERE id = CAST(:id AS uuid)"), {"id": artifact_id}
+            )
+            await session.commit()
+        assert await legacy_flags() == {artifact_id: (True, True)}
+        assert await database.archive_db_artifact(artifact_id, name)
+
+        # Upserting the archived id restores the same row.
+        restored = await database.upsert_db_artifact(
+            id=artifact_id,
+            name=name,
+            description="Restored type",
+            body="Teaching prompt",
+            label="Archived label",
+            icon="sparkles",
+            created_by_user_id="integration-test",
+        )
+        assert restored["id"] == artifact_id and restored["is_active"] is True
+        assert await legacy_flags() == {artifact_id: (True, True)}
+        assert (await get_artifact(database, name)).id == artifact_id
+        assert name in await streaming_names()
+
+        # Archived again, the name can be created as a new live row.
+        assert await database.archive_db_artifact(artifact_id, name)
+        recreated = await database.create_db_artifact(
+            name=name,
+            description="Recreated type",
+            body="Teaching prompt",
+            label="New label",
+            created_by_user_id="integration-test",
+            available=True,
+        )
+        ids.append(UUID(recreated["id"]))
+        assert recreated["id"] != artifact_id
+        assert (await get_artifact(database, name)).id == recreated["id"]
+        assert await legacy_flags() == {artifact_id: (False, False), recreated["id"]: (True, True)}
+        assert (await get_artifact_labels(database, [name])) == {name: "New label"}
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM artifacts WHERE id = ANY(:ids)"), {"ids": ids})
             await session.commit()

@@ -3202,7 +3202,7 @@ class PostgreSQLDatabase(
         result = await session.execute(
             text(
                 "SELECT updated_at FROM artifacts WHERE name = :artifact_type "
-                "AND (is_active = true OR :include_archived) FOR SHARE"
+                "AND (archived_at IS NULL OR :include_archived) FOR SHARE"
             ),
             {"artifact_type": projection.artifact_type, "include_archived": include_archived},
         )

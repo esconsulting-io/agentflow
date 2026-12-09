@@ -20,7 +20,7 @@ _ARTIFACTS_SQL = text("""
     SELECT a.artifact_id::text AS assigned_id, r.id::text, r.name, r.description,
            CASE WHEN :include_body THEN r.body ELSE '' END AS body, r.label
     FROM agent_artifacts a LEFT JOIN artifacts r
-      ON a.artifact_id = r.id AND r.is_active = true AND r.available = true
+      ON a.artifact_id = r.id AND r.archived_at IS NULL AND r.available = true
     WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
     ORDER BY r.name
 """)

@@ -62,7 +62,10 @@ _PROJECTIONS = {
     "skill_files": "SELECT jsonb_build_array(s.skill_id,s.path,s.content) AS value FROM skill_files s "
     "WHERE s.skill_id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.archived_at IS NULL)",
-    "artifacts": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM artifacts s "
+    # archived_at is left out and the legacy is_active key is derived from it, keeping saved fingerprints stable
+    # across the CQ-093 expand/contract (a linked type that was archived still projects is_active false).
+    "artifacts": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id','archived_at','is_active'] "
+    "|| jsonb_build_object('is_active',s.archived_at IS NULL) AS value FROM artifacts s "
     "WHERE s.id IN (SELECT a.artifact_id FROM agent_artifacts a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.archived_at IS NULL)",
     "knowledge_bases": "SELECT jsonb_build_object('id',k.id,'name',k.name,'description',k.description,"

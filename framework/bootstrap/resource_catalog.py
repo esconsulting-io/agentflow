@@ -142,7 +142,8 @@ async def _sync_resource_defaults(
             "mdx_source": None,
             "example_data": None,
             "available": True,
-            "is_active": True,
+            # Bootstrap restores an archived system default (CQ-093: archived_at is the lifecycle column).
+            "archived_at": None,
         }
         for default in artifacts
     ]

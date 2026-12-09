@@ -51,7 +51,7 @@ _DB_ARTIFACT_COLUMNS = (
     "id::text, name, description, body, label, icon, default_status, "
     "in_progress_status, actions, requires_review, review_resolves_on, "
     "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
-    "available, is_active, "
+    "available, (archived_at IS NULL) AS is_active, "
     "created_by_user_id, created_at, updated_at, owner_scope, revision"
 )
 
@@ -115,7 +115,7 @@ _CATALOG_UPSERT_COLUMNS: dict[str, frozenset[str]] = {
             "created_by_user_id",
             "available",
             "owner_scope",
-            "is_active",
+            "archived_at",
             "revision",
         }
     ),
@@ -815,7 +815,8 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     "created_by_user_id": created_by_user_id,
                     "available": available,
                     "owner_scope": json.dumps(owner_scope.model_dump()) if owner_scope is not None else None,
-                    "is_active": True,
+                    # Upserting an archived id restores it.
+                    "archived_at": None,
                 }
                 previous = await self.get_db_artifact(
                     id=id, include_unavailable=True, include_archived=True, session=session
@@ -861,7 +862,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                             "summarizer_name",
                             "mdx_source",
                             "example_data",
-                            "is_active",
+                            "archived_at",
                         }
                     ),
                 )
@@ -1105,7 +1106,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         try:
             async with session_scope(self, session) as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
-                active_filter = "" if include_archived else " AND is_active = true"
+                active_filter = "" if include_archived else " AND archived_at IS NULL"
                 if id:
                     result = await session.execute(
                         text(
@@ -1120,7 +1121,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                             f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name"  # noqa: S608  # QRY-5[literal-fragment]: _DB_ARTIFACT_COLUMNS constant and literal filters
                             + active_filter
                             + availability_filter
-                            + " ORDER BY is_active DESC, updated_at DESC LIMIT 1"
+                            + " ORDER BY (archived_at IS NULL) DESC, updated_at DESC LIMIT 1"
                         ),
                         {"name": name},
                     )
@@ -1212,7 +1213,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                 await session.execute(
                     text(
                         f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "  # noqa: S608  # QRY-5[module-constant]: _DB_ARTIFACT_COLUMNS module constant
-                        "WHERE id=CAST(:id AS uuid) AND is_active=true FOR UPDATE"
+                        "WHERE id=CAST(:id AS uuid) AND archived_at IS NULL FOR UPDATE"
                     ),
                     {"id": artifact_id},
                 )
@@ -1284,7 +1285,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         result = await session.execute(
             text(
                 f"UPDATE artifacts SET {', '.join(sets)} "  # noqa: S608  # QRY-5[literal-fragment]: literal SET fragments built here; values are bind params
-                "WHERE id = CAST(:id AS uuid) AND is_active = true "
+                "WHERE id = CAST(:id AS uuid) AND archived_at IS NULL "
                 f"RETURNING {_DB_ARTIFACT_COLUMNS}"
             ),
             params,
@@ -1306,10 +1307,10 @@ class _ContentCatalogMixin(ContentCatalogHost):
             text(
                 """
                 UPDATE artifacts
-                SET is_active = false,
+                SET archived_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = CAST(:id AS uuid)
-                    AND is_active = true
+                    AND archived_at IS NULL
                 RETURNING id;
                 """
             ),

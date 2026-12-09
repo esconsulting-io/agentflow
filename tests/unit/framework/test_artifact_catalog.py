@@ -281,7 +281,7 @@ class TestGetArtifact:
         )
 
         assert artifact is not None
-        assert "is_active = true" in session.executed[0].statement
+        assert "archived_at IS NULL" in session.executed[0].statement
         assert "available = true" not in session.executed[0].statement
         assert session.executed[0].params == {"v": "report"}
 
