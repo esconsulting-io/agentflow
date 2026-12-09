@@ -82,6 +82,27 @@ async def _drop_tenant_engine_cache(tenants: list[str]) -> None:
                 await entry.close()
 
 
+async def _evict_null_pool_engines() -> None:
+    """Evict every cached tenant database whose engine was built with ``NullPool``.
+
+    Tests outside ``tests/security/`` share the worker's tenant cache and assume
+    the production queue pool (for example, they count checked-out connections).
+    """
+    from sqlalchemy.pool import NullPool
+
+    from framework.database.connection import _tenant_database_registry
+
+    for name, database in list(_tenant_database_registry.instances.items()):
+        engine = getattr(database, "engine", None)
+        if engine is None or not isinstance(engine.sync_engine.pool, NullPool):
+            continue
+        detached = _tenant_database_registry.detach_for_testing(name)
+        if detached is not None:
+            # The engine may belong to an earlier test's event loop; disposal is best effort, eviction is not.
+            with contextlib.suppress(Exception):
+                await detached.close()
+
+
 async def _drop_tenant_database(tenant: str) -> None:
     """Drop a tenant database using ``TenantProvisioner.deprovision_tenant``.
 
@@ -96,9 +117,9 @@ async def _drop_tenant_database(tenant: str) -> None:
         await TenantProvisioner().deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _force_null_pool_for_security_tests():
-    """Force every SQLAlchemy engine in this test suite to use ``NullPool``.
+@pytest_asyncio.fixture(autouse=True, scope="package", loop_scope="session")
+async def _force_null_pool_for_security_tests() -> AsyncIterator[None]:
+    """Force every SQLAlchemy engine created while ``tests/security/`` runs to use ``NullPool``.
 
     The security tests do two things back-to-back that break the default
     queue-pool asyncpg setup:
@@ -122,8 +143,14 @@ def _force_null_pool_for_security_tests():
     disposes it on release — no caching, no cross-loop ping. That's
     strictly slower but the only pool semantics that are safe across the
     fan-out event-loop structure pytest-asyncio + starlette imposes. This
-    fixture is scoped to ``tests/security/`` only; production still uses
-    the default queue pool.
+    fixture is scoped to the ``tests/security/`` package; production still
+    uses the default queue pool.
+
+    Package scope matters under pytest-xdist: one worker runs security tests
+    and other packages in any order. pytest tears this fixture down as soon as
+    the worker moves to a test outside the package, and the teardown closes
+    cached tenant engine that was built with ``NullPool``, so none reaches a
+    later test that counts pool checkouts.
     """
     import sqlalchemy.ext.asyncio as _sa_async
     from sqlalchemy.pool import NullPool
@@ -149,6 +176,7 @@ def _force_null_pool_for_security_tests():
     finally:
         _sa_async.create_async_engine = original_create
         _pg.create_async_engine = original_pg_create
+        await _evict_null_pool_engines()
 
 
 @pytest_asyncio.fixture(autouse=True)

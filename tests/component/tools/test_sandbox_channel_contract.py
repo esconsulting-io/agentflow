@@ -9,6 +9,7 @@ the runtimes.
 from __future__ import annotations
 
 from collections.abc import Iterator
+import time
 
 import pytest
 
@@ -26,6 +27,8 @@ from tests.fixtures.sandbox_channel_runtimes import (
 )
 
 _CALL_TIMEOUT_SECONDS = 30.0
+_EXIT_TIMEOUT_SECONDS = 10.0
+_EXIT_POLL_SECONDS = 0.01
 _LIMITS = ChannelLimits(max_frame_bytes=OVERSIZED_RESULT_BYTES // 2, diagnostic_tail_bytes=4096)
 
 
@@ -105,5 +108,15 @@ def test_memory_exhaustion_ends_the_worker_and_not_the_host(start) -> None:
     with pytest.raises(RuntimeError, match="closed its frame channel"):
         worker.call(timeout=_CALL_TIMEOUT_SECONDS)
 
-    assert not worker.is_running()
+    # The channel reaches EOF as the dying runtime closes stdout, a moment before the process is reaped.
+    assert _exits_within(worker, seconds=_EXIT_TIMEOUT_SECONDS)
     assert start(Behaviour.FLOOD_STDERR).call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
+
+
+def _exits_within(worker: ContractWorker, *, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while worker.is_running():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_EXIT_POLL_SECONDS)
+    return True
