@@ -107,7 +107,11 @@ line with `pragma: allowlist secret`.
 
 ## Database migrations
 
-Add Alembic revisions under `migrations/versions/` with a reversible `downgrade`. Check for multiple heads with
+Create Alembic revisions with `make db-new-migration MSG="..."`. Migrations only go forward in deployments
+([`docs/compatibility.md`](docs/compatibility.md#migrations) is the policy): give each revision a `downgrade()` that
+is a real inverse for development and tests, or that raises `IrreversibleMigration("<why>")`
+(`migrations/irreversible.py`) when undoing it would lose data. Rule MIG-3 (`make rules`) enforces this in CI.
+See [`migrations/README.md`](migrations/README.md) for the full rules. Check for multiple heads with
 `uv run alembic heads` before you push.
 
 ## Pull requests

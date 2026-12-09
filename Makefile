@@ -299,9 +299,9 @@ db-upgrade: ## Upgrade database to latest migration
 	@echo -e "$(BLUE)Upgrading database to latest migration...$(NC)"
 	@$(ALEMBIC_CMD) upgrade head
 
-db-downgrade: ## Downgrade database by one migration
+db-downgrade: ## Development only: step a local database back one migration (deployed databases never downgrade; FORCE=1 for frozen history)
 	@echo -e "$(YELLOW)⚠️  Downgrading database by one migration...$(NC)"
-	@$(ALEMBIC_CMD) downgrade -1
+	@$(PYTHON_BIN) scripts/db_downgrade.py $(if $(FORCE),--force,)
 
 db-new-migration: ## Create new migration with numbered revision ID (usage: make db-new-migration MSG="...")
 	@echo -e "$(BLUE)Creating a new migration...$(NC)"

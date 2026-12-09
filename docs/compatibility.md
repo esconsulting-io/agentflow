@@ -55,6 +55,12 @@ for stable, the promotion record.
   migration's `backward_compatible` flag. The release is **migration-risky** (in its notes and `CHANGELOG.md` entry)
   when a previous version cannot start, or when any applied migration declares `backward_compatible = False`. For a migration-risky release, the only rollback is forward (a fix release), or restoring a database
   backup taken before the upgrade.
+- Each revision's `downgrade()` is for development and tests only. Above the migration lint watermark
+  (`rules/mig_migration_lint.py`, MIG-3) it is a real inverse or raises
+  `IrreversibleMigration("<why>")` (`migrations/irreversible.py`); a `pass` downgrade or the scaffold's
+  `NotImplementedError` fails CI. `make db-downgrade` is a development tool: it refuses to step back a revision at or
+  below the watermark (frozen history, whose downgrades are not checked) unless `FORCE=1` marks the database
+  disposable.
 - Historical migration files are never edited or deleted, and the chain is not squashed before 1.0 (every consumer
   upgrades along it).
 - A patch release adds a migration only when the fix needs one, and then only an additive migration that the previous

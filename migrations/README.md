@@ -175,7 +175,9 @@ a wrong `True` breaks the serving release mid-deploy.
 
 Before merging a migration PR:
 
-- Downgrade path exists and is tested locally.
+- `downgrade()` is a real inverse tested locally with `make db-downgrade`, or raises
+  `IrreversibleMigration(reason)`. It serves development and tests only: deployed databases never downgrade
+  (`docs/compatibility.md`).
 - No `op.execute()` statements that assume tenant-specific data shapes
   (migrations run against every tenant).
 - Indexes on new columns are added in the same revision when the column
