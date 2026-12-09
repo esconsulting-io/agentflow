@@ -20,11 +20,9 @@ outbox row or budget reservation of the attempt left behind.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
-import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.agents import agent as agent_module
@@ -38,7 +36,6 @@ from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
     ToolUse,
-    background_children,
 )
 from tools.conversations import message_agent as message_tool
 
@@ -46,12 +43,6 @@ pytestmark = [pytest.mark.integration]
 
 REPLY = "Parent processed the watcher update."
 WATCH = "Send one watcher update to this chat."
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 async def _delivery() -> dict[str, Any]:

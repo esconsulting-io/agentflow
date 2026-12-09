@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import json
 import os
 from types import SimpleNamespace
+from typing import Any
 import uuid
 
 import pytest
@@ -17,15 +18,21 @@ import sqlalchemy as sa
 
 from framework.database.connection import (
     _tenant_database_registry,
+    close_database,
     get_current_tenant,
     get_database,
     set_current_tenant,
     tenant_context,
 )
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.llm.litellm_service import close_llm_counter_redis
 from framework.tenant_discovery import build_tenant_database_url
+from framework.utils.encryption import get_encryption_service
+from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.session_database import clone_migrated_tenant
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+from tests.integration.tools.background_children import background_children
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
 _OWNED_TENANT_PREFIX = "owned-test-"
@@ -660,3 +667,47 @@ async def owned_agent_runtime(processing_tenant, monkeypatch):
         user_id=user_id,
     )
     clear_context()
+
+
+@pytest_asyncio.fixture
+async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
+    """Start background child agents against the fake provider (tests/integration/tools/background_children.py)."""
+    async with background_children(monkeypatch) as start:
+        yield start
+
+
+@pytest.fixture
+async def session_tenant() -> AsyncIterator[str]:
+    """The session tenant, bound for a guardrail conversation test."""
+    async with bound_session_tenant() as name:
+        yield name
+
+
+@pytest.fixture
+def platform_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Platform OpenAI and Anthropic keys for tests whose agents resolve platform models."""
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+
+
+@pytest_asyncio.fixture
+async def close_llm_counter_redis_after_test() -> AsyncIterator[None]:
+    """Close the LLM counter Redis client the test opened, so the next test's loop opens its own."""
+    yield
+    await close_llm_counter_redis()
+
+
+@pytest_asyncio.fixture
+async def fresh_database_instance() -> AsyncIterator[None]:
+    """Drop the cached database instance before and after the test, so it binds the test's own event loop."""
+    await close_database()
+    yield
+    await close_database()
+
+
+@pytest.fixture
+def fixed_encryption_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A fixed ENCRYPTION_KEY, with the cached encryption service rebuilt around it."""
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    yield
+    get_encryption_service.cache_clear()

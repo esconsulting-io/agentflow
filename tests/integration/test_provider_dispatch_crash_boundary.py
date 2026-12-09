@@ -23,7 +23,6 @@ import sys
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
@@ -31,18 +30,15 @@ from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
 )
 from framework.database.connection import get_database
-from framework.llm import litellm_service
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.usefixtures("close_llm_counter_redis_after_test"),
+]
 
 TEST_REDIS_URL = os.getenv("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def _close_runtime_redis_after_test():
-    yield
-    await litellm_service.close_llm_counter_redis()
 
 
 async def _run_provider_cost_process(

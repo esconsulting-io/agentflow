@@ -10,13 +10,12 @@ never read as success: a stop that could not be delivered at all.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 import json
 import os
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from config import settings as config_settings
 from framework.batch import async_job_payloads
@@ -28,7 +27,6 @@ from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -37,12 +35,6 @@ _STOPPED = "Sub-agent stopped. No completion follow-up will arrive."
 _STOP_RECORDED = "Stop recorded; the sub-agent halts within 30 seconds. No completion follow-up will arrive."
 # The suite keeps tests off Redis; the run-stop marker case opts in to the test Redis.
 _TEST_REDIS_URL = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 def _held_script(gate: asyncio.Event) -> Callable[[ProviderCall], Any]:

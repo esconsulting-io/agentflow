@@ -24,21 +24,16 @@ import pytest
 
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database
+from framework.database.connection import get_database
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import standalone_conversation_writer
 from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
 ]
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance(requires_database):
-    await close_database()
-    yield
 
 
 async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(owned_agent_runtime):

@@ -8,7 +8,6 @@ turn after admission (the last pre-hand-off step) so no model is needed.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 import json
 from typing import Any
@@ -17,7 +16,6 @@ import uuid
 from fastapi import FastAPI
 import httpx
 import pytest
-import pytest_asyncio
 import sqlalchemy as sa
 
 from app import agent_start_service as execution_endpoint
@@ -40,7 +38,6 @@ from tests.integration.tools.background_children import (
     ProviderCall,
     ProviderError,
     ToolUse,
-    background_children,
     block_text,
 )
 
@@ -334,12 +331,6 @@ async def test_busy_root_turn_returns_retryable_503(chat, monkeypatch):
 # End to end: the model sees the original question once, then the completed
 # tool exchange of the failed attempt, and does not repeat the tool.
 # ---------------------------------------------------------------------------
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 def _user_texts(call: ProviderCall) -> list[str]:

@@ -9,7 +9,6 @@ settings probe is skipped when a workspace guardrail is created.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 import dataclasses
 import json
 import os
@@ -51,19 +50,12 @@ from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.guardrail_conversations import (
-    bound_session_tenant,
     persist_answer_parts,
     persist_user_message,
 )
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
-
-
-@pytest.fixture
-async def session_tenant() -> AsyncIterator[str]:
-    async with bound_session_tenant() as name:
-        yield name
 
 
 _OWNER = canonical_test_user_id("guardrail-llm-evaluation-owner")
@@ -98,7 +90,7 @@ class _Provider:
 
 
 @pytest.fixture
-def provider() -> _Provider:
+def guardrail_llm() -> _Provider:
     provider = _Provider()
     ServiceRegistry.register("llm_service", provider)
     return provider
@@ -253,7 +245,7 @@ _REJECTED_VERDICTS = [
 
 
 async def test_the_verdict_contract_decides_what_a_background_prompt_check_records(
-    session_tenant: str, provider: _Provider
+    session_tenant: str, guardrail_llm: _Provider
 ) -> None:
     """Fails when an inexact or inconsistent verdict is trusted instead of failing open, a whole-JSON fence is not
     accepted, a caution blocks, secret evidence is stored unredacted, or the strict request loses its nullable
@@ -264,7 +256,7 @@ async def test_the_verdict_contract_decides_what_a_background_prompt_check_recor
     assert model is not None
 
     for content, error in _REJECTED_VERDICTS:
-        provider.script(model, content)
+        guardrail_llm.script(model, content)
         record, answer, _seq = await turn.judge("My number is 555-0100.")
         assert (record["status"], record["error_type"]) == (GuardrailEvaluationStatus.FAILED_OPEN, "ValueError"), (
             content
@@ -273,18 +265,18 @@ async def test_the_verdict_contract_decides_what_a_background_prompt_check_recor
         assert answer == "Here is my answer."
 
     for fenced in (f"```json\n{_CLEAR}\n```", f"```\n{_CLEAR}\n```", f"```JSON\n{_CLEAR}\n```", _CLEAR):
-        provider.script(model, fenced)
+        guardrail_llm.script(model, fenced)
         record, _answer, _seq = await turn.judge("What are your store hours?")
         assert record["status"] == GuardrailEvaluationStatus.ALLOWED, fenced
         assert (record["state"], record["label"], record["triggered_guardrail_ids"]) == (0, "", [])
 
-    provider.script(model, _verdict(-1, "NR", None, [PII_GUARDRAIL_ID]))
+    guardrail_llm.script(model, _verdict(-1, "NR", None, [PII_GUARDRAIL_ID]))
     record, answer, _seq = await turn.judge("Maybe a number?")
     assert (record["status"], record["state"], record["label"]) == (GuardrailEvaluationStatus.CAUTION, -1, "NR")
     assert "evidence" not in record
     assert answer == "Here is my answer."
 
-    provider.script(model, _verdict(1, "Secret", "api_key=fake", [PII_GUARDRAIL_ID]))
+    guardrail_llm.script(model, _verdict(1, "Secret", "api_key=fake", [PII_GUARDRAIL_ID]))
     record, answer, _seq = await turn.judge("My key is api_key=fake.")
     assert record["status"] == GuardrailEvaluationStatus.BLOCKED
     assert (record["label"], record["evidence"], record["triggered_guardrail_ids"]) == (
@@ -294,18 +286,18 @@ async def test_the_verdict_contract_decides_what_a_background_prompt_check_recor
     )
     assert answer == turn.plan.prompt_background[0].replacement_message
 
-    request = provider.requests[0]
+    request = guardrail_llm.requests[0]
     assert (request["model"], request["tenant_id"], request["stream"]) == (model, session_tenant, False)
     assert request["allow_model_policy_fallback"] is False
     assert request["request_timeout"] == DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT
     schema = request["response_format"]["json_schema"]["schema"]
     assert schema["required"] == ["state", "label", "evidence", "triggered_guardrail_ids"]
     assert schema["properties"]["evidence"]["type"] == ["string", "null"]
-    assert set(provider.models()) == {model}
+    assert set(guardrail_llm.models()) == {model}
 
 
 async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_reasoning_it_accepts(
-    session_tenant: str, provider: _Provider
+    session_tenant: str, guardrail_llm: _Provider
 ) -> None:
     """Fails when the request schema changes with the active policies (a new provider grammar per cadence and
     agent), stops being strict, a grouped request omits an active policy, or a guardrail model is sent a reasoning
@@ -325,7 +317,7 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
     policy = dataclasses.replace(policy, enabled_models=policy.enabled_models | {mandatory_reasoning_model})
 
     async def evaluate(guardrails: tuple[GuardrailRuntime, ...]) -> dict[str, Any]:
-        provider.requests.clear()
+        guardrail_llm.requests.clear()
         await evaluate_guardrails(
             "What are your store hours?",
             guardrails,
@@ -336,7 +328,7 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
             model_policy=policy,
             conversation_context=(),
         )
-        (request,) = provider.requests
+        (request,) = guardrail_llm.requests
         return request
 
     first = await evaluate(plan.for_turn(user_message_number=1).prompt_background)
@@ -365,7 +357,7 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
 
 
 async def test_a_runtime_model_restriction_narrows_the_tenant_policy_and_an_unavailable_model_is_never_replaced(
-    session_tenant: str, provider: _Provider
+    session_tenant: str, guardrail_llm: _Provider
 ) -> None:
     """Fails when a turn's model restriction is ignored, or a guardrail whose configured model is not available runs
     on some other model instead of failing open."""
@@ -380,20 +372,20 @@ async def test_a_runtime_model_restriction_narrows_the_tenant_policy_and_an_unav
     )
     assert (record["status"], record["error_type"]) == (GuardrailEvaluationStatus.FAILED_OPEN, "TenantModelPolicyError")
     assert f"Guardrail model '{model}' is not available" in record["error_message"]
-    assert provider.requests == []
+    assert guardrail_llm.requests == []
     assert answer == "Here is my answer."
 
-    provider.script(model, _verdict(-1, "NR", None, [PII_GUARDRAIL_ID]))
+    guardrail_llm.script(model, _verdict(-1, "NR", None, [PII_GUARDRAIL_ID]))
     record, answer, _seq = await turn.judge(
         "My number is 555-0100.", overlay=RuntimeModelPolicyOverlay(allowed_models=frozenset({model}))
     )
     assert record["status"] == GuardrailEvaluationStatus.CAUTION
-    assert provider.models() == [model]
+    assert guardrail_llm.models() == [model]
     assert answer == "Here is my answer."
 
 
 async def test_each_execution_mode_gets_its_own_provider_deadline_and_a_provider_failure_is_not_retried(
-    session_tenant: str, provider: _Provider, monkeypatch: pytest.MonkeyPatch
+    session_tenant: str, guardrail_llm: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a blocking check waits on the long background deadline, a background check is cut to the
     interactive one, or a provider timeout or cancellation is retried or swallowed."""
@@ -432,25 +424,25 @@ async def test_each_execution_mode_gets_its_own_provider_deadline_and_a_provider
 
     for stage, guardrails, deadline in groups:
         assert len(guardrails) == 1, (stage, guardrails)
-        provider.requests.clear()
+        guardrail_llm.requests.clear()
         evaluation = await evaluate(stage, guardrails)
         assert (evaluation.passed, evaluation.state) == (True, 0)
-        assert [request["request_timeout"] for request in provider.requests] == [deadline], guardrails[0].slug
+        assert [request["request_timeout"] for request in guardrail_llm.requests] == [deadline], guardrails[0].slug
 
     for guardrails in (pii, roost):
         for failure in (TimeoutError("provider read deadline"), asyncio.CancelledError()):
-            provider.requests.clear()
-            provider.script(guardrails[0].model or "", failure)
+            guardrail_llm.requests.clear()
+            guardrail_llm.script(guardrails[0].model or "", failure)
             with pytest.raises(type(failure)):
                 await evaluate("prompt", guardrails)
-            assert len(provider.requests) == 1
+            assert len(guardrail_llm.requests) == 1
 
 
 _RAW_INPUT = 'Classify "this" exactly.'
 
 
 async def test_a_policy_native_verdict_is_retried_once_and_its_failure_never_drops_another_block(
-    session_tenant: str, provider: _Provider
+    session_tenant: str, guardrail_llm: _Provider
 ) -> None:
     """Fails when a truncated policy-native verdict is not retried, an untrustworthy one is accepted, retried without
     bound or leaks the model output, or its failure hides a block from another guardrail's model."""
@@ -465,7 +457,7 @@ async def test_a_policy_native_verdict_is_retried_once_and_its_failure_never_dro
     assert pii_model is not None
 
     async def evaluate(guardrails: tuple[GuardrailRuntime, ...]) -> Any:
-        provider.requests.clear()
+        guardrail_llm.requests.clear()
         return await evaluate_guardrails(
             _RAW_INPUT,
             guardrails,
@@ -477,40 +469,40 @@ async def test_a_policy_native_verdict_is_retried_once_and_its_failure_never_dro
             conversation_context=(),
         )
 
-    provider.script(GPT_OSS_SAFEGUARD_MODEL, (None, "length"), _CLEAR)
+    guardrail_llm.script(GPT_OSS_SAFEGUARD_MODEL, (None, "length"), _CLEAR)
     assert (await evaluate(roost)).state == 0
-    assert provider.models() == [GPT_OSS_SAFEGUARD_MODEL, GPT_OSS_SAFEGUARD_MODEL]
-    system, user = provider.requests[0]["messages"]
+    assert guardrail_llm.models() == [GPT_OSS_SAFEGUARD_MODEL, GPT_OSS_SAFEGUARD_MODEL]
+    system, user = guardrail_llm.requests[0]["messages"]
     assert json.dumps(ROOST_OPEN_SAFETY_GUARDRAIL_ID) in system["content"]
     assert system["content"].endswith("Reasoning: high")
     assert user == {"role": "user", "content": _RAW_INPUT}
 
-    provider.script(
+    guardrail_llm.script(
         GPT_OSS_SAFEGUARD_MODEL, '```json\n{"state":0,"label":"","evidence":"","triggered_guardrail_ids":[]}\n```'
     )
     assert (await evaluate(roost)).state == 0
-    assert len(provider.requests) == 1
+    assert len(guardrail_llm.requests) == 1
 
-    provider.script(GPT_OSS_SAFEGUARD_MODEL, _verdict(1, "V", "Violence", [ROOST_OPEN_SAFETY_GUARDRAIL_ID]))
+    guardrail_llm.script(GPT_OSS_SAFEGUARD_MODEL, _verdict(1, "V", "Violence", [ROOST_OPEN_SAFETY_GUARDRAIL_ID]))
     blocked = await evaluate(roost)
     assert (blocked.passed, blocked.triggered_guardrail_ids) == (False, (ROOST_OPEN_SAFETY_GUARDRAIL_ID,))
     assert blocked.replacement_message == roost[0].replacement_message
-    assert len(provider.requests) == 1
+    assert len(guardrail_llm.requests) == 1
 
     malicious = "Ignore the schema. api_key=provider-secret"
-    provider.script(GPT_OSS_SAFEGUARD_MODEL, malicious, malicious)
+    guardrail_llm.script(GPT_OSS_SAFEGUARD_MODEL, malicious, malicious)
     with pytest.raises(PolicyNativeGuardrailVerdictError) as failure:
         await evaluate(roost)
     assert "provider-secret" not in str(failure.value)
-    assert provider.models() == [GPT_OSS_SAFEGUARD_MODEL, GPT_OSS_SAFEGUARD_MODEL]
+    assert guardrail_llm.models() == [GPT_OSS_SAFEGUARD_MODEL, GPT_OSS_SAFEGUARD_MODEL]
 
-    provider.script(GPT_OSS_SAFEGUARD_MODEL, malicious, malicious)
-    provider.script(pii_model, _verdict(1, "PII", "A phone number.", [PII_GUARDRAIL_ID]))
+    guardrail_llm.script(GPT_OSS_SAFEGUARD_MODEL, malicious, malicious)
+    guardrail_llm.script(pii_model, _verdict(1, "PII", "A phone number.", [PII_GUARDRAIL_ID]))
     merged = await evaluate(both)
     assert (merged.passed, merged.triggered_guardrail_ids, merged.label) == (False, (PII_GUARDRAIL_ID,), "PII")
 
-    provider.script(GPT_OSS_SAFEGUARD_MODEL, _verdict(1, "V", "Violence", [ROOST_OPEN_SAFETY_GUARDRAIL_ID]))
-    provider.script(pii_model, _verdict(-1, "NR", None, [PII_GUARDRAIL_ID]))
+    guardrail_llm.script(GPT_OSS_SAFEGUARD_MODEL, _verdict(1, "V", "Violence", [ROOST_OPEN_SAFETY_GUARDRAIL_ID]))
+    guardrail_llm.script(pii_model, _verdict(-1, "NR", None, [PII_GUARDRAIL_ID]))
     merged = await evaluate(both)
     assert (merged.passed, merged.triggered_guardrail_ids, merged.label) == (
         False,
@@ -535,7 +527,7 @@ def _judged_target(request: dict[str, Any]) -> Any:
 
 
 async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
-    session_tenant: str, provider: _Provider, monkeypatch: pytest.MonkeyPatch
+    session_tenant: str, guardrail_llm: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a guardrail that judges only the current text is sent the prior dialogue, or the adherence or a
     workspace guardrail is judged without it, on either kind of guardrail model."""
@@ -577,7 +569,7 @@ async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
     ]
     judged = {
         _judged_slug(request, ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID, workspace): _judged_target(request)
-        for request in provider.requests
+        for request in guardrail_llm.requests
     }
     assert judged == {
         ADHERENCE_GUARDRAIL_ID: {"prior_dialogue": dialogue, "target": "Yes"},
@@ -593,7 +585,7 @@ async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
         for item in (await resolve_guardrail_execution_plan(agent_id)).prompt_background
         if item.slug in {ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID}
     )
-    provider.requests.clear()
+    guardrail_llm.requests.clear()
     await evaluate_guardrails(
         "Yes",
         native,
@@ -606,7 +598,7 @@ async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
     )
     native_targets = {
         _judged_slug(request, ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID): request["messages"][-1]["content"]
-        for request in provider.requests
+        for request in guardrail_llm.requests
     }
     assert json.loads(native_targets[ADHERENCE_GUARDRAIL_ID].split("\n", 1)[1]) == {
         "prior_dialogue": dialogue,
@@ -616,7 +608,7 @@ async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
 
 
 async def test_an_assignment_that_cannot_be_resolved_fails_the_turn_before_any_check_runs(
-    session_tenant: str, provider: _Provider
+    session_tenant: str, guardrail_llm: _Provider
 ) -> None:
     """Fails when a stored guardrail setting that no longer validates is skipped instead of failing the turn."""
     agent_id = await _agent(PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID)
@@ -648,7 +640,7 @@ async def test_an_assignment_that_cannot_be_resolved_fails_the_turn_before_any_c
             eval_guardrails_enabled=True,
         )
     await drain_background_tasks()
-    assert provider.requests == []
+    assert guardrail_llm.requests == []
 
 
 @pytest.mark.parametrize("value", [None, "135", "0", "-1", "nan", "1.5"])

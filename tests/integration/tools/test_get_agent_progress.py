@@ -8,11 +8,9 @@ trips stay constant however long the child's transcript grows.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from framework.services.conversation_service import ConversationService
 from tests.integration.tools.background_children import (
@@ -21,18 +19,11 @@ from tests.integration.tools.background_children import (
     ProviderCall,
     ProviderError,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
 
 _QUESTION = "Which region should I cover first?"
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 def _seconds(value: Any) -> str:

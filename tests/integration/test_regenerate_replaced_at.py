@@ -29,7 +29,7 @@ from app.endpoints.chat_configuration_events import (
 )
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.base import ConversationPartData, ExecutionMetricData
-from framework.database.connection import close_database, get_database
+from framework.database.connection import get_database
 from framework.models.enums import ExecutionType
 from framework.services.chat_configuration_events import write_root_agent_chat_configuration_change_event
 from framework.services.conversation_service import ConversationService
@@ -38,6 +38,7 @@ from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
 ]
 
@@ -103,12 +104,6 @@ async def test_repeated_regeneration_reanchors_the_persisted_root_notice_without
             )
     finally:
         await db.delete_conversation(conversation.id)
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance(requires_database):
-    await close_database()
-    yield
 
 
 def _make_part(

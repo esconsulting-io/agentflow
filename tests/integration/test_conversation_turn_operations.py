@@ -21,7 +21,6 @@ from tests.integration.test_failed_turn_retry import (  # noqa: F401
     _runs,
     agent_registry,
     chat,
-    children,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -36,7 +35,7 @@ def _app(principal):
 
 
 async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_intent_and_selected_root(
-    children,  # noqa: F811
+    children,
     agent_registry,  # noqa: F811
     monkeypatch,
 ):

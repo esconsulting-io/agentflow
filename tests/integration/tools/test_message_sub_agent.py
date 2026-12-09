@@ -9,11 +9,10 @@ reads it at its next turn boundary.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
@@ -21,18 +20,11 @@ from tests.integration.tools.background_children import (
     ProviderCall,
     ProviderError,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
 
 _SEND_NOTE = "Message saved; the agent reads it at its next turn boundary."
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 class HeldChild:

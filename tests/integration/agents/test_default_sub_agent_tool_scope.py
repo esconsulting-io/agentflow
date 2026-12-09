@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 import json
 import os
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from config import settings as config_settings
 from framework.agents.agent_factory import AgentFactory
@@ -17,15 +15,9 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
 from framework.utils import redis_pool
 from framework.workers.outbox_worker import poll_tenant
-from tests.integration.tools.background_children import BackgroundChildren, ProviderCall, ToolUse, background_children
+from tests.integration.tools.background_children import BackgroundChildren, ProviderCall, ToolUse
 
 pytestmark = [pytest.mark.integration]
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 @pytest.mark.parametrize("inherited_tools", [None, ["get_cached_result"], []])

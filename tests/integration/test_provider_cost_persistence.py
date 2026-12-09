@@ -17,7 +17,6 @@ from uuid import uuid4
 import httpx
 from openai import AsyncOpenAI
 import pytest
-import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.billing import dispatch_admission, usage_recording
@@ -35,7 +34,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.llm import litellm_service as litellm_service_module
-from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
@@ -55,7 +54,11 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.usefixtures("close_llm_counter_redis_after_test"),
+]
 
 PROVIDER_REPORTED_COST = Decimal("0.1234567891234567890123456789")
 OPENROUTER_MODEL = "openrouter/deepseek/deepseek-v4-flash"
@@ -123,12 +126,6 @@ def _rate_card_charge_plan(*, provider: str, model: str) -> ProviderChargePlan:
         request_dimensions={},
         rate_card=rate_card,
     )
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def _close_runtime_redis_after_test():
-    yield
-    await close_llm_counter_redis()
 
 
 def _runtime_service() -> LiteLLMService:

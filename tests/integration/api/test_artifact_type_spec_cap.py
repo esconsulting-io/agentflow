@@ -9,7 +9,7 @@ bootstrapped tenant; the loader runs through ``Tool.run``.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from typing import Any
 
 from httpx import ASGITransport, AsyncClient
@@ -20,15 +20,9 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS
 from tests.fixtures.principals import authenticated_principal_fixture
-from tests.integration.tools.background_children import BackgroundChildren, background_children
+from tests.integration.tools.background_children import BackgroundChildren
 
 pytestmark = [pytest.mark.integration]
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 @pytest_asyncio.fixture

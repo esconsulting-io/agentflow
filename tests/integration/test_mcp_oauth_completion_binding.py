@@ -24,36 +24,22 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import mcp_servers
 from app.middleware.auth0_middleware import get_current_user
 from config.settings import settings
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.mcp.client import McpDiscoveryResult
 from framework.mcp.oauth_flow import _DiscoveredAuthorizationServer
 from framework.mcp.service import McpService
-from framework.utils.encryption import get_encryption_service
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [
+    pytest.mark.usefixtures("fixed_encryption_key", "requires_database"),
+    pytest.mark.integration,
+    pytest.mark.database,
+]
 
 ISSUER = "https://auth.binding.example.com"
 CALLBACK_URL = "https://agentflow.binding.example.com/api/v1/mcp/oauth/callback"
 COMPLETION_URL = "https://app.binding.example.com/mcp/oauth/complete"
-
-
-@pytest.fixture(autouse=True)
-def _encryption_key(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
-    get_encryption_service.cache_clear()
-    yield
-    get_encryption_service.cache_clear()
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(session_tenant())
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
 
 
 class _Provider:
@@ -74,7 +60,7 @@ class _Provider:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
+def oauth_provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
     provider = _Provider()
 
     async def discover(_server: Any, client: Any = None) -> _DiscoveredAuthorizationServer:
@@ -148,8 +134,8 @@ def _app_for(principal: Any) -> FastAPI:
 
 
 @pytest_asyncio.fixture
-async def browsers(provider: _Provider) -> AsyncIterator[dict[str, _Browser]]:
-    del provider
+async def browsers(oauth_provider: _Provider) -> AsyncIterator[dict[str, _Browser]]:
+    del oauth_provider
     clients: dict[str, _Browser] = {}
     opened: list[httpx.AsyncClient] = []
     for name in ("initiator", "other"):
@@ -202,7 +188,7 @@ async def _oauth_credential_owners(server_id: str) -> list[tuple[str, str]]:
 
 
 async def test_callback_hands_code_to_the_app_and_initiator_completes(
-    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+    oauth_provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
 ) -> None:
     initiator = browsers["initiator"]
     flow_id = await _start(initiator, oauth_server.id)
@@ -214,7 +200,7 @@ async def test_callback_hands_code_to_the_app_and_initiator_completes(
     assert callback.headers["referrer-policy"] == "no-referrer"
     assert COMPLETION_URL + "#" in callback.text
     assert '"origin": "https://app.binding.example.com"' in callback.text
-    assert provider.exchanged_codes == []
+    assert oauth_provider.exchanged_codes == []
     assert await _oauth_credential_owners(oauth_server.id) == []
     assert await _flow_status(initiator, oauth_server.id, flow_id) == "pending"
 
@@ -224,13 +210,13 @@ async def test_callback_hands_code_to_the_app_and_initiator_completes(
 
     assert completed.status_code == 200, completed.text
     assert completed.json() == {"status": "completed"}
-    assert provider.exchanged_codes == ["code-happy"]
+    assert oauth_provider.exchanged_codes == ["code-happy"]
     assert await _oauth_credential_owners(oauth_server.id) == [(initiator.user_id, "active")]
     assert await _flow_status(initiator, oauth_server.id, flow_id) == "completed"
 
 
 async def test_a_different_signed_in_user_cannot_complete_the_flow(
-    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+    oauth_provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
 ) -> None:
     """The attacker starts the flow; the victim authorizes it and lands in the app signed in as themselves."""
     attacker, victim = browsers["initiator"], browsers["other"]
@@ -242,13 +228,13 @@ async def test_a_different_signed_in_user_cannot_complete_the_flow(
     )
 
     assert rejected.status_code == 403, rejected.text
-    assert provider.exchanged_codes == []
+    assert oauth_provider.exchanged_codes == []
     assert await _oauth_credential_owners(oauth_server.id) == []
     assert await _flow_status(attacker, oauth_server.id, flow_id) == "pending"
 
 
 async def test_a_completed_flow_cannot_be_completed_again(
-    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+    oauth_provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
 ) -> None:
     initiator = browsers["initiator"]
     flow_id = await _start(initiator, oauth_server.id)
@@ -262,7 +248,7 @@ async def test_a_completed_flow_cannot_be_completed_again(
     assert replay.status_code == 409, replay.text
     assert replay.json()["code"] == "mcp_oauth_flow_not_pending"
     assert replayed_callback.status_code == 400
-    assert provider.exchanged_codes == ["code-once"]
+    assert oauth_provider.exchanged_codes == ["code-once"]
     assert await _oauth_credential_owners(oauth_server.id) == [(initiator.user_id, "active")]
 
 
@@ -307,9 +293,9 @@ async def test_starting_a_flow_without_completion_origins_is_a_configuration_err
 
 @pytest.mark.parametrize("issuer", [None, "https://wrong-issuer.example.com", ISSUER + "/"])
 async def test_invalid_callback_issuer_never_exchanges_the_code(
-    issuer: str | None, provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+    issuer: str | None, oauth_provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
 ) -> None:
-    provider.requires_issuer = True
+    oauth_provider.requires_issuer = True
     browser = browsers["initiator"]
     flow_id = await _start(browser, oauth_server.id)
     params = {"state": flow_id, "code": "untrusted-code"}
@@ -317,28 +303,28 @@ async def test_invalid_callback_issuer_never_exchanges_the_code(
         params["iss"] = issuer
     callback = await browser.client.get("/mcp/oauth/callback", params=params)
     assert callback.status_code == 400
-    assert provider.exchanged_codes == []
+    assert oauth_provider.exchanged_codes == []
     assert await _flow_status(browser, oauth_server.id, flow_id) == "failed"
     assert await _oauth_credential_owners(oauth_server.id) == []
 
 
 async def test_required_issuer_validation_cannot_be_bypassed_at_completion(
-    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+    oauth_provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
 ) -> None:
-    provider.requires_issuer = True
+    oauth_provider.requires_issuer = True
     browser = browsers["initiator"]
     flow_id = await _start(browser, oauth_server.id)
     complete_path = f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow_id}/complete"
     bypass = await browser.client.post(complete_path, json={"code": "bypass-code"})
     assert bypass.status_code == 422, bypass.text
-    assert provider.exchanged_codes == []
+    assert oauth_provider.exchanged_codes == []
     assert await _oauth_credential_owners(oauth_server.id) == []
 
 
 async def test_matching_callback_issuer_allows_completion(
-    provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
+    oauth_provider: _Provider, oauth_server: Any, browsers: dict[str, _Browser]
 ) -> None:
-    provider.requires_issuer = True
+    oauth_provider.requires_issuer = True
     browser = browsers["initiator"]
     flow_id = await _start(browser, oauth_server.id)
     callback = await browser.client.get(
@@ -349,7 +335,7 @@ async def test_matching_callback_issuer_allows_completion(
         f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow_id}/complete", json={"code": "valid-code"}
     )
     assert completed.status_code == 200, completed.text
-    assert provider.exchanged_codes == ["valid-code"]
+    assert oauth_provider.exchanged_codes == ["valid-code"]
 
 
 async def test_callback_and_completion_configuration_derive_from_public_origins(
@@ -387,7 +373,7 @@ async def test_cimd_document_is_public_and_matches_configured_callback(browsers:
 
 
 async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
-    browsers, oauth_server, provider, monkeypatch
+    browsers, oauth_server, oauth_provider, monkeypatch
 ):
     from framework.mcp import oauth_flow
     from framework.oauth.flow_states import DELETE_EXPIRED_BATCH
@@ -410,7 +396,7 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
     async def exchange(request):
         entered.set()
         await release.wait()
-        return provider.handle(request)
+        return oauth_provider.handle(request)
 
     monkeypatch.setattr(oauth_flow, "_http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(exchange)))
     task = asyncio.create_task(
@@ -441,7 +427,7 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
         release.set()
         response = await task
         assert response.status_code == 200 and response.json() == {"status": "completed"}, response.text
-        assert provider.exchanged_codes == ["late-claim"]
+        assert oauth_provider.exchanged_codes == ["late-claim"]
         assert await _flow_status(browser, oauth_server.id, flow) == "completed"
     finally:
         release.set()
@@ -450,7 +436,7 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
 
 @pytest.mark.parametrize("outcome", ["complete", "supersede"])
 async def test_standalone_pending_grant_status_outlives_authorization_deadline_only_for_current_grant(
-    browsers, oauth_server, provider, outcome
+    browsers, oauth_server, oauth_provider, outcome
 ):
     from framework.mcp.oauth_flow import (
         OAUTH_STATE_TTL_SECONDS,
@@ -523,7 +509,7 @@ async def test_standalone_pending_grant_status_outlives_authorization_deadline_o
     assert expired.status_code == 404 and expired.json()["code"] == "mcp_oauth_flow_not_found"
 
 
-async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, oauth_server, provider):
+async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, oauth_server, oauth_provider):
     from framework.utils.datetime_utils import utc_now_aware
 
     browser = browsers["initiator"]
@@ -540,7 +526,7 @@ async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, 
         f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "late-code"}
     )
     assert rejected.status_code == 404 and rejected.json()["code"] == "mcp_oauth_flow_not_found"
-    assert provider.exchanged_codes == []
+    assert oauth_provider.exchanged_codes == []
 
 
 @pytest.mark.parametrize(
@@ -556,13 +542,13 @@ async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, 
     ],
 )
 async def test_claimed_provider_failure_is_observable_without_failing_a_replay(
-    browsers, oauth_server, provider, failure, status, code
+    browsers, oauth_server, oauth_provider, failure, status, code
 ):
     browser = browsers["initiator"]
     flow = await _start(browser, oauth_server.id)
 
     def fail(request):
-        provider.exchanged_codes.append("failed-code")
+        oauth_provider.exchanged_codes.append("failed-code")
         if failure == "transport":
             raise httpx.ConnectError("provider unavailable", request=request)
         if failure == "timeout":
@@ -573,7 +559,7 @@ async def test_claimed_provider_failure_is_observable_without_failing_a_replay(
             return httpx.Response(400, json={"error": "invalid_grant"})
         return httpx.Response(200, json={"unexpected": "response"})
 
-    provider.handle = fail
+    oauth_provider.handle = fail
     rejected = await browser.client.post(
         f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "failed-code"}
     )
@@ -583,5 +569,5 @@ async def test_claimed_provider_failure_is_observable_without_failing_a_replay(
         f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "failed-code"}
     )
     assert replay.status_code == 409 and replay.json()["code"] == "mcp_oauth_flow_not_pending"
-    assert provider.exchanged_codes == ["failed-code"]
+    assert oauth_provider.exchanged_codes == ["failed-code"]
     assert await _oauth_credential_owners(oauth_server.id) == []

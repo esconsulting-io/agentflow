@@ -16,14 +16,13 @@ from uuid import uuid4
 import httpx
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
-import pytest_asyncio
 import sqlalchemy as sa
 
 from app.endpoints.llm import _model_option_from_id
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.database.connection import get_database
 from framework.llm import litellm_service as litellm_service_module
-from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ModelSpec
 from framework.llm.providers import litellm_transport
 from framework.services.tenant_llm_service import get_tenant_llm_service
@@ -32,7 +31,11 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 from tests.integration.test_provider_cost_persistence import TEST_REDIS_URL, _create_conversation
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.usefixtures("close_llm_counter_redis_after_test"),
+]
 
 _RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "provider_responses"
 _WEATHER_TOOL = {
@@ -47,12 +50,6 @@ _WEATHER_TOOL = {
 # OpenRouter's carries OpenRouter's own published per-token price.
 _UNPRICED_GEMINI = "gemini/gemini-3.6-flash"
 _CATALOG_PRICED_OPENROUTER = "openrouter/meta-llama/llama-4-maverick"
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def _close_runtime_redis_after_test():
-    yield
-    await close_llm_counter_redis()
 
 
 def _install_catalog_only_models(register) -> None:

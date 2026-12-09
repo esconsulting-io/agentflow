@@ -12,12 +12,11 @@ is covered with actual claimed producer settlement in test_outbox_service.py.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 import dataclasses
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from framework.batch import internal_wake_jobs, wake_throttle
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
@@ -32,7 +31,6 @@ from tests.integration.tools.background_children import (
     ProviderCall,
     ProviderError,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -90,12 +88,6 @@ async def test_parent_consuming_a_result_before_delivery_does_not_get_a_late_ack
     finally:
         child_finish.set()
         release_delivery.set()
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 def _is_wake(call: ProviderCall) -> bool:

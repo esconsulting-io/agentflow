@@ -30,7 +30,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("platform_credentials")]
 
 _QUESTION = "Summarize the open renewals for this quarter."
 _CHILD_QUERY = "List the renewals that close this quarter."
@@ -131,10 +131,3 @@ async def test_a_delegated_turn_closes_the_sub_agent_runner_without_a_cross_cont
     assert [part.status for part in close_phases] == ["completed"]
     assert [failure.get("exception") or failure.get("message") for failure in loop_failures] == []
     assert [name for name in garbage_finalized if name in {"Agent.run", "SubAgent.execute_as_tool"}] == []
-
-
-@pytest.fixture(autouse=True)
-def platform_credentials(monkeypatch):
-    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
-
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")

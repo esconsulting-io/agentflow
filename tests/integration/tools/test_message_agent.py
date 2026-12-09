@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 import json
 import re
 from typing import Any
 
 import pytest
-import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.batch.job_store import sub_agent_async_job_id
@@ -26,16 +24,9 @@ from tests.integration.tools.background_children import (
     ProviderCall,
     ProviderError,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 async def _message_jobs() -> list[dict[str, Any]]:

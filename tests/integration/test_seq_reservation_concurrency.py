@@ -6,20 +6,12 @@ import asyncio
 
 import pytest
 
-from framework.database.connection import close_database
 from framework.services.conversation_service import ConversationService
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
 ]
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance(requires_database):
-    # Integration tests run with function-scoped event loops. Ensure cached
-    # tenant DB instances are not reused across loops.
-    await close_database()
-    yield
 
 
 async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parallel_calls():

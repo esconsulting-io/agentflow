@@ -42,7 +42,7 @@ from framework.budget import BudgetContext
 from framework.budget.funder_delivery import fence_from_row
 from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service as llm
 from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
@@ -70,7 +70,7 @@ import tools.research.search_web  # noqa: F401
 import tools.research.url_context  # noqa: F401
 import tools.youtube.youtube_tools  # noqa: F401
 
-pytestmark = [pytest.mark.integration]
+pytestmark = [pytest.mark.usefixtures("fresh_database_instance"), pytest.mark.integration]
 
 EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "get_cached_result",
@@ -383,12 +383,6 @@ def test_injected_continuation_does_not_age_hydration():
     history.append(_user("genuinely new request"))
     _evict_all_stale(history)
     _assert_stub(history[2]["content"], tool_name="load_skill", call_id=call_id)
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance():
-    await close_database()
-    yield
 
 
 _CACHE_MODEL = "anthropic/claude-sonnet-4-5-20250929"

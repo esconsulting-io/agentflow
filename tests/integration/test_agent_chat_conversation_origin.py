@@ -18,23 +18,17 @@ from uuid import uuid4
 
 import pytest
 
-from framework.database.connection import close_database
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
 ]
 
 # Exactly the filter the SPA inbox sends to ``GET /api/v1/conversations``.
 _INBOX_ORIGIN_TYPES = "workflow_chat,system_chat"
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance(requires_database):
-    await close_database()
-    yield
 
 
 async def test_agent_chat_conversation_persists_and_is_absent_from_the_inbox_page_and_total():

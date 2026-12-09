@@ -6,7 +6,6 @@ Runs carry the evaluation records the guardrail engine writes; ``GET /conversati
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any
 import uuid
 
@@ -15,7 +14,6 @@ import pytest
 from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.guardrail_conversations import (
-    bound_session_tenant,
     conversation_messages,
     conversation_timeline,
     persist_answer_parts,
@@ -26,12 +24,6 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _OWNER = canonical_test_user_id("guardrail-review-projection-owner")
-
-
-@pytest.fixture
-async def session_tenant() -> AsyncIterator[str]:
-    async with bound_session_tenant() as name:
-        yield name
 
 
 def _record(*, stage: str, mode: str, at: str, **fields: Any) -> dict[str, Any]:

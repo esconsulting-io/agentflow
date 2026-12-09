@@ -8,18 +8,16 @@ enforced by the endpoint exactly as in production.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 import time
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
-from tests.integration.tools.background_children import BackgroundChildren, background_children
+from tests.integration.tools.background_children import BackgroundChildren
 
 pytestmark = [pytest.mark.integration]
 
@@ -30,12 +28,6 @@ _QUESTIONS = [
         "options": [{"id": "emea", "label": "EMEA"}, {"id": "amer", "label": "Americas"}],
     }
 ]
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 def _runtime(harness: BackgroundChildren, *, interactive: bool = True) -> Any:

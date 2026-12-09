@@ -14,6 +14,8 @@ from sqlalchemy import text
 from framework.database.connection import _tenant_database_registry, get_current_tenant, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 
+pytestmark = pytest.mark.usefixtures("platform_credentials")
+
 EXPECTED_CORE_AGENTS = {
     "ResourceAuthorAgent": "3795144a-9d91-47b2-a5f0-928f82a9fd21",
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
@@ -336,10 +338,3 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
         } == {edge: value for edge, value in before.items() if edge != (ids["MainAgent"], ids["ResearchAgent"])}
     finally:
         extension_contribution_registry.restore(snapshot)
-
-
-@pytest.fixture(autouse=True)
-def platform_credentials(monkeypatch):
-    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
-
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")

@@ -9,12 +9,11 @@ the seeded catalog: bundled skills and artifact types synced at bootstrap.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 import uuid
 
 import pytest
-import pytest_asyncio
 from sqlalchemy import text as sa_text
 
 from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
@@ -31,16 +30,9 @@ from tests.integration.tools.background_children import (
     ProviderCall,
     ToolOutcome,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 class CallOnCue:

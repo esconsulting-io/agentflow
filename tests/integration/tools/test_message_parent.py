@@ -10,12 +10,10 @@ background child's tool call gets.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 import json
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from framework.batch.job_store import sub_agent_async_job_id
 from tests.fixtures.process_settings import configure_process_settings
@@ -25,16 +23,9 @@ from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 def _tool_responses(parts: list[Any], tool_name: str, scope_call_id: str) -> list[dict[str, Any]]:

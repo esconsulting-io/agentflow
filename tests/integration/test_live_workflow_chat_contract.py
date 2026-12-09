@@ -51,7 +51,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import get_auth_principal, set_auth_principal
-from framework.database.connection import close_database, get_database
+from framework.database.connection import get_database
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.models.agent_models import AgentConfig
@@ -67,6 +67,7 @@ from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
     pytest.mark.asyncio,
 ]
@@ -81,13 +82,7 @@ _STREAM_POLL_INTERVAL_SEC = 0.2
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance(requires_database):
-    await close_database()
-    yield
-
-
-@pytest.fixture(autouse=True)
-async def _seeded_agent(_fresh_db_instance):
+async def _seeded_agent(fresh_database_instance):
     """``conversations.agent_id`` has an FK to ``agents.id`` — seed a real row."""
     db = await get_database()
     if await db.get_agent(_AGENT_ID) is None:

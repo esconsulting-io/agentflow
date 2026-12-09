@@ -8,13 +8,11 @@ publishes it.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
 import json
 import re
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from framework.artifacts import get_artifact as get_artifact_spec
 from framework.database.connection import get_database, tenant_context
@@ -24,19 +22,12 @@ from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
     ToolUse,
-    background_children,
 )
 
 pytestmark = [pytest.mark.integration]
 
 _SECRET = "SECRET-CHILD-REPORT-BODY"
 _ARTIFACT_ID = re.compile(r"(?<![A-Za-z0-9_-])art_[A-Za-z0-9_-]+")
-
-
-@pytest_asyncio.fixture
-async def children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
-    async with background_children(monkeypatch) as start:
-        yield start
 
 
 async def _snapshot(harness: BackgroundChildren) -> str:

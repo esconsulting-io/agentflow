@@ -20,31 +20,16 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.skills import get_skill_by_id, list_skills
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
 ]
 
 TENANT = os.getenv("TENANT", "contoso")
 _OWNER = "skill-required-tools-integration-test"
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance():
-    await close_database()
-    yield
-    await close_database()
 
 
 async def _ensure_active_tool(db, name: str) -> str:

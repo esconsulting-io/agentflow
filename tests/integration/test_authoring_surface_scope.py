@@ -22,7 +22,7 @@ from framework.skills.defaults import skill_id_for
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.principals import authenticated_principal_fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("platform_credentials")]
 
 AUTHORING = {
     "skills_settings": ("skill-authoring", "draft_skill"),
@@ -132,13 +132,6 @@ async def test_populated_0425_keeps_unknown_and_old_writer_intent_user_owned(pro
             )
         ).all()
         assert rows == [("old", True, "user"), ("old-writer", True, "user"), ("opted-out", False, "user")]
-
-
-@pytest.fixture(autouse=True)
-def platform_credentials(monkeypatch):
-    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
-
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 
 async def test_populated_author_cutover_preserves_user_grants_and_old_history(processing_tenant, monkeypatch):

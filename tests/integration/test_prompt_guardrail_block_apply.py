@@ -8,7 +8,6 @@ scripted.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 from datetime import timedelta
 import json
 import time
@@ -36,7 +35,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.guardrail_conversations import (
-    bound_session_tenant,
     conversation_messages,
     conversation_versions,
     persist_answer_parts,
@@ -46,12 +44,6 @@ from tests.fixtures.guardrail_conversations import (
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
-
-
-@pytest.fixture
-async def session_tenant() -> AsyncIterator[str]:
-    async with bound_session_tenant() as name:
-        yield name
 
 
 _OWNER = canonical_test_user_id("prompt-guardrail-block-apply-owner")

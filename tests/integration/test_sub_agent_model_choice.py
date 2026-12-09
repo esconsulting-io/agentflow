@@ -57,16 +57,10 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
-from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.mock_services import MockLLMService
 from tools.internal.list_models import list_models
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
-
-
-@pytest.fixture(autouse=True)
-def platform_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("platform_credentials")]
 
 
 _QUESTION = "Which of my accounts renew in the next 60 days?"

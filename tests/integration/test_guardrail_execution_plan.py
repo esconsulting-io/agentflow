@@ -6,7 +6,6 @@ runtime resource decisions come from the authenticated principal, as a scoped SD
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 import uuid
 
 import pytest
@@ -22,16 +21,9 @@ from framework.guardrails.constants import (
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
-from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
-
-
-@pytest.fixture
-async def session_tenant() -> AsyncIterator[str]:
-    async with bound_session_tenant() as name:
-        yield name
 
 
 def _slugs(group: tuple) -> list[str]:

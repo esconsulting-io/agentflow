@@ -13,22 +13,14 @@ import pytest
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database
+from framework.database.connection import get_database
 from framework.database.migration_models import ConversationPart
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
-pytestmark = [pytest.mark.integration]
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance(requires_database):
-    # Integration tests run with function-scoped event loops. Ensure cached
-    # tenant DB instances are not reused across loops.
-    await close_database()
-    yield
+pytestmark = [pytest.mark.usefixtures("requires_database", "fresh_database_instance"), pytest.mark.integration]
 
 
 def _make_part(

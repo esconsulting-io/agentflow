@@ -16,7 +16,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
     _DiscoveredAuthorizationServer,
@@ -31,30 +31,15 @@ from framework.mcp.service import (
 )
 from framework.oauth.flow_states import state_hash
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
-from tests.fixtures.prerequisites import session_tenant
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [
+    pytest.mark.usefixtures("fixed_encryption_key", "requires_database"),
+    pytest.mark.integration,
+    pytest.mark.database,
+]
 
 ISSUER = "https://auth.client-setup.example.com"
 CREDENTIAL_STATUSES = ("active", "pending_projection", "needs_reauth", "disabled")
-
-
-@pytest.fixture(autouse=True)
-def _encryption_key(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
-    get_encryption_service.cache_clear()
-    yield
-    get_encryption_service.cache_clear()
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(session_tenant())
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
 
 
 async def _create_oauth_server(*, pre_registered: bool, with_secret: bool = False):
