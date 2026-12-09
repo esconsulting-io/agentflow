@@ -232,7 +232,7 @@ async def get_agent_tool_requirements(
                 FROM targets a CROSS JOIN unnest(CAST(:kb_tools AS text[])) required(name)
                 WHERE EXISTS (
                     SELECT 1 FROM agent_knowledge_bases r JOIN knowledge_bases kb ON kb.id = r.knowledge_base_id
-                    WHERE r.agent_id = a.id AND r.is_active = true AND kb.available = true
+                    WHERE r.agent_id = a.id AND r.archived_at IS NULL AND kb.available = true
                 )
                 UNION ALL
                 SELECT a.id, name, 'Sub-agents'
@@ -468,6 +468,7 @@ async def sync_agent_tool_requirements(
         """),  # noqa: S608  # QRY-5[literal-fragment]: obsolete is a fixed predicate literal defined above; values bound
         params,
     )
+    # Hard delete on purpose: these grants were system-managed by a requirement, not user data (CQ-093).
     await session.execute(
         text(f"DELETE FROM agent_tools at WHERE {obsolete}"),  # noqa: S608  # QRY-5[literal-fragment]: obsolete is a fixed predicate literal
         params,

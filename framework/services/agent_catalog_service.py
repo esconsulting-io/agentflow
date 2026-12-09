@@ -206,7 +206,7 @@ _AGENT_CATALOG_SQL = """
                 LEFT JOIN (
                     SELECT ak.agent_id, count(*) AS kb_count FROM agent_knowledge_bases ak
                     JOIN agents visible ON visible.id = ak.agent_id AND visible.is_active = true
-                    WHERE ak.is_active = true GROUP BY ak.agent_id
+                    WHERE ak.archived_at IS NULL GROUP BY ak.agent_id
                 ) k ON k.agent_id = a.id
                 LEFT JOIN (
                     SELECT sk.agent_id, count(*) AS skill_count FROM agent_skills sk

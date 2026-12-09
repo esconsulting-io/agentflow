@@ -82,7 +82,7 @@ _SOURCE_STATE = text("""
         'tool_ids', COALESCE((SELECT jsonb_agg(tool_id::text ORDER BY tool_id)
             FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb),
         'knowledge_base_ids', COALESCE((SELECT jsonb_agg(knowledge_base_id::text ORDER BY knowledge_base_id)
-            FROM agent_knowledge_bases WHERE agent_id=:id AND is_active), '[]'::jsonb),
+            FROM agent_knowledge_bases WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb),
         'skill_ids', COALESCE((SELECT jsonb_agg(skill_id::text ORDER BY skill_id)
             FROM agent_skills WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb),
         'artifact_ids', COALESCE((SELECT jsonb_agg(artifact_id::text ORDER BY artifact_id)

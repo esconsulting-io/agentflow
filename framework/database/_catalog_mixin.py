@@ -316,7 +316,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                                 text(
                                     "SELECT r.agent_id FROM agent_knowledge_bases r JOIN agents a ON a.id = r.agent_id "
                                     "WHERE r.knowledge_base_id = CAST(:id AS uuid) "
-                                    "AND r.is_active = true ORDER BY r.agent_id"
+                                    "AND r.archived_at IS NULL ORDER BY r.agent_id"
                                 ),
                                 {"id": knowledge_base_id},
                             )

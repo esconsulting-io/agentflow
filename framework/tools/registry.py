@@ -406,6 +406,7 @@ class TenantToolState:
                     )
                     assignments_synced += result.rowcount or 0
 
+                # Hard delete on purpose: these are system-managed seeded rows, not user data (CQ-093).
                 result = await session.execute(
                     text("""
                         DELETE FROM agent_tools at USING tools t
@@ -465,6 +466,7 @@ class TenantToolState:
                     )
                     tools_pruned = result.rowcount or 0
 
+                    # Hard delete on purpose: links to retired system tools are seeded rows, not user data (CQ-093).
                     result = await session.execute(
                         text("""
                             DELETE FROM agent_tools

@@ -65,7 +65,7 @@ _PROJECTIONS = {
     "'owner_provider',k.owner_provider,'owner_scope_type',k.owner_scope_type,'owner_scope_id',"
     "k.owner_scope_id) AS value "
     "FROM knowledge_bases k WHERE k.id IN (SELECT a.knowledge_base_id FROM agent_knowledge_bases a "
-    "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    "JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL)",
     # A guardrail instance holds its authored settings; the catalog row contributes its slug and whether it is
     # available, which decides whether the instance runs. Code-owned fields (stage, mode, evaluator) are deployed code.
     "guardrails": "SELECT to_jsonb(g) - ARRAY['created_at','updated_at','created_by_user_id','updated_by_user_id',"
@@ -86,7 +86,7 @@ _PROJECTIONS = {
     "agent_artifacts": "SELECT jsonb_build_array(a.agent_id,a.artifact_id) AS value FROM agent_artifacts a "
     "JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL",
     "agent_knowledge_bases": "SELECT jsonb_build_array(a.agent_id,a.knowledge_base_id) AS value "
-    "FROM agent_knowledge_bases a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
+    "FROM agent_knowledge_bases a JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL",
 }
 _CONFIGURATION_QUERY = text(
     "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "  # noqa: S608  # QRY-5[module-constant]: joins only the literal _PROJECTIONS entries above

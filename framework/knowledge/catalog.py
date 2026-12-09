@@ -73,7 +73,7 @@ async def list_knowledge_bases(
         params = {**access_params, **scope_params}
         if agent_id is not None:
             assignment_join = " JOIN agent_knowledge_bases ak ON kb.id = ak.knowledge_base_id"
-            assignment_clause = " AND ak.agent_id = :agent_id AND ak.is_active = true"
+            assignment_clause = " AND ak.agent_id = :agent_id AND ak.archived_at IS NULL"
             params["agent_id"] = agent_id
         result = await scoped_session.execute(
             sa_text(

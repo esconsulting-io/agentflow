@@ -140,7 +140,7 @@ async def test_existing_registration_can_retain_an_unavailable_knowledge_base() 
     query = str(session.statement)
     assert "knowledge_bases.available IS true" in query
     assert "agent_knowledge_bases" in query
-    assert "agent_knowledge_bases.is_active IS true" in query
+    assert "agent_knowledge_bases.archived_at IS NULL" in query
     assert len(session.statements) == 2
     assert all("FOR UPDATE" not in str(statement) for statement in session.statements)
 
@@ -380,7 +380,7 @@ async def test_replacement_preserves_scoped_off_existing_registration_when_omitt
     assert result == [str(knowledge_base_id)]
     retained_query = str(session.statements[0])
     assert "agent_knowledge_bases.agent_id" in retained_query
-    assert "agent_knowledge_bases.is_active IS true" in retained_query
+    assert "agent_knowledge_bases.archived_at IS NULL" in retained_query
     assert "JOIN knowledge_bases" in retained_query
     assert "knowledge_bases.is_active IS true" in retained_query
 

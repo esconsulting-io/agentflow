@@ -210,7 +210,7 @@ async def list_agent_knowledge_base_records(
             sa.and_(
                 AgentKnowledgeBases.knowledge_base_id == KnowledgeBaseModel.id,
                 AgentKnowledgeBases.agent_id == agent_id,
-                AgentKnowledgeBases.is_active.is_(True),
+                AgentKnowledgeBases.live(),
             ),
         )
     if kb_ids is not None:

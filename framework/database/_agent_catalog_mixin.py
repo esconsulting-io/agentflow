@@ -123,9 +123,9 @@ class _LinkLifecycle:
         return "" if self.archived else ", true"
 
 
-# agent_skills and agent_artifacts carry archived_at (migration 0484), agent_tools too (migration 0485); the other
-# assignment tables are later steps.
-_ARCHIVED_AT_ASSIGNMENT_TABLES = frozenset({"agent_skills", "agent_artifacts", "agent_tools"})
+# agent_skills and agent_artifacts carry archived_at (migration 0484), agent_tools (migration 0485) and
+# agent_knowledge_bases (migration 0487) too: every assignment table now does.
+_ARCHIVED_AT_ASSIGNMENT_TABLES = frozenset({"agent_skills", "agent_artifacts", "agent_tools", "agent_knowledge_bases"})
 
 
 def _link_lifecycle(table: str) -> _LinkLifecycle:

@@ -175,7 +175,7 @@ async def preparation_fixture(monkeypatch, count):
                     [
                         AgentSkills(agent_id=agent_id, skill_id=ident),
                         AgentArtifacts(agent_id=agent_id, artifact_id=ident),
-                        AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=ident, is_active=True),
+                        AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=ident),
                     ]
                 )
             session.add_all(

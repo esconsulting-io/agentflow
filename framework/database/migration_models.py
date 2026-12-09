@@ -4032,14 +4032,22 @@ class AgentKnowledgeBases(Base):
     knowledge_base_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0487 keeps the legacy
+    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a knowledge base link is live until archived (removed)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         Index("idx_agent_knowledge_bases_agent", "agent_id"),
         Index("idx_agent_knowledge_bases_kb", "knowledge_base_id"),
-        Index("idx_agent_knowledge_bases_active", "is_active"),
+        Index("idx_agent_knowledge_bases_live", "agent_id", postgresql_where=sa.text("archived_at IS NULL")),
     )
 
 

@@ -295,8 +295,8 @@ async def _assign_system_kb_agents(session: Any, spec: SystemKBSpec, agent_id_ca
         result = await session.execute(
             text("""
                 INSERT INTO agent_knowledge_bases
-                    (agent_id, knowledge_base_id, is_active, created_at, updated_at)
-                VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
+                    (agent_id, knowledge_base_id, created_at, updated_at)
+                VALUES (:agent_id, CAST(:kb_id AS uuid), NOW(), NOW())
                 ON CONFLICT (agent_id, knowledge_base_id)
                     DO NOTHING
             """),
@@ -312,11 +312,11 @@ async def _deactivate_stale_system_kbs(session: Any, active_spec_ids: list[str])
         result = await session.execute(
             text("""
                 UPDATE agent_knowledge_bases akb
-                SET is_active = false, updated_at = NOW()
+                SET archived_at = NOW(), updated_at = NOW()
                 FROM knowledge_bases kb, agents a
                 WHERE akb.knowledge_base_id = kb.id
                   AND akb.agent_id = a.id
-                  AND akb.is_active = true
+                  AND akb.archived_at IS NULL
                   AND a.is_system_agent = true
                   AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
                   AND NOT (akb.knowledge_base_id = ANY(CAST(:active_spec_ids AS uuid[])))
@@ -327,11 +327,11 @@ async def _deactivate_stale_system_kbs(session: Any, active_spec_ids: list[str])
         result = await session.execute(
             text("""
                 UPDATE agent_knowledge_bases akb
-                SET is_active = false, updated_at = NOW()
+                SET archived_at = NOW(), updated_at = NOW()
                 FROM knowledge_bases kb, agents a
                 WHERE akb.knowledge_base_id = kb.id
                   AND akb.agent_id = a.id
-                  AND akb.is_active = true
+                  AND akb.archived_at IS NULL
                   AND a.is_system_agent = true
                   AND kb.extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
             """)

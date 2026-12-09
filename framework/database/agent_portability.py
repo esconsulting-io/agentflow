@@ -22,7 +22,7 @@ SELECT jsonb_build_object(
   'artifact_type_ids', (SELECT COALESCE(jsonb_agg(artifact_id::text ORDER BY artifact_id), '[]')
                FROM agent_artifacts WHERE agent_id=:id AND archived_at IS NULL),
   'knowledge_base_ids', (SELECT COALESCE(jsonb_agg(knowledge_base_id::text ORDER BY knowledge_base_id), '[]')
-               FROM agent_knowledge_bases WHERE agent_id=:id AND is_active),
+               FROM agent_knowledge_bases WHERE agent_id=:id AND archived_at IS NULL),
   'parent_ids', (SELECT COALESCE(jsonb_agg(parent_id ORDER BY parent_id), '[]')
                FROM agent_subagents WHERE child_id=:id AND is_active),
   'sub_agent_ids', (SELECT COALESCE(jsonb_agg(child_id ORDER BY child_id), '[]')
@@ -48,7 +48,7 @@ FROM (
   UNION ALL SELECT 'artifact_type_ids', s.id::text, s.name FROM agent_artifacts a JOIN artifacts s ON s.id=a.artifact_id
     WHERE a.agent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'knowledge_base_ids', s.id::text, s.name FROM agent_knowledge_bases a
-    JOIN knowledge_bases s ON s.id=a.knowledge_base_id WHERE a.agent_id=:id AND a.is_active
+    JOIN knowledge_bases s ON s.id=a.knowledge_base_id WHERE a.agent_id=:id AND a.archived_at IS NULL
   UNION ALL SELECT 'parent_ids', s.id, s.name FROM agent_subagents a JOIN agents s ON s.id=a.parent_id
     WHERE a.child_id=:id AND a.is_active
   UNION ALL SELECT 'sub_agent_ids', s.id, s.name FROM agent_subagents a JOIN agents s ON s.id=a.child_id

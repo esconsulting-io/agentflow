@@ -94,7 +94,7 @@ async def _load_retained_ids(active_session: Any, agent_id: str | None, *, lock_
         .join(KnowledgeBaseModel, KnowledgeBaseModel.id == AgentKnowledgeBases.knowledge_base_id)
         .where(
             AgentKnowledgeBases.agent_id == agent_id,
-            AgentKnowledgeBases.is_active.is_(True),
+            AgentKnowledgeBases.live(),
             KnowledgeBaseModel.is_active.is_(True),
         )
     )
@@ -116,7 +116,7 @@ async def _load_existing_ids(
                 sa.select(1).where(
                     AgentKnowledgeBases.agent_id == agent_id,
                     AgentKnowledgeBases.knowledge_base_id == KnowledgeBaseModel.id,
-                    AgentKnowledgeBases.is_active.is_(True),
+                    AgentKnowledgeBases.live(),
                 )
             ),
         )

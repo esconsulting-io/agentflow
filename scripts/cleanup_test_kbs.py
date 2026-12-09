@@ -80,7 +80,7 @@ async def _list_kbs() -> list[dict]:
                 ") d ON d.kb_id = k.id::text "
                 "LEFT JOIN ("
                 "  SELECT knowledge_base_id::text AS kb_id, COUNT(*) AS agent_count "
-                "  FROM agent_knowledge_bases WHERE is_active = true GROUP BY knowledge_base_id"
+                "  FROM agent_knowledge_bases WHERE archived_at IS NULL GROUP BY knowledge_base_id"
                 ") a ON a.kb_id = k.id::text "
                 "ORDER BY k.created_at ASC"
             )

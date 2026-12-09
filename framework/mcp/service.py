@@ -1211,7 +1211,7 @@ class McpService:
                 [tool_lock_key(tool.name) for tool in imported_tools],
             )
             for tool in imported_tools:
-                await write_session.execute(
+                await write_session.execute(  # hard delete on purpose: the imported tool itself is deleted next
                     sa.text("""
                         DELETE FROM agent_tools
                         WHERE tool_id = CAST(:tool_id AS uuid)

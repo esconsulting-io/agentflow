@@ -1,5 +1,6 @@
 """Attached cards share source/index counts and file policy with the linked overview."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -119,7 +120,8 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
             session.add_all(rows)
             await session.flush()
             session.add_all([AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=key) for key in ids[:kb_count]])
-            session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=ids[-1], is_active=False))
+            archived = AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=ids[-1], archived_at=datetime.now(UTC))
+            session.add(archived)
             if kb_count:
                 for index, document_id in enumerate(["sales-guide", "sales-guide", "pricing-guide"]):
                     session.add(
@@ -224,3 +226,57 @@ async def test_paused_assigned_kb_metadata_is_admin_only_and_still_obeys_signed_
             await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
             await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
             await session.commit()
+
+
+async def test_archived_knowledge_base_link_is_hidden_and_reassigning_restores_the_row(owned_count_kb):
+    """Fails when a knowledge base link removed through the catalog (which sets ``archived_at``) still reaches a
+    reader, including the agent's KB search scope, when assigning the knowledge base again does not restore the same
+    row, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
+    from framework.knowledge.catalog import list_knowledge_bases
+    from framework.knowledge.kb_lookup import list_agent_knowledge_base_records
+    from framework.services.evaluation_config_integrity import configuration_fingerprint
+
+    owned = owned_count_kb
+    db = await get_database()
+    kb_id, agent_id = owned.kb.id, owned.agent_id
+
+    async def readers() -> list[object]:
+        refs = await db.get_agent_refs_by_kb([kb_id])
+        return [
+            await db.get_knowledge_bases(agent_id),
+            (await db.get_knowledge_bases_by_agent_ids([agent_id])).get(agent_id, []),
+            [ref.id for ref in refs.get(kb_id, [])],
+            [entry.id for entry in await list_knowledge_bases(db=db, agent_id=agent_id)],
+            [str(record.id) for record in await list_agent_knowledge_base_records(agent_id=agent_id, kb_ids=None)],
+        ]
+
+    async def stored() -> tuple[bool, bool, object]:
+        async with get_async_session() as session:
+            row = (
+                await session.execute(
+                    sa.text(
+                        "SELECT archived_at IS NULL AS live, is_active, created_at FROM agent_knowledge_bases "
+                        "WHERE agent_id = :agent_id AND knowledge_base_id = CAST(:kb_id AS uuid)"
+                    ),
+                    {"agent_id": agent_id, "kb_id": kb_id},
+                )
+            ).one()
+        return row.live, row.is_active, row.created_at
+
+    live = [[kb_id], [kb_id], [agent_id], [kb_id], [kb_id]]
+    # Assign through the catalog first so its tool-requirement convergence is in the baseline fingerprint.
+    assert await db.assign_knowledge_base(agent_id, kb_id)
+    assert await readers() == live
+    live_flag, legacy, created_at = await stored()
+    assert (live_flag, legacy) == (True, True)
+    fingerprint = await configuration_fingerprint(agent_id, "kb-link-reader")
+
+    assert await db.unassign_knowledge_base(agent_id, kb_id)
+    assert await readers() == [[]] * 5
+    assert await stored() == (False, False, created_at)
+    assert await configuration_fingerprint(agent_id, "kb-link-reader") != fingerprint
+
+    assert await db.assign_knowledge_base(agent_id, kb_id)
+    assert await readers() == live
+    assert await stored() == (True, True, created_at)
+    assert await configuration_fingerprint(agent_id, "kb-link-reader") == fingerprint
