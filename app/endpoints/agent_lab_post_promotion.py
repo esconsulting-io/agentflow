@@ -5,7 +5,6 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
-from sqlalchemy import select
 
 from app import agent_lab_sessions
 from app.api_errors import ApiError
@@ -17,7 +16,6 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
-from framework.database.migration_models import EvaluationRun
 from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import capture_judge_contract
@@ -27,6 +25,7 @@ from framework.evals.regression import (
     product_question_references,
     product_scoring_receipt,
 )
+from framework.evals.run_records import latest_promotion_evaluation_run_id
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
@@ -200,15 +199,11 @@ async def saved_agent_evaluation(
     )
     db = await get_database()
     async with db.async_session_factory() as session:
-        run_id = await session.scalar(
-            select(EvaluationRun.id)
-            .where(
-                EvaluationRun.agent_configuration["agent_id"].as_string() == agent_id,
-                EvaluationRun.agent_configuration["promotion_session_id"].as_string() == session_id,
-                EvaluationRun.agent_configuration["promotion_receipt_id"].as_string() == origin["promotion_receipt_id"],
-            )
-            .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
-            .limit(1)
+        run_id = await latest_promotion_evaluation_run_id(
+            session,
+            agent_id=agent_id,
+            promotion_session_id=session_id,
+            promotion_receipt_id=origin["promotion_receipt_id"],
         )
     run = await EvaluationRunService.get_run(run_id=run_id) if run_id is not None else None
     return _result(agent_id, fingerprint, evidence, run)

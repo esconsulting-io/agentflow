@@ -89,7 +89,6 @@ from framework.budget.run_budget import RunBudget
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
-from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.error_codes import ErrorCode
 from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.calibration import JudgeReview
@@ -137,6 +136,7 @@ from framework.evals.question_sets import (
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
 from framework.evals.regression import ProductRunReceipt, request_overrides_digest
 from framework.evals.repetitions import RepetitionSummary, repetition_summary
+from framework.evals.run_records import EvaluationQuestionSetRecord, EvaluationRunRecord
 from framework.evals.run_requests import (
     EvaluationJudgeCreateRequest,
     EvaluationRunCreateRequest,
@@ -961,7 +961,7 @@ class EvaluationEnvironmentListResponse(BaseModel):
 
 async def require_tenant_evaluation_run(
     run_id: str, current_user: AuthenticatedPrincipal, *, allow_skill_preview: bool = True
-) -> EvaluationRun:
+) -> EvaluationRunRecord:
     """Return a run the caller may read and act on: view, report, rerun or cancel.
 
     Evaluations are shared by tenant: any user of the tenant sees and acts on every run, whoever launched it. The
@@ -1094,7 +1094,7 @@ async def review_judge_attempt(
 
 async def _require_question_set_editor(
     question_set_id: str, current_user: AuthenticatedPrincipal
-) -> EvaluationQuestionSet:
+) -> EvaluationQuestionSetRecord:
     """Allow a question set's creator or a tenant admin to edit or delete it; every user may read it."""
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
