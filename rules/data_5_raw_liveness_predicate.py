@@ -11,6 +11,7 @@ PAIRED_LIFECYCLE_COLUMNS: dict[str, frozenset[str]] = {
     "LLMConfigurationModel": frozenset({"archived_at", "is_active", "deleted_at"}),
     "CustomApiIntegrationModel": frozenset({"archived_at", "is_active", "deleted_at"}),
     "SlackInstallation": frozenset({"archived_at", "is_enabled", "disabled_at"}),
+    "AgentMcpServer": frozenset({"archived_at", "is_active"}),
 }
 
 

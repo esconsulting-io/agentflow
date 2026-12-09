@@ -269,7 +269,7 @@ async def resolve_integration_states(
             await session.execute(
                 sa.text(
                     "SELECT server_id, initial_import_pending FROM agent_mcp_servers "
-                    "WHERE agent_id = :agent_id AND is_active"
+                    "WHERE agent_id = :agent_id AND archived_at IS NULL"
                 ),
                 {"agent_id": agent_id},
             )

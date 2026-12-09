@@ -19,7 +19,7 @@ async def pending_initial_server_agents(session: AsyncSession, *, server_id: str
             await session.execute(
                 text(
                     "SELECT agent_id FROM agent_mcp_servers WHERE server_id=CAST(:server AS uuid) "
-                    "AND is_active AND initial_import_pending ORDER BY agent_id"
+                    "AND archived_at IS NULL AND initial_import_pending ORDER BY agent_id"
                 ),
                 {"server": server_id},
             )
@@ -52,7 +52,7 @@ async def complete_initial_server_assignments(
             INSERT INTO agent_tools(agent_id,tool_id,config,is_active,assignment_source)
             SELECT assignment.agent_id,tool.id,'{}'::jsonb,true,'user'
             FROM agent_mcp_servers assignment CROSS JOIN tools tool
-            WHERE assignment.server_id=CAST(:server AS uuid) AND assignment.is_active
+            WHERE assignment.server_id=CAST(:server AS uuid) AND assignment.archived_at IS NULL
               AND assignment.initial_import_pending AND assignment.agent_id=ANY(CAST(:agents AS text[]))
               AND tool.id=ANY(CAST(:tools AS uuid[])) AND tool.available AND tool.archived_at IS NULL
             ON CONFLICT(agent_id,tool_id) DO NOTHING

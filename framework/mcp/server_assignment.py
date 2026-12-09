@@ -18,7 +18,7 @@ from framework.utils.db_session import session_scope
 # Credentials and scoped-runtime enablement remain independent checks on every resource operation.
 _EFFECTIVE_SERVER_ASSIGNMENT = """
     EXISTS (SELECT 1 FROM agent_mcp_servers assignment
-        WHERE assignment.agent_id = a.id AND assignment.server_id = s.id AND assignment.is_active)
+        WHERE assignment.agent_id = a.id AND assignment.server_id = s.id AND assignment.archived_at IS NULL)
     OR EXISTS (SELECT 1 FROM agent_tools assignment JOIN tools tool ON tool.id = assignment.tool_id
         WHERE assignment.agent_id = a.id AND assignment.is_active AND tool.source = 'mcp_server'
           AND tool.available AND tool.archived_at IS NULL
@@ -158,9 +158,9 @@ async def assign_integration_to_agent(
         if server_id is not None:
             await write_session.execute(
                 text("""
-                INSERT INTO agent_mcp_servers(agent_id,server_id,is_active,assigned_by_user_id,initial_import_pending)
-                VALUES(:agent_id,CAST(:server_id AS uuid),true,:actor,:pending)
-                ON CONFLICT(agent_id,server_id) DO UPDATE SET is_active=true,
+                INSERT INTO agent_mcp_servers(agent_id,server_id,assigned_by_user_id,initial_import_pending)
+                VALUES(:agent_id,CAST(:server_id AS uuid),:actor,:pending)
+                ON CONFLICT(agent_id,server_id) DO UPDATE SET archived_at=NULL,
                     assigned_by_user_id=EXCLUDED.assigned_by_user_id,
                     initial_import_pending=agent_mcp_servers.initial_import_pending OR EXCLUDED.initial_import_pending,
                     updated_at=now()

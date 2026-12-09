@@ -163,7 +163,7 @@ async def test_resource_only_oauth_assignment_appears_in_my_connections_without_
     [connection] = await list_user_connections(principal)
     assert (connection.server_id, connection.status, connection.credential_id) == (server.id, "not_connected", None)
     async with get_async_session() as session, session.begin():
-        await session.execute(text("UPDATE agent_mcp_servers SET is_active=false WHERE agent_id=:id"), {"id": agent})
+        await session.execute(text("UPDATE agent_mcp_servers SET archived_at=now() WHERE agent_id=:id"), {"id": agent})
     assert await list_user_connections(principal) == []
 
 
@@ -496,3 +496,47 @@ async def test_initial_import_convergence_and_tool_execution_share_lock_order(ow
             if not task.done():
                 task.cancel()
         await asyncio.gather(execution, importing, return_exceptions=True)
+
+
+async def test_archived_server_grant_is_hidden_from_readers_and_reassigning_restores_it(owned_tenant):
+    """Fails when a grant archived through ``archived_at`` still reaches a reader, when assigning the server again
+    does not restore the same row, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
+    from framework.mcp.initial_assignment import pending_initial_server_agents
+
+    await _seed_tools()
+    owner = "grant-owner"
+    agent = await _agent(owner)
+    # No catalog, so no MCP tool rows: the explicit grant is the agent's only route to the server.
+    server = await McpService.create_server(
+        name=f"archived_grant_{uuid4().hex[:8]}",
+        display_name="Archived grant",
+        endpoint_url="https://archived-grant.example.com/mcp",
+    )
+
+    async def readers() -> tuple[bool, set[str], list[str]]:
+        async with get_async_session() as session:
+            pending = await pending_initial_server_agents(session, server_id=str(server.id))
+        return (
+            await load_assigned_mcp_server(agent, server_id=str(server.id)) is not None,
+            (await list_assigned_mcp_server_ids([agent]))[agent],
+            pending,
+        )
+
+    async def stored() -> list[tuple[bool, bool]]:
+        async with get_async_session() as session:
+            rows = await session.execute(
+                text("SELECT archived_at IS NULL, is_active FROM agent_mcp_servers WHERE agent_id=:id"), {"id": agent}
+            )
+            return [tuple(row) for row in rows]
+
+    await assign_integration_to_agent(agent_id=agent, server_id=server.id, actor_user_id=owner, is_admin=False)
+    assert await readers() == (True, {str(server.id)}, [agent])
+
+    async with get_async_session() as session, session.begin():
+        await session.execute(text("UPDATE agent_mcp_servers SET archived_at=now() WHERE agent_id=:id"), {"id": agent})
+    assert await readers() == (False, set(), [])
+    assert await stored() == [(False, False)]
+
+    await assign_integration_to_agent(agent_id=agent, server_id=server.id, actor_user_id=owner, is_admin=False)
+    assert await readers() == (True, {str(server.id)}, [agent])
+    assert await stored() == [(True, True)]

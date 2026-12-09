@@ -249,7 +249,7 @@ async def get_agent_tool_requirements(
                 CROSS JOIN unnest(CAST(:mcp_readers AS text[])) reader(name)
                 WHERE EXISTS (SELECT 1 FROM agent_mcp_servers assignment JOIN mcp_servers server
                     ON server.id = assignment.server_id WHERE assignment.agent_id = a.id
-                    AND assignment.is_active AND server.available)
+                    AND assignment.archived_at IS NULL AND server.available)
             ), roots AS (
                 SELECT agent_id, 'tool'::text AS kind, name, reason,
                        'agent'::text AS root_kind, reason AS root_name FROM agent_requirements

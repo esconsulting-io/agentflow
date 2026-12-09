@@ -3630,11 +3630,19 @@ class AgentMcpServer(Base):
     server_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.true())
+    # NULL = assigned; set = removed (the row stays, so a removal is remembered). Migration 0481 keeps the legacy
+    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
     initial_import_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
     assigned_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a server grant is live until archived (removed)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (Index("ix_agent_mcp_servers_server_id", "server_id"),)
 
