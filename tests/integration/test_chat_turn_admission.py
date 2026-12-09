@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from unittest.mock import AsyncMock
 import uuid
 
@@ -305,19 +306,44 @@ async def test_stream_announces_a_wait_only_when_acquisition_waits(chat, lease_r
     _fail_last_pre_handoff_step(monkeypatch, RuntimeError("stop after preparation"))
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
     assert holder is not None
+    # The holder is released only once the request has announced its wait, however long the request's work
+    # before acquisition takes; a fixed delay from here could end the wait before the announcement threshold.
+    acquisition_began: list[float] = []
+    announced_after: list[float] = []
+    real_hold = execution_endpoint.hold_root_turn
 
-    async def release_later() -> None:
-        # Comfortably past the 1 s announcement threshold.
-        await asyncio.sleep(2.5)
+    def observed_hold(*args, on_wait=None, **kwargs):
+        assert on_wait is not None, "a streamed chat turn must be able to announce its wait"
+        acquisition_began.append(time.monotonic())
+
+        async def announce() -> None:
+            await on_wait()
+            announced_after.append(time.monotonic() - acquisition_began[0])
+
+        return real_hold(*args, on_wait=announce, **kwargs)
+
+    monkeypatch.setattr(execution_endpoint, "hold_root_turn", observed_hold)
+
+    async def release_once_announced() -> None:
+        while not announced_after:
+            await asyncio.sleep(0.05)
         await release_root_turn(holder.authority)
 
-    releaser = asyncio.create_task(release_later())
+    releaser = asyncio.create_task(release_once_announced())
     message_id = f"up_{uuid.uuid4().hex[:12]}"
-    response = await _post(client, agent_id, conversation_id, message_id, stream=True)
-    await releaser
+    try:
+        response = await asyncio.wait_for(_post(client, agent_id, conversation_id, message_id, stream=True), 60)
+        await asyncio.wait_for(releaser, 5)
+    finally:
+        if not releaser.done():
+            releaser.cancel()
+            await release_root_turn(holder.authority)
 
     assert response.status_code == 200, response.text
     assert len(_wait_events(response)) == 1
+    # Announced only after acquisition had actually waited the threshold, never on entry.
+    [waited] = announced_after
+    assert waited >= root_turn._WAIT_STATUS_AFTER_SECONDS
     await asyncio.wait_for(lease_released.wait(), timeout=5)
     run = await _run_row(conversation_id, message_id)
     assert run.status == "failed" and run.error_info["error_type"] == "RuntimeError"
