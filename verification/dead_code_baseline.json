@@ -1,6 +1,6 @@
 {
  "_comment": "ORG-3 vulture candidates per file (scripts/check_dead_code.py). Shrink-only: delete dead code with its tests, then run --update. Never edit by hand.",
- "total": 142,
+ "total": 140,
  "files": {
   "agents/tool_defaults.py": 1,
   "app/endpoints/agent_lab.py": 2,
@@ -20,7 +20,6 @@
   "framework/budget/funder_admission.py": 1,
   "framework/budget/funder_authority.py": 1,
   "framework/budget/funder_delivery.py": 1,
-  "framework/database/_agent_catalog_mixin.py": 2,
   "framework/database/_conversation_parts_mixin.py": 1,
   "framework/database/asyncpg_dialect.py": 1,
   "framework/database/base.py": 3,

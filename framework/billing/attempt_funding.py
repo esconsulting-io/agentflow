@@ -11,6 +11,7 @@ from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key
 from framework.budget.principals import is_chat_bot_principal
 from framework.budget.run_budget import RunBudget
 from framework.identity.principal import parse_canonical_principal_id
+from framework.utils.validation import is_exact_str
 
 
 class AttemptFundingEvidence(BaseModel):
@@ -33,7 +34,7 @@ class AttemptFundingEvidence(BaseModel):
     @field_validator("tenant_id", "user_id")
     @classmethod
     def exact_identity(cls, value: str | None) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError("attempt identity must be nonempty and unpadded")
         return value
 

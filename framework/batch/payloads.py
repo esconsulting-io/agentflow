@@ -6,6 +6,7 @@ from typing import Annotated, Any, Self
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from framework.services.goal_wake_types import PROGRESS_WAKE_REASONS, WakeReason
+from framework.utils.validation import is_exact_str
 
 
 class AsyncJobTarget(BaseModel):
@@ -34,7 +35,7 @@ class AsyncJobTarget(BaseModel):
 
 
 def _exact_job_text(value: str) -> str:
-    if not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError("must be nonempty without surrounding whitespace")
     return value
 

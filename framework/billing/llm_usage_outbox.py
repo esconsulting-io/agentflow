@@ -15,6 +15,7 @@ from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.database.closed_vocabularies import USAGE_PRINCIPAL_TYPE_VALUES
+from framework.utils.validation import is_exact_str
 
 UsagePrincipalType = Literal["human", "service", "system"]
 
@@ -125,7 +126,7 @@ _BUDGET_PAYLOAD_FIELDS = (
 
 
 def _require_unpadded_string(value: Any, field_name: str) -> str:
-    if type(value) is not str or not value or value != value.strip():
+    if type(value) is not str or not is_exact_str(value):
         raise ValueError(f"record_llm_usage payload {field_name!r} must be a non-empty, unpadded string")
     return value
 

@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 
 from framework.budget.context import BudgetContext
 from framework.budget.run_budget import RunBudget
+from framework.utils.validation import is_exact_str
 
 PrincipalKind = Literal["human", "service", "system"]
 
@@ -54,7 +55,7 @@ DEFAULT_LOCAL_DEV_SUBJECT = "dev|local-dev-user"
 
 
 def _required_text(value: str, field_name: str) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty string without padding")
     return value
 

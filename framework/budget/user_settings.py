@@ -9,6 +9,7 @@ from sqlalchemy import bindparam, text as sa_text
 from framework.budget.audit import audit_budget_change
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 
@@ -18,7 +19,7 @@ _MAX_UNFILTERED_USER_BUDGETS = 500
 def _validate_user_id(user_id: str) -> str:
     if not isinstance(user_id, str) or not user_id:
         raise ValueError("user_id must be a non-empty string")
-    if user_id != user_id.strip():
+    if not is_unpadded_str(user_id):
         raise ValueError("user_id must not contain leading or trailing whitespace")
     return user_id
 

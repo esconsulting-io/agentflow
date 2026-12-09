@@ -17,6 +17,7 @@ from framework.guardrails.definition import (
     GuardrailStage,
     GuardrailViolationAction,
 )
+from framework.utils.validation import is_unpadded_str
 
 GUARDRAIL_POLICY_MAX_LENGTH = 8000
 GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH = 2000
@@ -55,7 +56,7 @@ def validate_guardrail_model_id(value: object) -> str:
         raise GuardrailInvalidError("model must be a string")
     if not value:
         raise GuardrailInvalidError("model must be a non-empty string")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise GuardrailInvalidError("model cannot include leading or trailing whitespace")
     return value
 

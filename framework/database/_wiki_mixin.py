@@ -32,6 +32,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from framework.memory.maintenance_progress import MaintenanceClaim
@@ -54,11 +55,7 @@ def _wiki_storage_partition_key(scope_partition_key: str | None) -> str:
     """Map an absent runtime partition to the explicit legacy namespace."""
     if scope_partition_key is None:
         return UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
-    if (
-        not isinstance(scope_partition_key, str)
-        or not scope_partition_key
-        or scope_partition_key != scope_partition_key.strip()
-    ):
+    if not isinstance(scope_partition_key, str) or not scope_partition_key or not is_unpadded_str(scope_partition_key):
         raise ValueError("scope_partition_key must be an exact non-empty string")
     return scope_partition_key
 

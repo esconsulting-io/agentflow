@@ -23,6 +23,7 @@ from framework.services.dataset_service import (
     resolve_datasets,
 )
 from framework.tools.datasets import DatasetColumn
+from framework.utils.validation import is_unpadded_str
 
 MAX_ARTIFACT_ATTACHMENTS = 100
 
@@ -35,7 +36,7 @@ def _attachments_shape_error(carrier_type: str) -> str:
 
 
 def validate_dataset_ref(cache_id: Any) -> str:
-    if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
+    if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or not is_unpadded_str(cache_id):
         raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
     return cache_id
 

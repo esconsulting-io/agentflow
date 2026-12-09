@@ -11,6 +11,8 @@ import json
 from types import MappingProxyType
 from typing import Any, Literal, get_args
 
+from framework.utils.validation import is_exact_str
+
 ChargeSource = Literal["rate_card", "provider_receipt", "estimated_ceiling"]
 CHARGE_SOURCES = frozenset(get_args(ChargeSource))
 ESTIMATED_CEILING_METER = "estimated_request_ceiling"
@@ -31,7 +33,7 @@ def _require_exact_decimal(
 
 
 def require_exact_string(value: object, *, field_name: str) -> str:
-    if type(value) is not str or not value or value != value.strip():
+    if type(value) is not str or not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty, unpadded string")
     return value
 

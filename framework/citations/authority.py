@@ -16,11 +16,12 @@ from typing import Any, Literal
 from framework.citations.handles import MAX_CITATION_ORDINAL, citation_handle_ordinal, referenced_ordinals
 from framework.citations.keys import CITATION_AUTHORITY_METADATA_KEY, CITATION_SOURCE_HINT_KEY
 from framework.citations.source_slots import citation_source_slots, search_source_kind
+from framework.utils.validation import is_exact_str
 
 
 def validate_exact_id(value: Any) -> str:
     """Return ``value`` if it is a non-empty string with no surrounding whitespace; raise otherwise."""
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError("Citation provenance requires an exact identifier")
     return value
 

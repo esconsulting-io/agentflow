@@ -6,6 +6,7 @@ from typing import Annotated
 from pydantic import AfterValidator, StrictStr
 
 from framework.ui_icon_contract import UI_ICON_KEYS
+from framework.utils.validation import is_exact_str
 
 ICON_ASSET_ID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 MAX_ICON_UPLOAD_BYTES = 1024 * 1024
@@ -28,7 +29,7 @@ IconSelection = Annotated[StrictStr, AfterValidator(validate_icon_selection)]
 
 
 def validate_icon_name(value: str) -> str:
-    if not isinstance(value, str) or not value.strip() or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError("Choose an icon name without leading or trailing whitespace.")
     if len(value) > MAX_ICON_NAME_LENGTH:
         raise ValueError(f"Icon names must be at most {MAX_ICON_NAME_LENGTH} characters.")

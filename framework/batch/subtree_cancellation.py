@@ -43,7 +43,7 @@ from framework.services.response_write_fences import (
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import require_trimmed_str
+from framework.utils.validation import is_exact_str, is_unpadded_str, require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,7 +68,7 @@ class RootCancellationScope(BaseModel):
     @field_validator("root_call_id", "agent_id", "scope_partition_key")
     @classmethod
     def exact_identity(cls, value: str | None) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError("Cancellation scope identities must be nonempty canonical strings")
         return value
 
@@ -99,7 +99,7 @@ class ConversationRunCancellationSource(BaseModel):
     @field_validator("run_id")
     @classmethod
     def exact_run_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("run_id must be an exact persisted identity")
         return value
 
@@ -165,7 +165,7 @@ class ResponseCancellationSource(BaseModel):
     @field_validator("run_id", "response_root_call_id")
     @classmethod
     def exact_identity(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("Response Stop selectors require exact saved identities")
         return value
 

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 
+from framework.utils.validation import is_unpadded_str
+
 TOPIC_PATTERN = r"^[a-z]+( [a-z]+)?$"
 
 
 def validate_directory_metadata(*, summary: object, topic: object, keywords: object, service: object) -> None:
-    if not isinstance(summary, str) or summary != summary.strip() or not 1 <= len(summary) <= 180 or "\n" in summary:
+    if not isinstance(summary, str) or not is_unpadded_str(summary) or not 1 <= len(summary) <= 180 or "\n" in summary:
         raise ValueError("directory summary must be one unpadded line of 1–180 characters")
     if not isinstance(topic, str) or len(topic) > 24 or re.fullmatch(TOPIC_PATTERN, topic) is None:
         raise ValueError("directory topic must be one or two generic lowercase words, at most 24 characters")
@@ -21,7 +23,7 @@ def validate_directory_metadata(*, summary: object, topic: object, keywords: obj
     if not isinstance(keywords, tuple) or not 1 <= len(keywords) <= 12:
         raise ValueError("directory keywords must contain 1–12 search terms")
     if len(set(keywords)) != len(keywords) or any(
-        not isinstance(word, str) or not 1 <= len(word) <= 32 or word != word.strip() or word != word.lower()
+        not isinstance(word, str) or not 1 <= len(word) <= 32 or not is_unpadded_str(word) or word != word.lower()
         for word in keywords
     ):
         raise ValueError("directory keywords must be unique lowercase unpadded terms of at most 32 characters")

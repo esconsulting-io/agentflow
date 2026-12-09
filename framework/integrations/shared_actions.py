@@ -18,6 +18,7 @@ from framework.integrations.shared_provider import (
     require_shared_integration_provider,
 )
 from framework.security.redaction import redact_text
+from framework.utils.validation import is_exact_str
 
 
 async def execute_shared_integration_action(
@@ -84,6 +85,6 @@ async def execute_shared_integration_action(
 
 
 def _validate_text(value: str, field_name: str) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ToolError(f"{field_name} is required for shared integration action")
     return value

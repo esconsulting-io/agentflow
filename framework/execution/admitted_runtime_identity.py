@@ -14,6 +14,7 @@ from framework.execution.runtime_partition import current_runtime_scope_partitio
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import parse_canonical_principal_id
 from framework.plugins.contracts import ScopeRef
+from framework.utils.validation import is_exact_str
 
 
 class AdmittedRuntimeIdentity(BaseModel):
@@ -30,7 +31,7 @@ class AdmittedRuntimeIdentity(BaseModel):
     @field_validator("tenant_id", "principal_id", "root_call_id", "admitting_call_id", "scope_partition_key")
     @classmethod
     def exact_identity(cls, value: str | None) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError("Admitted runtime identities must be exact nonempty strings")
         return value
 

@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from framework.utils.validation import is_exact_str
+
 
 class ConversationScopeSegment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -16,7 +18,7 @@ class ConversationScopeSegment(BaseModel):
     @field_validator("provider", "scope_type", "scope_id")
     @classmethod
     def exact_text(cls, value: str | None) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError("Scope values must be non-empty exact strings")
         return value
 

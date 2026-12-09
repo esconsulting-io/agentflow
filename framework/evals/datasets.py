@@ -12,10 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_v
 
 from framework.agents.identity import MAIN_AGENT_NAME
 from framework.evals.tool_behavior import EvaluationToolMock
+from framework.utils.validation import is_exact_str
 
 
 def _exact_identifier(value: str) -> str:
-    if not value or value != value.strip() or len(value) > 255:
+    if not is_exact_str(value) or len(value) > 255:
         raise ValueError(
             "identifiers must be non-empty strings of at most 255 characters without surrounding whitespace"
         )
@@ -122,7 +123,7 @@ class QuestionTurn(QuestionTurnMetadata):
     @field_validator("question", "expected_answer")
     @classmethod
     def validate_text(cls, value: str) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
         return value
 

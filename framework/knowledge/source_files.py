@@ -19,6 +19,7 @@ from framework.database.connection import get_async_session
 from framework.database.migration_models import KBSourceFileModel
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.security.redaction import redact_text
+from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
@@ -40,7 +41,7 @@ def document_id_for_source_identity(source_identity: str) -> str:
 
 
 def _require_exact_document_id(value: str) -> str:
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError("document_id must be an exact non-empty identifier")
     return value
 

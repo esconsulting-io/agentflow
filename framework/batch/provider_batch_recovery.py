@@ -22,6 +22,7 @@ from framework.database.connection import get_database
 from framework.identity.principal import PrincipalKind
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.validation import is_exact_str
 
 
 class ProviderBatchRecoveryNotFoundError(LookupError):
@@ -37,7 +38,7 @@ class ProviderBatchRecoveryVerificationError(RuntimeError):
 
 
 def _required_string(value: Any, field_name: str) -> str:
-    if type(value) is not str or not value or value != value.strip():
+    if type(value) is not str or not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty, unpadded string")
     return value
 

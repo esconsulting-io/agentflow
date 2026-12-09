@@ -14,6 +14,7 @@ from framework.knowledge.kb_source_objects import (
     validate_kb_source_object_key,
 )
 from framework.services.s3_service import get_s3_service
+from framework.utils.validation import is_unpadded_str
 
 
 class SourceTextReference(BaseModel):
@@ -31,7 +32,7 @@ class SourceTextReference(BaseModel):
     @field_validator("document_id")
     @classmethod
     def exact_document_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("document_id must be an exact identifier")
         return value
 

@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from framework.budget.funder_authority import ReservationDenied, usd_units
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_redis import MemberRedisCounter
+from framework.utils.validation import is_unpadded_str
 
 
 class RunReservationDenied(ReservationDenied):
@@ -37,7 +38,7 @@ class RunBudget(BaseModel):
     @field_validator("run_id")
     @classmethod
     def exact_run_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("run_id must be unpadded")
         return value
 

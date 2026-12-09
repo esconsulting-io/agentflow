@@ -12,6 +12,7 @@ import uuid
 
 from framework.mcp.models import validate_header_name, validate_json_schema, validate_uuid_string
 from framework.security.url_safety import UnsafeUrlError, parse_http_url
+from framework.utils.validation import is_exact_str
 
 CUSTOM_API_CONFIG_KEY = "custom_api"
 CUSTOM_API_CREATED_VIA = "custom_api_integration"
@@ -63,7 +64,7 @@ def custom_api_storage_integration_id(integration_id: str) -> str:
 
 
 def validate_custom_api_slug(value: Any, *, field_name: str = "slug") -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty unpadded string")
     if len(value) > 63 or not _IDENTIFIER_RE.fullmatch(value):
         raise ValueError(f"{field_name} must be a lowercase snake_case identifier with at most 63 characters")

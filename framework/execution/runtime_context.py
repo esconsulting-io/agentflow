@@ -19,6 +19,7 @@ from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRo
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.skill_preview import SkillPreviewDefinition
 from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
+from framework.utils.validation import is_unpadded_str
 from framework.vision.slide_context import AutomaticSlideContext
 
 if TYPE_CHECKING:
@@ -717,7 +718,7 @@ def _runtime_prompt_block_name(value: Any) -> str:
         raise ValueError("Runtime context field 'runtime_prompt_blocks' keys must be strings")
     if not value.strip():
         raise ValueError("Runtime context field 'runtime_prompt_blocks' keys must be non-empty strings")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError("Runtime context field 'runtime_prompt_blocks' keys must not include surrounding whitespace")
     return value
 

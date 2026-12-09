@@ -44,6 +44,7 @@ from framework.services.admin_audit_log_service import record_audit_event_in_ses
 from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tools.tool import reject_reserved_tool_parameters
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.validation import is_exact_str
 
 _UNSET = object()
 
@@ -859,7 +860,7 @@ class CustomApiIntegrationService:
 
     @staticmethod
     def _required_text(value: str, field_name: str, *, max_length: int | None = None) -> str:
-        if not isinstance(value, str) or not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError(f"{field_name} must be a non-empty unpadded string")
         if max_length is not None and len(value) > max_length:
             raise ValueError(f"{field_name} must be {max_length} characters or fewer")

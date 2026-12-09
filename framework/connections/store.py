@@ -23,6 +23,7 @@ from framework.connections.key_provider import ConnectionSecretContext, Encrypte
 from framework.database.connection import require_current_tenant
 from framework.database.migration_models import ConnectionModel
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.validation import is_exact_str
 
 ConnectionOwnerKind = Literal["user", "workspace"]
 ConnectionStatus = Literal["active", "needs_reauth", "revoked", "disabled"]
@@ -185,7 +186,7 @@ def decrypt_connection_secret(record: ConnectionRecord) -> OAuthTokenSecret:
 
 
 def _require_user_id(owner_user_id: str) -> str:
-    if not isinstance(owner_user_id, str) or not owner_user_id or owner_user_id != owner_user_id.strip():
+    if not is_exact_str(owner_user_id):
         raise ValueError("owner_user_id must be a non-empty exact string")
     return owner_user_id
 

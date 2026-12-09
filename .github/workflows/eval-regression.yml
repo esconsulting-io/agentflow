@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - "framework/evals/**"
+      - "framework/utils/validation.py"
       - "scripts/eval/ci_gate.py"
       - "tests/fixtures/evals/**"
       - "pyproject.toml"

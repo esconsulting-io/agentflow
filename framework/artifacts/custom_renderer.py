@@ -28,6 +28,7 @@ from framework.artifacts.a2mdx_contract import (
     walk_nodes,
 )
 from framework.artifacts.state_models import ArtifactStreamStatus
+from framework.utils.validation import is_unpadded_str
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
 CUSTOM_ARTIFACT_DRAFT_TYPE = "draft_artifact_renderer"
@@ -110,7 +111,7 @@ class CustomArtifactForm:
 
 
 def reject_surrounding_whitespace(value: str) -> str:
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError("must not include leading or trailing whitespace")
     return value
 

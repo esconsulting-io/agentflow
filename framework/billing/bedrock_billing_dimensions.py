@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
+from framework.utils.validation import is_exact_str
+
 BedrockRoutingType = Literal["in_region", "geo", "global"]
 
 _AWS_REGION_RE = re.compile(r"^(?:[a-z]{2}(?:-gov)?-[a-z0-9-]+-\d+)$")
@@ -72,7 +74,7 @@ def bedrock_pricing_model_id(model: str) -> str:
 
 def bedrock_billing_dimensions(*, model: str, source_region: str) -> BedrockBillingDimensions:
     """Return pre-dispatch AWS price selectors without SDK-default inference."""
-    if type(source_region) is not str or not source_region or source_region != source_region.strip():
+    if type(source_region) is not str or not is_exact_str(source_region):
         raise BedrockBillingDimensionError("Bedrock source_region must be explicit and unpadded")
     if _AWS_REGION_RE.fullmatch(source_region) is None:
         raise BedrockBillingDimensionError(f"Bedrock source_region {source_region!r} is not a valid AWS region ID")

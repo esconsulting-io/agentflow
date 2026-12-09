@@ -19,6 +19,7 @@ from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS, has_individu
 from framework.budget.user_admission import user_caps_in_session
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.identity.principal import PrincipalKind, parse_canonical_principal_id
+from framework.utils.validation import is_exact_str
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ _ROSTER = """
 
 def diagnostic_user_kind(user_id: str) -> PrincipalKind:
     """Preserve legacy human keys; reserved canonical identities retain their verified kind."""
-    if not isinstance(user_id, str) or not user_id or user_id != user_id.strip():
+    if not is_exact_str(user_id):
         raise ValueError("Diagnostic user IDs must be exact nonempty identities")
     return parse_canonical_principal_id(user_id).kind if user_id.startswith("afp:") else "human"
 

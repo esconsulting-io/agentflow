@@ -30,6 +30,7 @@ from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS
 from framework.database.connection import get_current_tenant
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.utils.validation import is_exact_str
 
 LEASE_SECONDS = 600
 PAGE_SIZE = 100
@@ -56,7 +57,7 @@ async def require_recovery_role(session: Any) -> None:
 
 
 def _operator_text(value: str) -> None:
-    if type(value) is not str or not value or value != value.strip():
+    if type(value) is not str or not is_exact_str(value):
         raise ValueError("Rebuild actor and reason must be nonempty unpadded strings")
 
 

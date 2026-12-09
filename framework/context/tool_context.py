@@ -30,6 +30,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.models.memory_policy import MemoryPolicy
+from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
@@ -71,7 +72,7 @@ def _validate_required_context_value(value: object, field_name: str) -> str:
         raise ValueError(f"{field_name} must be a string when provided")
     if not value:
         raise ValueError(f"{field_name} cannot be empty when provided")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
     return value
 

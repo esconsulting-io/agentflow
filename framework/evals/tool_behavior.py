@@ -23,6 +23,8 @@ from pydantic.errors import PydanticInvalidForJsonSchema, PydanticSchemaGenerati
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from framework.utils.validation import is_unpadded_str
+
 
 class EvaluationToolMock(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
@@ -35,7 +37,7 @@ class EvaluationToolMock(BaseModel):
     @field_validator("tool_id", "tool_name")
     @classmethod
     def exact_identity(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("tool identities cannot include surrounding whitespace")
         return value
 

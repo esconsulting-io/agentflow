@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 
 from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
 from framework.identity.principal import PrincipalRef
+from framework.utils.validation import is_unpadded_str
 
 ExactTaskId = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 BindingId = Annotated[
@@ -27,7 +28,7 @@ class DelegatedExecutionTarget(BaseModel):
     @field_validator("task_id")
     @classmethod
     def exact_task_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("task_id must be an exact identifier")
         return value
 

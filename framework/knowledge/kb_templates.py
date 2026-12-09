@@ -20,6 +20,7 @@ from framework.content_paths import content_sources
 from framework.content_sources import ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_config_store import get_brand_assets
+from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 
@@ -329,7 +330,7 @@ def _string_list(value: Any, *, field_name: str) -> list[str]:
 def _required_string(value: Any, *, field_name: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{field_name} is required")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError(f"{field_name} cannot contain leading or trailing whitespace")
     return value
 
@@ -341,7 +342,7 @@ def _optional_string(value: Any, *, field_name: str) -> str | None:
         raise TypeError(f"{field_name} must be a string")
     if not value:
         raise ValueError(f"{field_name} cannot be blank")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError(f"{field_name} cannot contain leading or trailing whitespace")
     return value
 

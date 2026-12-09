@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, cast as typing_cast
 
 from framework.database.migration_models import Attachment
+from framework.utils.validation import is_unpadded_str
 
 # SQL fragment that rewrites a bind-parameter query string into a tsquery
 # with OR semantics, with two guards baked in:
@@ -96,7 +97,7 @@ def _validate_optional_scope_filter(value: str | None, field_name: str) -> str |
         return None
     if not isinstance(value, str) or not value:
         raise ValueError(f"{field_name} must be a non-empty string when provided")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
     return value
 
@@ -105,7 +106,7 @@ def _validate_agent_name(value: Any) -> str:
     """Validate agent names at the persistence boundary without silently repairing them."""
     if not isinstance(value, str) or not value:
         raise ValueError("Agent name is required")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError("Agent name cannot include leading or trailing whitespace")
     return value
 

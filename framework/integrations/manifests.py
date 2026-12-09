@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from framework.connections.manifest import ConnectionProviderSpec
 from framework.integrations.directory_metadata import validate_directory_metadata
+from framework.utils.validation import is_exact_str
 
 IntegrationAuthScheme = Literal[
     "api_key",
@@ -49,7 +50,7 @@ def _validate_identifier(name: str, value: object) -> None:
 
 
 def _validate_non_empty_text(name: str, value: object) -> None:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{name} must be a non-empty string without leading or trailing whitespace")
 
 

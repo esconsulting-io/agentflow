@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from urllib.parse import quote, unquote_to_bytes
 
+from framework.utils.validation import is_exact_str
+
 _PERCENT_ESCAPE = re.compile(r"%(?:[0-9A-Fa-f]{2})")
 _INVALID_LOCATOR_CHARACTERS = frozenset("\r\n\t")
 
@@ -37,7 +39,7 @@ def build_kb_chunk_locator(kb_id: object, chunk_id: object, chunk_index: object)
 def _strict_locator_segment(value: object, *, field_name: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a string")
-    if not value or value != value.strip() or any(char.isspace() for char in value):
+    if not is_exact_str(value) or any(char.isspace() for char in value):
         raise ValueError(f"{field_name} must be a non-empty string without whitespace")
     if any(char in _INVALID_LOCATOR_CHARACTERS for char in value):
         raise ValueError(f"{field_name} contains an invalid control character")

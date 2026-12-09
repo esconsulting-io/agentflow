@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_current_tenant
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
+from framework.utils.validation import is_unpadded_str
 
 
 class PrincipalDisplay(BaseModel):
@@ -43,7 +44,7 @@ class ProfileObservation(BaseModel):
     @field_validator("display_name")
     @classmethod
     def _name(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("display_name must be trimmed")
         return value
 

@@ -13,6 +13,7 @@ from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from framework.ui_icon_contract import UI_ICON_KEYS
+from framework.utils.validation import is_exact_str
 
 ConnectionAuthMethod = Literal["oauth2_authorization_code"]
 ConnectionOperation = Literal["read", "write", "egress"]
@@ -39,7 +40,7 @@ _FIELD_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*
 
 
 def _require_text(name: str, value: object) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{name} must be a non-empty string without surrounding whitespace")
     return value
 

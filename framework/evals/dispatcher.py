@@ -37,6 +37,7 @@ from framework.extensions.eval_environments import (
 )
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
+from framework.utils.validation import is_exact_str
 
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
@@ -168,7 +169,7 @@ class _EvalSession:
 
 
 def _exact_string(value: Any, field_name: str) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty exact string")
     return value
 
