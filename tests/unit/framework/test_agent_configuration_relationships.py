@@ -483,7 +483,7 @@ class _FakeDB:
         tool_approval_overrides: dict[str, bool] | None = None,
     ):
         if tool_ids is not None:
-            await self.replace_agent_tool_assignments(agent_id, tool_ids)
+            await self._replace_tool_assignments(agent_id, tool_ids)
         resources = (
             (kb_ids, self.active_knowledge_bases, self.assigned_knowledge_bases, self.unassigned_knowledge_bases),
             (skill_ids, self.active_skills, self.assigned_skills, self.unassigned_skills),
@@ -520,7 +520,7 @@ class _FakeDB:
         self.session.edges = {edge: enabled for edge, enabled in self.session.edges.items() if agent_id not in edge}
         return existed
 
-    async def replace_agent_tool_assignments(self, agent_id: str, tool_ids: list[str]):
+    async def _replace_tool_assignments(self, agent_id: str, tool_ids: list[str]):
         if self.fail_assign_tool_id in tool_ids:
             raise RuntimeError(f"failed to assign {self.fail_assign_tool_id}")
         desired_ids = list(tool_ids)

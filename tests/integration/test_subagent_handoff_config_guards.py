@@ -39,6 +39,7 @@ from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
+from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [
     pytest.mark.integration,
@@ -234,7 +235,7 @@ async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
             )
             await session.commit()
 
-        await db.update_agent_configuration(agent_id, {}, tool_ids=[str(hidden_tool_id)])
+        await update_agent_configuration(db, agent_id, {}, tool_ids=[str(hidden_tool_id)])
         async with db.async_session_factory() as session:
             await session.execute(
                 text("UPDATE agent_tools SET is_active = false WHERE agent_id = :agent_id AND tool_id = :tool_id"),

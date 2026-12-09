@@ -492,38 +492,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
         )
         return self._agent_to_data(db_agent)
 
-    async def update_agent_configuration(
-        self,
-        agent_id: str,
-        updates: dict[str, Any],
-        *,
-        tool_ids: list[str] | None = None,
-        kb_ids: list[str] | None = None,
-        skill_ids: list[str] | None = None,
-        artifact_ids: list[str] | None = None,
-        tool_approval_overrides: dict[str, bool] | None = None,
-        session: AsyncSession | None = None,
-    ) -> AgentConfig | None:
-        """Persist one exact agent configuration snapshot atomically."""
-        try:
-            async with write_scope(self, session) as session:
-                updated = await self.update_agent_configuration_in_session(
-                    session,
-                    agent_id,
-                    updates,
-                    tool_ids=tool_ids,
-                    kb_ids=kb_ids,
-                    skill_ids=skill_ids,
-                    artifact_ids=artifact_ids,
-                    tool_approval_overrides=tool_approval_overrides,
-                )
-                if updated is None:
-                    return None
-                return updated
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to update agent configuration for {agent_id}")
-            raise
-
     async def list_agent_identities(self, *, session: AsyncSession | None = None) -> list[tuple[str, str]]:
         """Read active names and IDs without hydrating executable agent configuration."""
         async with session_scope(self, session) as scoped:
@@ -956,17 +924,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
             },
         )
         await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-
-    async def replace_agent_tool_assignments(
-        self, agent_id: str, tool_ids: list[str], *, session: AsyncSession | None = None
-    ) -> None:
-        """Replace an agent's selection with an exact, user-owned catalog snapshot."""
-        try:
-            async with write_scope(self, session) as session:
-                await self._replace_agent_tool_assignments_in_session(session, agent_id, tool_ids)
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to replace tool assignments for agent {agent_id}")
-            raise
 
     async def get_agent_tool_configs(
         self, agent_id: str, *, session: AsyncSession | None = None

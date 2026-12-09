@@ -27,6 +27,7 @@ from framework.services.agent_tool_requirements import (
     USER_DISABLED_CONFIG_KEY,
     sync_agent_tool_requirements,
 )
+from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [
     pytest.mark.integration,
@@ -616,8 +617,8 @@ async def test_partial_and_exact_tool_edits_preserve_kb_capability_lifecycle(
 async def test_resource_update_applies_new_kb_capability_tool_approval(lifecycle_state):
     db, state = lifecycle_state
 
-    await db.update_agent_configuration(
-        state.agent_id, {}, kb_ids=[state.kb_id], tool_approval_overrides={state.retrieval_id: True}
+    await update_agent_configuration(
+        db, state.agent_id, {}, kb_ids=[state.kb_id], tool_approval_overrides={state.retrieval_id: True}
     )
 
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
@@ -628,7 +629,7 @@ async def test_resource_update_applies_new_kb_capability_tool_approval(lifecycle
         "require_approval": True,
     }
 
-    await db.update_agent_configuration(state.agent_id, {}, kb_ids=[])
+    await update_agent_configuration(db, state.agent_id, {}, kb_ids=[])
     assert await _assignment_rows(db, state.agent_id) == []
 
 

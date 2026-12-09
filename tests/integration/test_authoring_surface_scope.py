@@ -19,6 +19,7 @@ from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills.defaults import skill_id_for
+from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -90,7 +91,7 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
         await db.replace_agent_assignments_in_session(
             session, main.id, skill_ids=current_skills, artifact_ids=current_artifacts
         )
-    await db.update_agent_configuration(main.id, {}, skill_ids=current_skills, artifact_ids=current_artifacts)
+    await update_agent_configuration(db, main.id, {}, skill_ids=current_skills, artifact_ids=current_artifacts)
     await bootstrap_tenant(db)
     async with db.async_session_factory() as session:
         for table in ("agent_skills", "agent_artifacts"):

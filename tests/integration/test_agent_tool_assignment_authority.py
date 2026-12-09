@@ -22,6 +22,7 @@ from framework.services.customer_toolkit_service import _archive_tool, _restore_
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.catalog import BASELINE_TOOL_LABELS
 from framework.tools.tool import Tool
+from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 
 pytestmark = [
     pytest.mark.integration,
@@ -93,7 +94,8 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
         await session.commit()
 
     try:
-        await database.replace_agent_tool_assignments(
+        await replace_agent_tools(
+            database,
             agent_id,
             [str(active_catalog_tool_id), str(deactivated_catalog_tool_id)],
         )
@@ -459,9 +461,9 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
         )
         await session.commit()
 
-    await database.replace_agent_tool_assignments(empty_agent_id, [])
-    await database.replace_agent_tool_assignments(partial_agent_id, [str(assigned_tool_id)])
-    await database.replace_agent_tool_assignments(full_agent_id, [str(assigned_tool_id), str(omitted_tool_id)])
+    await replace_agent_tools(database, empty_agent_id, [])
+    await replace_agent_tools(database, partial_agent_id, [str(assigned_tool_id)])
+    await replace_agent_tools(database, full_agent_id, [str(assigned_tool_id), str(omitted_tool_id)])
 
     monkeypatch.setattr(
         "framework.tools.discovery.import_tool_modules",
@@ -638,15 +640,15 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             )
             await session.commit()
 
-        await database.replace_agent_tool_assignments(agent_id, [])
+        await replace_agent_tools(database, agent_id, [])
         assert await _assignment(database, agent_id, assigned_tool_name) == (False, USER_ASSIGNMENT_SOURCE)
         assert await _assignment(database, agent_id, unselected_tool_name) == (False, USER_ASSIGNMENT_SOURCE)
 
-        await database.replace_agent_tool_assignments(agent_id, [str(assigned_tool_id)])
+        await replace_agent_tools(database, agent_id, [str(assigned_tool_id)])
         assert await _assignment(database, agent_id, assigned_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
 
         with pytest.raises(ValueError, match="Duplicate tool id"):
-            await database.replace_agent_tool_assignments(agent_id, [str(assigned_tool_id), str(assigned_tool_id)])
+            await replace_agent_tools(database, agent_id, [str(assigned_tool_id), str(assigned_tool_id)])
         assert await _assignment(database, agent_id, assigned_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
 
         for invalid_id, invalid_name in (
@@ -654,7 +656,7 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             (inactive_catalog_tool_id, inactive_catalog_tool_name),
         ):
             with pytest.raises(ValueError, match="not found or inactive"):
-                await database.replace_agent_tool_assignments(agent_id, [str(assigned_tool_id), str(invalid_id)])
+                await replace_agent_tools(database, agent_id, [str(assigned_tool_id), str(invalid_id)])
             assert await _assignment(database, agent_id, assigned_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
             assert await _assignment(database, agent_id, invalid_name) is None
 
@@ -708,10 +710,11 @@ async def test_agent_configuration_rolls_back_scalar_and_tools_when_approval_ove
             )
             await session.commit()
 
-        await database.replace_agent_tool_assignments(agent_id, [str(tool_id)])
+        await replace_agent_tools(database, agent_id, [str(tool_id)])
 
         with pytest.raises(ValueError, match="Active tool assignment"):
-            await database.update_agent_configuration(
+            await update_agent_configuration(
+                database,
                 agent_id,
                 {"description": "Must roll back"},
                 tool_ids=[],
@@ -796,7 +799,8 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
     await _seed_assignment(database, agent_id, system_tool_id, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
 
     try:
-        await database.update_agent_configuration(
+        await update_agent_configuration(
+            database,
             agent_id,
             {},
         )
@@ -864,7 +868,8 @@ async def test_explicit_tool_update_flips_snapshot_to_user_owned() -> None:
     await _seed_assignment(database, agent_id, system_tool_id, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
 
     try:
-        await database.update_agent_configuration(
+        await update_agent_configuration(
+            database,
             agent_id,
             {},
             tool_ids=[str(user_tool_id)],
@@ -914,7 +919,7 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
     await _seed_active_tool(database, disabled_tool_id, disabled_tool_name)
 
     try:
-        await database.replace_agent_tool_assignments(agent_id, [str(active_tool_id), str(disabled_tool_id)])
+        await replace_agent_tools(database, agent_id, [str(active_tool_id), str(disabled_tool_id)])
         assert await _assignment(database, agent_id, disabled_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
 
         # Disable the assigned tool at the catalog level.
@@ -927,7 +932,7 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
 
         # The client hydrates the exact selection (including the disabled-but-assigned
         # tool) and saves it again: the save must not 422, and the tool stays active.
-        await database.replace_agent_tool_assignments(agent_id, [str(active_tool_id), str(disabled_tool_id)])
+        await replace_agent_tools(database, agent_id, [str(active_tool_id), str(disabled_tool_id)])
         assert await _assignment(database, agent_id, active_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
         assert await _assignment(database, agent_id, disabled_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
         async with database.async_session_factory() as session:
@@ -939,9 +944,7 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
 
         # A never-assigned inactive id still fails loudly.
         with pytest.raises(ValueError, match="not found or inactive"):
-            await database.replace_agent_tool_assignments(
-                agent_id, [str(active_tool_id), str(never_assigned_inactive_id)]
-            )
+            await replace_agent_tools(database, agent_id, [str(active_tool_id), str(never_assigned_inactive_id)])
     finally:
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})

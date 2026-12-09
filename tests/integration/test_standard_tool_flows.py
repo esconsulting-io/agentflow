@@ -29,6 +29,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.discovery import import_tool_modules
+from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -84,7 +85,7 @@ async def custom_agent(requires_database):
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
         await session.commit()
-    await db.replace_agent_tool_assignments(agent_id, [])
+    await replace_agent_tools(db, agent_id, [])
     conversation = await ConversationService.create_conversation(owner_user_id=user_id, agent_id=agent_id)
     set_conversation_id(conversation.id)
     try:
@@ -468,14 +469,14 @@ async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_
     db, agent, _conversation_id, _user_id = custom_agent
     monkeypatch.setattr("framework.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"other-tenant"}))
     rows = await ToolService.list_tools_by_names(["search_workflow_events"])
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [row.id for row in rows])
+    await replace_agent_tools(db, agent._db_agent_id, [row.id for row in rows])
     assigned = await AgentFactory.create_from_db(agent._db_agent_id)
     prepared = await assigned.with_runtime_tool_catalog()
     names = prepared.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=True))
     assert "search_workflow_events" in names
     assert {"start_goal", "update_goal", "wait_until"}.isdisjoint(names)
 
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [])
+    await replace_agent_tools(db, agent._db_agent_id, [])
     unassigned = await AgentFactory.create_from_db(agent._db_agent_id)
     prepared = await unassigned.with_runtime_tool_catalog()
     assert "search_workflow_events" not in prepared.resolve_selected_tool_names(
@@ -492,7 +493,7 @@ async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(
 
     db, agent, _conversation_id, _user_id = custom_agent
     rows = await ToolService.list_tools_by_names(sorted(GOAL_RUNTIME_TOOL_NAMES))
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [row.id for row in rows])
+    await replace_agent_tools(db, agent._db_agent_id, [row.id for row in rows])
     assigned = await AgentFactory.create_from_db(agent._db_agent_id)
     prepared = await assigned.with_runtime_tool_catalog()
     with pytest.raises(ValueError, match="excluded by selected_tools"):
@@ -603,7 +604,7 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
 
     db, agent, conversation_id, user_id = custom_agent
     tool = (await ToolService.list_tools_by_names([tool_name]))[0]
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [tool.id])
+    await replace_agent_tools(db, agent._db_agent_id, [tool.id])
     configured = await AgentFactory.create_from_db(agent._db_agent_id)
     assert "load_skill" in configured.list_tools()
     assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
@@ -635,7 +636,7 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
             )
             == 0
         )
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [])
+    await replace_agent_tools(db, agent._db_agent_id, [])
     assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
     assert "load_skill" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
     # Selecting the playbook in the opposite direction supplies its tool and
@@ -654,7 +655,7 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[skill_id_for(playbook)])
         await session.commit()
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [])
+    await replace_agent_tools(db, agent._db_agent_id, [])
     assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
     assert tool_name in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
 
@@ -713,7 +714,7 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(
     db, agent, _conversation_id, _user_id = custom_agent
     if owner == "planning":
         planner = (await ToolService.list_tools_by_names(["planning"]))[0]
-        await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+        await replace_agent_tools(db, agent._db_agent_id, [planner.id])
     else:
         from framework.artifacts.catalog import get_artifact
 
@@ -863,7 +864,7 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+    await replace_agent_tools(db, agent._db_agent_id, [planner.id])
     resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
     assert [artifact.name for artifact in resources.artifacts] == ["draft_plan"]
     assert [skill.name for skill in resources.skills] == ["planning"]
@@ -1005,7 +1006,7 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+    await replace_agent_tools(db, agent._db_agent_id, [planner.id])
     configured = await AgentFactory.create_from_db(agent._db_agent_id)
     reached_model_work = []
 
@@ -1148,7 +1149,7 @@ async def test_derived_resources_cannot_bypass_catalog_ownership(custom_agent):
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+    await replace_agent_tools(db, agent._db_agent_id, [planner.id])
     owner = json.dumps({"provider": "external", "scope_type": "account", "scope_id": "sibling"})
     for table, name, kind in [("skills", "planning", "skill"), ("artifacts", "draft_plan", "artifact")]:
         try:

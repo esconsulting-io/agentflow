@@ -38,6 +38,7 @@ from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
 from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.mcp.resource_tools import list_mcp_resources, read_mcp_resource
 
@@ -571,7 +572,7 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
     docs = _docs_server(stateless=False)
     network = _McpNetwork(monkeypatch)
     try:
-        await db.replace_agent_tool_assignments(agent_id, [])
+        await replace_agent_tools(db, agent_id, [])
         agent = await AgentFactory.create_from_db(agent_id)
         assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(agent.list_tools())
         async with (

@@ -23,6 +23,7 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.services.tool_service import ToolService
+from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 from tools.internal.planning import planning
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -143,7 +144,7 @@ async def test_empty_creation_and_editor_echo_keep_recovery_required_and_managed
     assignment = _assignment("get_cached_result", recovery.config)
     assert assignment.required_by == ["Conversation history"]
     assert assignment.automatically_attached is True
-    await db.replace_agent_tool_assignments(root, [await tool_id(db, "get_cached_result")])
+    await replace_agent_tools(db, root, [await tool_id(db, "get_cached_result")])
     assert (await assignments(db, root))["get_cached_result"].config == recovery.config
     with pytest.raises(RequiredToolError, match="required for Conversation history"):
         await db.unassign_tool_from_agent(root, await tool_id(db, "get_cached_result"))
@@ -921,7 +922,7 @@ async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_
     partial = None
     try:
         await asyncio.wait_for(locked.wait(), timeout=5)
-        partial = asyncio.create_task(db.update_agent_configuration(root, {}, skill_ids=[skill["id"]]))
+        partial = asyncio.create_task(update_agent_configuration(db, root, {}, skill_ids=[skill["id"]]))
         await asyncio.wait_for(asyncio.gather(writer, partial), timeout=10)
         rows = await assignments(db, root)
         assert rows["planning"].assignment_source == "user"

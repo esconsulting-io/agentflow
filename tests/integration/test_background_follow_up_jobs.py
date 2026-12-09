@@ -34,6 +34,7 @@ from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
@@ -445,7 +446,7 @@ async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(comp
             )
         )
         await session.commit()
-    await completion.db.replace_agent_tool_assignments(completion.agent_id, [str(tool_id)])
+    await replace_agent_tools(completion.db, completion.agent_id, [str(tool_id)])
     tool_runs = []
 
     def read_delivery_state():

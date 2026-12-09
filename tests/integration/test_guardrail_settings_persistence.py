@@ -25,6 +25,7 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
+from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
@@ -98,7 +99,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
         assert edited_while_disabled["instance_id"] == before["instance_id"]
 
         # Saving other agent settings must retain the unavailable assignment and its snapshot.
-        await db.update_agent_configuration(agent.id, {"description": "Edited while unavailable"})
+        await update_agent_configuration(db, agent.id, {"description": "Edited while unavailable"})
         await tenant_bootstrap._sync_guardrail_catalog(db, get_current_tenant())
         still_disabled = {item["id"]: item for item in await get_guardrail_settings()}
         assert still_disabled[PII_GUARDRAIL_ID]["available"] is False

@@ -83,7 +83,7 @@ def conversation_summary_columns() -> tuple[sa.ColumnElement, sa.ColumnElement, 
 
 
 class _ConversationPagesMixin(ConversationPagesHost):
-    def conversation_page_statement(
+    def _conversation_page_statement(
         self,
         *,
         filters: ConversationPageFilters,
@@ -140,7 +140,7 @@ class _ConversationPagesMixin(ConversationPagesHost):
         database = cast("PostgreSQLDatabase", self)
         async with session_scope(database, session) as scoped_session:
             result = await scoped_session.execute(
-                self.conversation_page_statement(
+                self._conversation_page_statement(
                     filters=filters, limit=limit, after=after, partition_keys=partition_keys
                 )
             )

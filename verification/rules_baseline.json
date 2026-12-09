@@ -776,7 +776,7 @@
       "framework/workers/scheduled_job_worker.py": 1
     },
     "LAYER-2/postgresql-database-methods": {
-      "framework/database/postgresql.py::PostgreSQLDatabase": 257
+      "framework/database/postgresql.py::PostgreSQLDatabase": 254
     },
     "NEUT-1/customer-names": {
       ".github/workflows/auto-promote.yml": 5,
