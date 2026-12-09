@@ -39,6 +39,7 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 
 - [Deployment](deployment.md): Docker and container deployments, process roles, environment matrix, readiness.
 - [Table retention](table-retention.md): how each tenant table stops growing, for sizing self-hosted storage (generated).
+- [Where LLM spend is stored](llm-spend.md): the usage ledger is the source of truth; caches, projections and how to rebuild them.
 - [Troubleshooting](troubleshooting.md): common startup, migration, auth, and streaming failures.
 - [Admin authentication providers](admin-auth-providers.md).
 - [Packaging and releases](releasing.md).

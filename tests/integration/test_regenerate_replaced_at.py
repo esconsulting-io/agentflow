@@ -18,6 +18,7 @@ They verify:
 """
 
 from datetime import timedelta
+from decimal import Decimal
 import uuid
 
 import pytest
@@ -415,7 +416,7 @@ async def test_execution_metrics_survive_regenerate():
 
         metrics = await db.get_conversation_metrics(conversation_id)
         assert len(metrics) == 2
-        assert sum(m.total_cost for m in metrics) == pytest.approx(0.032, rel=1e-3)
+        assert sum(m.total_cost for m in metrics) == Decimal("0.032")
         assert sum(m.total_tokens for m in metrics) == 800
     finally:
         await ConversationService.delete_conversation(conversation_id)

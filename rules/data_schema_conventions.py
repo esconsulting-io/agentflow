@@ -222,7 +222,7 @@ RULES = [
     ),
     Rule(
         id="DATA-6/float-money",
-        mode="ratchet",
+        mode="block",
         **_shared(
             "DATA-6/float-money",
             "money stored as Float",

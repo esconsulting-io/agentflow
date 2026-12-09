@@ -327,9 +327,6 @@
       "slack_bots.is_active": 1,
       "slack_user_links.is_active": 1
     },
-    "DATA-6/float-money": {
-      "execution_metrics.total_cost": 1
-    },
     "ERR-1/HTTPException": {
       "app/agent_catalog.py": 1,
       "app/agent_lab_response_writes.py": 8,

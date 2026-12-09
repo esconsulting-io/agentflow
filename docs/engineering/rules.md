@@ -41,7 +41,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-4/tenant-identity](#data_4_tenant_identity) | tenant identity column in a tenant database | ratchet | script |
 | [DATA-5/fk-or-exempt](#data_5_fk_or_exempt) | <entity>_id column without a foreign key | ratchet | script |
 | [DATA-5/lifecycle-flag](#data_5_lifecycle_flag) | is_active/is_deleted/deleted_at lifecycle flag | ratchet | script |
-| [DATA-6/float-money](#data_6_float_money) | money stored as Float | ratchet | script |
+| [DATA-6/float-money](#data_6_float_money) | money stored as Float | block | script |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
 | [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | ratchet | visitor |
@@ -1742,7 +1742,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 ## DATA-6/float-money: money stored as Float
 
-- Mode: ratchet
+- Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
 - Scope: framework/**, migrations/schema_contract.py
 - Waiver: none

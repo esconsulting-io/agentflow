@@ -19,7 +19,6 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     DateTime,
-    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -2195,8 +2194,9 @@ class ExecutionMetric(Base):
     total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
-    total_cost: Mapped[float] = mapped_column(
-        Float, default=0.0, nullable=False, server_default=sa.text("'0'::double precision")
+    # Exact like every other cost column (0471); llm_usage_events is the source of truth (docs/llm-spend.md).
+    total_cost: Mapped[Decimal] = mapped_column(
+        sa.Numeric(), default=Decimal(0), nullable=False, server_default=sa.text("0")
     )
     llm_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
     models_used: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))  # List of model names used

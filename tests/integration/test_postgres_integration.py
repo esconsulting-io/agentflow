@@ -11,6 +11,7 @@ These tests validate the complete PostgreSQL integration including:
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 import os
 import uuid
 
@@ -289,7 +290,7 @@ class TestPostgreSQLIntegration:
 
             assert metric_data is not None
             assert metric_data.total_tokens == 100
-            assert metric_data.total_cost == 0.01
+            assert metric_data.total_cost == Decimal("0.01")
 
             # Get metrics for call
             call_metrics = await ExecutionService.get_execution_metrics(call_id)
@@ -342,7 +343,7 @@ class TestPostgreSQLIntegration:
         assert len(surviving) == 1
         assert surviving[0].conversation_id is None
         assert surviving[0].total_tokens == 100
-        assert surviving[0].total_cost == 0.01
+        assert surviving[0].total_cost == Decimal("0.01")
 
     async def test_list_and_search(self):
         """Test listing and searching conversations."""

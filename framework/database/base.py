@@ -8,6 +8,7 @@ aliases live in ``framework.database``.
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal, Self, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -782,7 +783,7 @@ class ExecutionMetricData(BaseModel):
     total_tokens: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    total_cost: float = 0.0
+    total_cost: Decimal = Decimal(0)
     llm_calls: int = 0
     models_used: list[str] = []
     duration_ms: int | None = None
