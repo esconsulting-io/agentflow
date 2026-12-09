@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 
 import pytest
 
@@ -240,7 +241,7 @@ class TestSSESlotCap:
         semaphore = asyncio.Semaphore(cap)
         monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
         # Defensive: if any earlier test flipped the shutdown flag, undo it.
-        monkeypatch.setattr(capacity, "_shutting_down", False)
+        monkeypatch.setattr(capacity, "_shutting_down", threading.Event())
 
         results = await asyncio.gather(*(capacity.try_acquire_sse_slot() for _ in range(n)))
 
@@ -269,7 +270,9 @@ class TestSSESlotCap:
 
         semaphore = asyncio.Semaphore(10)
         monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-        monkeypatch.setattr(capacity, "_shutting_down", True)
+        shutting_down = threading.Event()
+        shutting_down.set()
+        monkeypatch.setattr(capacity, "_shutting_down", shutting_down)
 
         results = await asyncio.gather(*(capacity.try_acquire_sse_slot() for _ in range(25)))
         assert not any(results), "shutdown flag must reject every acquire"

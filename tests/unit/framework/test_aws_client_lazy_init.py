@@ -741,7 +741,7 @@ async def test_no_aws_credentials_skips_secrets_manager_for_the_environment_key(
     from framework.services import secrets_manager as module
 
     monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
-    monkeypatch.setattr(module, "_no_aws_credentials_warned", False)
+    monkeypatch.setattr(module, "_no_aws_credentials_warned", threading.Event())
     service = module.SecretsManagerService()
     service.client = _NoCredentialsClient()
 
@@ -768,7 +768,7 @@ async def test_no_aws_credentials_stays_unavailable_without_an_allowed_environme
     else:
         monkeypatch.setenv("OPENAI_API_KEY", environment_key)
     monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", source)
-    monkeypatch.setattr(module, "_no_aws_credentials_warned", False)
+    monkeypatch.setattr(module, "_no_aws_credentials_warned", threading.Event())
     service = module.SecretsManagerService()
     service.client = _NoCredentialsClient()
 

@@ -41,7 +41,8 @@ class PlatformSecretUnavailable(RuntimeError):
         self.no_aws_credentials = no_aws_credentials
 
 
-_no_aws_credentials_warned = False
+# Set once the process has warned that it skipped Secrets Manager.
+_no_aws_credentials_warned = threading.Event()
 
 
 class SecretsManagerService:
@@ -270,10 +271,9 @@ def _platform_environment_key(provider: str) -> str | None:
 
 
 def _warn_secrets_manager_skipped() -> None:
-    global _no_aws_credentials_warned
-    if _no_aws_credentials_warned:
+    if _no_aws_credentials_warned.is_set():
         return
-    _no_aws_credentials_warned = True
+    _no_aws_credentials_warned.set()
     logger.warning(
         "No AWS credentials exist; skipped Secrets Manager and used the environment platform key",
         event="secrets_manager.skipped_no_aws_credentials",

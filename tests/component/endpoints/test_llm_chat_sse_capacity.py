@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -224,7 +225,7 @@ async def test_production_stream_admission_refuses_redis_outage_before_provider(
     monkeypatch.setattr(capacity.settings.settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(capacity.settings, "REDIS_URL", None if outage == "missing" else "redis://shared")
     monkeypatch.setattr(capacity, "_sse_semaphore", asyncio.Semaphore(1))
-    monkeypatch.setattr(capacity, "_shutting_down", False)
+    monkeypatch.setattr(capacity, "_shutting_down", threading.Event())
     monkeypatch.setattr(
         capacity,
         "get_shared_redis",

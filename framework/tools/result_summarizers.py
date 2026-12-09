@@ -188,7 +188,7 @@ _REGISTRY: dict[str, _CacheConfig] = {
 }
 
 _ARTIFACT_SUMMARIZERS_INIT_LOCK = threading.Lock()
-_ARTIFACT_SUMMARIZERS_INITIALIZED = False
+_ARTIFACT_SUMMARIZERS_INITIALIZED = threading.Event()
 
 
 def _cached_result_description(description: str) -> str:
@@ -331,18 +331,16 @@ def ensure_artifact_result_summarizers_initialized() -> None:
 
     An import failure propagates to the caller; initialization is attempted again on the next call.
     """
-    global _ARTIFACT_SUMMARIZERS_INITIALIZED
-
-    if _ARTIFACT_SUMMARIZERS_INITIALIZED:
+    if _ARTIFACT_SUMMARIZERS_INITIALIZED.is_set():
         return
 
     with _ARTIFACT_SUMMARIZERS_INIT_LOCK:
-        if _ARTIFACT_SUMMARIZERS_INITIALIZED:
+        if _ARTIFACT_SUMMARIZERS_INITIALIZED.is_set():
             return
         from framework.artifacts.defaults import load_artifact_defaults
 
         load_artifact_defaults()
-        _ARTIFACT_SUMMARIZERS_INITIALIZED = True
+        _ARTIFACT_SUMMARIZERS_INITIALIZED.set()
 
 
 # ---------------------------------------------------------------------------

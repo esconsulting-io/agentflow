@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 import contextvars
 import json
+import threading
 from typing import Any
 from unittest.mock import Mock
 
@@ -813,7 +814,7 @@ async def test_shutdown_rejects_new_slots_but_in_flight_response_drains_and_rele
     monkeypatch.setattr(capacity.logger, "warning", diagnostic_log)
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(capacity, "_shutting_down", False)
+    monkeypatch.setattr(capacity, "_shutting_down", threading.Event())
 
     async def event_generator():
         yield {"type": "done"}

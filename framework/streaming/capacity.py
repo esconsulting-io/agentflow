@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 from dataclasses import dataclass
+import threading
 import time
 from typing import Any
 import uuid
@@ -50,7 +51,7 @@ _DISTRIBUTED_SSE_RELEASE_TIMEOUT_SECONDS = 1.0
 # Shutdown flag: flipped by ``mark_sse_shutting_down`` at the top of the
 # lifespan teardown so new SSE requests get an immediate 503 instead of
 # acquiring a slot that would be yanked out from under them.
-_shutting_down = False
+_shutting_down = threading.Event()
 
 
 def _get_running_loop_or_none() -> asyncio.AbstractEventLoop | None:
@@ -68,8 +69,7 @@ def mark_sse_shutting_down() -> None:
     are cancelled and before ``drain_background_tasks``) so in-flight
     streams get the full drain window while new requests fail fast.
     """
-    global _shutting_down
-    _shutting_down = True
+    _shutting_down.set()
 
 
 _DISTRIBUTED_SSE_ACQUIRE_ALL_SCRIPT = """
@@ -262,7 +262,7 @@ async def try_acquire_sse_slot(
     pass ``tenant_id`` and ``user_id`` explicitly. ``None`` skips the
     corresponding per-tenant or per-user cap.
     """
-    if _shutting_down:
+    if _shutting_down.is_set():
         _record_sse_rejection("shutting_down", tenant_id=tenant_id)
         return None
     try:
