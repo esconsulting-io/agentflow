@@ -47,16 +47,16 @@ async def test_stopped_native_reader_reaps_process_and_releases_capacity(tmp_pat
         child = await spawn(sys.executable, "-c", script, **kwargs)
         children.append(child)
         assert await child.stdout.readline() == b"ready\n"
-        communicate = child.communicate
+        write = child.stdin.write
 
-        async def communicate_owned(payload):
+        def write_owned(payload):
             input_path = Path(json.loads(payload)["path"])
             assert input_path.exists()
             input_paths.append(input_path)
             started.set()
-            return await communicate(payload)
+            write(payload)
 
-        child.communicate = communicate_owned
+        child.stdin.write = write_owned
         return child
 
     monkeypatch.setattr(native_parser.asyncio, "create_subprocess_exec", waiting_reader)

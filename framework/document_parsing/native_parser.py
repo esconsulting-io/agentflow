@@ -30,6 +30,7 @@ from framework.knowledge.upload_staging import ZipExtractionError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.loop_local import LoopLocal
+from framework.utils.subprocess_io import communicate_bounded
 
 NativeReader = Literal[
     "attachment_text",
@@ -140,8 +141,10 @@ async def _run_native_parser_admitted(
             },
         )
         try:
+            # The worker returns its result through result_path; stdout and stderr are DEVNULL, so no pipe output
+            # is expected and a cap of zero holds.
             await asyncio.wait_for(
-                process.communicate(payload),
+                communicate_bounded(process, payload, max_stdout_bytes=0, max_stderr_bytes=0),
                 timeout=settings.DOCUMENT_PARSER_WALL_SECONDS
                 if wall_seconds is None
                 else min(settings.DOCUMENT_PARSER_WALL_SECONDS, wall_seconds),

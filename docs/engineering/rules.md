@@ -97,7 +97,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [SEC-5/principal-getattr](#sec_5_principal_getattr) | authenticated principal field read through getattr | block | visitor |
 | [SEC-5/principal-any](#sec_5_principal_any) | authenticated principal typed as Any or object | block | visitor |
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside the frame channel | block | visitor |
-| [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | ratchet | visitor |
+| [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | block | visitor |
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | block | visitor |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
 | [TEST-1/test-docs](#test_1_test_docs) | test docs name a marker, directory, script or make target that does not exist | block | script |
@@ -4657,10 +4657,10 @@ def call(argv, env, request):
 
 ## SEC-6/unbounded-pipe-read: subprocess output read without a bound
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/sec_6_untrusted_data.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[SEC-6/unbounded-pipe-read:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[SEC-6/unbounded-pipe-read:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A tool that prints without newlines, or a child that streams forever, fills an unbounded buffer and runs the replica out of memory.
 - Fix: Read the pipe in bounded chunks (`await proc.stdout.read(MAX_BYTES)` or a loop that stops at a byte cap) and drain the other pipe concurrently so the child cannot block. Read `cap + 1` bytes so you can tell an over-size stream from one that fits, and fail or truncate when the cap is hit.
 - Good example in the tree: `framework/document_parsing/parser_worker.py:374`

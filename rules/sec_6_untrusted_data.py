@@ -87,7 +87,7 @@ RULES = [
     Rule(
         id="SEC-6/unbounded-pipe-read",
         title="subprocess output read without a bound",
-        mode="ratchet",
+        mode="block",
         detector=Visitor(check_pipe_reads),
         scope=PRODUCTION,
         fixtures="sec_6_unbounded_pipe_read",

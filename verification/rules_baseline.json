@@ -1440,12 +1440,6 @@
       "app/endpoints/approval.py": 1
     },
     "QRY-4/python-pagination-waived": {},
-    "SEC-6/unbounded-pipe-read": {
-      "framework/database/tenant_provisioning.py": 3,
-      "framework/document_parsing/native_parser.py": 1,
-      "framework/spreadsheets/engine.py": 1
-    },
-    "SEC-6/unbounded-pipe-read-waived": {},
     "STRM-1/streaming-response": {
       "app/endpoints/knowledge_bases/preview.py": 1
     },

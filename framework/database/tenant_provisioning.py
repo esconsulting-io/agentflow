@@ -49,10 +49,21 @@ from framework.security.redaction import redact_text
 from framework.services.s3_service import get_s3_service
 from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
 logger = get_logger()
 # Repository root, resolved once at import so migration runs do no path I/O on the event loop.
 _AGENTFLOW_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Per-pipe cap on `scripts/db_migrate.py --migrations-only` output (Python logging, Alembic warnings, a traceback on
+# failure). Migrating an empty database through every revision writes about 3 KB, so 4 MiB is only reached by a child
+# that streams without end.
+MIGRATION_OUTPUT_MAX_BYTES = 4 * 1024 * 1024
+
+
+async def _communicate_migration(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    return await communicate_bounded(
+        proc, None, max_stdout_bytes=MIGRATION_OUTPUT_MAX_BYTES, max_stderr_bytes=MIGRATION_OUTPUT_MAX_BYTES
+    )
 
 
 @dataclass(frozen=True)
@@ -241,19 +252,33 @@ class TenantProvisioner:
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout_bytes, stderr_bytes = await proc.communicate()
+            stdout_bytes, stderr_bytes = await _communicate_migration(proc)
+        except SubprocessOutputLimitError as exc:
+            logger.error(
+                f"Migration plan for tenant '{tenant}' exceeded its output limit and was killed",
+                event="tenant.provisioning.migration_output_exceeded",
+                data={"tenant": tenant, "pipe": exc.pipe, "max_bytes": exc.max_bytes},
+            )
+            raise RuntimeError(
+                f"Migration failed: migration {exc.pipe} exceeded {exc.max_bytes} bytes and the process was killed"
+            ) from exc
         except asyncio.CancelledError:
+
+            async def drain_migration() -> None:
+                # Over the cap the child is already killed and reaped, which is all a stop needs.
+                with suppress(SubprocessOutputLimitError):
+                    await _communicate_migration(proc)
 
             async def stop_migration() -> None:
                 if proc.returncode is None:
                     with suppress(ProcessLookupError):
                         proc.terminate()
                 try:
-                    await asyncio.wait_for(proc.communicate(), timeout=5)
+                    await asyncio.wait_for(drain_migration(), timeout=5)
                 except TimeoutError:
                     with suppress(ProcessLookupError):
                         proc.kill()
-                    await proc.communicate()
+                    await drain_migration()
 
             await await_cancellation_safe(stop_migration())
             raise

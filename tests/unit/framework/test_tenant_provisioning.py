@@ -20,10 +20,13 @@ the behaviour of bootstrap itself (covered by other unit tests).
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import os
 from pathlib import Path
+import signal
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote_plus
@@ -464,16 +467,17 @@ async def test_run_migrations_delegates_to_shared_migration_plan_cli(monkeypatch
     monkeypatch.setenv("POSTGRES_PASSWORD", "secret/ish")
     monkeypatch.setenv("POSTGRES_ADMIN_DB", "postgres")
     calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
-
-    class Process:
-        returncode = 0
-
-        async def communicate(self):
-            return b"migrated", b""
+    spawn = asyncio.create_subprocess_exec
 
     async def create_subprocess_exec(*args: str, **kwargs):
         calls.append((args, kwargs))
-        return Process()
+        return await spawn(
+            sys.executable,
+            "-c",
+            "print('migrated')",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
 
     monkeypatch.setattr(tenant_provisioning_module.asyncio, "create_subprocess_exec", create_subprocess_exec)
     provisioner = TenantProvisioner()
@@ -488,6 +492,29 @@ async def test_run_migrations_delegates_to_shared_migration_plan_cli(monkeypatch
     assert isinstance(child_env, dict)
     assert make_url(child_env["DATABASE_URL"]).drivername == "postgresql"
     assert make_url(child_env["DATABASE_URL"]).database == "acme"
+
+
+async def test_migration_output_over_its_cap_kills_the_child_and_fails_the_migration(monkeypatch):
+    monkeypatch.setattr(tenant_provisioning_module, "MIGRATION_OUTPUT_MAX_BYTES", 4096)
+    spawn = asyncio.create_subprocess_exec
+    children: list[asyncio.subprocess.Process] = []
+
+    async def endless_migration(*_args: str, **_kwargs):
+        child = await spawn(
+            sys.executable,
+            "-c",
+            "import sys\nwhile True:\n    sys.stderr.write('x' * 4096)\n",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(tenant_provisioning_module.asyncio, "create_subprocess_exec", endless_migration)
+
+    with pytest.raises(RuntimeError, match="^Migration failed: migration stderr exceeded 4096 bytes"):
+        await asyncio.wait_for(TenantProvisioner().run_migrations("acme"), timeout=60)
+    assert [child.returncode for child in children] == [-signal.SIGKILL]
 
 
 async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():

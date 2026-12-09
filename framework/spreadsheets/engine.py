@@ -9,8 +9,14 @@ import sys
 from pydantic import ValidationError
 
 from framework.spreadsheets.models import CalculationSnapshot, WorkbookInput
+from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
 _CALCULATIONS = asyncio.Semaphore(2)
+# The worker prints one JSON reply. Its own limits bound that reply: at most 2,000,000 characters of cell text, each
+# at most 12 bytes once JSON-escaped (24 MB), a 2 MB base64 export, and under 1.5 MB of framing for 20,000 cells.
+MAX_WORKER_STDOUT_BYTES = 32 * 1024 * 1024
+# stderr only ever carries an interpreter traceback; it is drained so the worker cannot block, then discarded.
+MAX_WORKER_STDERR_BYTES = 1024 * 1024
 # Worker subprocesses run from the repository root so `-m framework...` resolves.
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 
@@ -39,7 +45,19 @@ async def prepare_spreadsheet(content: dict) -> dict:
             env={"PATH": os.defpath, "LANG": "C.UTF-8"},
         )
         try:
-            stdout, _stderr = await asyncio.wait_for(process.communicate(payload), timeout=15)
+            stdout, _stderr = await asyncio.wait_for(
+                communicate_bounded(
+                    process,
+                    payload,
+                    max_stdout_bytes=MAX_WORKER_STDOUT_BYTES,
+                    max_stderr_bytes=MAX_WORKER_STDERR_BYTES,
+                ),
+                timeout=15,
+            )
+        except SubprocessOutputLimitError as exc:
+            raise SpreadsheetCalculationError(
+                "Calculation output exceeded its size limit. Use a smaller workbook or fewer calculated cells."
+            ) from exc
         except (TimeoutError, asyncio.CancelledError) as exc:
             if process.returncode is None:
                 process.kill()
