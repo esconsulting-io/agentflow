@@ -450,6 +450,14 @@ AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME
 AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 REDIS_URL: str | None = os.getenv("REDIS_URL")
+# Optional per-process PostgreSQL connection ceiling. When set, startup fails if
+# the worst case computed from DB_POOL_SIZE, DB_MAX_OVERFLOW,
+# MAX_TENANT_DATABASE_INSTANCES, DB_PROCESS_ADMISSION_LIMIT and
+# DB_TENANT_REGISTRY_ENABLED (framework/database/connection_budget.py) exceeds
+# it. Unset: the worst case is only logged.
+DB_MAX_CONNECTIONS_PER_PROCESS: int | None = (
+    _positive_int_env("DB_MAX_CONNECTIONS_PER_PROCESS", "1") if os.getenv("DB_MAX_CONNECTIONS_PER_PROCESS") else None
+)
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============
 # Compaction threshold as a percentage of the model's context window. Before

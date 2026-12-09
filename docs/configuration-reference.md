@@ -169,6 +169,7 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `AUTH0_CLAIM_NAMESPACE` | string | `"https://useagentflow.co/"` |  | Auth0 custom-claim namespace + key. Override via env vars when AgentFlow is deployed with a different Auth0 configuration. |
 | `CLIENT_REQUEST_FENCE_RETENTION_DAYS` | positive int | `"7"` |  | The client_request_fence_reaper deletes closed client-request admissions and then fences with no admission left, once older than this. A client that reuses a client_call_id after the window gets a fresh, un-stopped fence. |
 | `DB_ADMISSION_TIMEOUT_SECONDS` | float | `1.0` |  |  |
+| `DB_MAX_CONNECTIONS_PER_PROCESS` | string | `unset` |  | Optional per-process PostgreSQL connection ceiling. When set, startup fails if the worst case computed from DB_POOL_SIZE, DB_MAX_OVERFLOW, MAX_TENANT_DATABASE_INSTANCES, DB_PROCESS_ADMISSION_LIMIT and DB_TENANT_REGISTRY_ENABLED (framework/database/connection_budget.py) exceeds it. Unset: the worst case is only logged. |
 | `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | float | `20.0` |  |  |
 | `DB_TENANT_IDLE_TTL_SECONDS` | float | `900.0` |  |  |
 | `DB_TENANT_SWEEP_INTERVAL_SECONDS` | float | `60.0` |  |  |

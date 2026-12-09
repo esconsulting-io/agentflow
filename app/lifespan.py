@@ -16,6 +16,7 @@ from app.resource_authoring import register_resource_authoring_runtime
 from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
 from config import environment as envvars
 from config.settings import (
+    DB_MAX_CONNECTIONS_PER_PROCESS,
     LOCAL_DEVELOPMENT_ENVIRONMENTS,
     MCP_TOKEN_REFRESH_WORKER_ENABLED,
     MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS,
@@ -28,6 +29,7 @@ from framework.agent_mcp.run_service import maintain_runs
 from framework.bootstrap.startup import database_configured, get_application
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.database.connection import get_initialized_tenants
+from framework.database.connection_budget import check_connection_ceiling, configured_connection_footprint
 from framework.extensions.api_routes import mount_extension_api_routers
 from framework.extensions.loader import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
@@ -150,6 +152,24 @@ async def _agent_mcp_server_lifespan() -> AsyncIterator[None]:
         yield
 
 
+def _report_connection_footprint(worker_mode: str) -> None:
+    """Log this process's worst-case PostgreSQL connections; fail when over DB_MAX_CONNECTIONS_PER_PROCESS."""
+    footprint = configured_connection_footprint()
+    logger.info(
+        f"PostgreSQL worst case for this process: {footprint.total} connections (WORKER_MODE={worker_mode})",
+        event="database.connection_footprint",
+        data={**footprint.log_data(), "worker_mode": worker_mode},
+    )
+    if not footprint.registry_enabled:
+        logger.warning(
+            f"DB_TENANT_REGISTRY_ENABLED is off: no process admission limit, so this process can open up to "
+            f"{footprint.total} PostgreSQL connections",
+            event="database.connection_footprint.unbounded",
+            data={"total": footprint.total, "worker_mode": worker_mode},
+        )
+    check_connection_ceiling(footprint, DB_MAX_CONNECTIONS_PER_PROCESS)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
@@ -165,6 +185,7 @@ async def lifespan(app: FastAPI):
         event="application.process_role.resolved",
         data={"worker_mode": worker_mode, "background_workers_enabled": worker_mode in {"worker", "both"}},
     )
+    _report_connection_footprint(worker_mode)
     _report_budget_enforcement_unconfigured()
     _start_observability()
 
