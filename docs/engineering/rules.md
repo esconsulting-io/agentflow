@@ -1484,7 +1484,7 @@ def utc_now_naive() -> datetime:
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
 - Waiver: `# allow[DATA-5/raw-liveness-predicate:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Two columns spell one state; readers that test one of them, or both differently, disagree about which rows are live (CQ-093).
-- Fix: Filter with `<Model>.live()`; a CHECK keeps the flag equal to `<timestamp> IS NULL`, and the timestamp is the truth.
+- Fix: Filter with `<Model>.live()`; `archived_at` is the one lifecycle column (the legacy flag and timestamp are derived from it by a trigger until they are dropped).
 - Good example in the tree: `framework/integrations/custom_api_service.py:170`
 
 Violation (`framework/services/example.py`):

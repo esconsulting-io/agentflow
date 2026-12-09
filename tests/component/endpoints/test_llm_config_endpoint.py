@@ -365,7 +365,7 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         allowed_models=["openai/gpt-5.4-mini"],
         key_last_four="test",
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
     )
     tenant_service.save_tenant_key = AsyncMock(return_value=created_config)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -526,7 +526,7 @@ def test_rotated_byo_scope_keeps_accessible_model_selectable_without_a_card(monk
         allowed_models=[model_id],
         key_last_four="ated",
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
     )
     tenant_service = AsyncMock()
     tenant_service.resolve_model_pricing_details = AsyncMock(
@@ -641,7 +641,7 @@ def test_configuration_response_does_not_claim_missing_tenant_key():
         allowed_models=["openai/gpt-5.4-mini"],
         key_last_four=None,
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
     )
 
     assert llm._configuration_response(config, tenant_id="tenant-a").has_custom_key is False
@@ -658,7 +658,7 @@ def test_configuration_response_preserves_bedrock_models_missing_from_discovery(
         allowed_models=[sunset_model],
         key_last_four="test",
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
     )
 
     assert llm._configuration_response(config, tenant_id="tenant-a").allowed_models == [sunset_model]
@@ -743,7 +743,7 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         allowed_models=["openai/gpt-5.4-mini"],
         key_last_four="test",
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
     )
     tenant_service.save_tenant_key = AsyncMock(return_value=created_config)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -806,7 +806,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         allowed_models=["bedrock/anthropic.claude-sonnet-5-5"],
         key_last_four="test",
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
     )
     tenant_service.save_bedrock_credentials = AsyncMock(return_value=created_config)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -879,7 +879,7 @@ def test_save_llm_configuration_rejects_bedrock_region_update_without_credential
                     llm.BEDROCK_REGION_KEY: "us-east-1",
                 },
                 key_last_four="test",
-                is_active=True,
+                archived_at=None,
             )
         ]
     )
@@ -916,7 +916,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         allowed_models=[],
         key_last_four=None,
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
         updated_by_user_id=None,
     )
     tenant_service = AsyncMock()
@@ -931,7 +931,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         allowed_models=["openai/gpt-5.4-mini"],
         key_last_four=None,
         pricing_authorization="standard_list",
-        is_active=True,
+        archived_at=None,
     )
     tenant_service.update_model_preferences = AsyncMock(return_value=updated_config)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)

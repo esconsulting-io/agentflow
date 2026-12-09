@@ -74,7 +74,7 @@ def _installation() -> SimpleNamespace:
         user_token_last_four=None,
         encrypted_bot_token="ciphertext",
         encrypted_user_token=None,
-        is_enabled=True,
+        archived_at=None,
         updated_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
     )
 

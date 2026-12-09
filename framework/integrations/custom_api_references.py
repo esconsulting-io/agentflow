@@ -71,8 +71,6 @@ async def validate_custom_api_references(
                 f"Integration reference {reference!r} does not exist in this tenant. Create it in Integrations first."
             )
         definition, key_stored = match
-        if not definition.is_active:
-            raise CustomApiReferenceError(f"Integration reference {reference!r} is inactive.")
         if required and definition.auth_type != "none" and not key_stored:
             raise CustomApiReferenceError(
                 f"Integration reference {reference!r} is not configured. Save its credentials in Integrations first."

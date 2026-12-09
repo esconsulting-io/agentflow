@@ -368,7 +368,7 @@ class _SlackAuthTestClient:
 async def test_get_installation_lookup_returns_workspace_row() -> None:
     row = SimpleNamespace(
         slack_team_id="T123",
-        is_enabled=True,
+        archived_at=None,
         encrypted_bot_token="ciphertext",
         updated_at=datetime(2026, 1, 1),
     )
@@ -393,13 +393,13 @@ async def test_enabled_installation_tokens_batch_unique_teams_in_one_query() -> 
     rows = [
         SimpleNamespace(
             slack_team_id="T456",
-            is_enabled=True,
+            live=True,
             encrypted_bot_token="cipher-bot-b",
             encrypted_user_token=None,
         ),
         SimpleNamespace(
             slack_team_id="T123",
-            is_enabled=True,
+            live=True,
             encrypted_bot_token="cipher-bot-a",
             encrypted_user_token="cipher-user-a",
         ),
@@ -433,7 +433,7 @@ async def test_enabled_installation_tokens_batch_unique_teams_in_one_query() -> 
     assert len(session.statements) == 1
     compiled = str(session.statements[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     assert "slack_installations.slack_team_id IN ('T123', 'T456')" in compiled
-    assert "slack_installations.disabled_at IS NULL" in compiled
+    assert "slack_installations.archived_at IS NULL" in compiled
     assert "slack_installations.slack_team_name" not in compiled
 
 
@@ -443,13 +443,13 @@ async def test_enabled_installation_tokens_batch_preserves_missing_and_disabled_
         [
             SimpleNamespace(
                 slack_team_id="T123",
-                is_enabled=True,
+                live=True,
                 encrypted_bot_token="cipher-bot-a",
                 encrypted_user_token=None,
             ),
             SimpleNamespace(
                 slack_team_id="T456",
-                is_enabled=False,
+                live=False,
                 encrypted_bot_token="cipher-bot-b",
                 encrypted_user_token=None,
             ),
@@ -485,13 +485,13 @@ async def test_enabled_installation_tokens_batch_fails_atomically_on_decryption_
         [
             SimpleNamespace(
                 slack_team_id="T123",
-                is_enabled=True,
+                live=True,
                 encrypted_bot_token="cipher-bot-a",
                 encrypted_user_token=None,
             ),
             SimpleNamespace(
                 slack_team_id="T456",
-                is_enabled=True,
+                live=True,
                 encrypted_bot_token="invalid-ciphertext",
                 encrypted_user_token=None,
             ),
@@ -559,7 +559,9 @@ async def test_update_thread_binding_metadata_locks_binding_row_before_merge() -
 async def test_require_enabled_installation_blocks_disabled_install() -> None:
     service = SlackIntegrationService()
     service.require_bot = AsyncMock(return_value=SimpleNamespace(is_active=True))
-    service.get_installation = AsyncMock(return_value=SimpleNamespace(slack_team_id="T123", is_enabled=False))
+    service.get_installation = AsyncMock(
+        return_value=SimpleNamespace(slack_team_id="T123", archived_at=datetime(2026, 1, 1))
+    )
 
     with pytest.raises(SlackInstallationDisabledError, match="disabled"):
         await service.require_enabled_installation(tenant_id="tenant-a", slack_team_id="T123")

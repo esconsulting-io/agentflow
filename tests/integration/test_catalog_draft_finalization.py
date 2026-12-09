@@ -401,9 +401,8 @@ async def test_tool_integration_readiness_has_identical_preview_create_and_final
         async with db.async_session_factory() as session, session.begin():
             definition = await session.get(CustomApiIntegrationModel, definition_id)
             if condition in {"inactive", "missing"}:
-                # One lifecycle state: an inactive integration is a deleted one (CHECK is_active = deleted_at IS NULL).
-                definition.is_active = False
-                definition.deleted_at = utc_now_aware()
+                # One lifecycle state: an inactive integration is an archived one.
+                definition.archived_at = utc_now_aware()
             elif condition in {"unconfigured", "required_then_optional"}:
                 definition.auth_type = "bearer"
                 definition.auth_header_name = "Authorization"

@@ -1312,7 +1312,7 @@ def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse
         ),
         auth_mode=auth_mode,
         aws_region=aws_region,
-        is_active=config.is_active,
+        is_active=config.archived_at is None,
     )
 
 

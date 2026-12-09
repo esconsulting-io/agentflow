@@ -113,7 +113,7 @@ from framework.services.secrets_manager import (
     SecretsManagerService,
     resolve_platform_provider_api_key,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.utils.encryption import get_encryption_service
 
@@ -2293,7 +2293,7 @@ class TenantLLMService:
                 if cast(str, config.provider).lower() == provider
                 and cast(str, config.key_source) == "tenant"
                 and config.encrypted_api_key is not None
-                and config.deleted_at is None
+                and config.archived_at is None
             ]
             if len(matches) > 1:
                 raise MultipleResultsFound("Multiple active tenant provider configurations")
@@ -2719,7 +2719,7 @@ class TenantLLMService:
         config.key_fingerprint = key_fingerprint
         config.pricing_authorization = "standard_list"
         config.updated_by_user_id = user_id
-        config.is_active = True
+        config.archived_at = None
         config.provider = provider
 
     async def save_tenant_key(
@@ -2801,7 +2801,6 @@ class TenantLLMService:
                     key_last_four=key_last_four,
                     key_fingerprint=key_fingerprint,
                     pricing_authorization="standard_list",
-                    is_active=True,
                     created_by_user_id=user_id,
                     updated_by_user_id=user_id,
                 )
@@ -2972,7 +2971,7 @@ class TenantLLMService:
                 existing.key_fingerprint = key_fingerprint
                 existing.pricing_authorization = effective_pricing_authorization
                 existing.updated_by_user_id = user_id
-                existing.is_active = True
+                existing.archived_at = None
                 existing.provider = BEDROCK_PROVIDER_ID
                 logger.info(f"Updated Bedrock LLM config for {tenant_id}")
             else:
@@ -2987,7 +2986,6 @@ class TenantLLMService:
                     key_last_four=key_last_four,
                     key_fingerprint=key_fingerprint,
                     pricing_authorization=effective_pricing_authorization,
-                    is_active=True,
                     created_by_user_id=user_id,
                     updated_by_user_id=user_id,
                 )
@@ -3220,8 +3218,7 @@ class TenantLLMService:
                 )
 
             # Soft delete
-            config.deleted_at = utc_now_naive()
-            config.is_active = False
+            config.archived_at = utc_now_aware()
             config.encrypted_api_key = None
             config.key_last_four = None
             config.key_fingerprint = None

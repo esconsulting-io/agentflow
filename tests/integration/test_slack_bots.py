@@ -165,8 +165,7 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(pr
                     bot_id=bot.bot_id,
                     slack_team_id=team,
                     encrypted_bot_token="test-only",
-                    is_enabled=False,
-                    disabled_at=func.now(),
+                    archived_at=func.now(),
                 )
                 for bot, team in ((bots[0], shared_team), (bots[1], shared_team), (bots[1], other_team))
             ]

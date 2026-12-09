@@ -61,20 +61,17 @@ async def test_enabled_slack_installation_tokens_use_one_query_and_exclude_disab
                         bot_id=bot_id,
                         slack_team_id=enabled_team_ids[0],
                         encrypted_bot_token="cipher-bot-a",
-                        is_enabled=True,
                     ),
                     SlackInstallation(
                         bot_id=bot_id,
                         slack_team_id=enabled_team_ids[1],
                         encrypted_bot_token="cipher-bot-b",
-                        is_enabled=True,
                     ),
                     SlackInstallation(
                         bot_id=bot_id,
                         slack_team_id=disabled_team_id,
                         encrypted_bot_token="cipher-bot-disabled",
-                        is_enabled=False,
-                        disabled_at=func.now(),
+                        archived_at=func.now(),
                     ),
                 ]
             )

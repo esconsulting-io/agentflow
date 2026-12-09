@@ -104,7 +104,7 @@ def _definition_receipt(row: CustomApiIntegrationModel) -> dict[str, Any]:
     }
     return {
         "revision": row.revision,
-        "available": row.is_active,
+        "available": row.archived_at is None,
         "definition_sha256": hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest(),
     }
 
@@ -243,7 +243,7 @@ class CustomApiIntegrationService:
             base_url=row.base_url,
             auth_type=row.auth_type,
             auth_header_name=row.auth_header_name,
-            is_active=row.is_active,
+            is_active=row.archived_at is None,
             auth_query_param=row.auth_query_param,
             test_method=row.test_method,
             test_path=row.test_path,
@@ -556,7 +556,7 @@ class CustomApiIntegrationService:
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
                     CustomApiIntegrationModel.live(),
                 )
-                .values(is_active=False, deleted_at=sa.func.now(), updated_by_user_id=user_id)
+                .values(archived_at=sa.func.now(), updated_by_user_id=user_id)
             )
             await delete_stored_workspace_connection(
                 session, provider_id=custom_api_storage_integration_id(integration_id)
@@ -810,7 +810,7 @@ class CustomApiIntegrationService:
             auth_type=row.auth_type,
             auth_header_name=row.auth_header_name,
             revision=row.revision,
-            is_active=row.is_active,
+            is_active=row.archived_at is None,
             auth_query_param=row.auth_query_param,
             test_method=row.test_method,
             test_path=row.test_path,

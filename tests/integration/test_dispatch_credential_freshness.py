@@ -29,7 +29,6 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
                     uuid=ident,
                     provider="openai",
                     key_source="tenant",
-                    is_active=True,
                     encrypted_api_key=service._encryption.encrypt("local-key-before"),
                     created_by_user_id="local-test",
                     updated_by_user_id="local-test",
@@ -61,7 +60,7 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
                 await writer.execute(
                     update(LLMConfigurationModel)
                     .where(LLMConfigurationModel.uuid == ident)
-                    .values(deleted_at=func.now())
+                    .values(archived_at=func.now())
                 )
                 await writer.commit()
             with pytest.raises(RuntimeError, match="no key was found"):

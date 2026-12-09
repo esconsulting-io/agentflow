@@ -1560,8 +1560,13 @@ class SlackInstallation(Base):
     user_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     incoming_webhook: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     response_metadata: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
-    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # NULL = live; disabling archives. Migration 0468 keeps the legacy is_enabled/disabled_at columns derived from
+    # it until the contract revision drops them; they stay mapped (schema parity) but nothing reads or writes them.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_enabled: Mapped[bool] = mapped_column(
+        "is_enabled", Boolean, nullable=False, server_default=sa.text("true")
+    )
+    legacy_disabled_at: Mapped[datetime | None] = mapped_column("disabled_at", DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -1569,14 +1574,10 @@ class SlackInstallation(Base):
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
-        """The one liveness predicate: an installation is live until disabled (``is_enabled`` mirrors it)."""
-        return cls.disabled_at.is_(None)
+        """The one liveness predicate: an installation is live until archived (disabled)."""
+        return cls.archived_at.is_(None)
 
-    __table_args__ = (
-        CheckConstraint("is_enabled = (disabled_at IS NULL)", name="ck_slack_installations_enabled_not_disabled"),
-        Index("uq_slack_installations_bot_team", "bot_id", "slack_team_id", unique=True),
-        Index("idx_slack_installations_enabled", "is_enabled"),
-    )
+    __table_args__ = (Index("uq_slack_installations_bot_team", "bot_id", "slack_team_id", unique=True),)
 
 
 class SlackWorkspaceAccess(Base):
@@ -4130,26 +4131,25 @@ class LLMConfigurationModel(Base):
     key_last_four: Mapped[str | None] = mapped_column(String(16), nullable=True)
     key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pricing_authorization: Mapped[str] = mapped_column(String(32), nullable=False, server_default="unconfigured")
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)  # Auth0 user ID string
     updated_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)  # Auth0 user ID string
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = live
+    # Derived from archived_at by the 0468 trigger until the contract revision drops them; mapped for schema parity
+    # only, nothing reads or writes them.
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.text("true"))
+    legacy_deleted_at: Mapped[datetime | None] = mapped_column("deleted_at", DateTime, nullable=True)
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
-        """The one liveness predicate: a configuration is live until deleted (``is_active`` mirrors it)."""
-        return cls.deleted_at.is_(None)
+        """The one liveness predicate: a configuration is live until archived (deleted)."""
+        return cls.archived_at.is_(None)
 
     # Indexes
     __table_args__ = (
-        Index(
-            "ix_llm_configs_active",
-            "is_active",
-        ),
-        # Migration 0467 also installs a trigger deriving is_active from deleted_at.
-        CheckConstraint("is_active = (deleted_at IS NULL)", name="ck_llm_configurations_active_not_deleted"),
+        # Migration 0468 keeps the legacy is_active/deleted_at columns derived from archived_at until the contract
+        # revision drops them.
         CheckConstraint(
             "key_source::text = ANY (ARRAY['platform'::character varying, 'tenant'::character varying]::text[])",
             name="check_llm_key_source",
@@ -4165,7 +4165,6 @@ class LLMConfigurationModel(Base):
             name="ck_llm_configurations_pricing_authorization",
         ),
         Index("ix_llm_configs_provider", "provider"),
-        Index("ix_llm_configs_deleted", "deleted_at"),
     )
 
 
@@ -4195,22 +4194,26 @@ class CustomApiIntegrationModel(Base):
     test_method: Mapped[str] = mapped_column(String(8), nullable=False, server_default="GET")
     test_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     updated_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = live
+    # Derived from archived_at by the 0468 trigger until the contract revision drops them; mapped for schema parity
+    # only, nothing reads or writes them.
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.text("true"))
+    legacy_deleted_at: Mapped[datetime | None] = mapped_column("deleted_at", DateTime(timezone=True), nullable=True)
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
-        """The one liveness predicate: an integration is live until deleted (``is_active`` mirrors it)."""
-        return cls.deleted_at.is_(None)
+        """The one liveness predicate: an integration is live until archived (deleted)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
-        CheckConstraint("is_active = (deleted_at IS NULL)", name="ck_custom_api_integrations_active_not_deleted"),
+        # Migration 0468 keeps the legacy is_active/deleted_at columns derived from archived_at until the contract
+        # revision drops them.
         CheckConstraint("slug = btrim(slug) AND slug ~ '^[a-z][a-z0-9_]*$'", name="check_custom_api_slug"),
         CheckConstraint("btrim(display_name) <> ''", name="check_custom_api_display_name"),
         CheckConstraint("btrim(description) <> ''", name="check_custom_api_description"),
@@ -4237,7 +4240,6 @@ class CustomApiIntegrationModel(Base):
             unique=True,
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
-        Index("ix_custom_api_integrations_active", "is_active"),
     )
 
 

@@ -1280,7 +1280,7 @@
       "framework/services/evaluation_run_service.py": 2941,
       "framework/services/goal_service.py": 3587,
       "framework/services/response_write_fences.py": 2390,
-      "framework/services/tenant_llm_service.py": 3522,
+      "framework/services/tenant_llm_service.py": 3519,
       "framework/streaming/artifact_middleware.py": 2717,
       "framework/tools/tool.py": 2670
     },

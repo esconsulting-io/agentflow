@@ -907,8 +907,7 @@ class SlackIntegrationService:
             installation.response_metadata = (
                 _sanitize_slack_metadata(response_metadata) if isinstance(response_metadata, dict) else {}
             )
-            installation.is_enabled = True
-            installation.disabled_at = None
+            installation.archived_at = None
             installation.updated_at = utc_now_aware()
 
             await session.flush()
@@ -1010,7 +1009,7 @@ class SlackIntegrationService:
         )
         if installation is None:
             raise SlackInstallationNotFoundError(f"Slack workspace {slack_team_id!r} is not installed.")
-        if not bool(installation.is_enabled):
+        if installation.archived_at is not None:
             raise SlackInstallationDisabledError(f"Slack workspace {slack_team_id!r} is disabled.")
         return installation
 
@@ -1056,7 +1055,7 @@ class SlackIntegrationService:
                     result = await read_session.execute(
                         sa.select(
                             SlackInstallation.slack_team_id,
-                            SlackInstallation.live().label("is_enabled"),
+                            SlackInstallation.live().label("live"),
                             SlackInstallation.encrypted_bot_token,
                             SlackInstallation.encrypted_user_token,
                         )
@@ -1077,7 +1076,7 @@ class SlackIntegrationService:
             installation = installations_by_team.get(team_id)
             if installation is None:
                 raise SlackInstallationNotFoundError(f"Slack workspace {team_id!r} is not installed.")
-            if not bool(installation.is_enabled):
+            if not installation.live:
                 raise SlackInstallationDisabledError(f"Slack workspace {team_id!r} is disabled.")
 
         return {
@@ -1107,8 +1106,7 @@ class SlackIntegrationService:
             installation = result.scalar_one_or_none()
             if installation is None:
                 raise SlackInstallationNotFoundError(f"Slack workspace {team_id!r} is not installed.")
-            installation.is_enabled = bool(is_enabled)
-            installation.disabled_at = None if is_enabled else utc_now_aware()
+            installation.archived_at = None if is_enabled else utc_now_aware()
             installation.updated_at = utc_now_aware()
             await session.flush()
             await session.refresh(installation)

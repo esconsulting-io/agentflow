@@ -184,7 +184,7 @@ async def test_update_model_preferences_filters_to_active_configuration():
     )
 
     compiled = str(session.statement.compile(compile_kwargs={"literal_binds": True}))
-    assert "llm_configurations.is_active" in compiled
+    assert "llm_configurations.archived_at IS NULL" in compiled
     assert updated.model_preferences == {"chat": "new"}
     assert updated.updated_by_user_id == "auth0|user"
     assert session.committed is True

@@ -346,7 +346,7 @@ def _installation_response(installation: SlackInstallation) -> SlackInstallation
         user_token_last_four=row.user_token_last_four,
         has_bot_token=bool(row.encrypted_bot_token),
         has_user_token=bool(row.encrypted_user_token),
-        is_enabled=bool(row.is_enabled),
+        is_enabled=row.archived_at is None,
     )
 
 
@@ -469,7 +469,7 @@ async def get_slack_health(
         tenant_id=current_user.tenant_name,
         include_disabled=True,
     )
-    enabled_count = sum(1 for installation in installations if bool(installation.is_enabled))
+    enabled_count = sum(1 for installation in installations if installation.archived_at is None)
     app_settings = await service.get_app_settings(tenant_id=current_user.tenant_name)
     latest_event = await service.get_latest_event_receipt(tenant_id=current_user.tenant_name)
     user_links = await service.list_user_links(tenant_id=current_user.tenant_name)
@@ -660,7 +660,7 @@ async def get_slack_installation(
     )
     if installation is None:
         raise HTTPException(status_code=404, detail=f"Slack workspace {slack_team_id!r} is not installed.")
-    if not bool(installation.is_enabled) and not include_disabled:
+    if installation.archived_at is not None and not include_disabled:
         raise HTTPException(status_code=404, detail=f"Slack workspace {slack_team_id!r} is not installed.")
     return _installation_response(installation)
 

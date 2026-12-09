@@ -8,9 +8,9 @@ from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
 # Entity -> the lifecycle columns whose liveness is defined once, by the model's ``live()`` classmethod.
 PAIRED_LIFECYCLE_COLUMNS: dict[str, frozenset[str]] = {
-    "LLMConfigurationModel": frozenset({"is_active", "deleted_at"}),
-    "CustomApiIntegrationModel": frozenset({"is_active", "deleted_at"}),
-    "SlackInstallation": frozenset({"is_enabled", "disabled_at"}),
+    "LLMConfigurationModel": frozenset({"archived_at", "is_active", "deleted_at"}),
+    "CustomApiIntegrationModel": frozenset({"archived_at", "is_active", "deleted_at"}),
+    "SlackInstallation": frozenset({"archived_at", "is_enabled", "disabled_at"}),
 }
 
 
@@ -27,8 +27,8 @@ RULE = Rule(
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/database/migration_models.py"]),
     fix=(
-        "Filter with `<Model>.live()`; a CHECK keeps the flag equal to `<timestamp> IS NULL`, and the timestamp is "
-        "the truth."
+        "Filter with `<Model>.live()`; `archived_at` is the one lifecycle column (the legacy flag and timestamp are "
+        "derived from it by a trigger until they are dropped)."
     ),
     example="framework/integrations/custom_api_service.py:170",
     rationale=(

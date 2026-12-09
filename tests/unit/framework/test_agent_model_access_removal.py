@@ -125,7 +125,7 @@ async def test_byo_access_removal_keeps_referenced_configuration_intact(operatio
         allowed_models=[model, retained_model],
         model_preferences=None,
         encrypted_api_key="encrypted",
-        deleted_at=None,
+        archived_at=None,
         updated_by_user_id="original-admin",
         pricing_authorization="standard_list",
     )
@@ -172,5 +172,5 @@ async def test_byo_access_removal_keeps_referenced_configuration_intact(operatio
     assert config.allowed_models == [model, retained_model]
     assert config.encrypted_api_key == "encrypted"
     assert config.updated_by_user_id == "original-admin"
-    assert config.deleted_at is None
+    assert config.archived_at is None
     session.commit.assert_not_awaited()

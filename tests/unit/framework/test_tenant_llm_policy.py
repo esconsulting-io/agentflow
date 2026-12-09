@@ -828,7 +828,7 @@ async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credenti
         key_fingerprint=service._key_metadata("sk-new")[1],
         pricing_authorization="standard_list",
         is_active=True,
-        deleted_at=None,
+        archived_at=None,
     )
     query_result = MagicMock()
     query_result.scalar_one_or_none.return_value = existing
@@ -881,7 +881,7 @@ async def test_save_tenant_key_can_remove_retained_byo_model_without_current_car
         key_fingerprint=service._key_metadata("sk-new")[1],
         pricing_authorization="standard_list",
         is_active=True,
-        deleted_at=None,
+        archived_at=None,
     )
     query_result = MagicMock()
     query_result.scalar_one_or_none.return_value = existing
