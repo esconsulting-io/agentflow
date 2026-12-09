@@ -42,7 +42,7 @@ async def test_rejected_attach_raises_and_leaves_no_invisible_subscriber(shared_
             f"rejected attach reported success (token={outcome!r}) while subscriber_count={count}"
         )
         assert count == 0
-        assert root_call_id not in detached_run_state._local_subscribers
+        assert root_call_id not in detached_run_state._local.subscribers
 
         token = await detached_run_state.attach_subscriber(root_call_id)
         assert await detached_run_state.subscriber_count(root_call_id) == 1

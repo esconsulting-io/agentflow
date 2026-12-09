@@ -96,13 +96,32 @@ def _grace_key(root_call_id: str) -> str:
 # Per-process state used when Redis is not configured. Subscriber tokens are
 # kept per ``root_call_id`` so the count and token-scoped removal match the
 # Redis semantics for a single worker.
-_local_subscribers: dict[str, dict[str, float]] = {}
-_local_progress: dict[str, float] = {}
-_local_grace_refreshed: set[str] = set()
+class _LocalRunState:
+    """Per-process fallback state, by root call id: subscriber tokens, last progress, grace refreshes."""
+
+    __slots__ = ("grace_refreshed", "progress", "subscribers")
+
+    def __init__(self) -> None:
+        self.subscribers: dict[str, dict[str, float]] = {}
+        self.progress: dict[str, float] = {}
+        self.grace_refreshed: set[str] = set()
+
+    def forget(self, root_call_id: str) -> None:
+        self.subscribers.pop(root_call_id, None)
+        self.progress.pop(root_call_id, None)
+        self.grace_refreshed.discard(root_call_id)
+
+    def reset(self) -> None:
+        self.subscribers.clear()
+        self.progress.clear()
+        self.grace_refreshed.clear()
+
+
+_local = _LocalRunState()
 
 
 def _evict_stale_local(root_call_id: str, now: float) -> None:
-    tokens = _local_subscribers.get(root_call_id)
+    tokens = _local.subscribers.get(root_call_id)
     if not tokens:
         return
     cutoff = now - _STATE_TTL_SECONDS
@@ -110,7 +129,7 @@ def _evict_stale_local(root_call_id: str, now: float) -> None:
         if score < cutoff:
             tokens.pop(token, None)
     if not tokens:
-        _local_subscribers.pop(root_call_id, None)
+        _local.subscribers.pop(root_call_id, None)
 
 
 async def _stamp_progress(root_call_id: str) -> None:
@@ -128,7 +147,7 @@ async def _stamp_progress(root_call_id: str) -> None:
     via this without re-arming, so its own one-shot grace is not cleared.
     """
     now = time.time()
-    _local_progress[root_call_id] = now
+    _local.progress[root_call_id] = now
     redis = await get_shared_redis()
     if redis is not None:
         try:
@@ -160,7 +179,7 @@ async def note_progress(root_call_id: str) -> None:
                 f"Detached-run grace re-arm failed for {root_call_id}: {exc}",
                 event="detached_run_state.grace_rearm_failed",
             )
-    _local_grace_refreshed.discard(root_call_id)
+    _local.grace_refreshed.discard(root_call_id)
 
 
 async def _refresh_idle_clock_on_last_detach(root_call_id: str) -> None:
@@ -196,9 +215,9 @@ async def _refresh_idle_clock_on_last_detach(root_call_id: str) -> None:
             if claimed:
                 await _stamp_progress(root_call_id)
             return
-    if root_call_id in _local_grace_refreshed:
+    if root_call_id in _local.grace_refreshed:
         return
-    _local_grace_refreshed.add(root_call_id)
+    _local.grace_refreshed.add(root_call_id)
     await _stamp_progress(root_call_id)
 
 
@@ -214,7 +233,7 @@ async def seconds_since_progress(root_call_id: str) -> float | None:
     would idle-cancel a healthy progressing run on a one-off write failure.
     """
     now = time.time()
-    stamped = _local_progress.get(root_call_id)
+    stamped = _local.progress.get(root_call_id)
     redis = await get_shared_redis()
     if redis is not None:
         try:
@@ -260,7 +279,7 @@ async def attach_subscriber(root_call_id: str) -> str:
     if redis is None:
         if settings_module.REDIS_URL or production_like_environment():
             raise ConnectionError("Shared detached-run subscriber presence is unavailable")
-        _local_subscribers.setdefault(root_call_id, {})[token] = now
+        _local.subscribers.setdefault(root_call_id, {})[token] = now
         return token
     try:
         async with asyncio.timeout(1), redis.pipeline(transaction=True) as pipe:
@@ -302,7 +321,7 @@ async def refresh_subscriber(root_call_id: str, token: str) -> None:
                 event="detached_run_state.subscriber_refresh_failed",
             )
         return
-    tokens = _local_subscribers.get(root_call_id)
+    tokens = _local.subscribers.get(root_call_id)
     if tokens is not None and token in tokens:
         tokens[token] = now
 
@@ -329,11 +348,11 @@ async def detach_subscriber(root_call_id: str, token: str) -> None:
         if await subscriber_count(root_call_id) == 0:
             await _refresh_idle_clock_on_last_detach(root_call_id)
         return
-    tokens = _local_subscribers.get(root_call_id)
+    tokens = _local.subscribers.get(root_call_id)
     if tokens is not None:
         tokens.pop(token, None)
         if not tokens:
-            _local_subscribers.pop(root_call_id, None)
+            _local.subscribers.pop(root_call_id, None)
             await _refresh_idle_clock_on_last_detach(root_call_id)
 
 
@@ -367,7 +386,7 @@ async def subscriber_count(root_call_id: str) -> int:
     if settings_module.REDIS_URL or production_like_environment():
         return _SUBSCRIBERS_UNKNOWN
     _evict_stale_local(root_call_id, now)
-    return len(_local_subscribers.get(root_call_id, {}))
+    return len(_local.subscribers.get(root_call_id, {}))
 
 
 async def clear_run_state(root_call_id: str) -> None:
@@ -399,13 +418,9 @@ async def clear_run_state(root_call_id: str) -> None:
                 )
                 safe_increment("detached_run_state.clear_failed")
     finally:
-        _local_subscribers.pop(root_call_id, None)
-        _local_progress.pop(root_call_id, None)
-        _local_grace_refreshed.discard(root_call_id)
+        _local.forget(root_call_id)
 
 
 def _reset_for_testing() -> None:
     """Drop all per-process fallback state. Tests call this between cases."""
-    _local_subscribers.clear()
-    _local_progress.clear()
-    _local_grace_refreshed.clear()
+    _local.reset()
