@@ -475,6 +475,19 @@ def regressions(
     return found
 
 
+def stale_entries(current: Counts, baseline: Counts, selected: list[Rule]) -> list[tuple[Rule, str, int, int]]:
+    """Baselined keys of ``stale="error"`` ratchets whose count fell: ``(rule, key, now, recorded)``."""
+    found = []
+    for rule in selected:
+        if rule.mode != "ratchet" or rule.stale != "error":
+            continue
+        for key, recorded in sorted(baseline.get(rule.id, {}).items()):
+            now = current.get(rule.id, {}).get(key, 0)
+            if now < recorded:
+                found.append((rule, key, now, recorded))
+    return found
+
+
 def unrecorded_moves(current: Counts, baseline: Counts, selected: list[Rule], moved: Counts) -> list:
     """New files whose count passes only on move credit: the baseline must record it before the branch merges."""
     found = []

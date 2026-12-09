@@ -293,6 +293,18 @@ def main(argv: list[str] | None = None, *, repo: Repo | None = None, rules: dict
             print(f"[{rule.id}] {path}: {value} violation(s), baseline records {recorded}.")
         return 1
 
+    # A stale="error" ratchet holds one allowance per entry (an import edge): a fallen count must be recorded before
+    # merge, or the freed room could be spent on a new violation. Script rules see the whole tree only without --paths.
+    stale_keys = core.stale_entries(current, baseline, selected) if full_tree and scripts else []
+    if stale_keys and not args.hook:
+        print(
+            "Rules: these baseline entries are stale (the count fell), and their rules do not keep stale room. Run "
+            "`make rules-update` and commit verification/rules_baseline.json.\n"
+        )
+        for rule, key, now, recorded in stale_keys:
+            print(f"[{rule.id}] {key}: {now} now, baseline records {recorded}.")
+        return 1
+
     if full_tree and not explicit and scripts:
         unseeded = [r.id for r in selected if r.mode == "ratchet" and r.id not in baseline]
         stale = [rule_id for rule_id in baseline if rule_id not in rules]

@@ -59,7 +59,9 @@ and raw `ast` visitors are verbose for simple shapes, so `Visitor` stays for the
 - **block** (the default): no violation allowed. Nothing is baselined. A rule is done when it is here.
 - **ratchet**: `verification/rules_baseline.json` holds today's count per rule per key (usually a file). A key may stay
   at or below its count; a key without an entry may have none. Fixing never fails; `make rules-update` then lowers the
-  count to lock the gain in. A **metric** ratchet (module size) holds a value per key and allows `max(baseline,
+  count to lock the gain in. A ratchet with `stale="error"` (import contracts, where each entry is one allowed edge) fails
+  instead while a baselined count is above today's, until `make rules-update` records the drop, so the room a fix
+  freed cannot be spent on a new violation. A **metric** ratchet (module size) holds a value per key and allows `max(baseline,
   limit)`.
 - **external**: runs as its own CI job. The engine lists and explains it; `af_rules.py --rule ID` runs its command.
 

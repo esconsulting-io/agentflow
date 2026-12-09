@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 NodeT = TypeVar("NodeT", bound=ast.AST)
 Mode = Literal["block", "ratchet", "external"]
 WaiverPolicy = Literal["counted", "none"]
+StalePolicy = Literal["note", "error"]
 
 
 @dataclass(frozen=True)
@@ -251,6 +252,9 @@ class Rule:
     - ``waivers``: ``counted`` (default) counts debt waivers as above; ``none`` accepts no waiver at all.
     - ``waiver_tag``: the reason tag a ruff waiver must carry; defaults to the rulebook ID (``# QRY-5: <why>``).
     - ``fixtures``: the slug of ``rules/fixtures/<slug>/``; defaults to the rule file's name.
+    - ``stale``: what a ratchet does when a baselined key's count fell. ``note`` (default) passes and suggests
+      ``make rules-update``; ``error`` fails until the update records it, so a removed edge or pair cannot be
+      reintroduced on the room it left (import contracts, where one baseline entry is one allowed dependency).
     """
 
     id: str
@@ -266,6 +270,7 @@ class Rule:
     waiver_cases: dict[str, str] = field(default_factory=dict, compare=False)
     waiver_tag: str = ""
     fixtures: str = ""
+    stale: StalePolicy = "note"
     source: str = field(default="", compare=False)  # set by the loader: the rule file
 
     @property

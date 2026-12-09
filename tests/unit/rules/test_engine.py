@@ -498,6 +498,26 @@ def test_script_rules_key_on_things_that_are_not_files(repo: FakeRepo, capsys: p
     assert _run(repo, "--fast", rules=rules) == 0
 
 
+def test_stale_error_ratchet_fails_until_update_drops_the_fallen_entry(
+    repo: FakeRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    offenders = ["a -> b", "c -> d"]
+    detector = Script(lambda _repo: [Finding("", "", 0, "upward import", key=name) for name in offenders])
+    strict = Rule(id="LAYER-9/toy-edges", title="toy edges", detector=detector, mode="ratchet", stale="error")
+    rules = _toy_rules(strict)
+    assert _run(repo, "--regenerate", rules=rules) == 0
+    offenders[:] = ["a -> b"]
+    assert _run(repo, rules=rules) == 1
+    assert "[LAYER-9/toy-edges] c -> d: 0 now, baseline records 1." in capsys.readouterr().out
+    assert _run(repo, "--update", rules=rules) == 0
+    assert _baseline(repo)["LAYER-9/toy-edges"] == {"a -> b": 1}
+    assert _run(repo, rules=rules) == 0
+    # The default keeps the old behaviour: a fallen count passes and only suggests the update.
+    lenient = _toy_rules(replace(strict, stale="note"))
+    offenders[:] = []
+    assert _run(repo, rules=lenient) == 0
+
+
 def test_ast_grep_rule_matches_structure_and_fills_metavariables(repo: FakeRepo) -> None:
     rule = Rule(
         id="ERR-9/str-detail",

@@ -58,6 +58,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/cold-imports](#layer_1_cold_imports) | module fails to import cold, or joins an import cycle | external | external |
+| [LAYER-1/framework-layers](#layer_1_framework_layers) | framework unit imports a higher layer | ratchet | script |
+| [LAYER-1/framework-mutual-pairs](#layer_1_framework_mutual_pairs) | two framework units import each other | ratchet | script |
 | [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | block | script |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
@@ -2730,6 +2732,30 @@ def emit(metric) -> None:
 - Why: Two PRs can each pass CI and break main together by closing an import cycle: `from a import name` fails when `a` is only partly initialised, depending on which module of the cycle is imported first.
 - Fix: Break the cycle: move the shared name to a leaf module, or import the module rather than the name. For a broken layer contract, import the content lazily where it is used or register it through an extension. `python scripts/check_cold_imports.py --update` drops modules that left a cycle.
 - Good example in the tree: `framework/agents/identity.py`
+
+<a id="layer_1_framework_layers"></a>
+
+## LAYER-1/framework-layers: framework unit imports a higher layer
+
+- Mode: ratchet
+- Detector: script in `rules/layer_1_framework_layers.py`
+- Scope: framework/**; excluding **/__pycache__/**
+- Waiver: none
+- Why: Upward imports, usually hidden inside functions, make every framework package depend on every other: nothing can be tested, loaded or reasoned about alone, and import cycles surface at run time.
+- Fix: Depend downward only. Move the shared type, constant or error the lower unit needs into the lower unit (or a foundation module), or have the higher unit pass in a callable or register a hook at startup. Tiers, lowest first: foundation: agent_request_options, base_client, cancellation, channels, content_frontmatter, content_layout, content_paths, content_sources, context_usage, conversation_pages, conversation_scope, conversation_visibility, database_endpoint, domain_errors, exceptions, icons, listing_cursor, logging, observability, personalization, security, spreadsheets, ui_icon_contract, utils, workflow_output; primitives: identity, plugins; database: database; domain: every other unit; services: services; orchestration: agent_mcp, agents, bootstrap, cli, decorators, extensions, first_party, integrations, knowledge_bases, mcp, slack, teams, tenant_discovery, tools, workers.
+- Good example in the tree: `framework/security/__init__.py:1`
+
+<a id="layer_1_framework_mutual_pairs"></a>
+
+## LAYER-1/framework-mutual-pairs: two framework units import each other
+
+- Mode: ratchet
+- Detector: script in `rules/layer_1_framework_layers.py`
+- Scope: framework/**; excluding **/__pycache__/**
+- Waiver: none
+- Why: A mutual dependency makes two packages one package with two names; neither can change alone.
+- Fix: Break the cycle on its thinner side: move what the lower unit borrows (a type, constant, error or pure helper) down into it, or invert the call (the caller passes a callable, or registers a hook at startup).
+- Good example in the tree: `framework/security/__init__.py:1`
 
 <a id="layer_1_app_dependency"></a>
 
