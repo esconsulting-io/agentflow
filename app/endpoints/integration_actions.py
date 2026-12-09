@@ -7,7 +7,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-import sqlalchemy as sa
 
 from app.api_errors import ApiError
 from app.authorization import HUMAN_MEMBER, authorize, resource_writer
@@ -19,6 +18,7 @@ from framework.integrations.action_requests import dismiss_integration_action
 from framework.integrations.request_status import load_integration_request_snapshots
 from framework.integrations.states import IntegrationActionKind, IntegrationState, resolve_integration_states
 from framework.mcp.catalog import get_mcp_catalog_manifest
+from framework.mcp.directory_store import set_mcp_directory_topic
 from framework.prompts.block_registry import invalidate_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 
@@ -198,20 +198,7 @@ async def update_mcp_directory_settings(
     ],
 ) -> McpDirectorySettings:
     async with (await get_database()).async_session_factory() as session:
-        updated = (
-            (
-                await session.execute(
-                    sa.text(
-                        "WITH previous AS (SELECT directory_topic FROM mcp_servers WHERE id=:id FOR UPDATE) "
-                        "UPDATE mcp_servers SET directory_topic = :topic FROM previous WHERE id = :id "
-                        "RETURNING catalog_id,endpoint_url,previous.directory_topic AS previous_topic"
-                    ),
-                    {"topic": body.topic, "id": server_id},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
+        updated = await set_mcp_directory_topic(session, server_id, body.topic)
         if updated is None:
             raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.MCP_SERVER_NOT_FOUND, "MCP server not found.")
         manifest = get_mcp_catalog_manifest(updated["catalog_id"]) if updated["catalog_id"] is not None else None
