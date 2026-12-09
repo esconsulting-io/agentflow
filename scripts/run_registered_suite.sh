@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Run one Bugspray registered suite (.bugspray/suites.json) as the ci.yml
-# test-serial job would: same marker expression, sharding plugin, timeout and
+# test-integration job would: same marker expression, sharding plugin, timeout and
 # fail-on-skip policy, against the disposable CI tenant that job provisions.
 #
 #   scripts/run_registered_suite.sh <suite-id> [pytest args]
 #   scripts/run_registered_suite.sh --check   # every suite collects (one process)
 #
-# Writes test-reports/<suite-id>/pytest-junit.xml. Requires the test-serial
+# Writes test-reports/<suite-id>/pytest-junit.xml. Requires the test-integration
 # environment (DATABASE_URL, REDIS_URL, TENANT, BUDGET_TEST_*, ...); see the
 # Bugspray path in .github/workflows/stack-e2e.yml. SUITE_APP_DIR runs the
 # selection inside another checkout (the candidate) with this file's lists.

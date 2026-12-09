@@ -9,7 +9,10 @@ catalog sync. The child runs while pytest collects; ``await_session_database``
 joins it before the first test. It is dropped at unconfigure.
 
 The migrated template is a ``tenant-template-*`` database that runs the
-deployment migration plan once per pytest process. ``clone_migrated_tenant``
+deployment migration plan once per pytest process. Under pytest-xdist the
+controller migrates one template for every worker instead
+(``SHARED_TEMPLATE_ENV``): each worker clones its session database from it,
+so the plan runs once per run and workers still share no data. ``clone_migrated_tenant``
 gives every fixture that needs a fresh, migrated tenant a copy of it
 (``CREATE DATABASE ... TEMPLATE``), so the migration plan is not replayed per
 test. The template is dropped at unconfigure with the session database.
@@ -35,6 +38,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from typing import IO, Any
 import uuid
 
@@ -53,6 +57,12 @@ SESSION_TENANT = f"test-session-{uuid.uuid4().hex[:12]}"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _provisioned_databases: set[str] = set()
 _migrated_template: str | None = None
+
+# Under pytest-xdist the controller sets these before it starts the workers: the template it migrates once for
+# every worker, and the file that reports whether that migration succeeded ("ok") or failed.
+SHARED_TEMPLATE_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE"
+SHARED_TEMPLATE_READY_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE_READY"
+_SHARED_TEMPLATE_WAIT_SECONDS = 600
 
 
 class UnprovisionedDatabaseError(RuntimeError):
@@ -132,12 +142,8 @@ def install_connection_guard() -> None:
     TenantProvisioner.deprovision_tenant = recording_deprovision_tenant
 
 
-async def _migrated_template_database() -> str:
-    """Create and migrate this process's template database on first use."""
-    global _migrated_template
-    if _migrated_template is not None:
-        return _migrated_template
-    template = f"tenant-template-{uuid.uuid4().hex[:12]}"
+async def _create_migrated_database(template: str) -> None:
+    """Create ``template`` and run the deployment migration plan in it; drop it if migrating fails."""
     provisioner = TenantProvisioner()
     if not await provisioner.create_database(template):
         raise RuntimeError(f"Tenant template database already exists: {template}")
@@ -146,6 +152,15 @@ async def _migrated_template_database() -> str:
     except BaseException:
         await _drop_database(template)
         raise
+
+
+async def _migrated_template_database() -> str:
+    """Create and migrate this process's template database on first use."""
+    global _migrated_template
+    if _migrated_template is not None:
+        return _migrated_template
+    template = f"tenant-template-{uuid.uuid4().hex[:12]}"
+    await _create_migrated_database(template)
     _migrated_template = template
     return template
 
@@ -192,9 +207,59 @@ class _PendingProvision:
     process: subprocess.Popen[bytes]
     template: str
     log: IO[bytes]
+    # The controller's template, shared by every xdist worker: the worker clones it but never drops it.
+    shared_template: bool = False
 
 
 _pending_provision: _PendingProvision | None = None
+
+
+@dataclass
+class _SharedTemplateBuild:
+    process: subprocess.Popen[bytes]
+    template: str
+    ready: Path
+
+
+_shared_template_build: _SharedTemplateBuild | None = None
+
+
+def _start_shared_template(config: pytest.Config) -> None:
+    """On the xdist controller, start migrating the one template every worker clones its session database from.
+
+    The controller runs no tests. Workers inherit ``SHARED_TEMPLATE_ENV`` and ``SHARED_TEMPLATE_READY_ENV`` when
+    they start, and each worker's provisioning child waits for the ready file while the worker collects.
+    """
+    global _shared_template_build
+    if config.option.collectonly:
+        return
+    template = f"tenant-template-{uuid.uuid4().hex[:12]}"
+    ready = Path(tempfile.gettempdir()) / f"{template}.ready"
+    ready.unlink(missing_ok=True)
+    os.environ[SHARED_TEMPLATE_ENV] = template
+    os.environ[SHARED_TEMPLATE_READY_ENV] = str(ready)
+    process = subprocess.Popen(
+        [sys.executable, "-m", "tests.fixtures.session_database", "--shared-template", template, str(ready)],
+        cwd=_REPO_ROOT,
+        env=dict(os.environ),
+        stdin=subprocess.DEVNULL,
+    )
+    _shared_template_build = _SharedTemplateBuild(process=process, template=template, ready=ready)
+
+
+def _drop_shared_template() -> None:
+    """On the xdist controller, drop the shared template once every worker has finished."""
+    global _shared_template_build
+    build = _shared_template_build
+    if build is None:
+        return
+    _shared_template_build = None
+    build.process.wait()
+    try:
+        if build.ready.read_text(encoding="utf-8") == "ok":
+            asyncio.run(_drop_database(build.template))
+    finally:
+        build.ready.unlink(missing_ok=True)
 
 
 def provision_session_database(config: pytest.Config) -> None:
@@ -207,7 +272,10 @@ def provision_session_database(config: pytest.Config) -> None:
     """
     global _pending_provision
     server_url = os.environ.get("DATABASE_URL")
-    if not server_url or _is_xdist_controller(config):
+    if not server_url:
+        return
+    if _is_xdist_controller(config):
+        _start_shared_template(config)
         return
 
     # Collection must expose the same fixture URLs and parametrization as an
@@ -216,17 +284,25 @@ def provision_session_database(config: pytest.Config) -> None:
     os.environ.update(_session_environment(server_url, SESSION_TENANT))
     if config.option.collectonly:
         return
-    template = f"tenant-template-{uuid.uuid4().hex[:12]}"
+    shared_template = os.environ.get(SHARED_TEMPLATE_ENV) if hasattr(config, "workerinput") else None
+    if shared_template:
+        template = shared_template
+        arguments = ["--from-shared", shared_template, SESSION_TENANT]
+    else:
+        template = f"tenant-template-{uuid.uuid4().hex[:12]}"
+        arguments = [template, SESSION_TENANT]
     log = tempfile.TemporaryFile()  # noqa: SIM115 - closed by await_session_database
     process = subprocess.Popen(
-        [sys.executable, "-m", "tests.fixtures.session_database", template, SESSION_TENANT],
+        [sys.executable, "-m", "tests.fixtures.session_database", *arguments],
         cwd=_REPO_ROOT,
         env=provision_environment,
         stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
     )
-    _pending_provision = _PendingProvision(process=process, template=template, log=log)
+    _pending_provision = _PendingProvision(
+        process=process, template=template, log=log, shared_template=bool(shared_template)
+    )
 
 
 def await_session_database() -> None:
@@ -243,18 +319,17 @@ def await_session_database() -> None:
             output = pending.log.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"Building the test session database failed (exit {returncode}):\n{output}")
     _migrated_template = pending.template
-    _provisioned_databases.update((pending.template, SESSION_TENANT))
+    _provisioned_databases.add(SESSION_TENANT)
+    if not pending.shared_template:
+        _provisioned_databases.add(pending.template)
 
 
 async def _provision(template: str, session: str) -> None:
     """Create and migrate ``template``, then create ``session`` as a copy of it; drop both on failure."""
     global _migrated_template
-    provisioner = TenantProvisioner()
-    if not await provisioner.create_database(template):
-        raise RuntimeError(f"Tenant template database already exists: {template}")
+    await _create_migrated_database(template)
     _provisioned_databases.add(template)
     try:
-        await provisioner.run_migrations(template)
         _migrated_template = template
         await clone_migrated_tenant(session)
     except BaseException:
@@ -270,8 +345,45 @@ async def _drop_provisioned(*databases: str) -> None:
 
 def _provision_main(template: str, session: str) -> None:
     """Build the session database in a child process: run by ``provision_session_database``."""
-    server_url = os.environ["DATABASE_URL"]
     asyncio.run(_provision(template, session))
+    _sync_session_catalog(session, template)
+
+
+def _build_shared_template_main(template: str, ready: Path) -> None:
+    """Migrate the template every xdist worker clones, then report the outcome in ``ready``."""
+    staging = ready.with_name(ready.name + ".tmp")
+    started = time.monotonic()
+    try:
+        asyncio.run(_create_migrated_database(template))
+    except BaseException as error:
+        staging.write_text(f"failed: {error!r}", encoding="utf-8")
+        staging.replace(ready)
+        raise
+    staging.write_text("ok", encoding="utf-8")
+    staging.replace(ready)
+    print(f"Shared template {template} migrated in {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+
+
+def _clone_from_shared_main(template: str, session: str) -> None:
+    """Build an xdist worker's session database as a copy of the controller's shared template."""
+    global _migrated_template
+    ready = Path(os.environ[SHARED_TEMPLATE_READY_ENV])
+    deadline = time.monotonic() + _SHARED_TEMPLATE_WAIT_SECONDS
+    while not ready.exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"The shared template {template} was not ready after {_SHARED_TEMPLATE_WAIT_SECONDS} s")
+        time.sleep(0.2)
+    outcome = ready.read_text(encoding="utf-8")
+    if outcome != "ok":
+        raise RuntimeError(f"Migrating the shared template {template} failed: {outcome}")
+    _migrated_template = template
+    asyncio.run(clone_migrated_tenant(session))
+    _sync_session_catalog(session)
+
+
+def _sync_session_catalog(session: str, *owned: str) -> None:
+    """Apply the system catalog sync to ``session``; drop it and the ``owned`` databases if the sync fails."""
+    server_url = os.environ["DATABASE_URL"]
     try:
         subprocess.run(
             [sys.executable, "scripts/sync_system_catalog.py"],
@@ -285,12 +397,13 @@ def _provision_main(template: str, session: str) -> None:
             check=True,
         )
     except BaseException:
-        asyncio.run(_drop_provisioned(session, template))
+        asyncio.run(_drop_provisioned(session, *owned))
         raise
 
 
 def drop_session_database() -> None:
     """Drop the session database and the migrated template, whichever this process created."""
+    _drop_shared_template()
     if _pending_provision is not None:
         # Collection failed before the first test; the child still owns the databases until it exits.
         try:
@@ -303,4 +416,12 @@ def drop_session_database() -> None:
 
 
 if __name__ == "__main__":
-    _provision_main(*sys.argv[1:])
+    match sys.argv[1:]:
+        case ["--shared-template", template, ready]:
+            _build_shared_template_main(template, Path(ready))
+        case ["--from-shared", template, session]:
+            _clone_from_shared_main(template, session)
+        case [template, session]:
+            _provision_main(template, session)
+        case arguments:
+            raise SystemExit(f"Unexpected arguments: {arguments}")

@@ -442,84 +442,101 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
-  test-serial:
-    name: test / database-security ${{ matrix.shard_number }}
+  # Every test outside tests/unit and tests/component, in ONE job: the pytest-xdist controller migrates one template
+  # database, each worker clones its own session database from it (tests/fixtures/session_database.py) and talks to
+  # its own redis-server (scripts/ci_worker_isolation.py), so workers share no state.
+  test-integration:
+    name: test / integration
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-4' || 'ubuntu-latest' }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # The serial shard count is the length of this list; the run step and
-        # the report merge read it back through strategy.job-total.
-        shard_number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-30' || 'ubuntu-latest' }}
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: agentflow
-          POSTGRES_PASSWORD: agentflow
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-
+      # About one worker per core, leaving room for PostgreSQL. Fork pull requests get a 4-core GitHub runner.
+      WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '28' || '4' }}
+      REDIS_PORT_BASE: '6400'
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
+      - name: Start PostgreSQL and Redis
+        # Containers started as steps rather than services, so PostgreSQL can take server flags: room for every
+        # worker's pools, its data on tmpfs, and no durability work for databases dropped at the end of the run.
+        run: |
+          docker run -d --name postgres -p 5432:5432 --shm-size=4g --tmpfs /var/lib/postgresql/data:rw,size=24g \
+            -e POSTGRES_USER=agentflow -e POSTGRES_PASSWORD=agentflow \
+            pgvector/pgvector:pg16 \
+            -c max_connections=2000 -c shared_buffers=8GB -c effective_cache_size=32GB -c work_mem=8MB \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c wal_level=minimal \
+            -c max_wal_senders=0 -c max_wal_size=16GB -c checkpoint_timeout=30min -c autovacuum=off
+          docker run -d --name redis redis:7
+          for _ in $(seq 60); do
+            docker exec postgres pg_isready -h 127.0.0.1 -U agentflow >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          docker logs postgres
+          exit 1
+
       - uses: ./.github/actions/test-environment
         with:
           restartable-redis: 'true'
-          redis-service-container: ${{ job.services.redis.id }}
+          redis-service-container: redis
 
-      - name: Run serial database and security shard
+      - name: Start one redis-server per worker
+        # tests/conftest.py also offsets the budget Redis database by the worker number, hence --databases.
+        run: |
+          # The test-environment action copies only redis-server out of the redis container; the checks need redis-cli.
+          docker cp redis:/usr/local/bin/redis-cli "$(dirname "$(command -v redis-server)")/redis-cli"
+          for worker in $(seq 0 $((WORKERS - 1))); do
+            port=$((REDIS_PORT_BASE + worker))
+            redis-server --port "$port" --databases 64 --daemonize yes --save '' --appendonly no \
+              --logfile "$RUNNER_TEMP/redis-$port.log"
+          done
+          for worker in $(seq 0 $((WORKERS - 1))); do
+            port=$((REDIS_PORT_BASE + worker))
+            for _ in $(seq 30); do redis-cli -p "$port" ping >/dev/null 2>&1 && break; sleep 0.5; done
+            redis-cli -p "$port" ping >/dev/null
+          done
+
+      - name: Run database tests across ${{ env.WORKERS }} workers
         env:
-          # Locates the server only: the pytest session creates, migrates, and
-          # drops its own database (tests/fixtures/session_database.py) and
-          # points DATABASE_URL, TENANT, and the budget/runtime-session test
-          # URLs at it.
+          # Locates the server only: the controller migrates one template, every worker clones its own database.
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
+          # Rewritten per worker to port REDIS_PORT_BASE + N by scripts/ci_worker_isolation.py.
           REDIS_URL: redis://localhost:6379/0
           BUDGET_TEST_REDIS_URL: redis://localhost:6379/1
           PROVIDER_ACCOUNTING_TEST_REDIS_URL: redis://localhost:6379/0
+          CI_REDIS_WORKER_PORT_BASE: ${{ env.REDIS_PORT_BASE }}
           CI_TEST_SHARD: serial
-          CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
-          CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
-          CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}
-          COVERAGE_FILE: test-reports/serial-${{ matrix.shard_number }}/.coverage
+          CI_SERIAL_SHARD_INDEX: '0'
+          CI_SERIAL_SHARD_TOTAL: '1'
+          CI_REPORT_DIR: test-reports/integration
+          # Pull requests collect line coverage for Bugspray's merge risk check; the test job combines it.
+          COVERAGE_FILE: test-reports/integration/.coverage
           CI_COVERAGE_ARGS: ${{ github.event_name == 'pull_request' && '--cov --cov-report=' || '' }}
         run: |
           mkdir -p "$CI_REPORT_DIR"
-          echo "$CI_SERIAL_SHARD_TOTAL" > "$CI_REPORT_DIR/serial-shard-total"
+          start=$SECONDS
           # shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
-          uv run bash scripts/run_ci_tests.sh $CI_COVERAGE_ARGS
+          uv run bash scripts/run_ci_tests.sh -n "$WORKERS" --dist worksteal -p scripts.ci_worker_isolation \
+            $CI_COVERAGE_ARGS
+          echo "Database tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload serial shard reports
+      - name: PostgreSQL log
+        if: failure()
+        run: docker logs postgres 2>&1 | tail -200
+
+      - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ci-test-reports-serial-${{ matrix.shard_number }}
-          path: test-reports/serial-${{ matrix.shard_number }}
+          name: ci-test-reports-integration
+          path: test-reports/integration
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 14
@@ -578,7 +595,7 @@ jobs:
         run: uv run python scripts/check_alembic_autogenerate.py
 
   test:
-    needs: [changes, test-unit, test-serial]
+    needs: [changes, test-unit, test-integration]
     if: ${{ always() && needs.changes.outputs.code != 'false' }}
     name: test
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
@@ -617,15 +634,14 @@ jobs:
             echo "::error::Unit shards disagree on or never recorded their shard count: ${unit_totals[*]:-none}."
             exit 1
           fi
-          mapfile -t serial_totals < <(cat test-reports/shards/ci-test-reports-serial-*/serial-shard-total | sort -u)
-          if (( ${#serial_totals[@]} != 1 )); then
-            echo "::error::Database/security shards disagree on or never recorded their shard count: ${serial_totals[*]:-none}."
+          if [[ ! -f test-reports/shards/ci-test-reports-integration/pytest-junit.xml ]]; then
+            echo "::error::The integration job recorded no JUnit report."
             exit 1
           fi
-          expected_reports=$(( unit_totals[0] + serial_totals[0] ))
+          expected_reports=$(( unit_totals[0] + 1 ))
           mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
           if (( ${#junit_reports[@]} != expected_reports )); then
-            echo "::error::Expected ${expected_reports} JUnit reports (${unit_totals[0]} unit, ${serial_totals[0]} database/security), found ${#junit_reports[@]}."
+            echo "::error::Expected ${expected_reports} JUnit reports (${unit_totals[0]} unit, 1 integration), found ${#junit_reports[@]}."
             exit 1
           fi
 
@@ -925,10 +941,10 @@ jobs:
         if: always()
         env:
           UNIT_RESULT: ${{ needs.test-unit.result }}
-          SERIAL_RESULT: ${{ needs.test-serial.result }}
+          INTEGRATION_RESULT: ${{ needs.test-integration.result }}
           MERGE_RESULT: ${{ steps.merge-reports.outcome }}
         run: |
-          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
-            echo "::error::CI tests or reports failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, reports=$MERGE_RESULT)."
+          if [[ "$UNIT_RESULT" != "success" || "$INTEGRATION_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
+            echo "::error::CI tests or reports failed (unit=$UNIT_RESULT, integration=$INTEGRATION_RESULT, reports=$MERGE_RESULT)."
             exit 1
           fi

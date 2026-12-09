@@ -17,7 +17,7 @@ run-name: >-
 # against the candidate commit and uploads bugspray-ci-<requestId>/result.json
 # (Bugspray apps/shared/suite-ci.ts suiteCiResultSchema). One stack, booted from
 # the candidate, serves every stack-* suite; the other suites run like ci.yml's
-# test-serial job against a disposable tenant provisioned from the candidate.
+# test-integration job against a disposable tenant provisioned from the candidate.
 # Every suite runs the candidate's own tests (and, for stack-* suites, its
 # harness), so a PR's new or changed e2e tests run on that PR.
 
@@ -114,7 +114,7 @@ jobs:
           --health-retries 20
     env:
       E2E_POSTGRES_URL: postgresql://agentflow:agentflow@127.0.0.1:5432
-      # Database 2: the test-serial suites below use 0 and 1.
+      # Database 2: the test-integration suites below use 0 and 1.
       E2E_REDIS_URL: redis://127.0.0.1:6379/2
       E2E_BOOT_TIMEOUT: "270"
       PLATFORM_LLM_API_KEY_SOURCE: environment
@@ -221,8 +221,8 @@ jobs:
           grep '^E2E_APP_COMMIT=' "$STATE_DIR/env" >>"$GITHUB_ENV" || true
           "$HARNESS/scripts/stack_e2e.sh" down
 
-      # ---------------------------------------------------------------- other suites: ci.yml test-serial tenant
-      - name: Use the ci.yml test-serial environment
+      # ---------------------------------------------------------------- other suites: ci.yml test-integration tenant
+      - name: Use the ci.yml test-integration environment
         # After the stack is down, so none of this reaches the stack's processes. These steps run even when a
         # stack suite failed, so each suite in the result reports its own outcome rather than a missing report.
         # LOCAL_DEVELOPMENT is what tests/conftest.py sets for pytest; the provisioning scripts run outside pytest

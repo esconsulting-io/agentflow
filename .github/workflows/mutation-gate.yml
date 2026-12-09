@@ -74,8 +74,8 @@ jobs:
     env:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
-    # Database mutations run against the same disposable server the
-    # database-security shards use; each suite run creates, migrates and drops
+    # Database mutations run against the same kind of disposable server the
+    # ci.yml integration job uses; each suite run creates, migrates and drops
     # its own database (tests/fixtures/session_database.py).
     services:
       postgres:
