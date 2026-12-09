@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -73,6 +73,7 @@ async def _reconcile() -> reconciliation.GoalContinuationReconciliationResult:
 @pytest.fixture
 def isolated_reconciler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
     monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(reconciliation, "_list_overdue_goal_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(

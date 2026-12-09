@@ -69,7 +69,7 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
     db = await get_database()
     idempotency_key = f"goal_system_recheck:{goal_id}:{root_call_id}"
     async with db.async_session_factory() as session:
-        now = await database_clock.now_naive(session)
+        now = await database_clock.utc_now(session)
         recheck_at = now + timedelta(seconds=GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS)
         created = await GoalService._create_continuation_in_session(
             session,

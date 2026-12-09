@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -53,6 +53,10 @@ def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
 
 
+def _now_utc() -> datetime:
+    return _now().replace(tzinfo=timezone.utc)
+
+
 @pytest.fixture(autouse=True)
 def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
     # Stream wakes after these writes resolve the tenant the way ``get_database`` does.
@@ -64,6 +68,7 @@ def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, A
     """Keep orchestration tests independent of PostgreSQL while exercising the real renderer."""
     recorded: list[dict[str, Any]] = []
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
 
     async def _capture_transition_state(
         _session: Any,
@@ -453,7 +458,7 @@ async def test_update_goal_details_updates_definition_and_records_event(
     sql, params = session.calls[0]
     assert "objective = :objective" in sql
     assert params["objective"] == "Finish the rollout and send the customer summary"
-    assert params["deadline_at"] == deadline
+    assert params["deadline_at"] == deadline.replace(tzinfo=timezone.utc)
     assert json.loads(params["extra_metadata"]) == {"operating_boundaries": "Draft external messages before sending."}
     assert session.committed is True
     assert calls[0][0] == "append_event"
@@ -461,7 +466,7 @@ async def test_update_goal_details_updates_definition_and_records_event(
     assert calls[0][1]["payload"] == {
         "summary": "Scope and deadline updated.",
         "updates": {
-            "deadline_at": deadline.isoformat(),
+            "deadline_at": deadline.replace(tzinfo=timezone.utc).isoformat(),
             "metadata": {"operating_boundaries": "Draft external messages before sending."},
             "objective": "Finish the rollout and send the customer summary",
         },
@@ -560,7 +565,7 @@ async def test_pause_then_resume_cancels_wait_and_enqueues_one_reassessment(
         "project_goal_attention_marker",
     ]
     assert calls[0][1]["status"] == "paused"
-    assert calls[1][1] == {"goal_id": "goal_1", "status": "cancelled", "now": _now()}
+    assert calls[1][1] == {"goal_id": "goal_1", "status": "cancelled", "now": _now_utc()}
     assert calls[2][1]["event_type"] == "paused"
     assert calls[2][1]["actor_id"] == "auth0|user_test"
     assert calls[3][1]["status"] == "paused"
@@ -1143,7 +1148,7 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
     assert call_map["close_open_continuations"] == {
         "goal_id": "goal_1",
         "status": "cancelled",
-        "now": _now(),
+        "now": _now_utc(),
     }
     assert transport_cancellations == [
         ((continuation,), "AgentFlow goal checkpointed cancelled."),
@@ -1222,7 +1227,7 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
     assert append_calls[0]["actor_type"] == "workflow"
     assert append_calls[0]["actor_id"] == "run_1"
-    assert append_calls[0]["payload"]["expected_fire_at"] == expected_fire_at.isoformat()
+    assert append_calls[0]["payload"]["expected_fire_at"] == expected_fire_at.replace(tzinfo=timezone.utc).isoformat()
     assert session.committed is True
 
 
@@ -1574,7 +1579,7 @@ async def test_archive_conversation_goal_clears_summary_without_remembering_last
 
     async def _close_open_continuations(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
-        assert kwargs == {"goal_id": "goal_1", "status": "cancelled", "now": _now()}
+        assert kwargs == {"goal_id": "goal_1", "status": "cancelled", "now": _now_utc()}
 
     async def _append_event(_session: _Session, **kwargs: Any) -> int:
         assert _session is session
@@ -1624,7 +1629,7 @@ async def test_archive_conversation_goal_clears_summary_without_remembering_last
             "status": "in_progress",
             "version": 4,
             "event_sequence": 43,
-            "now": _now(),
+            "now": _now_utc(),
             "remember_as_last": False,
         }
     ]
@@ -1719,7 +1724,7 @@ async def test_record_continuation_request_records_callback_and_refreshes_goal_s
 
     async def _mark_continuation_completed(_session: _Session, **kwargs: Any) -> GoalContinuationData:
         assert _session is session
-        assert kwargs == {"continuation_id": "gcont_1", "now": _now()}
+        assert kwargs == {"continuation_id": "gcont_1", "now": _now_utc()}
         return _continuation(status="completed")
 
     async def _append_continuation_closed_event(_session: _Session, **kwargs: Any) -> int:
@@ -1729,7 +1734,7 @@ async def test_record_continuation_request_records_callback_and_refreshes_goal_s
         assert kwargs["previous_status"] == "active"
         assert kwargs["actor_type"] == "workflow"
         assert kwargs["actor_id"] == "run_1"
-        assert kwargs["now"] == _now()
+        assert kwargs["now"] == _now_utc()
         return 43
 
     async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
@@ -1815,7 +1820,7 @@ async def test_record_continuation_request_records_callback_and_refreshes_goal_s
                 "metadata": {"message_id": "msg_1"},
             },
             "evidence": [],
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert summary_refresh_calls == [
@@ -1825,7 +1830,7 @@ async def test_record_continuation_request_records_callback_and_refreshes_goal_s
             "status": "waiting",
             "version": 3,
             "event_sequence": 43,
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert session.committed is True
@@ -1933,7 +1938,7 @@ async def test_record_continuation_request_refreshes_only_visible_goal_summary(
                 "reason": expected_reason,
             },
             "evidence": [],
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     expected_summary_refresh = [
@@ -1943,7 +1948,7 @@ async def test_record_continuation_request_refreshes_only_visible_goal_summary(
             "status": "waiting",
             "version": 3,
             "event_sequence": 43,
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert summary_refresh_calls == (expected_summary_refresh if expect_summary_refresh else [])
@@ -2174,7 +2179,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
 
     async def _close_continuation(_session: _Session, **kwargs: Any) -> GoalContinuationData:
         assert _session is session
-        assert kwargs == {"continuation_id": "gcont_1", "status": "failed", "now": _now()}
+        assert kwargs == {"continuation_id": "gcont_1", "status": "failed", "now": _now_utc()}
         return _continuation(status="failed").model_copy(update={"failed_at": _now()})
 
     async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
@@ -2234,7 +2239,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
             "idempotency_key": None,
             "payload": {"continuation_id": "gcont_1", "previous_status": "active", "status": "failed"},
             "evidence": [],
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert summary_refresh_calls == [
@@ -2244,7 +2249,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
             "status": "waiting",
             "version": 3,
             "event_sequence": 46,
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert session.committed is True
@@ -2270,7 +2275,7 @@ async def test_complete_continuation_refreshes_goal_summary_for_panel(
 
     async def _mark_continuation_completed(_session: _Session, **kwargs: Any) -> GoalContinuationData:
         assert _session is session
-        assert kwargs == {"continuation_id": "gcont_1", "now": _now()}
+        assert kwargs == {"continuation_id": "gcont_1", "now": _now_utc()}
         return _continuation(status="completed").model_copy(update={"completed_at": _now()})
 
     async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
@@ -2321,7 +2326,7 @@ async def test_complete_continuation_refreshes_goal_summary_for_panel(
             "idempotency_key": None,
             "payload": {"continuation_id": "gcont_1", "previous_status": "active", "status": "completed"},
             "evidence": [],
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert summary_refresh_calls == [
@@ -2331,7 +2336,7 @@ async def test_complete_continuation_refreshes_goal_summary_for_panel(
             "status": "in_progress",
             "version": 4,
             "event_sequence": 47,
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert session.committed is True
@@ -2389,7 +2394,7 @@ async def test_record_continuation_workflow_link_persists_generated_primitive_id
         "continuation_id": "gcont_1",
         "workflow_id": "journey_1",
         "workflow_run_id": "inst_1",
-        "updated_at": _now(),
+        "updated_at": _now_utc(),
     }
     assert session.committed is True
 
@@ -2446,7 +2451,7 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
 
     async def _mark_continuation_completed(_session: _Session, **kwargs: Any) -> GoalContinuationData:
         assert _session is session
-        assert kwargs == {"continuation_id": "gcont_1", "now": _now()}
+        assert kwargs == {"continuation_id": "gcont_1", "now": _now_utc()}
         return _continuation(status="completed")
 
     async def _append_continuation_closed_event(_session: _Session, **kwargs: Any) -> int:
@@ -2456,7 +2461,7 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
         assert kwargs["previous_status"] == "active"
         assert kwargs["actor_type"] == "workflow"
         assert kwargs["actor_id"] == "stored_run_1"
-        assert kwargs["now"] == _now()
+        assert kwargs["now"] == _now_utc()
         return 8
 
     async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
@@ -2528,7 +2533,7 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
             "status": "waiting",
             "version": 3,
             "event_sequence": 8,
-            "now": _now(),
+            "now": _now_utc(),
         }
     ]
     assert session.committed is True

@@ -253,10 +253,11 @@ async def test_relative_goal_waits_use_database_time_despite_application_clock_s
                     )
                 ).one()
                 after = await session.scalar(sa.text("SELECT clock_timestamp() AT TIME ZONE 'UTC'"))
-            assert before <= prepared.continuation.created_at <= after
-            assert before <= prepared.snapshot.goal.updated_at <= after
-            assert prepared.continuation.created_at.tzinfo is None
-            assert job.run_after == prepared.continuation.created_at.replace(tzinfo=timezone.utc) + timedelta(minutes=1)
+            window = (before.replace(tzinfo=timezone.utc), after.replace(tzinfo=timezone.utc))
+            assert window[0] <= prepared.continuation.created_at <= window[1]
+            assert window[0] <= prepared.snapshot.goal.updated_at <= window[1]
+            assert prepared.continuation.created_at.tzinfo is not None
+            assert job.run_after == prepared.continuation.created_at + timedelta(minutes=1)
             assert job.run_after > after.replace(tzinfo=timezone.utc) + timedelta(seconds=55)
 
 
@@ -286,15 +287,15 @@ async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal
             await session.execute(
                 sa.text("UPDATE goal_continuations SET created_at=:old WHERE id=:id"),
                 {
-                    "old": now - timedelta(hours=2),
+                    "old": (now - timedelta(hours=2)).replace(tzinfo=timezone.utc),
                     "id": continuations["legacy"].id,
                 },
             )
             await session.execute(
                 sa.text("UPDATE goal_runs SET deadline_at=:due,updated_at=:old WHERE id=:id"),
                 {
-                    "due": now - timedelta(minutes=1),
-                    "old": now - timedelta(minutes=2),
+                    "due": (now - timedelta(minutes=1)).replace(tzinfo=timezone.utc),
+                    "old": (now - timedelta(minutes=2)).replace(tzinfo=timezone.utc),
                     "id": initial.goal.id,
                 },
             )
@@ -311,8 +312,8 @@ async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal
             await session.execute(
                 sa.text("UPDATE goal_runs SET deadline_at=:due,updated_at=:old WHERE id=:id"),
                 {
-                    "due": now + timedelta(hours=1),
-                    "old": now - timedelta(minutes=2),
+                    "due": (now + timedelta(hours=1)).replace(tzinfo=timezone.utc),
+                    "old": (now - timedelta(minutes=2)).replace(tzinfo=timezone.utc),
                     "id": future.goal.id,
                 },
             )
@@ -431,7 +432,7 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
                         deadline_at=future,
                     )
                 )
-                assert created.goal.deadline_at == future and created.goal.deadline_at.tzinfo is None
+                assert created.goal.deadline_at == future.replace(tzinfo=timezone.utc)
                 updated = await GoalService.update_goal_details(
                     created.goal.id,
                     GoalDetailsUpdate(
@@ -442,7 +443,7 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
                         deadline_at=future,
                     ),
                 )
-                assert updated.goal.deadline_at == future
+                assert updated.goal.deadline_at == future.replace(tzinfo=timezone.utc)
                 initial_current = await GoalService.get_goal(initial.goal.id)
                 refreshed = await GoalService.update_goal_details(
                     initial.goal.id,

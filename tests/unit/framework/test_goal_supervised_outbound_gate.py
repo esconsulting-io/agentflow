@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from unittest.mock import AsyncMock
 
@@ -409,6 +409,9 @@ async def test_wait_primitive_translates_reserved_autonomy_rejection(
     from tools.goals import primitives
 
     monkeypatch.setattr(primitives.database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(
+        primitives.database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc))
+    )
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(primitives.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(

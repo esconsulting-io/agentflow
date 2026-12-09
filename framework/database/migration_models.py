@@ -911,19 +911,19 @@ class GoalRun(Base):
     )
     current_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     current_status_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    deadline_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     extra_metadata: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     conversation = orm_relationship("Conversation", back_populates="goal_runs")
     criteria = orm_relationship("GoalCriterion", back_populates="goal", cascade="all, delete-orphan")
@@ -990,10 +990,10 @@ class GoalCriterion(Base):
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
     goal = orm_relationship("GoalRun", back_populates="criteria")
@@ -1036,7 +1036,7 @@ class GoalEvent(Base):
     payload: Mapped[Any] = mapped_column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     evidence: Mapped[Any] = mapped_column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
 
     goal = orm_relationship("GoalRun", back_populates="events")
@@ -1094,8 +1094,8 @@ class GoalContinuation(Base):
     workflow_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     workflow_run_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     wait_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    expected_fire_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    health_check_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expected_fire_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    health_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expected_event: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
@@ -1104,14 +1104,14 @@ class GoalContinuation(Base):
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    failed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     goal = orm_relationship("GoalRun", back_populates="continuations")
     conversation = orm_relationship("Conversation", back_populates="goal_continuations")

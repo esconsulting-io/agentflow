@@ -404,7 +404,7 @@ def _continuation_payload(
 
 def _datetime_from_rfc3339(value: str) -> datetime:
     parse_value = f"{value[:-1]}+00:00" if value.endswith("Z") else value
-    return datetime.fromisoformat(parse_value).astimezone(timezone.utc).replace(tzinfo=None)
+    return datetime.fromisoformat(parse_value).astimezone(timezone.utc)
 
 
 def _fire_at_for_wait_config(config: dict[str, Any], *, tool_name: str, now: datetime) -> datetime | None:
@@ -624,7 +624,7 @@ async def _request_primitive(
     expected_event: dict[str, Any] | None = None,
     notices: list[str] | None = None,
 ) -> dict[str, Any]:
-    now = await database_clock.now_naive()
+    now = await database_clock.utc_now()
     wait_configs = config["branches"] if primitive == "wait_for_any" else [config]
     for index, wait_config in enumerate(wait_configs):
         if wait_config.get("waitType") == "date" and _datetime_from_rfc3339(wait_config["targetDate"]) <= now:

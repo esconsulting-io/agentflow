@@ -88,7 +88,7 @@ async def request_goal_continuation(
     return goal_overview_response(
         conversation_id=snapshot.goal.conversation_id,
         snapshot=snapshot,
-        reference_time=await database_clock.now_naive(),
+        reference_time=await database_clock.utc_now(),
         timeline_total=timeline_total,
         events=events,
         continuations=continuations,

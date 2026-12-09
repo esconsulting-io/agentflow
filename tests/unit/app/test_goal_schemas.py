@@ -482,7 +482,7 @@ def test_goal_update_request_builds_domain_payload() -> None:
     assert payload.actor_type == "user"
     assert payload.actor_id == "auth0|user_test"
     assert payload.summary == "The deadline moved."
-    assert payload.deadline_at == request.deadline_at
+    assert payload.deadline_at == request.deadline_at.replace(tzinfo=timezone.utc)
     assert payload.metadata == {"operating_boundaries": "Draft external messages for review before sending."}
 
 

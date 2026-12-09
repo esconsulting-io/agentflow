@@ -19,3 +19,12 @@ async def now_naive(session: AsyncSession | None = None) -> datetime:
         async with db.async_session_factory() as owned_session:
             return await now_naive(owned_session)
     return (await session.execute(text("SELECT clock_timestamp() AT TIME ZONE 'UTC'"))).scalar_one()
+
+
+async def utc_now(session: AsyncSession | None = None) -> datetime:
+    """Read the server clock as an aware UTC datetime, for timestamptz columns."""
+    if session is None:
+        db = await get_database()
+        async with db.async_session_factory() as owned_session:
+            return await utc_now(owned_session)
+    return (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()

@@ -83,6 +83,9 @@ def _agent_lab_metadata(**payload):
 @pytest.fixture(autouse=True)
 def _goals_enabled_for_contoso(monkeypatch):
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=datetime(2026, 6, 18, 12)))
+    monkeypatch.setattr(
+        database_clock, "utc_now", AsyncMock(return_value=datetime(2026, 6, 18, 12, tzinfo=timezone.utc))
+    )
     monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
 
 

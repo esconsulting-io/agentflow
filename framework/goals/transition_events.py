@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 
 from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
@@ -131,8 +131,8 @@ def render_goal_state(state: GoalTransitionState) -> str:
     if boundaries is not None:
         lines.append(f"Operating boundaries: {boundaries}")
     if goal.deadline_at is not None:
-        lines.append(f"Deadline: {goal.deadline_at.isoformat()}")
-    lines.append(f"Opened: {goal.created_at.isoformat()}")
+        lines.append(f"Deadline: {_utc_text(goal.deadline_at)}")
+    lines.append(f"Opened: {_utc_text(goal.created_at)}")
     lines.extend(_criteria_lines(state.snapshot.criteria))
     lines.extend(_waiting_on_artifact_lines(goal))
     lines.extend(_active_wait_lines(state.continuations))
@@ -254,7 +254,7 @@ def _active_wait_lines(continuations: Sequence[GoalContinuationData]) -> list[st
 
 def _wait_timing_parts(continuation: GoalContinuationData) -> list[str]:
     timing = [
-        f"{label} {value.isoformat()}"
+        f"{label} {_utc_text(value)}"
         for label, value in (
             ("expected", continuation.expected_fire_at),
             ("health check", continuation.health_check_at),
@@ -262,6 +262,12 @@ def _wait_timing_parts(continuation: GoalContinuationData) -> list[str]:
         if isinstance(value, datetime)
     ]
     return [f"({'; '.join(timing)})"] if timing else []
+
+
+def _utc_text(value: datetime) -> str:
+    """Render a UTC instant as before timestamptz (no offset), so rendered states and their digests stay stable."""
+    naive = value if value.tzinfo is None else value.astimezone(timezone.utc).replace(tzinfo=None)
+    return naive.isoformat()
 
 
 def _journal_lines(goal: GoalRunData) -> list[str]:

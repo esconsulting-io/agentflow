@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from typing import AsyncIterator
 from uuid import uuid4
@@ -86,7 +86,11 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
     async def controlled_database_clock(_session=None):
         return clock["now"]
 
+    async def controlled_aware_database_clock(_session=None):
+        return clock["now"].replace(tzinfo=timezone.utc)
+
     monkeypatch.setattr(database_clock, "now_naive", controlled_database_clock)
+    monkeypatch.setattr(database_clock, "utc_now", controlled_aware_database_clock)
     monkeypatch.setattr("framework.database.postgresql.utc_now_naive", lambda: clock["now"])
 
     async with _goal_database(monkeypatch) as (database, conversation_id):

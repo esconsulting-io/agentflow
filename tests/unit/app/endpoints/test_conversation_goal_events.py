@@ -96,6 +96,9 @@ def _enable_goal_events(monkeypatch: pytest.MonkeyPatch, events: list[GoalEventD
 
     monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant_name: None)
     monkeypatch.setattr(conversations.database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(
+        conversations.database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc))
+    )
     monkeypatch.setattr(conversations, "require_conversation_access", require_access)
     monkeypatch.setattr(
         conversations.ConversationService,

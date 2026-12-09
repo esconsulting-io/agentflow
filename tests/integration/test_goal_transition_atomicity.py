@@ -16,7 +16,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.goals.models import GoalCreate, GoalDetailsUpdate
 from framework.services.goal_service import GoalService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -134,7 +134,7 @@ async def test_legacy_writer_invalidates_projection_and_terminal_repair_is_concu
             idempotency_key=None,
             payload={},
             evidence=[],
-            now=utc_now_naive(),
+            now=utc_now_aware(),
         )
         await session.commit()
     assert (await _projection(db, created.goal.id))["transition_event_part_id"] is None

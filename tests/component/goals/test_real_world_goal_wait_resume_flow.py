@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -154,6 +154,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(goal_continuations, "wake_goal", AsyncMock(side_effect=fake_wake))
 
     monkeypatch.setattr("framework.database.clock.now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr("framework.database.clock.utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
     response = await goal_continuations.request_goal_continuation(
         GoalContinuationCallbackRequest(
             actor_id="workflow_run_calendar_acceptance",

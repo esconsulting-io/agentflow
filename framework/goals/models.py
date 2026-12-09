@@ -8,7 +8,7 @@ payloads so runtime, UI, and durable workflow continuations share one exact shap
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, TypeAlias, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -114,11 +114,21 @@ def _validate_optional_canonical_string(
 
 
 def _validate_utc_naive(value: datetime | None, field_name: str) -> datetime | None:
+    """Accept a UTC-naive input (the public contract) and return it as an aware UTC datetime (timestamptz)."""
     if value is None:
         return None
     if value.tzinfo is not None:
         raise ValueError(f"{field_name} must be UTC-naive without timezone info")
-    return value
+    return value.replace(tzinfo=timezone.utc)
+
+
+def _as_utc_aware(value: datetime | None) -> datetime | None:
+    """Normalize a wait time to aware UTC; a naive value is UTC wall-clock time."""
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def _require_attributable_actor(actor_type: GoalActorType, actor_id: str | None) -> None:
@@ -326,6 +336,11 @@ class GoalCheckpoint(_StrictGoalModel):
     attention_marker_kind: GoalAttentionMarkerKind | None = None
     metadata: JsonObject = Field(default_factory=dict)
 
+    @field_validator("expected_fire_at")
+    @classmethod
+    def _validate_expected_fire_at(cls, value: datetime | None) -> datetime | None:
+        return _as_utc_aware(value)
+
     @field_validator("actor_id")
     @classmethod
     def _validate_actor_id(cls, value: str | None) -> str | None:
@@ -423,6 +438,11 @@ class GoalContinuationCreate(_StrictGoalModel):
     expected_event: JsonObject = Field(default_factory=dict)
     idempotency_key: str = Field(min_length=1, max_length=255)
     metadata: JsonObject = Field(default_factory=dict)
+
+    @field_validator("expected_fire_at", "health_check_at")
+    @classmethod
+    def _validate_wait_times(cls, value: datetime | None) -> datetime | None:
+        return _as_utc_aware(value)
 
     @field_validator("goal_id")
     @classmethod

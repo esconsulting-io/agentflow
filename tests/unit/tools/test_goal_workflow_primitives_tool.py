@@ -210,6 +210,7 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _no_active_continuations(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
     monkeypatch.setattr(primitives.GoalService, "list_continuations", AsyncMock(return_value=[]))
 
 
@@ -403,7 +404,7 @@ async def test_delay_tool_requests_generated_delay_primitive(monkeypatch: pytest
     assert payload.workflow_id is None
     assert payload.summary == "Pause until tomorrow morning"
     assert payload.wait_kind == "delay"
-    assert payload.expected_fire_at == _now() + timedelta(days=1)
+    assert payload.expected_fire_at == _now().replace(tzinfo=timezone.utc) + timedelta(days=1)
     assert payload.health_check_at is not None
     assert payload.health_check_at == payload.expected_fire_at + timedelta(seconds=300)
     assert payload.idempotency_key.startswith("goal_runtime:delay:")
@@ -784,7 +785,9 @@ async def test_wait_until_date_requires_future_rfc3339_datetime(monkeypatch: pyt
     monkeypatch.setattr(primitives, "datetime", FastApplicationClock)
     target = "2026-06-26T09:00:00-04:00"
     await wait_until(purpose="Honor the database future", wait_type="date", target_date=target, **_runtime_kwargs())
-    assert request_primitive.await_args.args[0].expected_fire_at == _now() + timedelta(hours=1)
+    assert request_primitive.await_args.args[0].expected_fire_at == _now().replace(tzinfo=timezone.utc) + timedelta(
+        hours=1
+    )
     assert request_primitive.await_args.kwargs["config"]["targetDate"] == target
 
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -31,6 +31,7 @@ _USER_ID = canonical_test_user_id(RealTestDataFactory.create_unique_id("auth0"))
 @pytest.fixture(autouse=True)
 def _database_clock(monkeypatch):
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_NOW))
+    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_NOW.replace(tzinfo=timezone.utc)))
 
 
 def _snapshot(*, status: str = "in_progress", version: int = 4) -> GoalSnapshot:

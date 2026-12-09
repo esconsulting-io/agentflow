@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -25,6 +25,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 @pytest.fixture(autouse=True)
 def _goals_enabled_for_contoso(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
     monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
 
 

@@ -180,7 +180,7 @@ async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wai
     assert checkpoint.actor_type == "workflow"
     assert checkpoint.actor_id == "inst_1"
     assert checkpoint.status_message == "Waiting for Alex to accept the meeting"
-    assert checkpoint.expected_fire_at == expected_fire_at
+    assert checkpoint.expected_fire_at == expected_fire_at.replace(tzinfo=timezone.utc)
     assert checkpoint.idempotency_key == "goal_primitive_wait:gcont_1"
     assert checkpoint.metadata == {
         "continuation_id": "gcont_1",

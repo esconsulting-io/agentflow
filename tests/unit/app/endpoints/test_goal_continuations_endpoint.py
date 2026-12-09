@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -28,6 +28,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 @pytest.fixture(autouse=True)
 def _continuation_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
     monkeypatch.setattr(
         goal_continuations.GoalService,
         "get_continuation",
