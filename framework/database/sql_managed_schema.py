@@ -128,7 +128,13 @@ def _declare_budget_and_catalog_tables(metadata: sa.MetaData) -> None:
         ),
         sa.Column("resource_id", sa.String(255), nullable=False),
         sa.Column("surface", sa.String(32), nullable=False),
-        sa.Column("conversation_id", sa.String(255)),
+        sa.Column(
+            "conversation_id",
+            sa.String(255),
+            info={
+                "fk_exempt": "evidence: append-only catalog creation receipt; kept after the conversation is deleted"
+            },
+        ),
         sa.Column("draft_artifact_id", sa.String(36)),
         sa.Column("source_part_id", sa.String(255)),
         sa.Column("source_call_id", sa.String(255)),
@@ -502,15 +508,28 @@ def _declare_backfill_and_exposure_tables(metadata: sa.MetaData) -> None:
     sa.Table(
         "guardrail_assignment_runtime_backfill",
         metadata,
-        sa.Column("agent_id", sa.String(255)),
-        sa.Column("guardrail_id", postgresql.UUID),
+        sa.Column(
+            "agent_id",
+            sa.String(255),
+            info={"fk_exempt": "backfill-state: migration 0158 bookkeeping; records pre-migration ids"},
+        ),
+        sa.Column(
+            "guardrail_id",
+            postgresql.UUID,
+            info={"fk_exempt": "backfill-state: migration 0158 bookkeeping; records pre-migration ids"},
+        ),
         sa.Column("deactivated_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("agent_id", "guardrail_id"),
     )
     sa.Table(
         "guardrail_runtime_catalog_backfill",
         metadata,
-        sa.Column("guardrail_id", postgresql.UUID, primary_key=True),
+        sa.Column(
+            "guardrail_id",
+            postgresql.UUID,
+            primary_key=True,
+            info={"fk_exempt": "backfill-state: migration 0158 bookkeeping; records pre-migration ids"},
+        ),
         sa.Column("enabled", sa.Boolean, nullable=False),
         sa.Column("default_enabled", sa.Boolean, nullable=False),
     )

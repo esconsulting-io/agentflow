@@ -173,28 +173,6 @@
       "usage_summary_hourly.tenant_name": 1,
       "usage_summary_state.tenant_name": 1
     },
-    "DATA-5/fk-or-exempt": {
-      "agent_mcp_runs.conversation_id": 1,
-      "cached_results.conversation_id": 1,
-      "catalog_origin_receipts.conversation_id": 1,
-      "client_request_execution_admissions.agent_id": 1,
-      "client_request_execution_admissions.conversation_id": 1,
-      "conversation_system_prompt_uses.agent_id": 1,
-      "evaluation_candidate_attempts.agent_id": 1,
-      "guardrail_assignment_runtime_backfill.agent_id": 1,
-      "guardrail_assignment_runtime_backfill.guardrail_id": 1,
-      "guardrail_runtime_catalog_backfill.guardrail_id": 1,
-      "integration_action_requests.connection_id": 1,
-      "integration_failure_ledger.agent_id": 1,
-      "integration_failure_ledger.conversation_id": 1,
-      "llm_usage_events.agent_id": 1,
-      "llm_usage_events.budget_subject_id": 1,
-      "llm_usage_events.conversation_id": 1,
-      "memories.agent_id": 1,
-      "usage_summary_daily.agent_id": 1,
-      "usage_summary_hourly.agent_id": 1,
-      "wiki_page_versions.agent_id": 1
-    },
     "DATA-5/lifecycle-flag": {
       "agent_artifacts.is_active": 1,
       "agent_guardrails.is_active": 1,

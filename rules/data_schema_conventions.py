@@ -12,7 +12,7 @@ fails, so new tables and columns follow the conventions while existing ones are 
 - ``DATA-4/tenant-identity``: a tenant DB holds one tenant, so ``tenant_id``/``tenant_name`` columns are
   provenance only, never needed to find a row.
 - ``DATA-5/fk-or-exempt``: a column ``<entity>_id`` whose entity names a table here has a ``ForeignKey`` or
-  ``info={"fk_exempt": "<reason>"}``.
+  ``info={"fk_exempt": "<case>: <reason>"}`` naming one of the declared ``FK_EXEMPT_CASES``.
 - ``DATA-5/lifecycle-flag``: no new ``is_active``/``is_deleted``/``deleted_at``; soft delete is ``archived_at``.
 - ``DATA-6/float-money``: columns matching ``cost|usd|price|charge`` are exact ``Numeric``, never ``Float``.
 
@@ -38,6 +38,14 @@ _MONEY_NAME = re.compile(r"cost|usd|price|charge")
 _ENTITY_ID = re.compile(r"(?P<entity>[a-z][a-z0-9_]*)_id")
 _TENANT_IDENTITY = frozenset({"tenant_id", "tenant_name"})
 _LIFECYCLE_FLAGS = frozenset({"is_active", "is_deleted", "deleted_at"})
+
+# The only reasons an internal ``<entity>_id`` may skip its FK. An exemption reads ``"<case>: <reason>"``.
+FK_EXEMPT_CASES: dict[str, str] = {
+    "evidence": "an append-only ledger, receipt or evaluation row that must outlive the row it names",
+    "runtime-identity": "a runtime agent identity, which may be a code-defined config id or name, not an agents row",
+    "backfill-state": "one-time migration bookkeeping that records ids as they were before the migration",
+}
+_FK_EXEMPT = re.compile(r"(?P<case>[a-z-]+):\s*\S")
 
 # What the metadata is built from: the model modules and the schema contract.
 SCOPE = Scope(include=("framework/**", "migrations/schema_contract.py"))
@@ -86,7 +94,7 @@ def _fk_or_exempt(table: sa.Table, column: sa.Column) -> bool:
     if match is None or column.foreign_keys:
         return True
     exempt = column.info.get("fk_exempt")
-    if isinstance(exempt, str) and exempt.strip():
+    if isinstance(exempt, str) and (case := _FK_EXEMPT.match(exempt)) and case["case"] in FK_EXEMPT_CASES:
         return True
     tables = frozenset(other.name for other in (table.metadata.tables.values() if table.metadata else ()))
     return _referenced_table(match["entity"], tables) is None
@@ -199,12 +207,13 @@ RULES = [
     ),
     Rule(
         id="DATA-5/fk-or-exempt",
-        mode="ratchet",
+        mode="block",
         **_shared(
             "DATA-5/fk-or-exempt",
             "<entity>_id column without a foreign key",
             _fk_or_exempt,
-            'add sa.ForeignKey(..., ondelete=...) or info={"fk_exempt": "<why this is not a same-DB reference>"}',
+            "add sa.ForeignKey(..., ondelete=...) (CASCADE for owned rows, SET NULL for provenance) or "
+            'info={"fk_exempt": "<case>: <why>"} with a case from FK_EXEMPT_CASES (' + ", ".join(FK_EXEMPT_CASES) + ")",
             "A reference without a foreign key dangles silently when its row is deleted.",
         ),
     ),

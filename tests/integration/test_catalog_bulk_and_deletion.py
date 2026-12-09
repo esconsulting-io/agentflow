@@ -147,10 +147,8 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
                 )
             ).one()
             assert row.attempts == 1
-            assert set((await session.scalars(sa.select(CACHED_RESULTS_TABLE.c.id))).all()) == {
-                cached_id,
-                unrelated_cached_id,
-            }
+            # A deleted conversation's cache rows go with it (FK ON DELETE CASCADE); another conversation's stay.
+            assert set((await session.scalars(sa.select(CACHED_RESULTS_TABLE.c.id))).all()) == {unrelated_cached_id}
         monkeypatch.setattr(history_rebuilder, "invalidate_history_caches", invalidate)
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
@@ -296,6 +294,9 @@ async def test_deleted_conversation_cache_cleanup_uses_one_sql_statement(process
     db = cleanup_database
     ids = [str(uuid4()) for _ in range(count)]
     async with db.async_session_factory() as session, session.begin():
+        # cached_results.conversation_id references conversations(id).
+        session.add_all([Conversation(id=ident, origin_type="user_chat") for ident in ids])
+        await session.flush()
         await session.execute(
             sa.insert(CACHED_RESULTS_TABLE),
             [{"id": "cr_" + uuid4().hex[:12], "conversation_id": ident, "data": {}} for ident in ids],

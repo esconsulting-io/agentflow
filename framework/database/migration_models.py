@@ -217,7 +217,13 @@ usage_summary_daily = sa.Table(
     Column("model_name", Text),
     Column("user_id", Text),
     Column("principal_type", Text),
-    Column("agent_id", Text),
+    Column(
+        "agent_id",
+        Text,
+        info={
+            "fk_exempt": "evidence: rollup of the immutable llm_usage_events ledger; kept after the agent is deleted"
+        },
+    ),
     Column("agent_name", Text),
     Column("is_embedding", Boolean, nullable=False),
     Column("total_cost_usd", sa.Numeric, nullable=False),
@@ -631,7 +637,11 @@ class EvaluationCandidateAttempt(Base):
     question_id: Mapped[str] = mapped_column(
         String(255), ForeignKey("evaluation_questions.id", ondelete="CASCADE"), nullable=False
     )
-    agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    agent_id: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        info={"fk_exempt": "evidence: the scored agent may be deleted while the run's results are kept"},
+    )
     model_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     reasoning: Mapped[Any] = mapped_column(
         JSONB, nullable=False, server_default=sa.text('\'{"mode": "omitted"}\'::jsonb')
@@ -1369,7 +1379,12 @@ sa.Table(
     Column("call_id", String(255), primary_key=True),
     Column("message_id", String(255), nullable=False),
     Column("scope_key", String(64), nullable=False),
-    Column("agent_id", String(255), nullable=False),
+    Column(
+        "agent_id",
+        String(255),
+        nullable=False,
+        info={"fk_exempt": "runtime-identity: prompt-use receipt keyed by the runtime agent identity"},
+    ),
     Column("user_id", String(255), nullable=False),
     ForeignKeyConstraint(
         ["conversation_id", "scope_key"],
@@ -1994,9 +2009,17 @@ class ClientRequestExecutionAdmission(Base):
     fence_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("client_request_cancellation_fences.id"), nullable=False
     )
-    conversation_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        info={"fk_exempt": "evidence: insert-only cancellation-fence row; outlives the conversation"},
+    )
     root_call_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    agent_id: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        info={"fk_exempt": "runtime-identity: cancellation-fence row keyed by the runtime agent identity"},
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     execution_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     drained_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -2063,8 +2086,8 @@ class ConversationRun(Base):
         sa.Computed("extra_metadata ->> 'agent_id'", persisted=True),
         info={
             "fk_exempt": (
-                "history of the agent that ran the turn; it outlives a deleted agent (conversations.agent_id is "
-                "ON DELETE SET NULL, which a generated column cannot do)"
+                "evidence: history of the agent that ran the turn; it outlives a deleted agent "
+                "(conversations.agent_id is ON DELETE SET NULL, which a generated column cannot do)"
             )
         },
     )
@@ -2693,7 +2716,11 @@ class WikiPageVersion(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     op: Mapped[WikiPageVersionOp] = mapped_column(String(16), nullable=False)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    agent_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "runtime-identity: version provenance records the runtime agent identity"},
+    )
 
     __table_args__ = (
         CheckConstraint("op IN ('deleted', 'replaced', 'edited')", name="ck_wiki_page_versions_op"),
@@ -3504,7 +3531,11 @@ class Memory(Base):
     )
     owner_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     scope: Mapped[str] = mapped_column(String(50), nullable=False)
-    agent_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "runtime-identity: memories of code-defined agents carry their config id"},
+    )
     kind: Mapped[str] = mapped_column(String(50), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     source_conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -3754,8 +3785,16 @@ class IntegrationFailureLedger(Base):
     __tablename__ = "integration_failure_ledger"
     user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     entry_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    agent_id: Mapped[str] = mapped_column(String(255), primary_key=True)
-    conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    agent_id: Mapped[str] = mapped_column(
+        String(255),
+        primary_key=True,
+        info={"fk_exempt": "runtime-identity: a code-defined agent without a DB row records its config id"},
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(255),
+        ForeignKey("conversations.id", ondelete="SET NULL", name="fk_integration_failure_ledger_conversation"),
+        nullable=True,
+    )
     reason: Mapped[str] = mapped_column(String(32), nullable=False)
     missing_capabilities: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default="[]")
     consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -3796,7 +3835,11 @@ class IntegrationActionRequest(Base):
     action_entry_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     action_flow_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     credential_grant_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
-    connection_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    connection_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "evidence: text copy of the bound connection; resolved request history outlives it"},
+    )
     __table_args__ = (
         CheckConstraint("trigger IN ('user_asked', 'proactive')", name="check_integration_action_trigger"),
         CheckConstraint("origin IN ('suggestion', 'tool_failure')", name="check_integration_action_origin"),
@@ -4784,7 +4827,11 @@ class CachedResult(Base):
     __tablename__ = "cached_results"
 
     id: Mapped[str] = mapped_column(String(20), primary_key=True)
-    conversation_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(255),
+        ForeignKey("conversations.id", ondelete="CASCADE", name="fk_cached_results_conversation"),
+        nullable=False,
+    )
     tool_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     tool_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     data: Mapped[Any] = mapped_column(JSONB, nullable=False)
@@ -5089,9 +5136,13 @@ class LLMUsageEvent(Base):
     )
     user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     principal_type: Mapped[str] = mapped_column(Text, nullable=False)
-    agent_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(
+        Text, nullable=True, info={"fk_exempt": "evidence: immutable usage ledger; outlives the agent"}
+    )
     agent_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-    conversation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        Text, nullable=True, info={"fk_exempt": "evidence: immutable usage ledger; outlives the conversation"}
+    )
     call_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     provider: Mapped[str] = mapped_column(Text, nullable=False)
     model_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -5116,7 +5167,11 @@ class LLMUsageEvent(Base):
     pricing_basis: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     budget_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
     budget_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True, info={"open_vocabulary": True})
-    budget_subject_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_subject_id: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        info={"fk_exempt": "evidence: immutable usage ledger; funder subject id, not budget_subjects.subject_key"},
+    )
     budget_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     attribution_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
     attribution_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True, info={"open_vocabulary": True})
@@ -5933,7 +5988,11 @@ class AgentMcpRun(Base):
         String(36), ForeignKey("agent_mcp_grants.id", ondelete="CASCADE"), nullable=False
     )
     request_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "evidence: caller-supplied MCP conversation id, kept before it resolves and on failed runs"},
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     result: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     lease_owner_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
