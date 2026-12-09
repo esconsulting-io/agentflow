@@ -163,7 +163,7 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentError,
 )
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
+from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import (
     is_supported_model,
@@ -2183,7 +2183,7 @@ async def page_saved_evaluation_question_sets(
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
     context = _evaluation_page_context(current_user, "saved-evaluation-question-sets")
     try:
-        after = decode_timestamp_cursor(cursor, context=context, field="created_at") if cursor is not None else None
+        after = decode_timestamptz_cursor(cursor, context=context, field="created_at") if cursor is not None else None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     items = await EvaluationRunService.page_question_sets(limit=limit + 1, after=after)
@@ -2552,7 +2552,7 @@ async def page_evaluation_runs(
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     context = _evaluation_page_context(current_user, "evaluation-runs")
     try:
-        after = decode_timestamp_cursor(cursor, context=context, field="created_at") if cursor is not None else None
+        after = decode_timestamptz_cursor(cursor, context=context, field="created_at") if cursor is not None else None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     runs, _ = await EvaluationRunService.list_runs(limit=limit + 1, after=after, include_total=False)

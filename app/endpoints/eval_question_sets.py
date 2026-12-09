@@ -158,7 +158,7 @@ def _question_set_revision(value: object) -> datetime | None:
         raise ValueError("expected_updated_at must be an ISO datetime")
     try:
         parsed = datetime.fromisoformat(value)
-        return parsed if parsed.tzinfo is None else parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
     except (ValueError, OverflowError) as exc:
         raise ValueError("expected_updated_at must be a representable ISO datetime") from exc
 

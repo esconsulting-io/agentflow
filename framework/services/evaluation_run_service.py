@@ -94,7 +94,7 @@ from framework.services.evaluation_dataset_sources import (
     read_dataset_question_source,
 )
 from framework.services.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 @dataclass(frozen=True)
@@ -908,7 +908,7 @@ class EvaluationQuestionSetConflictError(ValueError):
 
 
 def _next_question_set_revision(previous: datetime) -> datetime:
-    return max(utc_now_naive(), previous + timedelta(microseconds=1))
+    return max(utc_now_aware(), previous + timedelta(microseconds=1))
 
 
 class EvaluationRunService:
@@ -1199,7 +1199,7 @@ class EvaluationRunService:
         run.status = "running" if active_candidate is not None or active_judge is not None else "completed"
         if run.status == "completed":
             run.active_job_id = None
-        run.updated_at = utc_now_naive()
+        run.updated_at = utc_now_aware()
 
     @staticmethod
     async def count_questions(*, question_set_ids: Sequence[str]) -> int:
@@ -1297,7 +1297,7 @@ class EvaluationRunService:
             if snapshot_questions is None and not question_set_id.startswith("packaged:")
         ]
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         run_id = EvaluationRunService._new_id("eval")
         job_id = EvaluationRunService._new_id("evaljob")
         job_key = f"evaluation:create:{idempotency_key}"
@@ -1667,7 +1667,7 @@ class EvaluationRunService:
 
     @staticmethod
     async def start_candidate_attempt(*, run_id: str, ownership: BatchJobOwnership, attempt_id: str) -> bool:
-        now = utc_now_naive()
+        now = utc_now_aware()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
@@ -1709,7 +1709,7 @@ class EvaluationRunService:
     async def record_candidate_attempt(
         *, run_id: str, ownership: BatchJobOwnership, outcome: EvaluationCandidateAttemptUpdate
     ) -> None:
-        now = utc_now_naive()
+        now = utc_now_aware()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
@@ -1760,7 +1760,7 @@ class EvaluationRunService:
         judge_attempt_id: str,
         judge_contract: EvaluationJudgeContract | None = None,
     ) -> bool:
-        now = utc_now_naive()
+        now = utc_now_aware()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
@@ -1816,7 +1816,7 @@ class EvaluationRunService:
                 raise ValueError("Completed model judges require a conversation")
         if outcome.status != "completed" and (outcome.verdict is not None or outcome.turn_verdicts is not None):
             raise ValueError("Non-completed judge attempts cannot have a verdict")
-        now = utc_now_naive()
+        now = utc_now_aware()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
@@ -1859,7 +1859,7 @@ class EvaluationRunService:
             type(failed_claim_generation) is not int or failed_claim_generation < 0
         ):
             raise ValueError("Failed evaluation claim generation must be a non-negative integer")
-        now = utc_now_naive()
+        now = utc_now_aware()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             if ownership is not None:
@@ -1922,7 +1922,7 @@ class EvaluationRunService:
         Cancelling a cancelled run changes nothing and returns its in-flight conversations again, so a retry
         re-delivers their cancellation. A completed or failed run cannot be cancelled.
         """
-        now = utc_now_naive()
+        now = utc_now_aware()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             job_id = await session.scalar(select(EvaluationRun.active_job_id).where(EvaluationRun.id == run_id))
@@ -1985,7 +1985,7 @@ class EvaluationRunService:
         The worker calls this once it has stopped claiming work and none of its own attempts is in flight, so an
         attempt still ``running`` was left by an earlier worker whose provider call may have been sent.
         """
-        now = utc_now_naive()
+        now = utc_now_aware()
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await EvaluationRunService._require_processing_claim(session, ownership)
@@ -2031,7 +2031,7 @@ class EvaluationRunService:
         if existing_id is not None:
             return existing_id
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         new_attempt_id = EvaluationRunService._new_id("attempt")
         job_id = EvaluationRunService._new_id("evaljob")
         database = await get_database()
@@ -2133,7 +2133,7 @@ class EvaluationRunService:
         if existing is not None:
             return
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         job_id = EvaluationRunService._new_id("evaljob")
         database = await get_database()
         try:
@@ -2263,7 +2263,7 @@ class EvaluationRunService:
         if existing_id is not None:
             return existing_id
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         new_judge_id = EvaluationRunService._new_id("judge")
         job_id = EvaluationRunService._new_id("evaljob")
         database = await get_database()
@@ -2382,7 +2382,7 @@ class EvaluationRunService:
             raise ValueError(f"Evaluation run '{run_id}' has no {_BULK_TARGETS[kind]}")
         await admit(targets)
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         job_id = EvaluationRunService._new_id("evaljob")
         try:
             async with database.async_session_factory() as session, session.begin():
@@ -2743,7 +2743,7 @@ class EvaluationRunService:
             if attempt.status != "running":
                 raise ValueError(f"Evaluation {attempt_type} attempt '{attempt_id}' is not running")
             attempt.conversation_id = conversation_id
-            attempt.updated_at = utc_now_naive()
+            attempt.updated_at = utc_now_aware()
             return run.status != "cancelled"
 
     @staticmethod

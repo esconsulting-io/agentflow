@@ -17,7 +17,7 @@ from framework.database.migration_models import (
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
 from framework.evals.run_builder import turn_rows
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 @dataclass(frozen=True)
@@ -126,7 +126,7 @@ async def create_question_set(
                 raise RuntimeError("The question set create receipt disappeared.")
             return _check_question_set_create_receipt(receipt, fingerprint)
 
-        session.add(_new_question_set_row(question_set_id, owner_user_id, question_set, utc_now_naive()))
+        session.add(_new_question_set_row(question_set_id, owner_user_id, question_set, utc_now_aware()))
     return question_set_id
 
 
@@ -135,7 +135,7 @@ async def create_question_sets(*, owner_user_id: str, question_sets: Sequence[Ev
     if not question_sets or any(not question_set.name or not question_set.questions for question_set in question_sets):
         raise ValueError("Evaluation question sets must contain a name and at least one question")
 
-    now = utc_now_naive()
+    now = utc_now_aware()
     question_set_ids = [new_evaluation_id("question_set") for _ in question_sets]
     async with (await get_database()).async_session_factory() as session, session.begin():
         session.add_all(

@@ -1,6 +1,6 @@
 """Live evaluation continuation survives newer inserts, status changes and deleted anchors."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -19,7 +19,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_evaluation_page_retains_ties_after_insert_delete_and_status_change(processing_tenant):
     db = await get_database()
     actor = authenticated_principal_fixture(user_id=canonical_test_user_id("eval-page"), tenant_name=processing_tenant)
-    stamp = datetime(2026, 11, 1)
+    stamp = datetime(2026, 11, 1, tzinfo=timezone.utc)
     prefix = "page_" + uuid4().hex
     ids = [f"{prefix}_{i}" for i in range(5)]
 
@@ -91,7 +91,7 @@ async def test_evaluation_seek_index_bounds_deep_page_without_changing_rows(proc
     from sqlalchemy import select, text, tuple_
 
     db = await get_database()
-    stamp = datetime(2026, 11, 1)
+    stamp = datetime(2026, 11, 1, tzinfo=timezone.utc)
     owner = canonical_test_user_id("deep-eval-page")
     rows = [
         {
@@ -186,7 +186,10 @@ async def test_saved_question_set_cursor_survives_edit_insert_and_deleted_anchor
             await session.execute(
                 update(EvaluationQuestionSet)
                 .where(EvaluationQuestionSet.id == id)
-                .values(created_at=datetime(2026, 1, 1) + timedelta(seconds=index), updated_at=datetime(2026, 1, 1))
+                .values(
+                    created_at=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=index),
+                    updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                )
             )
     app = FastAPI()
     app.include_router(evals.router, prefix="/api/v1")
@@ -211,7 +214,7 @@ async def test_saved_question_set_cursor_survives_edit_insert_and_deleted_anchor
             await session.execute(
                 update(EvaluationQuestionSet)
                 .where(EvaluationQuestionSet.id == ids[0])
-                .values(name="Edited earlier", updated_at=datetime(2026, 12, 1))
+                .values(name="Edited earlier", updated_at=datetime(2026, 12, 1, tzinfo=timezone.utc))
             )
         next_page = await client.get(path, params={"limit": 2, "cursor": first.json()["next_cursor"]})
         assert next_page.status_code == 200, next_page.text

@@ -166,7 +166,7 @@ async def test_individual_question_save_is_authorized_atomic_and_revision_checke
                 assert rejected.json()["detail"][0]["loc"] == ["body", "expected_updated_at"]
             assert (await client.get(path)).json() == initial
 
-            monkeypatch.setattr(evaluation_run_service, "utc_now_naive", lambda: datetime.fromisoformat(revision))
+            monkeypatch.setattr(evaluation_run_service, "utc_now_aware", lambda: datetime.fromisoformat(revision))
             updated = await client.put(question_path, json=edit)
             assert updated.status_code == 200, updated.text
             accepted = updated.json()

@@ -67,6 +67,14 @@ def decode_timestamp_cursor(
         raise ValueError("Invalid or mismatched listing cursor.") from exc
 
 
+def decode_timestamptz_cursor(
+    cursor: str, *, context: str, field: Literal["created_at", "updated_at"]
+) -> tuple[datetime, str]:
+    """Like ``decode_timestamp_cursor`` but keep the UTC offset, for listings over timestamptz columns (CQ-038)."""
+    instant, row_id = decode_timestamp_cursor(cursor, context=context, field=field)
+    return instant.replace(tzinfo=timezone.utc), row_id
+
+
 def encode_named_cursor(name: str, id: str, *, context: str) -> str:
     return _encode_position({"name": name, "id": id}, context=context, order="name:asc,id:asc")
 

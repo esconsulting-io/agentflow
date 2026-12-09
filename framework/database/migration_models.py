@@ -417,8 +417,10 @@ class EvaluationQuestionSet(Base):
     owner_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     eval_environment: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     questions = orm_relationship(
         "EvaluationQuestionSetItem",
@@ -495,8 +497,10 @@ class EvaluationRun(Base):
     judge_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
     judge_reasoning: Mapped[Any] = mapped_column(JSONB, nullable=False)
     judge_request_overrides: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     questions = orm_relationship(
         "EvaluationQuestion",
@@ -618,8 +622,10 @@ class EvaluationCandidateAttempt(Base):
     error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The 1-based turn whose chat the worker recorded the failure at; null for a completed or never-started attempt.
     failed_turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     question = orm_relationship("EvaluationQuestion", back_populates="candidate_attempts")
     judge_attempts = orm_relationship(
@@ -688,8 +694,10 @@ class EvaluationJudgeAttempt(Base):
     judge_contract: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False
+    )
 
     candidate_attempt = orm_relationship("EvaluationCandidateAttempt", back_populates="judge_attempts")
 
@@ -731,7 +739,7 @@ class EvaluationEnvironmentSession(Base):
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
     __table_args__ = (
