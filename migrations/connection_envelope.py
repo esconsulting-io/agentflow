@@ -62,7 +62,7 @@ def migration_connection_options(database_url: str, *, search_path: Sequence[str
 def create_migration_engine(database_url: str, *, search_path: Sequence[str] = ()) -> Engine:
     """A NullPool engine whose every connection carries the migration envelope."""
     options = migration_connection_options(database_url, search_path=search_path)
-    return create_engine(database_url, poolclass=pool.NullPool, connect_args={"options": options})
+    return create_engine(database_url, poolclass=pool.NullPool, hide_parameters=True, connect_args={"options": options})
 
 
 def offline_session_statements() -> tuple[str, ...]:

@@ -52,6 +52,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-1/HTTPException](#err_1_httpexception) | new HTTPException | ratchet | visitor |
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | ratchet | visitor |
 | [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | ratchet | visitor |
+| [ERR-4/engine-hide-parameters](#err_4_engine_hide_parameters) | database engine that puts bound parameters in exception text | block | visitor |
 | [ERR-4/exception-text-response](#err_4_exception_text_response) | caught exception text in an error response | ratchet | visitor |
 | [ERR-4/exception-text-log](#err_4_exception_text_log) | caught exception text interpolated into a log message | ratchet | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
@@ -2251,6 +2252,40 @@ from framework.error_codes import ErrorCode
 
 def get_thing(thing_id: str) -> None:
     raise ApiError(404, ErrorCode.NOT_FOUND, "missing")
+```
+
+<a id="err_4_engine_hide_parameters"></a>
+
+## ERR-4/engine-hide-parameters: database engine that puts bound parameters in exception text
+
+- Mode: block
+- Detector: visitor in `rules/err_4_engine_hide_parameters.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, migrations/env.py, migrations/connection_envelope.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: Exception text from a database error is logged and sometimes returned. With parameters hidden it names the statement and the failure, never the values.
+- Fix: Pass `hide_parameters=True` to `create_async_engine(...)` / `create_engine(...)`. SQLAlchemy otherwise copies every bound parameter (row content, prompts, tokens) into DBAPIError text, which reaches logs and error reports.
+- Good example in the tree: `framework/database/postgresql.py:242`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import create_engine
+from sqlalchemy.ext.asyncio import create_async_engine
+
+
+def build(url: str):
+    create_async_engine(url, pool_size=5)
+    return create_engine(url, hide_parameters=False)
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy.ext.asyncio import create_async_engine
+
+
+def build(url: str):
+    return create_async_engine(url, pool_size=5, hide_parameters=True)
 ```
 
 <a id="err_4_exception_text_response"></a>
