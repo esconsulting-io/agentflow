@@ -55,7 +55,7 @@ async def test_close_drops_the_responses_client():
 
     await http_client.close_shared_http_client()
 
-    assert http_client._shared_responses_client is None
+    assert http_client.shared_http_pool.responses_client is None
 
 
 async def test_prewarm_skips_when_no_client_installed(caplog):
@@ -76,7 +76,7 @@ async def test_prewarm_issues_head_per_selected_provider(monkeypatch):
 
     fake_client = MagicMock()
     fake_client.head = AsyncMock(side_effect=fake_head)
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
     monkeypatch.setattr(http_client.logger, "info", lambda message, *_, **__: log_messages.append(message))
 
     await http_client.prewarm_provider_connections(providers=["openai", "anthropic"])
@@ -102,7 +102,7 @@ async def test_prewarm_default_warms_all_known_providers():
 
     fake_client = MagicMock()
     fake_client.head = AsyncMock(side_effect=fake_head)
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
 
     await http_client.prewarm_provider_connections()
 
@@ -113,7 +113,7 @@ async def test_prewarm_default_warms_all_known_providers():
 async def test_prewarm_explicit_openrouter_warms_provider():
     fake_client = MagicMock()
     fake_client.head = AsyncMock()
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
 
     await http_client.prewarm_provider_connections(providers=["openrouter"])
 
@@ -131,7 +131,7 @@ async def test_prewarm_tolerates_individual_failures(monkeypatch):
 
     fake_client = MagicMock()
     fake_client.head = AsyncMock(side_effect=fake_head)
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
 
     await http_client.prewarm_provider_connections(providers=["openai", "anthropic"])
     assert fake_client.head.await_count == 2
@@ -143,7 +143,7 @@ async def test_prewarm_enforces_timeout_budget(monkeypatch):
 
     fake_client = MagicMock()
     fake_client.head = AsyncMock(side_effect=slow_head)
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
 
     await http_client.prewarm_provider_connections(
         providers=["openai", "anthropic"],
@@ -179,7 +179,7 @@ async def test_prewarm_does_not_leak_gather_exception_when_cancelled():
 
         fake_client = MagicMock()
         fake_client.head = AsyncMock(side_effect=slow_head)
-        http_client._shared_client = fake_client
+        http_client.shared_http_pool.client = fake_client
 
         prewarm_task = asyncio.create_task(
             http_client.prewarm_provider_connections(providers=["openai", "anthropic"]),
@@ -206,7 +206,7 @@ async def test_prewarm_does_not_leak_gather_exception_when_cancelled():
 async def test_prewarm_skips_unknown_provider_names(monkeypatch):
     fake_client = MagicMock()
     fake_client.head = AsyncMock()
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
 
     await http_client.prewarm_provider_connections(providers=["not-a-real-provider"])
 
@@ -216,12 +216,12 @@ async def test_prewarm_skips_unknown_provider_names(monkeypatch):
 async def test_close_shared_http_client_resets_module_state():
     fake_client = MagicMock()
     fake_client.aclose = AsyncMock()
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
 
     await http_client.close_shared_http_client()
 
     fake_client.aclose.assert_awaited_once()
-    assert http_client._shared_client is None
+    assert http_client.shared_http_pool.client is None
 
 
 async def test_close_shared_http_client_clears_litellm_aclient_session(monkeypatch):
@@ -247,8 +247,8 @@ async def test_close_shared_http_client_clears_litellm_aclient_session(monkeypat
     await http_client.close_shared_http_client()
 
     assert fake_litellm.aclient_session is None
-    assert http_client._shared_client is None
-    assert http_client._installed_litellm_module is None
+    assert http_client.shared_http_pool.client is None
+    assert http_client.shared_http_pool.litellm_module is None
 
 
 async def test_close_shared_http_client_clears_cached_litellm_clients(monkeypatch):
@@ -280,10 +280,10 @@ async def test_close_shared_http_client_is_idempotent():
 async def test_close_shared_http_client_tolerates_aclose_error():
     fake_client = MagicMock()
     fake_client.aclose = AsyncMock(side_effect=RuntimeError("boom"))
-    http_client._shared_client = fake_client
+    http_client.shared_http_pool.client = fake_client
 
     await http_client.close_shared_http_client()
-    assert http_client._shared_client is None
+    assert http_client.shared_http_pool.client is None
 
 
 async def test_install_after_close_clears_litellm_client_cache(monkeypatch):
@@ -338,9 +338,9 @@ async def test_responses_client_is_none_when_litellm_drops_async_http_handler(mo
     monkeypatch.setattr(builtins, "__import__", _hide_async_http_handler)
 
     assert http_client.install_shared_responses_client(fake_litellm) is None
-    assert http_client._shared_responses_client is None
+    assert http_client.shared_http_pool.responses_client is None
     # The chat path is unaffected: the shared httpx is still installed.
-    assert fake_litellm.aclient_session is http_client._shared_client
+    assert fake_litellm.aclient_session is http_client.shared_http_pool.client
 
 
 async def test_responses_handler_does_not_hand_out_the_shared_pool_for_retries():
@@ -357,9 +357,9 @@ async def test_responses_handler_does_not_hand_out_the_shared_pool_for_retries()
     assert handler is not None
     retry_client = handler.create_client(timeout=httpx.Timeout(1.0, connect=1.0), event_hooks=None)
 
-    assert retry_client is not http_client._shared_client
+    assert retry_client is not http_client.shared_http_pool.client
     await retry_client.aclose()
-    assert not http_client._shared_client.is_closed
+    assert not http_client.shared_http_pool.client.is_closed
     await http_client.close_shared_http_client()
 
 
@@ -602,8 +602,8 @@ async def test_sdk_dispatch_configures_transport_and_reuses_native_first_pool(mo
     from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
 
     LiteLLMService()
-    assert http_client._shared_client is None
-    assert http_client._shared_responses_client is None
+    assert http_client.shared_http_pool.client is None
+    assert http_client.shared_http_pool.responses_client is None
     seen = []
 
     async def provider(request):
@@ -652,7 +652,7 @@ async def test_sdk_dispatch_configures_transport_and_reuses_native_first_pool(mo
         monkeypatch.setattr(http_client, "_build_async_client", lambda **_kwargs: client)
         native = chat_adapter_for_model("anthropic/claude-sonnet-4-6")
         assert native.request_client("anthropic/claude-sonnet-4-6") is client
-        assert http_client._shared_responses_client is None
+        assert http_client.shared_http_pool.responses_client is None
         monkeypatch.setattr(litellm_transport.litellm, "request_timeout", -1)
         if operation == "chat":
             adapter = litellm_transport.LiteLLMChatAdapter()
@@ -715,4 +715,4 @@ async def test_startup_prewarm_creates_the_native_pool_without_an_sdk_handler(mo
         await _prewarm_llm_providers()
         assert sent == [("HEAD", "https://fixture.invalid")]
         assert http_client.get_shared_http_client() is client
-        assert http_client._shared_responses_client is None and not client.is_closed
+        assert http_client.shared_http_pool.responses_client is None and not client.is_closed

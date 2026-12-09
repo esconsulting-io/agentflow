@@ -77,7 +77,7 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
     providers_snapshot = plugin_registry.snapshot()
     # Restoring drops any composition an earlier test remembered for another configuration.
     extension_registry.restore(extensions_snapshot)
-    shared_http_client_before = http_client._shared_client
+    shared_http_client_before = http_client.shared_http_pool.client
     application = Application()
     try:
         await application.startup()

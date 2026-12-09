@@ -141,15 +141,32 @@ _DEFAULT_TIMEOUT = 120.0
 _DEFAULT_CONNECT_TIMEOUT = 10.0
 
 
-_shared_client: Any | None = None
-# The ``AsyncHTTPHandler`` handed to the Responses API path as
-# ``client=``. Wraps ``_shared_client``; rebuilt whenever that is.
-_shared_responses_client: Any | None = None
-# Tracks the litellm module ``install_shared_http_client`` was wired
-# against so ``close_shared_http_client`` can null its
-# ``aclient_session`` without an extra import (which would also keep
-# tests using fake litellm modules from polluting the real one).
-_installed_litellm_module: Any | None = None
+class SharedHttpPool:
+    """The process's provider HTTP pool and the LiteLLM bindings wired to it.
+
+    The lifespan owns it: startup installs it and ``close_shared_http_client`` closes it.
+    """
+
+    __slots__ = ("client", "litellm_module", "responses_client")
+
+    def __init__(self) -> None:
+        self.client: Any | None = None
+        # The ``AsyncHTTPHandler`` handed to the Responses API path as ``client=``. Wraps ``client``; rebuilt
+        # whenever that is.
+        self.responses_client: Any | None = None
+        # The litellm module ``install_shared_http_client`` was wired against, so ``close_shared_http_client`` can
+        # null its ``aclient_session`` without an extra import (which would also keep tests using fake litellm
+        # modules from polluting the real one).
+        self.litellm_module: Any | None = None
+
+    def reset(self) -> None:
+        """Drop all state without closing anything (tests)."""
+        self.client = None
+        self.responses_client = None
+        self.litellm_module = None
+
+
+shared_http_pool = SharedHttpPool()
 
 
 def _http2_available() -> bool:
@@ -191,57 +208,57 @@ async def create_public_resource_session() -> aiohttp.ClientSession:
 
 def get_shared_http_client() -> Any:
     """Acquire the native HTTP pool and repair SDK bindings only when previously installed."""
-    global _shared_client
+    pool = shared_http_pool
     # Real ``httpx.AsyncClient`` exposes ``is_closed`` (False while live,
     # True after ``aclose()``). Default to False so anything without the
     # attribute (test fakes, exotic shims) is treated as live and the
     # idempotent fast path still wins.
-    if _shared_client is not None and not getattr(_shared_client, "is_closed", False):
-        return _shared_client
+    if pool.client is not None and not getattr(pool.client, "is_closed", False):
+        return pool.client
 
-    if _shared_client is not None and _installed_litellm_module is not None:
+    if pool.client is not None and pool.litellm_module is not None:
         # Previous client was closed under us. Drop LiteLLM's cached
         # ``AsyncOpenAI`` instances so the next call constructs a new
         # one against the fresh httpx; otherwise the cached instance
         # keeps returning ``RuntimeError: Cannot send a request, as
         # the client has been closed.``
-        cache = getattr(_installed_litellm_module, "in_memory_llm_clients_cache", None)
+        cache = getattr(pool.litellm_module, "in_memory_llm_clients_cache", None)
         cache_dict = getattr(cache, "cache_dict", None) if cache else None
         if isinstance(cache_dict, dict):
             cache_dict.clear()
             logger.info("Cleared LiteLLM in-memory client cache after stale shared HTTP client")
-        _shared_client = None
+        pool.client = None
 
     http2_enabled = _http2_available()
     if not http2_enabled:
         logger.warning("Shared provider HTTP client falling back to HTTP/1.1 because 'h2' is not installed")
 
     try:
-        _shared_client = _build_async_client(http2=http2_enabled)
+        pool.client = _build_async_client(http2=http2_enabled)
     except ImportError:
         logger.warning("Shared provider HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed")
-        _shared_client = _build_async_client(http2=False)
+        pool.client = _build_async_client(http2=False)
         http2_enabled = False
 
-    if _installed_litellm_module is not None:
-        _installed_litellm_module.aclient_session = _shared_client
+    if pool.litellm_module is not None:
+        pool.litellm_module.aclient_session = pool.client
 
     logger.info(
         f"Shared provider HTTP client initialized (http2={http2_enabled}, keepalive={_DEFAULT_KEEPALIVE}, "
         f"max_conn={_DEFAULT_MAX_CONNECTIONS})",
     )
-    return _shared_client
+    return pool.client
 
 
 def install_shared_http_client(litellm_module: Any = None) -> Any:
     """Bind the current pool to the LiteLLM transport, including after native-first startup."""
-    global _installed_litellm_module
+    pool = shared_http_pool
     if litellm_module is None:
         import litellm as litellm_module
 
     client = get_shared_http_client()
     litellm_module.aclient_session = client
-    _installed_litellm_module = litellm_module
+    pool.litellm_module = litellm_module
     return client
 
 
@@ -267,14 +284,14 @@ def install_shared_responses_client(litellm_module: Any) -> Any | None:
     ``AsyncHTTPHandler``, which leaves the Responses path on LiteLLM's own
     default client rather than failing the request.
     """
-    global _shared_responses_client
+    pool = shared_http_pool
 
     shared = install_shared_http_client(litellm_module)
     # Identity, not liveness: ``install_shared_http_client`` rebuilds the
     # httpx when the old one was closed under us, and the handler must
     # follow it rather than keep serving the dead pool.
-    if _shared_responses_client is not None and _shared_responses_client.client is shared:
-        return _shared_responses_client
+    if pool.responses_client is not None and pool.responses_client.client is shared:
+        return pool.responses_client
 
     try:
         from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
@@ -291,10 +308,10 @@ def install_shared_responses_client(litellm_module: Any) -> Any | None:
     # never happens for the discarded one.
     handler = AsyncHTTPHandler(timeout=httpx.Timeout(_DEFAULT_TIMEOUT, connect=_DEFAULT_CONNECT_TIMEOUT))
     handler.client = shared
-    _shared_responses_client = handler
+    pool.responses_client = handler
 
     logger.info("LiteLLM Responses API HTTP client bound to the shared connection pool")
-    return _shared_responses_client
+    return pool.responses_client
 
 
 async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
@@ -324,7 +341,7 @@ async def prewarm_provider_connections(
     """Issue cheap TLS-handshake-only requests to each provider so the
     connection pool is warm before the first user request lands.
 
-    Warms both LiteLLM call paths, because both run on ``_shared_client``:
+    Warms both LiteLLM call paths, because both run on the shared pool's client:
     the chat path via ``litellm.aclient_session`` and the Responses path
     via the ``AsyncHTTPHandler`` ``install_shared_responses_client``
     binds to that same httpx.
@@ -339,7 +356,8 @@ async def prewarm_provider_connections(
             (e.g. ``[\"openai\", \"anthropic\"]``). Defaults to all.
         timeout_total: Cap on total wait across all prewarm tasks.
     """
-    if _shared_client is None:
+    client = shared_http_pool.client
+    if client is None:
         logger.debug("Skipping prewarm: shared HTTP client not installed")
         return
 
@@ -349,7 +367,7 @@ async def prewarm_provider_connections(
         url = _PROVIDER_BASE_URLS.get(provider)
         if not url:
             continue
-        tasks.append(asyncio.create_task(_warm_single_provider(_shared_client, url, provider)))
+        tasks.append(asyncio.create_task(_warm_single_provider(client, url, provider)))
 
     if not tasks:
         return
@@ -403,11 +421,11 @@ async def close_shared_http_client() -> None:
     it after close (test harnesses, hot-reload edge cases) doesn't get
     a dead handle. The next install reattaches a fresh httpx.
     """
-    global _shared_client, _shared_responses_client, _installed_litellm_module
-    if _shared_client is None:
+    pool = shared_http_pool
+    if pool.client is None:
         return
     try:
-        await _shared_client.aclose()
+        await pool.client.aclose()
     except Exception as e:  # noqa: BLE001 — tolerate any close error
         logger.debug(f"Shared HTTP client close raised: {e}")
     finally:
@@ -415,30 +433,27 @@ async def close_shared_http_client() -> None:
         # ``aclient_session``. Clearing only the module-level handle is not
         # enough: a same-process restart or hot reload can otherwise retrieve
         # an AsyncOpenAI still bound to this now-closed pool.
-        if _installed_litellm_module is not None:
-            cache = getattr(_installed_litellm_module, "in_memory_llm_clients_cache", None)
+        if pool.litellm_module is not None:
+            cache = getattr(pool.litellm_module, "in_memory_llm_clients_cache", None)
             if cache is not None:
                 try:
                     cache.flush_cache()
                     logger.info("Cleared LiteLLM in-memory client cache during shared HTTP client shutdown")
                 except Exception as e:  # noqa: BLE001 — cache cleanup must not block shutdown
                     logger.debug(f"Could not clear LiteLLM in-memory client cache: {e}")
-        _shared_client = None
+        pool.client = None
         # The Responses handler is a wrapper over the httpx just closed;
         # dropping it here is the whole cleanup (closing it again would
         # re-close the same client).
-        _shared_responses_client = None
-        if _installed_litellm_module is not None:
+        pool.responses_client = None
+        if pool.litellm_module is not None:
             try:
-                _installed_litellm_module.aclient_session = None
+                pool.litellm_module.aclient_session = None
             except Exception as e:  # noqa: BLE001 — best-effort clear
                 logger.debug(f"Could not clear litellm.aclient_session: {e}")
-            _installed_litellm_module = None
+            pool.litellm_module = None
 
 
 def _reset_for_testing() -> None:
     """Test helper: drop all module state."""
-    global _shared_client, _shared_responses_client, _installed_litellm_module
-    _shared_client = None
-    _shared_responses_client = None
-    _installed_litellm_module = None
+    shared_http_pool.reset()

@@ -733,8 +733,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M80-closed-provider-client",
         "framework/llm/http_client.py",
-        '_shared_client is not None and not getattr(_shared_client, "is_closed", False)',
-        "_shared_client is not None",
+        'pool.client is not None and not getattr(pool.client, "is_closed", False)',
+        "pool.client is not None",
         "After the OpenAI SDK closes the shared pool, every later provider request fails on the dead client.",
         (
             "tests/component/llm/test_http_transport.py::test_pool_closed_by_the_openai_sdk_is_replaced_before_the_next_request",
