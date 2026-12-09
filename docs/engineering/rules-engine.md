@@ -44,8 +44,9 @@ The engine loads every `rules/*.py` whose name does not start with `_`; `rules/_
 | `Script(run)` | whole-repo facts: import graphs, ORM metadata, migrations, registries | once per run; findings may key on non-files (`table.column`, a module) |
 | `External(job, command)` | dynamic checks that need their own CI job (cold imports, load budgets) | not in `make rules`; `--rule ID` runs `command`; `--explain` documents it |
 
-The engine parses each file once and shares the tree (`file.of(ast.Call)` indexes nodes by type); large runs fork
-across CPUs. The whole tree takes a few seconds.
+The engine parses each file once and shares the tree (`file.of(ast.Call)` indexes nodes by type); large runs spread
+across CPUs in spawned workers, never forked ones, so a threaded caller (pytest with ddtrace) cannot deadlock them.
+The whole tree takes a few seconds.
 
 **Pattern engine: ast-grep.** Rules should be readable by whoever reviews them. An ast-grep pattern is written in
 Python syntax with metavariables (`HTTPException($$$, detail=str($E))`), supports relational rules (`inside`, `has`,

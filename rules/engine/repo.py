@@ -101,6 +101,10 @@ class Repo:
             ):
                 self._sources[path] = SourceFile(path, text)
 
+    def cached_sources(self) -> dict[str, str]:
+        """The text of every source read or added so far, by path."""
+        return {path: file.source for path, file in self._sources.items()}
+
     def add_source(self, path: str, text: str) -> None:
         """Serve ``text`` for ``path`` without reading disk (fixtures, tests)."""
         self._sources[path] = SourceFile(path, text)

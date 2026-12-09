@@ -10,6 +10,7 @@ from dataclasses import replace
 import importlib
 import json
 import multiprocessing
+from multiprocessing.context import SpawnContext
 import os
 from pathlib import Path
 import re
@@ -253,29 +254,53 @@ def _check_one(repo: Repo, path: str, rules: list[Rule]) -> list[Finding]:
     return found
 
 
-_FORK_STATE: tuple[Repo, dict[str, list[Rule]]] | None = None
+# Worker state, set once per pool worker by ``_init_worker``.
+_WORKER: tuple[Repo, dict[str, Rule]] | None = None
 
 
-def _check_chunk(paths: list[str]) -> list[Finding]:
-    assert _FORK_STATE is not None
-    repo, by_file = _FORK_STATE
-    return [finding for path in paths for finding in _check_one(repo, path, by_file[path])]
+def pool_context() -> SpawnContext:
+    """Pool workers are spawned, never forked. ``fork`` copies a process that pytest plugins (ddtrace's native
+    telemetry runtime among them) have filled with threads, and on macOS ``fork()`` itself can hang for good in a
+    plugin's at-fork handler. A spawned worker starts a fresh interpreter, imports the rules and reads the files."""
+    return multiprocessing.get_context("spawn")
+
+
+def _init_worker(root: Path) -> None:
+    global _WORKER
+    _WORKER = (Repo(root), load_rules())
+
+
+def _check_chunk(chunk: list[tuple[str, list[str], str | None]]) -> list[Finding]:
+    """``chunk``: (path, rule ids, the parent's cached source or None to read the file)."""
+    assert _WORKER is not None
+    repo, rules = _WORKER
+    found: list[Finding] = []
+    for path, rule_ids, source in chunk:
+        if source is not None:
+            repo.add_source(path, source)
+        found.extend(_check_one(repo, path, [rules[rule_id] for rule_id in rule_ids]))
+    return found
+
+
+def _catalog_rules(rules: Iterable[Rule]) -> bool:
+    """Whether every rule is the one ``rules/`` declares, so a spawned worker can load it by id."""
+    catalog = load_rules()
+    return all(catalog.get(rule.id) == rule for rule in rules)
 
 
 def _check_files(repo: Repo, paths: list[str], by_file: dict[str, list[Rule]]) -> list[Finding]:
-    """Parse each file once and run its rules. Large runs fan out to forked workers (parsing dominates)."""
-    global _FORK_STATE
+    """Parse each file once and run its rules. Large runs fan out to spawned workers (parsing dominates)."""
     workers = min(os.cpu_count() or 1, 8)
-    if len(paths) < 200 or workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
+    used = {rule.id: rule for rules in by_file.values() for rule in rules}.values()
+    if len(paths) < 200 or workers < 2 or not _catalog_rules(used):
         repo.preload(paths)
         return [finding for path in paths for finding in _check_one(repo, path, by_file[path])]
-    chunks = [paths[index :: workers * 4] for index in range(workers * 4)]
-    _FORK_STATE = (repo, by_file)
-    try:
-        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
-            return [finding for chunk in pool.map(_check_chunk, chunks) for finding in chunk]
-    finally:
-        _FORK_STATE = None
+    cached = repo.cached_sources()
+    items = [(path, [rule.id for rule in by_file[path]], cached.get(path)) for path in paths]
+    chunks = [items[index :: workers * 4] for index in range(workers * 4)]
+    pool = ProcessPoolExecutor(workers, mp_context=pool_context(), initializer=_init_worker, initargs=(repo.root,))
+    with pool:
+        return [finding for chunk in pool.map(_check_chunk, chunks) for finding in chunk]
 
 
 def collect(repo: Repo, rules: list[Rule], paths: set[str] | None = None, *, scripts: bool = True) -> list[Finding]:
