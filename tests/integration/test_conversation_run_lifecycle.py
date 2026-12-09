@@ -843,7 +843,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 await (await get_database()).delete_conversation(owned_conversation.id)
             set_auth_principal(previous_principal)
         return
-    actual_prepare = sub_agent_start_service._prepare_agent_chat_run
+    actual_prepare = sub_agent_start_service.prepare_agent_chat_run
     observed = []
     error_rows_before_finalization = []
 
@@ -865,7 +865,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
             raise RuntimeError("required preparation failed before model dispatch")
         return await actual_prepare(**kwargs)
 
-    monkeypatch.setattr(sub_agent_start_service, "_prepare_agent_chat_run", observe_actual_preparation)
+    monkeypatch.setattr(sub_agent_start_service, "prepare_agent_chat_run", observe_actual_preparation)
 
     if outcome == "preparation_failure":
         actual_finalize = ConversationService.finalize_run

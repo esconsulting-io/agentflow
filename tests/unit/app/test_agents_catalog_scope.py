@@ -44,7 +44,7 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
     monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     assert await listed(principal) == [agent_id]
-    _settings, admitted = await execution._init_authenticated_request(
+    _settings, admitted = await execution.init_authenticated_request(
         current_user=principal,
         credentials=None,
         agent_id=agent_id,
@@ -82,5 +82,5 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as denied:
-        await execution._init_authenticated_request(current_user=scoped, credentials=None, agent_id=agent_id)
+        await execution.init_authenticated_request(current_user=scoped, credentials=None, agent_id=agent_id)
     assert denied.value.status_code == 404

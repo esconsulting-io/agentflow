@@ -115,7 +115,7 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
 
     timings: dict[str, float] = {}
-    user_settings, agent = await execution._init_authenticated_request(
+    user_settings, agent = await execution.init_authenticated_request(
         current_user=principal,
         credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials="request-jwt"),
         agent_id="main-agent-id",
@@ -163,7 +163,7 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
 
-    settings, _agent = await execution._init_authenticated_request(
+    settings, _agent = await execution.init_authenticated_request(
         current_user=principal, credentials=None, agent_id="main-agent-id"
     )
 
@@ -202,7 +202,7 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
 
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
     for request_number in (1, 2):
-        await execution._init_authenticated_request(current_user=_principal(), credentials=None, agent_id="agent-id")
+        await execution.init_authenticated_request(current_user=_principal(), credentials=None, agent_id="agent-id")
         # Prompt preparation runs in the parent context after gather returns.
         await availability.get_integration_availability("perplexity", tenant_id="contoso")
         assert provider_read.await_count == request_number
@@ -250,7 +250,7 @@ async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: p
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
 
     with pytest.raises(HTTPException) as exc_info:
-        await execution._init_authenticated_request(
+        await execution.init_authenticated_request(
             current_user=principal,
             credentials=None,
             agent_id="agent-1",

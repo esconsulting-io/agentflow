@@ -21,7 +21,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
+from app.endpoints.chat_preparation import reserve_seq_and_persist_user_message
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import llm_evaluator, prompt_block
 from framework.guardrails.catalog import assign_agent_guardrail
@@ -62,7 +62,7 @@ async def _block_verdict(**_kwargs: Any) -> GuardrailModelResponse:
 
 async def _user_message(conversation_id: str, content: str) -> tuple[str, int]:
     message_id = f"msg_{uuid.uuid4().hex[:12]}"
-    await _reserve_seq_and_persist_user_message(
+    await reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         message_id=message_id,
         content=content,

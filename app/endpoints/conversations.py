@@ -31,7 +31,7 @@ from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_response import ArtifactResponse, artifacts_to_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
+from app.endpoints.chat_preparation import reserve_seq_and_persist_user_message
 from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
 from app.endpoints.conversation_cursor import (
     conversation_cursor_context,
@@ -3384,7 +3384,7 @@ async def add_conversation_message(
     tag_span("conversation_id", conversation_id)
 
     message_id = payload.message_id or build_call_id("msg")
-    await _reserve_seq_and_persist_user_message(
+    await reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         content=payload.content,
         message_id=message_id,

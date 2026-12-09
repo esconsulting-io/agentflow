@@ -17,7 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
+from app.endpoints.chat_preparation import reserve_seq_and_persist_user_message
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import close_database, get_database, set_current_tenant
@@ -49,7 +49,7 @@ async def bound_session_tenant() -> AsyncIterator[str]:
 async def persist_user_message(conversation_id: str, content: str) -> tuple[str, int]:
     """Persist a visible user message the way the chat route does; returns its id and seq."""
     message_id = f"msg_{uuid.uuid4().hex[:12]}"
-    await _reserve_seq_and_persist_user_message(
+    await reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         message_id=message_id,
         content=content,

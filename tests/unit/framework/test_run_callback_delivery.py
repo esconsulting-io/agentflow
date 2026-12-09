@@ -831,7 +831,7 @@ async def test_a_registered_callback_returns_accepted_run_without_waiting_for_th
     lifecycle.run_id = "run-1"
     lifecycle.runtime_call_id = "root-1"
 
-    response = await execution_mod._execute_prepared_run(
+    response = await execution_mod.execute_prepared_run(
         delivery=agent_turn_http_response if http_delivery else None,
         lifecycle=lifecycle,
         conversation_id="conv-1",
@@ -879,7 +879,7 @@ async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
     lifecycle.run_id = "run-1"
     lifecycle.runtime_call_id = "root-1"
 
-    response = await execution_mod._execute_prepared_run(
+    response = await execution_mod.execute_prepared_run(
         lifecycle=lifecycle,
         conversation_id="conv-1",
         message_id="msg-1",
@@ -919,7 +919,7 @@ async def test_a_turn_without_a_callback_still_blocks_for_its_answer(
     lifecycle.run_id = "run-1"
     lifecycle.runtime_call_id = "root-1"
 
-    response = await execution_mod._execute_prepared_run(
+    response = await execution_mod.execute_prepared_run(
         lifecycle=lifecycle,
         conversation_id="conv-1",
         message_id="msg-1",

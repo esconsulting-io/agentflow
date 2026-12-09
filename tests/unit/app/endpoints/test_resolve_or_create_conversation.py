@@ -1,4 +1,4 @@
-"""Direct coverage for ``_resolve_or_create_conversation``.
+"""Direct coverage for ``resolve_or_create_conversation``.
 
 The chat / direct-tool / direct-sub-agent endpoints all funnel through this
 helper. The continuation-vs-creation policy is load-bearing for the new
@@ -54,7 +54,7 @@ async def test_continuation_returns_existing_conversation(monkeypatch):
     monkeypatch.setattr(execution_module.ConversationService, "get_conversation", get_conversation_mock)
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
-    was_created, conversation = await execution_module._resolve_or_create_conversation(
+    was_created, conversation = await execution_module.resolve_or_create_conversation(
         requested_conversation_id="conv_abc12345",
         current_user=_user(),
         agent_id="MainAgent",
@@ -79,7 +79,7 @@ async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enable
         AsyncMock(return_value=existing),
     )
 
-    result = await execution_module._resolve_or_create_conversation(
+    result = await execution_module.resolve_or_create_conversation(
         requested_conversation_id="conv_abc12345",
         current_user=_user(),
         agent_id="MainAgent",
@@ -105,7 +105,7 @@ async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatc
     )
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -132,7 +132,7 @@ async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -160,7 +160,7 @@ async def test_experiment_conversation_rejects_continuation_as_read_only(monkeyp
     )
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_eval123",
             current_user=_user(),
             agent_id="EvaluationJudgeAgent",
@@ -918,7 +918,7 @@ async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -943,7 +943,7 @@ async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monk
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -966,7 +966,7 @@ async def test_continuation_rejects_unscoped_conversation(monkeypatch):
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -989,7 +989,7 @@ async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -1010,7 +1010,7 @@ async def test_continuation_with_unknown_id_raises_404(monkeypatch):
     )
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_unknown123",
             current_user=_user(),
             agent_id="MainAgent",
@@ -1036,7 +1036,7 @@ async def test_agent_lab_continuation_rejects_non_lane_conversation_with_400(mon
     )
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -1062,7 +1062,7 @@ async def test_existing_agent_lab_session_rejects_non_agent_lab_continuation_wit
     )
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
@@ -1097,7 +1097,7 @@ async def test_existing_historical_agent_lab_lane_cannot_be_reused_for_execution
     monkeypatch.setattr("app.agent_lab_sessions.require_writable_agent_lab_conversation", guard)
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id="conv_lane123",
             current_user=_user(),
             agent_id="MainAgent",
@@ -1120,7 +1120,7 @@ async def test_creation_with_origin_id_dedups_via_origin_lookup(monkeypatch):
     )
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
-    was_created, conversation = await execution_module._resolve_or_create_conversation(
+    was_created, conversation = await execution_module.resolve_or_create_conversation(
         requested_conversation_id=None,
         current_user=_user(),
         agent_id="MainAgent",
@@ -1151,7 +1151,7 @@ async def test_origin_dedup_rejects_wrong_agent_scope(monkeypatch):
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
     with pytest.raises(HTTPException) as exc:
-        await execution_module._resolve_or_create_conversation(
+        await execution_module.resolve_or_create_conversation(
             requested_conversation_id=None,
             current_user=_user(),
             agent_id="MainAgent",
@@ -1181,7 +1181,7 @@ async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monke
     monkeypatch.setattr(execution_module.ConversationService, "sync_context_refs", sync_refs_mock)
     monkeypatch.setattr(execution_module, "require_conversation_access", access_mock)
 
-    was_created, conversation = await execution_module._resolve_or_create_conversation(
+    was_created, conversation = await execution_module.resolve_or_create_conversation(
         requested_conversation_id=None,
         current_user=_user(),
         agent_id="MainAgent",
@@ -1242,7 +1242,7 @@ async def test_origin_dedup_syncs_empty_context_refs_when_explicit(monkeypatch):
     monkeypatch.setattr(execution_module.ConversationService, "sync_context_refs", sync_refs_mock)
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
-    was_created, conversation = await execution_module._resolve_or_create_conversation(
+    was_created, conversation = await execution_module.resolve_or_create_conversation(
         requested_conversation_id=None,
         current_user=_user(),
         agent_id="MainAgent",
@@ -1264,7 +1264,7 @@ async def test_creation_without_origin_id_calls_plain_create(monkeypatch):
     create_mock = AsyncMock(return_value=fresh)
     monkeypatch.setattr(execution_module.ConversationService, "create_conversation", create_mock)
 
-    was_created, conversation = await execution_module._resolve_or_create_conversation(
+    was_created, conversation = await execution_module.resolve_or_create_conversation(
         requested_conversation_id=None,
         current_user=_user(),
         agent_id="MainAgent",

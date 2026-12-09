@@ -1909,8 +1909,8 @@ def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_1")),
         ),
-        patch("app.endpoints.chat_preparation._reserve_seq_and_persist_user_message", new=persist_mock),
-        patch("app.endpoints.conversations._reserve_seq_and_persist_user_message", new=persist_mock),
+        patch("app.endpoints.chat_preparation.reserve_seq_and_persist_user_message", new=persist_mock),
+        patch("app.endpoints.conversations.reserve_seq_and_persist_user_message", new=persist_mock),
         patch.object(conversations.ConversationService, "get_conversation_part", new=get_part_mock),
     ):
         response = client.post(

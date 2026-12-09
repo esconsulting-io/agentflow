@@ -99,7 +99,7 @@ class _DetachedRunIdleWatchdog:
     existing detached consumer turns the flipped token into the normal
     terminal/cancellation event and durable finalization.
 
-    The watchdog is owned by ``_consume_detached_chat_stream``: registered
+    The watchdog is owned by ``consume_detached_chat_stream``: registered
     when consumption starts and force-removed in its ``finally``, so a run
     that finishes (normally or cancelled) never leaves a dangling task —
     neither the inactivity poll nor the ceiling task — and its Redis state is
@@ -254,7 +254,7 @@ _idle_watchdogs = _IdleWatchdogs()
 _DETACHED_RUN_IDLE_WATCHDOGS_LOCK = asyncio.Lock()
 
 
-async def _register_detached_run_watchdog(root_call_id: str) -> _DetachedRunIdleWatchdog:
+async def register_detached_run_watchdog(root_call_id: str) -> _DetachedRunIdleWatchdog:
     """Create the idle watchdog for a detached run before consumption starts."""
     watchdog = _DetachedRunIdleWatchdog(
         root_call_id,
@@ -267,7 +267,7 @@ async def _register_detached_run_watchdog(root_call_id: str) -> _DetachedRunIdle
     return watchdog
 
 
-async def _finish_detached_run_watchdog(root_call_id: str) -> None:
+async def finish_detached_run_watchdog(root_call_id: str) -> None:
     """Remove and disarm the idle watchdog when a detached run terminates."""
     async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
         watchdog = _idle_watchdogs.by_root.pop(root_call_id, None)
@@ -467,7 +467,7 @@ def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]
     }
 
 
-async def _consume_detached_chat_stream(
+async def consume_detached_chat_stream(
     *,
     event_generator: Any,
     relay: _DetachedSseRelay,
@@ -513,7 +513,7 @@ async def _consume_detached_chat_stream(
             conversation_run_id=conversation_run_id,
             schedule_memory=schedule_memory,
             note_progress_func=detached_run_note_progress,
-            finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
+            finish_watchdog=lambda: finish_detached_run_watchdog(root_call_id),
             error_event_factory=_detached_stream_error_payload,
             budget_warning_func=_project_budget_warning,
         )
@@ -557,7 +557,7 @@ async def start_detached_agent_events(
 
     Immediate-consume callers (direct tool / sub-agent / non-stream-stream
     chat tail) pass a ``run_detached`` that invokes
-    ``_consume_detached_chat_stream`` over an already-built ``event_generator``;
+    ``consume_detached_chat_stream`` over an already-built ``event_generator``;
     passing that generator here lets the setup-failure path ``aclose`` it.
     Preflight callers (chat stream) build their generator *inside*
     ``run_detached`` and pass no ``event_generator`` — there is nothing to
@@ -565,7 +565,7 @@ async def start_detached_agent_events(
     """
     # Register the idle watchdog before creating the relay so the relay's attach
     # path can find it and the never-attached fast path cannot arm early.
-    await _register_detached_run_watchdog(root_call_id)
+    await register_detached_run_watchdog(root_call_id)
     try:
         redis = await get_shared_redis() if tenant_name else None
         journal = (
@@ -603,7 +603,7 @@ async def start_detached_agent_events(
     except BaseException:
         if sse_lease is not None:
             sse_lease.release()
-        await _finish_detached_run_watchdog(root_call_id)
+        await finish_detached_run_watchdog(root_call_id)
         if event_generator is not None and hasattr(event_generator, "aclose"):
             with contextlib.suppress(Exception):
                 await event_generator.aclose()
@@ -629,7 +629,7 @@ async def _finish_preflight_detached_stream(
                 )
     finally:
         await relay.finish()
-        await _finish_detached_run_watchdog(root_call_id)
+        await finish_detached_run_watchdog(root_call_id)
 
 
 async def _fail_preflight_detached_stream(

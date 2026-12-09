@@ -223,7 +223,7 @@ async def _chat_continues(conversation_id: str, leaf: ScopeRef) -> ConversationD
     )
     principal = await execution_principal.get_execution_principal(request, _admin())
     execution._set_resolved_request_tool_context(current_user=principal, credentials=None, is_tenant_admin=True)  # noqa: SLF001
-    result = await execution._resolve_or_create_conversation(  # noqa: SLF001
+    result = await execution.resolve_or_create_conversation(  # noqa: SLF001
         requested_conversation_id=conversation_id,
         current_user=principal,
         agent_id=_AGENT_ID,

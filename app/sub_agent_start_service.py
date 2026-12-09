@@ -12,18 +12,12 @@ from sqlalchemy.exc import IntegrityError
 from app.agent_start_service import (
     _ROOT_TURN_BUSY_RETRY_AFTER_SECONDS,
     _acquire_request_lock_and_slot,
-    _apply_agent_defaults,
-    _build_runtime_kwargs,
-    _complete_tool_preflight_and_origin_sync,
     _conversation_creation_payload_from_request,
     _error_info,
-    _execute_prepared_run,
     _ExecutionLifecycle,
     _existing_chat_turn_response,
     _fail_unhanded_chat_turn,
-    _guard_conversation_turn_serialization,
     _http_exception_message,
-    _init_authenticated_request,
     _is_duplicate_user_message_error,
     _managed_access_grant_sources_for_request,
     _prepare_tool_preflight,
@@ -31,19 +25,25 @@ from app.agent_start_service import (
     _reload_chat_conversation_for_turn,
     _request_needs_conversation_turn_serialization,
     _request_needs_tool_validation,
-    _resolve_or_create_conversation,
     _resolve_origin_conversation_before_sync,
     _serialized_chat_run,
     _settle_regenerated_turn,
     _stage_existing_origin_sync,
     _tool_preflight_before_conversation_create,
     _ToolPreflightState,
+    apply_agent_defaults,
+    build_runtime_kwargs,
+    complete_tool_preflight_and_origin_sync,
+    execute_prepared_run,
+    guard_conversation_turn_serialization,
+    init_authenticated_request,
+    resolve_or_create_conversation,
 )
 from app.api_errors import ApiError
 from app.endpoints.agent_lab_dispatch import require_agent_lab_credentials, require_agent_lab_dispatch
 from app.endpoints.chat_preparation import (
-    _prepare_agent_chat_run,
     admit_agent_chat_input,
+    prepare_agent_chat_run,
 )
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
@@ -127,7 +127,7 @@ async def start_sub_agent(
         )
         if request.retry_failed_turn:
             raise HTTPException(status_code=422, detail="Failed-turn retry is supported only by the chat endpoint.")
-        user_settings, agent = await _init_authenticated_request(
+        user_settings, agent = await init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
             agent_id=id,
@@ -251,7 +251,7 @@ async def start_sub_agent(
                 state=tool_preflight,
             )
         else:
-            resolve_result = await _resolve_or_create_conversation(
+            resolve_result = await resolve_or_create_conversation(
                 requested_conversation_id=requested_conversation_id,
                 current_user=current_user,
                 agent_id=sub_agent_db_id,
@@ -308,7 +308,7 @@ async def start_sub_agent(
             is_new_conversation=is_new_conversation,
             origin_id=origin_id,
         ):
-            await _guard_conversation_turn_serialization(
+            await guard_conversation_turn_serialization(
                 lifecycle=lifecycle,
                 current_user=current_user,
                 conversation_id=conversation_id,
@@ -316,7 +316,7 @@ async def start_sub_agent(
             )
 
         # Direct runs have no accepted-event split, but use the same serialized snapshot contract as chat.
-        await _complete_tool_preflight_and_origin_sync(
+        await complete_tool_preflight_and_origin_sync(
             conversation,
             state=tool_preflight,
             tool_catalog=sub_agent,
@@ -329,7 +329,7 @@ async def start_sub_agent(
             managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         )
 
-        _apply_agent_defaults(request, user_settings, sub_agent)
+        apply_agent_defaults(request, user_settings, sub_agent)
 
         if request.memory_policy is None:  # the agent defaults just resolved it; set_memory_policy raised the same
             raise TypeError("memory policy must be a MemoryPolicy")
@@ -385,7 +385,7 @@ async def start_sub_agent(
                 message_id=message_id,
                 root_call_id=lifecycle.runtime_call_id,
             )
-            turn_lease = await _adopt_direct_root(
+            turn_lease = await adopt_direct_root(
                 lifecycle,
                 current_user,
                 conversation_id,
@@ -404,7 +404,7 @@ async def start_sub_agent(
                     current_user=current_user,
                     agent_id=sub_agent_db_id,
                 )
-            prepared_run = await _prepare_agent_chat_run(
+            prepared_run = await prepare_agent_chat_run(
                 request=request,
                 current_user=current_user,
                 agent=sub_agent,
@@ -453,7 +453,7 @@ async def start_sub_agent(
             return response
         if tool_preflight.approval_policy_context is not None:
             prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
-        kwargs = _build_runtime_kwargs(
+        kwargs = build_runtime_kwargs(
             request,
             user_id=current_user.user_id,
             show_reasoning=user_settings["general"]["showReasoning"],
@@ -517,7 +517,7 @@ async def start_sub_agent(
         ) -> dict[str, Any]:
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
 
-        return await _execute_prepared_run(
+        return await execute_prepared_run(
             delivery=delivery,
             lifecycle=lifecycle,
             conversation_id=conversation_id,
@@ -574,7 +574,7 @@ async def start_sub_agent(
         await lifecycle.release_lock_if_unhanded()
 
 
-async def _adopt_direct_root(
+async def adopt_direct_root(
     lifecycle: _ExecutionLifecycle,
     current_user: AuthenticatedPrincipal,
     conversation_id: str,

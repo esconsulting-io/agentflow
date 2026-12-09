@@ -157,7 +157,7 @@ if TYPE_CHECKING:
 _GATHER_TIMEOUT_CONTEXT_REFS = 8.0
 
 
-_GATHER_TIMEOUT_KB_SEARCH = 10.0
+GATHER_TIMEOUT_KB_SEARCH = 10.0
 
 
 _GATHER_TIMEOUT_CONTEXT_BLOCKS = CONTEXT_BLOCKS_TIMEOUT_SECONDS
@@ -606,16 +606,16 @@ async def _persist_user_message(
         raise
 
 
-async def _reserve_seq_and_persist_user_message(
+async def reserve_seq_and_persist_user_message(
     *,
     conversation_id: str | None,
     message_id: str | None,
     content: str,
     log_label: str,
     root_call_id: str | None = None,
-    user_turn_metadata: dict[str, Any] | None = None,
-    extra_metadata: dict[str, Any] | None = None,
-    turn_input: dict[str, Any] | None = None,
+    user_turn_metadata: JsonObject | None = None,
+    extra_metadata: JsonObject | None = None,
+    turn_input: JsonObject | None = None,
     attachment_ids: list[str] | None = None,
     reserved_seq_task: asyncio.Task[int] | None = None,
     eval_environment: str | None = None,
@@ -1066,25 +1066,25 @@ def _exit_goal_mode(request_context: RuntimeContext) -> None:
     request_context.goal_mode_active = False
 
 
-class _PreparedActiveGoal(NamedTuple):
+class PreparedActiveGoal(NamedTuple):
     snapshot: GoalSnapshot | None
     duration_ms: float | None
 
 
-async def _prepare_active_goal(
+async def prepare_active_goal(
     conversation: ConversationData,
     *,
     conversation_id: str,
     surface: str,
-) -> _PreparedActiveGoal:
+) -> PreparedActiveGoal:
     """Prepare the goal snapshot that controls tool visibility."""
     if not _conversation_has_agent_active_goal(conversation):
-        return _PreparedActiveGoal(snapshot=None, duration_ms=None)
+        return PreparedActiveGoal(snapshot=None, duration_ms=None)
     started_at = time.perf_counter()
     snapshot = await GoalService.get_active_goal(conversation_id)
     duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
     _emit_preparation_timing("active_goal", duration_ms, surface=surface)
-    return _PreparedActiveGoal(snapshot=snapshot, duration_ms=duration_ms)
+    return PreparedActiveGoal(snapshot=snapshot, duration_ms=duration_ms)
 
 
 class ChatRunPreparation(NamedTuple):
@@ -1153,7 +1153,7 @@ async def admit_agent_chat_input(
         all_entities=[],
         unavailable=[],
     )
-    initial_seq, started_at = await _reserve_seq_and_persist_user_message(
+    initial_seq, started_at = await reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         message_id=message_id,
         content=request.message,
@@ -1405,22 +1405,22 @@ async def _build_conversation_recall_body(
     return body, auto_recall_warnings("Past conversations", recall)
 
 
-async def _prepare_agent_chat_run(
+async def prepare_agent_chat_run(
     *,
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
     agent: Any,
     request_agent_id: str,
     agent_db_id: str,
-    user_settings: dict[str, Any],
+    user_settings: JsonObject,
     allowed_kb_ids: Any,
     conversation: ConversationData,
     conversation_id: str,
-    prepared_active_goal: _PreparedActiveGoal | None,
+    prepared_active_goal: PreparedActiveGoal | None,
     message_id: str,
     is_new_conversation: bool,
     origin_type: str,
-    origin_metadata: dict[str, Any] | None = None,
+    origin_metadata: JsonObject | None = None,
     root_call_id: str | None = None,
     preparation_progress_callback: Callable[[str, str], Coroutine[Any, Any, None]] | None = None,
     gather_label: str = "chat",
@@ -1430,7 +1430,7 @@ async def _prepare_agent_chat_run(
     preflight_started_at: float | None = None,
     preflight_timings_ms: Mapping[str, float] | None = None,
     eval_environment: str | None = None,
-    eval_tool_mocks: list[dict[str, Any]] | None = None,
+    eval_tool_mocks: list[JsonObject] | None = None,
     eval_tool_effects_mode: Literal["live", "isolated"] | None = None,
     skill_preview: "SkillPreviewDefinition | None" = None,
     isolated_evaluation: bool = False,
@@ -1576,7 +1576,7 @@ async def _prepare_agent_chat_run(
 
     preflight_active_goal = prepared_active_goal
 
-    async def _resolve_active_goal() -> _PreparedActiveGoal:
+    async def _resolve_active_goal() -> PreparedActiveGoal:
         """The goal read takes only ``conversation`` and ``conversation_id``.
 
         Both are already in hand, so this depends on nothing the gather
@@ -1585,7 +1585,7 @@ async def _prepare_agent_chat_run(
         """
         if preflight_active_goal is not None:
             return preflight_active_goal
-        return await _prepare_active_goal(
+        return await prepare_active_goal(
             conversation,
             conversation_id=conversation_id,
             surface=gather_label,
@@ -1686,7 +1686,7 @@ async def _prepare_agent_chat_run(
                 image_contents=image_contents,
                 failure_label=kb_failure_label,
             ),
-            _GATHER_TIMEOUT_KB_SEARCH,
+            GATHER_TIMEOUT_KB_SEARCH,
             _kb_search_timeout_outcome(),
             timeout_label("kb_search"),
         )
@@ -2165,7 +2165,7 @@ async def _prepare_agent_chat_run(
 
     step_start = time.perf_counter()
     if admitted_input is None:
-        initial_seq, user_turn_started_at = await _reserve_seq_and_persist_user_message(
+        initial_seq, user_turn_started_at = await reserve_seq_and_persist_user_message(
             conversation_id=conversation_id,
             message_id=message_id,
             content=request.message,

@@ -307,11 +307,11 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
 
         return _empty_event_stream()
 
-    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _stub_reserve_and_persist)
+    monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _stub_reserve_and_persist)
     monkeypatch.setattr(_StubAgent, "run", _capturing_agent_run, raising=False)
-    monkeypatch.setattr(execution_module, "_init_authenticated_request", _stub_init_authenticated_request)
+    monkeypatch.setattr(execution_module, "init_authenticated_request", _stub_init_authenticated_request)
     monkeypatch.setattr(execution_module, "prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
-    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", _stub_resolve_or_create_conversation)
+    monkeypatch.setattr(execution_module, "resolve_or_create_conversation", _stub_resolve_or_create_conversation)
     # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(execution_module, "_active_conversation_run", _stub_active_conversation_run)
     monkeypatch.setattr(prep_mod, "resolve_entities", _stub_resolve_entities)
@@ -351,7 +351,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
         "auto_skip_pending_question_requests",
         _stub_auto_skip_pending_question_requests,
     )
-    monkeypatch.setattr(execution_module, "_build_runtime_kwargs", _stub_build_runtime_kwargs)
+    monkeypatch.setattr(execution_module, "build_runtime_kwargs", _stub_build_runtime_kwargs)
     monkeypatch.setattr(
         execution_module,
         "prepare_prompt_guardrails",
@@ -450,7 +450,7 @@ def test_regenerate_returns_409_when_target_is_already_replaced(regenerate_clien
 def test_regenerate_without_target_conversation_is_rejected_before_resolution(regenerate_client, monkeypatch) -> None:
     client, captured = regenerate_client
     resolver = AsyncMock(side_effect=AssertionError("invalid regeneration must not resolve or create a conversation"))
-    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", resolver)
+    monkeypatch.setattr(execution_module, "resolve_or_create_conversation", resolver)
     payload = _chat_payload()
     payload.pop("conversation_id")
     response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=payload)
@@ -556,7 +556,7 @@ def test_regenerate_retains_the_applied_agent_switch_notice(
         active_notices.append(part)
         return part
 
-    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", resolve_previous_agent_conversation)
+    monkeypatch.setattr(execution_module, "resolve_or_create_conversation", resolve_previous_agent_conversation)
     monkeypatch.setattr(execution_module, "_switch_conversation_agent_for_turn", switch_agent)
     monkeypatch.setattr(_StubAgent, "icon", "agent", raising=False)
     monkeypatch.setattr(_StubAgent.config, "label", "New Agent", raising=False)
@@ -779,7 +779,7 @@ def test_root_notice_failure_does_not_discard_model_notice(regenerate_client, mo
         notices.append(extra_metadata)
         return None
 
-    monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", resolve)
+    monkeypatch.setattr(execution_module, "resolve_or_create_conversation", resolve)
     monkeypatch.setattr(execution_module, "_switch_conversation_agent_for_turn", switch)
     monkeypatch.setattr(_StubAgent, "icon", "agent", raising=False)
     monkeypatch.setattr(_StubAgent.config, "label", "New Agent", raising=False)

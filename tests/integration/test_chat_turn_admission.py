@@ -270,7 +270,7 @@ async def test_postgres_admission_rejects_concurrent_input_without_the_redis_pre
         pass
 
     monkeypatch.setattr(execution_endpoint, "accept_chat_turn", accept_together)
-    monkeypatch.setattr(execution_endpoint, "_guard_conversation_turn_serialization", skip_preflight)
+    monkeypatch.setattr(execution_endpoint, "guard_conversation_turn_serialization", skip_preflight)
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
     assert holder is not None
     message_ids = [f"up_{uuid.uuid4().hex[:12]}" for _ in range(2)]

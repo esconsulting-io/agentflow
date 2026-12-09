@@ -208,9 +208,9 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     async def _fake_load_db_prompt_blocks(*_args, **_kwargs):
         return []
 
-    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
+    monkeypatch.setattr(exec_mod, "init_authenticated_request", _fake_init_auth)
     if not persisted_conversation:
-        monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+        monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
         monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
         monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(
@@ -218,7 +218,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
         "prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
-    monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title_background)
+    monkeypatch.setattr(exec_mod, "generate_title_background", _noop_title_background)
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "build_request_context", _fake_build_request_context)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
@@ -236,7 +236,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     monkeypatch.setattr(prep_mod, "core_memory_withdrawal_revision", AsyncMock(return_value="no-withdrawals"))
     monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "prompt_configuration_digest", lambda *_args, **_kwargs: "component-prompt-config")
-    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+    monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _fake_reserve_seq)
     monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=0))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-context"))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
@@ -342,7 +342,7 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
     search = AsyncMock(return_value=AutomaticKnowledgeSearch(None, ()))
     monkeypatch.setattr(prep_mod, "automatic_knowledge_search", search)
     persist = AsyncMock(return_value=(0, None))
-    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist)
+    monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", persist)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
     request = exec_mod.BaseAgentRequest(
         message="Find the cancellation terms",
@@ -447,7 +447,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
     monkeypatch.setattr(exec_mod, "has_runtime_scope_context", lambda _principal: scoped_admission)
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
-    init_auth = exec_mod._init_authenticated_request
+    init_auth = exec_mod.init_authenticated_request
 
     async def init_with_private_settings(**kwargs):
         # Hydration includes extension metadata egress; catalog-only scope loses its protected eval routing headers.
@@ -458,7 +458,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         settings["capabilities"]["memoryEnabled"] = True
         return settings, loaded_agent
 
-    monkeypatch.setattr(exec_mod, "_init_authenticated_request", init_with_private_settings)
+    monkeypatch.setattr(exec_mod, "init_authenticated_request", init_with_private_settings)
     monkeypatch.setattr(prep_mod, "build_request_context", build_request_context)
     profile = AsyncMock()
     archival = AsyncMock()
@@ -601,7 +601,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     monkeypatch.setattr(
         prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], "agent_chat", False, None))
     )
-    prepared = await prep_mod._prepare_agent_chat_run(
+    prepared = await prep_mod.prepare_agent_chat_run(
         request=exec_mod.BaseAgentRequest(
             message="Check current settings",
             message_id="message_prompt_ownership",

@@ -955,7 +955,7 @@ async def test_subagent_run_direct_accepts_regenerate_marker(test_registry, monk
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(sub_agent_start_service, "_prepare_agent_chat_run", _mock_prepare_agent_chat_run)
+    monkeypatch.setattr(sub_agent_start_service, "prepare_agent_chat_run", _mock_prepare_agent_chat_run)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1511,7 +1511,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
-        chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
+        chat_preparation_endpoints, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
     )
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
     monkeypatch.setattr(detached_stream_endpoints, "create_sse_response", _raise_create_sse_response)
@@ -1582,7 +1582,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     monkeypatch.setattr(execution_endpoints, "start_detached_agent_events", start_detached)
     monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
-        chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
+        chat_preparation_endpoints, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
     )
 
     transport = ASGITransport(app=app)
@@ -1638,7 +1638,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
     reserve_and_persist = AsyncMock(return_value=(10, None))
     start_run = AsyncMock(return_value="run-sub-capacity")
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
+    monkeypatch.setattr(chat_preparation_endpoints, "reserve_seq_and_persist_user_message", reserve_and_persist)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
 
     transport = ASGITransport(app=app)
@@ -2101,7 +2101,7 @@ async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_executi
 
     app_dependency_overrides[get_current_principal] = _scoped_user
     resolve_conversation = AsyncMock()
-    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "resolve_or_create_conversation", resolve_conversation)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
@@ -2302,7 +2302,7 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
         )
 
     app_dependency_overrides[get_current_principal] = _scoped_user
-    monkeypatch.setattr(sub_agent_start_service, "_apply_agent_defaults", _capture_agent_defaults)
+    monkeypatch.setattr(sub_agent_start_service, "apply_agent_defaults", _capture_agent_defaults)
     monkeypatch.setattr(
         sub_agent_start_service,
         "resolve_requested_agent_knowledge_base_scope",
@@ -2381,7 +2381,7 @@ async def test_subagent_run_direct_rejects_resource_requests_that_broaden_signed
         return principal
 
     app_dependency_overrides[get_current_principal] = _scoped_user
-    monkeypatch.setattr(sub_agent_start_service, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(sub_agent_start_service, "resolve_or_create_conversation", resolve_conversation)
     payload = {
         "message": "run",
         "message_id": f"m_scoped_{request_field}",
@@ -2685,7 +2685,7 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _get_conversation)
     monkeypatch.setattr(
         sub_agent_start_service,
-        "_prepare_agent_chat_run",
+        "prepare_agent_chat_run",
         AsyncMock(side_effect=PromptConfigReadTimeout),
     )
     release_lock_mock = AsyncMock(return_value=None)
@@ -2837,7 +2837,7 @@ async def test_tool_run_direct_rejects_blocking_false(test_registry, monkeypatch
     resolve_conversation = AsyncMock(
         return_value=execution_endpoints.ConversationResolveResult(was_created=True, conversation=None)
     )
-    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "resolve_or_create_conversation", resolve_conversation)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -2866,7 +2866,7 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
     resolve_conversation = AsyncMock(
         return_value=execution_endpoints.ConversationResolveResult(was_created=True, conversation=None)
     )
-    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "resolve_or_create_conversation", resolve_conversation)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -2897,7 +2897,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     start_run = AsyncMock(return_value="run-tool-capacity")
     start_execution_part = AsyncMock(return_value=None)
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
-    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
 
@@ -2938,7 +2938,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     start_execution_part = AsyncMock(return_value=None)
     sse_lease = Mock()
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
-    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
 
@@ -3561,7 +3561,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+    monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "_existing_chat_response_payload", _mock_existing_chat_response)
     monkeypatch.setattr(execution_endpoints, "fire_and_forget", _run_background)
@@ -3637,7 +3637,7 @@ async def test_chat_refuses_corrupt_history_before_provider_dispatch(test_regist
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+    monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -3764,7 +3764,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+    monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -3888,7 +3888,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+    monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -4001,7 +4001,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
+    monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(
         "framework.agents.tool_executor.ExecutionService.start_execution_part",
         _noop_exec_service,
@@ -4156,7 +4156,7 @@ async def test_direct_subagent_retry_flag_refuses_before_any_admission(test_regi
     admission = AsyncMock(side_effect=AssertionError("Unsupported retry cannot persist input"))
     prepare = AsyncMock(side_effect=AssertionError("Unsupported retry cannot prepare generated work"))
     monkeypatch.setattr(sub_agent_start_service, "admit_agent_chat_input", admission)
-    monkeypatch.setattr(sub_agent_start_service, "_prepare_agent_chat_run", prepare)
+    monkeypatch.setattr(sub_agent_start_service, "prepare_agent_chat_run", prepare)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/api/v1/agents/parent/sub-agents/child/run",

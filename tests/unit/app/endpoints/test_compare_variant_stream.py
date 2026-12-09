@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import ValidationError
 import pytest
 
-from app.agent_start_service import _build_runtime_kwargs
+from app.agent_start_service import build_runtime_kwargs
 from app.compare_variant_turns import (
     _compare_group_id,
     _merged_compare_variant_stream,
@@ -280,7 +280,7 @@ def _compare_turn_variant_kwargs(
     request = BaseAgentRequest.model_validate(
         {"message": "Compare these", "message_id": "msg-1", "stream": True, **turn_overrides}
     )
-    base = _build_runtime_kwargs(request, user_id="u1", include_llm_overrides=True)
+    base = build_runtime_kwargs(request, user_id="u1", include_llm_overrides=True)
     assert request.response_variants is not None
     return [
         _variant_runtime_kwargs(base, variant, agent_default_model=agent_default_model)

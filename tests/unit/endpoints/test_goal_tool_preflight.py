@@ -241,13 +241,13 @@ async def test_origin_create_race_reloads_goal_visibility_before_staged_sync(
 
     async def prepare_active_goal(*_args: Any, **_kwargs: Any):
         sync_order.append("goal_preflight")
-        return execution_module._PreparedActiveGoal(
+        return execution_module.PreparedActiveGoal(
             snapshot=SimpleNamespace(goal=SimpleNamespace(id="goal-1", version=1)),
             duration_ms=1.0,
         )
 
-    monkeypatch.setattr(execution_module, "_prepare_active_goal", prepare_active_goal)
-    await execution_module._complete_tool_preflight_and_origin_sync(
+    monkeypatch.setattr(execution_module, "prepare_active_goal", prepare_active_goal)
+    await execution_module.complete_tool_preflight_and_origin_sync(
         existing,
         state=state,
         tool_catalog=catalog,

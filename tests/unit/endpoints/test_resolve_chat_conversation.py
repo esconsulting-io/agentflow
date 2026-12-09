@@ -90,7 +90,7 @@ async def test_continuation_takes_the_ordinary_resolve_path(monkeypatch):
         return resolved
 
     monkeypatch.setattr(execution, "_resolve_origin_conversation_before_sync", fake_origin_resolve)
-    monkeypatch.setattr(execution, "_resolve_or_create_conversation", fake_resolve_or_create)
+    monkeypatch.setattr(execution, "resolve_or_create_conversation", fake_resolve_or_create)
     # Patched so that taking the origin branch fails on the assertion below
     # rather than incidentally, on a collaborator this test does not stub.
     monkeypatch.setattr(execution, "_tool_preflight_before_conversation_create", lambda **_kw: None)
@@ -112,7 +112,7 @@ async def test_fresh_non_origin_request_resolves_without_a_pending_sync(monkeypa
         assert kwargs["requested_conversation_id"] is None
         return resolved
 
-    monkeypatch.setattr(execution, "_resolve_or_create_conversation", fake_resolve_or_create)
+    monkeypatch.setattr(execution, "resolve_or_create_conversation", fake_resolve_or_create)
 
     result, origin_sync_pending = await execution._resolve_chat_conversation(**_kwargs())
 

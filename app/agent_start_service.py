@@ -41,21 +41,21 @@ from app.endpoints.chat_configuration_events import (
 from app.endpoints.chat_preparation import (
     AdmittedChatInput,
     ChatRunPreparation,
+    PreparedActiveGoal,
     _cancel_and_drain_tasks,
-    _prepare_active_goal,
-    _prepare_agent_chat_run,
-    _PreparedActiveGoal,
     admit_agent_chat_input,
     admit_failed_chat_turn_retry,
+    prepare_active_goal,
+    prepare_agent_chat_run,
     refresh_goal_mode_for_turn,
     validate_regenerate_target,
 )
 from app.endpoints.detached_stream import (
     _cancel_preflight_detached_stream,
-    _consume_detached_chat_stream,
     _DetachedSseRelay,
     _fail_preflight_detached_stream,
     _recover_duplicate_detached_stream,
+    consume_detached_chat_stream,
     start_detached_agent_events,
 )
 from app.endpoints.execution_principal import get_execution_principal
@@ -227,7 +227,7 @@ from framework.services.client_request_cancellation import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_generation import (
-    generate_title_background as _generate_title_background,
+    generate_title_background,
     log_title_generation_error,
     refresh_title_background,
 )
@@ -359,7 +359,7 @@ async def _load_authenticated_agent(
     return agent, is_tenant_admin
 
 
-async def _init_authenticated_request(
+async def init_authenticated_request(
     *,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
@@ -394,7 +394,7 @@ async def _init_authenticated_request(
     return user_settings, await agent.with_runtime_tool_catalog()
 
 
-def _apply_agent_defaults(
+def apply_agent_defaults(
     request: Any,
     user_settings: dict[str, Any],
     agent: Any,
@@ -410,7 +410,7 @@ def _apply_agent_defaults(
     )
 
 
-def _build_runtime_kwargs(
+def build_runtime_kwargs(
     request: Any,
     *,
     user_id: str,
@@ -758,7 +758,7 @@ def _schedule_auto_title_if_needed(
     with detached_root_turn():
         if _conversation_needs_auto_title(conversation):
             fire_and_forget(
-                _generate_title_background(
+                generate_title_background(
                     conversation.id,
                     prepared_run.capability_query,
                     user_seq=prepared_run.user_seq,
@@ -897,7 +897,7 @@ async def _resolve_origin_conversation_before_sync(
     return ConversationResolveResult(was_created=was_created, conversation=conversation)
 
 
-async def _resolve_or_create_conversation(
+async def resolve_or_create_conversation(
     *,
     requested_conversation_id: str | None,
     current_user: AuthenticatedPrincipal,
@@ -1090,7 +1090,7 @@ async def _active_conversation_run(conversation_id: str) -> Any | None:
     return runs[0] if runs else None
 
 
-async def _guard_conversation_turn_serialization(
+async def guard_conversation_turn_serialization(
     *,
     lifecycle: "_ExecutionLifecycle",
     current_user: AuthenticatedPrincipal,
@@ -1390,7 +1390,7 @@ class _ToolPreflightState:
     memory_enabled: bool
     chat_search_enabled: bool = False
     approval_policy_context: str | dict[str, list[str]] | None = None
-    prepared_active_goal: _PreparedActiveGoal | None = None
+    prepared_active_goal: PreparedActiveGoal | None = None
 
 
 async def _prepare_tool_preflight(
@@ -1404,9 +1404,9 @@ async def _prepare_tool_preflight(
 ) -> None:
     """Resolve tool controls against the runtime visibility for this turn."""
     if conversation is None:
-        state.prepared_active_goal = _PreparedActiveGoal(snapshot=None, duration_ms=None)
+        state.prepared_active_goal = PreparedActiveGoal(snapshot=None, duration_ms=None)
     else:
-        state.prepared_active_goal = await _prepare_active_goal(
+        state.prepared_active_goal = await prepare_active_goal(
             conversation,
             conversation_id=conversation.id,
             surface=surface,
@@ -1464,7 +1464,7 @@ def _stage_existing_origin_sync(
     return True
 
 
-async def _complete_tool_preflight_and_origin_sync(
+async def complete_tool_preflight_and_origin_sync(
     conversation: ConversationData,
     *,
     state: _ToolPreflightState,
@@ -1910,7 +1910,7 @@ async def _resolve_chat_conversation(
         )
         return resolve_result, _stage_existing_origin_sync(resolve_result, state=tool_preflight)
 
-    resolve_result = await _resolve_or_create_conversation(
+    resolve_result = await resolve_or_create_conversation(
         requested_conversation_id=requested_conversation_id,
         current_user=current_user,
         agent_id=agent_db_id,
@@ -1997,7 +1997,7 @@ def _apply_chat_request_context(
     request_agent_id: str,
 ) -> Any:
     """Install request-scoped agent settings before concurrent preparation."""
-    _apply_agent_defaults(request, user_settings, agent)
+    apply_agent_defaults(request, user_settings, agent)
     set_personalization(_extract_personalization(user_settings))
     set_memory_policy(request.memory_policy, memory_enabled=user_settings["capabilities"]["memoryEnabled"])
     set_agent_id(agent._db_agent_id)
@@ -2158,7 +2158,7 @@ async def _execute_non_stream_run(
                     )
 
 
-async def _execute_prepared_run(
+async def execute_prepared_run(
     *,
     lifecycle: _ExecutionLifecycle,
     conversation_id: str,
@@ -2213,7 +2213,7 @@ async def _execute_prepared_run(
             root_call_id=lifecycle.runtime_call_id,
             event_generator=event_generator,
             include_trace_phases=include_trace_phases,
-            run_detached=lambda relay: _consume_detached_chat_stream(
+            run_detached=lambda relay: consume_detached_chat_stream(
                 event_generator=event_generator,
                 relay=relay,
                 conversation_id=conversation_id,
@@ -2721,7 +2721,7 @@ async def _replay_or_serialize_chat_turn(
         origin_id=origin_id,
     ):
         step_at = time.perf_counter()
-        await _guard_conversation_turn_serialization(
+        await guard_conversation_turn_serialization(
             lifecycle=lifecycle,
             current_user=current_user,
             conversation_id=conversation_id,
@@ -2799,7 +2799,7 @@ async def execute_agent_chat(
                 eval_environment_scope(evaluation.environment),
                 eval_environment_tool_catalog_scope(evaluation.environment),
             ):
-                authenticated_request = await _init_authenticated_request(
+                authenticated_request = await init_authenticated_request(
                     current_user=current_user,
                     credentials=credentials,
                     agent_id=id,
@@ -2840,7 +2840,7 @@ async def execute_agent_chat(
                 eval_environment_scope(evaluation.environment),
                 eval_environment_tool_catalog_scope(evaluation.environment),
             ):
-                authenticated_request = await _init_authenticated_request(
+                authenticated_request = await init_authenticated_request(
                     current_user=current_user,
                     credentials=credentials,
                     agent_id=id,
@@ -3020,7 +3020,7 @@ async def execute_agent_chat(
         # Only tool-control requests need goal visibility before stream acceptance.
         # Ordinary turns keep the goal read on the detached preparation path.
         step_at = time.perf_counter()
-        await _complete_tool_preflight_and_origin_sync(
+        await complete_tool_preflight_and_origin_sync(
             conversation,
             state=tool_preflight,
             tool_catalog=agent,
@@ -3110,7 +3110,7 @@ async def execute_agent_chat(
                         background_allowed_kb_ids = await allowed_kb_ids_task
                         if background_allowed_kb_ids is not None:
                             set_knowledge_bases(background_allowed_kb_ids)
-                    return await _prepare_agent_chat_run(
+                    return await prepare_agent_chat_run(
                         request=request,
                         current_user=current_user,
                         agent=agent,
@@ -3189,7 +3189,7 @@ async def execute_agent_chat(
                         user_settings=user_settings,
                         is_regeneration=request.regenerate_after_user_part_id is not None or request.retry_failed_turn,
                     )
-                    kwargs = _build_runtime_kwargs(
+                    kwargs = build_runtime_kwargs(
                         request,
                         user_id=current_user.user_id,
                         show_reasoning=user_settings["general"]["showReasoning"],
@@ -3262,7 +3262,7 @@ async def execute_agent_chat(
                         turn_cancellation_token=turn_token,
                     )
                     consume_started = True
-                    await _consume_detached_chat_stream(
+                    await consume_detached_chat_stream(
                         event_generator=_serialized_chat_run(
                             conversation_id=conversation_id,
                             event_generator=event_generator,
@@ -3352,7 +3352,7 @@ async def execute_agent_chat(
         async def _prepare_turn(
             turn_conversation: ConversationData, admitted_input: AdmittedChatInput
         ) -> ChatRunPreparation:
-            return await _prepare_agent_chat_run(
+            return await prepare_agent_chat_run(
                 request=request,
                 current_user=current_user,
                 agent=agent,
@@ -3441,7 +3441,7 @@ async def execute_agent_chat(
         prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
         prepared_run.request_context.owner_pre_authorized_tools = _bind_tool_pre_authorizations(request, current_user)
 
-        kwargs = _build_runtime_kwargs(
+        kwargs = build_runtime_kwargs(
             request,
             user_id=current_user.user_id,
             show_reasoning=user_settings["general"]["showReasoning"],
@@ -3538,7 +3538,7 @@ async def execute_agent_chat(
                 origin_type=EXPERIMENT_ORIGIN_TYPE,
             )
 
-        return await _execute_prepared_run(
+        return await execute_prepared_run(
             delivery=delivery,
             lifecycle=lifecycle,
             conversation_id=conversation_id,

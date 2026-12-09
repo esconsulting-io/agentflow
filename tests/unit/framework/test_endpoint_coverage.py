@@ -16,7 +16,7 @@ from pydantic import ValidationError
 import pytest
 
 import app.agent_start_service as execution_endpoint
-from app.agent_start_service import _apply_agent_defaults, _record_agent_run_dispatch_latency
+from app.agent_start_service import _record_agent_run_dispatch_latency, apply_agent_defaults
 from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 import app.endpoints.chat_preparation as chat_preparation_endpoint
 from app.endpoints.shared import (
@@ -147,7 +147,7 @@ class TestRemovedFieldsRejected:
         agent_policy = MemoryPolicy(archival_auto_recall=True)
         agent = SimpleNamespace(config=SimpleNamespace(memory_policy=agent_policy, retrieval_mode="both"))
 
-        _apply_agent_defaults(
+        apply_agent_defaults(
             request,
             _user_settings({}),
             agent,

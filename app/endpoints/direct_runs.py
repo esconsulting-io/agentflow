@@ -14,11 +14,11 @@ from app.agent_start_service import (
     _acquire_request_lock_and_slot,
     _conversation_creation_payload_from_request,
     _error_info,
-    _execute_prepared_run,
     _ExecutionLifecycle,
     _managed_access_grant_sources_for_request,
-    _resolve_or_create_conversation,
     _serialized_chat_run,
+    execute_prepared_run,
+    resolve_or_create_conversation,
 )
 from app.api_errors import ApiError
 from app.endpoints.agent_lab_dispatch import require_agent_lab_dispatch
@@ -48,7 +48,7 @@ from app.middleware.auth0_middleware import (
     security,
 )
 from app.runtime_call_ids import ensure_runtime_call_id_available
-from app.sub_agent_start_service import _adopt_direct_root, start_sub_agent
+from app.sub_agent_start_service import adopt_direct_root, start_sub_agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import (
     get_knowledge_base_scope,
@@ -541,7 +541,7 @@ async def run_tool_directly(
             if request.conversation_id is None and idempotency_key:
                 origin_id = f"{agent_id}:{tool_id}:{idempotency_key}"
             conversation = (
-                await _resolve_or_create_conversation(
+                await resolve_or_create_conversation(
                     requested_conversation_id=request.conversation_id,
                     current_user=current_user,
                     agent_id=agent_scope_id,
@@ -563,7 +563,7 @@ async def run_tool_directly(
             lifecycle.runtime_call_id = build_call_id("tool")
             await ensure_runtime_call_id_available(lifecycle.runtime_call_id)
 
-            turn_lease = await _adopt_direct_root(
+            turn_lease = await adopt_direct_root(
                 lifecycle,
                 current_user,
                 conversation_id,
@@ -688,7 +688,7 @@ async def run_tool_directly(
             ) -> dict[str, Any]:
                 return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
 
-            return await _execute_prepared_run(
+            return await execute_prepared_run(
                 delivery=agent_turn_http_response,
                 lifecycle=lifecycle,
                 conversation_id=conversation_id,

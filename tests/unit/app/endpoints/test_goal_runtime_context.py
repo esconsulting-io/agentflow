@@ -80,7 +80,7 @@ async def test_paused_goal_summary_does_not_prepare_agent_active_context(
     get_active_goal = AsyncMock()
     monkeypatch.setattr(prep_mod.GoalService, "get_active_goal", get_active_goal)
 
-    prepared = await prep_mod._prepare_active_goal(
+    prepared = await prep_mod.prepare_active_goal(
         SimpleNamespace(
             metadata={
                 "active_goal_id": "goal_1",

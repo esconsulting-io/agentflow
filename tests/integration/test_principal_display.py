@@ -45,7 +45,7 @@ async def test_authenticated_execution_records_the_verified_profile_after_tenant
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
     monkeypatch.setattr(execution, "_load_authenticated_agent", AsyncMock(return_value=(agent, False)))
     try:
-        await execution._init_authenticated_request(current_user=principal, credentials=None, agent_id="agent")
+        await execution.init_authenticated_request(current_user=principal, credentials=None, agent_id="agent")
         db = await get_database()
         async with db.async_session_factory() as session:
             profiles = await load_principal_displays(

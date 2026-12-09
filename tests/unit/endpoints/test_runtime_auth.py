@@ -1754,14 +1754,14 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     monkeypatch.setattr(execution, "_acquire_request_lock_and_slot", acquire)
     resolve_conversation = AsyncMock()
     monkeypatch.setattr(execution, "_resolve_chat_conversation", resolve_conversation)
-    monkeypatch.setattr(direct_runs, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_runs, "resolve_or_create_conversation", resolve_conversation)
     execute = AsyncMock(side_effect=AssertionError("denied agent must not execute"))
     agent.run = execute
 
     @app.post("/api/v1/admission/{target_id}")
     async def admission(target_id: str, current_user=Depends(get_current_principal)):
         # Exercise the exact shared chat/direct-subagent admission, stopping before paid execution.
-        await execution._init_authenticated_request(
+        await execution.init_authenticated_request(
             current_user=current_user,
             credentials=None,
             agent_id=target_id,

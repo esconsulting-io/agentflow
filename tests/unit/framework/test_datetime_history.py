@@ -315,7 +315,7 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
         AsyncMock(return_value=7),
     )
 
-    _seq, started_at = await prep_mod._reserve_seq_and_persist_user_message(
+    _seq, started_at = await prep_mod.reserve_seq_and_persist_user_message(
         conversation_id="conv_1",
         message_id="msg_1",
         content="what is the status?",

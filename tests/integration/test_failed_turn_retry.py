@@ -356,14 +356,14 @@ def _user_texts(call: ProviderCall) -> list[str]:
 async def test_retry_answers_the_original_question_after_its_completed_tool(children, agent_registry, monkeypatch):
     attempt = {"retry": False}
     prepared_ranges = []
-    prepare_run = execution_endpoint._prepare_agent_chat_run
+    prepare_run = execution_endpoint.prepare_agent_chat_run
 
     async def capture_preparation(**kwargs):
         prepared = await prepare_run(**kwargs)
         prepared_ranges.append((prepared.initial_seq, prepared.seq_block_end, prepared.user_seq))
         return prepared
 
-    monkeypatch.setattr(execution_endpoint, "_prepare_agent_chat_run", capture_preparation)
+    monkeypatch.setattr(execution_endpoint, "prepare_agent_chat_run", capture_preparation)
 
     def script(call: ProviderCall) -> list[str | ToolUse] | ProviderError:
         if call.agent != "MainAgent" or "calculator" not in call.tool_names:

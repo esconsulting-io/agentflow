@@ -24,12 +24,12 @@ import pytest
 from app.endpoints import detached_stream as exec_mod
 from app.endpoints.detached_stream import (
     _DetachedSseRelay,
-    _finish_detached_run_watchdog,
     _idle_watchdogs,
-    _register_detached_run_watchdog,
     detached_run_note_progress,
     detached_run_subscriber_attached,
     detached_run_subscriber_detached,
+    finish_detached_run_watchdog,
+    register_detached_run_watchdog,
 )
 from framework import cancellation as cancellation_module
 from framework.cancellation import (
@@ -215,7 +215,7 @@ async def test_detached_run_making_progress_is_not_cancelled():
     call_id = "idle-cancel-progressing"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         # No subscriber ever attaches — the run is detached. It keeps making
         # progress via the same shared-state hook the consume loop uses.
         deadline = asyncio.get_running_loop().time() + _IDLE_SECONDS * 6
@@ -227,7 +227,7 @@ async def test_detached_run_making_progress_is_not_cancelled():
         assert not token.is_set()
         assert await is_call_active(call_id) is True
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -241,14 +241,14 @@ async def test_abandoned_detached_run_with_no_progress_is_cancelled():
     call_id = "idle-cancel-no-progress"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         assert not token.is_set()
 
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 8)
         assert fired, "watchdog did not cancel the abandoned no-progress run"
         assert token.is_set()
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -264,7 +264,7 @@ async def test_idle_poll_continues_when_run_not_yet_active():
     # Register the watchdog WITHOUT registering the call: is_call_active is
     # False, so the first idle fire finds nothing to cancel.
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         # Let several idle windows elapse while the call is not active. The
         # one-shot bug would have returned the poll on the first fire.
         await asyncio.sleep(_IDLE_SECONDS * 4)
@@ -275,7 +275,7 @@ async def test_idle_poll_continues_when_run_not_yet_active():
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 8)
         assert fired, "poll burned out before the run became active; idle cancel never fired"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -290,7 +290,7 @@ async def test_cross_worker_subscriber_presence_disarms_idle_cancel():
     call_id = "idle-cancel-cross-worker"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         # Subscriber attaches via the shared store (the only worker-crossing
         # channel). No progress is ever stamped — presence alone must suffice.
         subscriber_token = await detached_run_subscriber_attached(call_id)
@@ -303,7 +303,7 @@ async def test_cross_worker_subscriber_presence_disarms_idle_cancel():
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 8)
         assert fired, "run not cancelled after the last subscriber detached"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -317,7 +317,7 @@ async def test_detach_without_attach_does_not_decrement_presence():
     call_id = "idle-cancel-stray-detach"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         real_token = await detached_run_subscriber_attached(call_id)
 
         # Stray detach with a token that was never attached.
@@ -333,7 +333,7 @@ async def test_detach_without_attach_does_not_decrement_presence():
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 8)
         assert fired, "run not cancelled after the real subscriber detached"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -346,7 +346,7 @@ async def test_reattach_within_window_keeps_run_alive():
     call_id = "idle-cancel-reattach"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         first = await detached_run_subscriber_attached(call_id)
 
         await asyncio.sleep(_IDLE_SECONDS * 3)
@@ -364,7 +364,7 @@ async def test_reattach_within_window_keeps_run_alive():
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 8)
         assert fired, "run not cancelled after final detach with no reattach"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -382,7 +382,7 @@ async def test_progressing_detached_run_exceeding_hard_ceiling_is_cancelled():
     exec_mod.settings.DETACHED_RUN_IDLE_CANCEL_SECONDS = tiny_ceiling * 10
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
 
         async def _keep_progressing():
             while True:
@@ -399,23 +399,23 @@ async def test_progressing_detached_run_exceeding_hard_ceiling_is_cancelled():
             with pytest.raises(asyncio.CancelledError):
                 await progress_task
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
 async def test_run_completing_while_detached_is_not_cancelled_and_cleaned_up():
     """(e)+(f) Run completes while detached -> no cancel; tasks + state cleaned.
 
-    ``_finish_detached_run_watchdog`` mirrors the consume loop's ``finally``:
+    ``finish_detached_run_watchdog`` mirrors the consume loop's ``finally``:
     durable finalization is preserved, neither the inactivity poll nor the
     hard-ceiling task is left dangling, and the shared run state is cleared.
     """
     call_id = "idle-cancel-completes-first"
     token = await register_call(call_id)
     try:
-        watchdog = await _register_detached_run_watchdog(call_id)
+        watchdog = await register_detached_run_watchdog(call_id)
         await detached_run_note_progress(call_id)
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
 
         assert call_id not in _idle_watchdogs.by_root
         assert not token.is_set()
@@ -444,7 +444,7 @@ async def test_finish_clears_local_run_state_when_redis_delete_stalls(detached_r
     monkeypatch.setattr(detached_run_redis, "delete", _stalled_delete)
     monkeypatch.setattr(detached_run_state, "_REDIS_CLEAR_TIMEOUT_SECONDS", 0.001)
 
-    await asyncio.wait_for(_finish_detached_run_watchdog(call_id), timeout=0.1)
+    await asyncio.wait_for(finish_detached_run_watchdog(call_id), timeout=0.1)
 
     assert call_id not in detached_run_state._local.subscribers
     assert call_id not in detached_run_state._local.progress
@@ -460,7 +460,7 @@ async def test_relay_stream_reports_subscriber_presence_to_watchdog():
     call_id = "idle-cancel-relay-stream"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         relay = _DetachedSseRelay(root_call_id=call_id, conversation_id="conv-relay")
 
         async def _drain():
@@ -486,7 +486,7 @@ async def test_relay_stream_reports_subscriber_presence_to_watchdog():
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 8)
         assert fired, "run not cancelled after relay subscriber detached"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -514,7 +514,7 @@ async def test_progress_write_blip_does_not_idle_cancel_progressing_run(detached
     call_id = "idle-cancel-write-blip"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         # The shared mark is expired, but current progress survives locally.
         clock.now += _IDLE_SECONDS * 6
         detached_run_redis.fail_set = True
@@ -524,7 +524,7 @@ async def test_progress_write_blip_does_not_idle_cancel_progressing_run(detached
         assert not token.is_set(), "write blip idle-cancelled a progressing run (split-brain)"
         assert await is_call_active(call_id) is True
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -540,7 +540,7 @@ async def test_subscriber_count_read_failure_is_fail_safe(detached_run_redis, mo
     call_id = "idle-cancel-count-blip"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         await detached_run_subscriber_attached(call_id)
         # Count reads fail for the whole window: the watcher is invisible to
         # the poll, which must treat "unknown" as present.
@@ -575,7 +575,7 @@ async def test_subscriber_count_read_failure_is_fail_safe(detached_run_redis, mo
         assert not token.is_set(), "count read failure coerced to 0 and idle-cancelled a watched run"
     finally:
         detached_run_redis.fail_zcard = False
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -590,7 +590,7 @@ async def test_reconnect_churn_grants_only_one_grace_window(detached_run_redis):
     call_id = "idle-cancel-reconnect-churn"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         # Churn: attach + immediate detach, repeated, each cycle well inside the
         # idle window and with NO genuine progress in between. Only the first
         # detach should refresh the clock; the rest are suppressed.
@@ -603,7 +603,7 @@ async def test_reconnect_churn_grants_only_one_grace_window(detached_run_redis):
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 4)
         assert fired, "reconnect churn reset the idle clock indefinitely (grace not gated)"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -625,7 +625,7 @@ async def test_reconnect_churn_across_workers_grants_only_one_grace(detached_run
     grace_key = detached_run_state._grace_key(call_id)
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
 
         # Worker 1 handles the first reconnect: attach then last-detach. This is
         # the first stall grace cluster-wide -> it claims the key and refreshes.
@@ -647,7 +647,7 @@ async def test_reconnect_churn_across_workers_grants_only_one_grace(detached_run
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 4)
         assert fired, "cross-worker churn dodged idle-cancel (grace not cluster-wide)"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -663,7 +663,7 @@ async def test_genuine_progress_rearms_the_detach_grace(detached_run_redis):
     grace_key = detached_run_state._grace_key(call_id)
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
 
         sub1 = await detached_run_subscriber_attached(call_id)
         await detached_run_subscriber_detached(call_id, sub1)  # grace #1
@@ -683,7 +683,7 @@ async def test_genuine_progress_rearms_the_detach_grace(detached_run_redis):
         fired = await _wait_until(token.is_set, timeout=_IDLE_SECONDS * 4)
         assert fired, "run not cancelled once the final grace window elapsed"
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
@@ -698,7 +698,7 @@ async def test_subscriber_refresh_reanchors_presence_score(detached_run_redis):
     call_id = "idle-cancel-presence-refresh"
     token = await register_call(call_id)
     try:
-        await _register_detached_run_watchdog(call_id)
+        await register_detached_run_watchdog(call_id)
         sub = await detached_run_subscriber_attached(call_id)
         key = detached_run_state._subscribers_key(call_id)
         original_score = detached_run_redis.zsets[key][sub]
@@ -713,7 +713,7 @@ async def test_subscriber_refresh_reanchors_presence_score(detached_run_redis):
         assert await detached_run_state.subscriber_count(call_id) == 1
         assert not token.is_set()
     finally:
-        await _finish_detached_run_watchdog(call_id)
+        await finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
