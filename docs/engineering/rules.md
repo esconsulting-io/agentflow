@@ -1741,7 +1741,7 @@ def summary(bounded: str):
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
 - Waiver: `# allow[DATA-5/raw-liveness-predicate:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Two columns spell one state; readers that test one of them, or both differently, disagree about which rows are live (CQ-093).
-- Fix: Filter with `<Model>.live()`; `archived_at` is the one lifecycle column (the legacy flag and timestamp are derived from it by a trigger until they are dropped).
+- Fix: Filter with `<Model>.live()`, or `archived_at IS NULL` in raw SQL; `archived_at` is the one lifecycle column (the legacy flag and timestamp are derived from it by a trigger until they are dropped).
 - Good example in the tree: `framework/integrations/custom_api_service.py:170`
 
 Violation (`framework/services/example.py`):
@@ -1763,6 +1763,41 @@ def enabled_installations():
     return sa.select(SlackInstallation).where(SlackInstallation.is_enabled)
 ```
 
+Violation (`framework/database/example_store.py`):
+
+```python
+from sqlalchemy import text
+
+# The #3021 shape: a portability query moved into a store kept the pre-expand flag on a paired link table.
+_RESOURCE_QUERY = text("""
+SELECT jsonb_build_object(
+  'tool_ids', (SELECT COALESCE(jsonb_agg(tool_id::text ORDER BY tool_id), '[]')
+               FROM agent_tools WHERE agent_id=:id AND is_active),
+  'skill_ids', (SELECT COALESCE(jsonb_agg(skill_id::text ORDER BY skill_id), '[]')
+               FROM agent_skills WHERE agent_id=:id AND archived_at IS NULL))
+""")
+
+_REFERENCE_QUERY = text("""
+SELECT t.id, t.name FROM agent_tools a JOIN tools t ON t.id=a.tool_id
+  WHERE a.agent_id=:id AND a.is_active
+UNION ALL SELECT s.id, s.name FROM agent_knowledge_bases AS k JOIN knowledge_bases s ON s.id=k.knowledge_base_id
+  WHERE k.agent_id=:id AND k.is_active
+""")
+
+
+def archive_config(cid):
+    return text(f"""
+UPDATE llm_configurations SET deleted_at = now() WHERE id={cid}
+""")
+
+
+# Implicitly concatenated parts are one string: the finding is reported on its first line.
+_LIVE_GUARDRAILS = text(
+    "SELECT g.id, g.slug, g.name, g.available FROM guardrails g WHERE "
+    "g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.is_active ORDER BY g.slug"
+)
+```
+
 Compliant (`framework/services/example.py`):
 
 ```python
@@ -1782,6 +1817,37 @@ def soft_delete(config):
 
 def active_agents():
     return sa.select(Agent).where(Agent.is_active)  # not a paired-flag entity
+```
+
+Compliant (`framework/database/example_store.py`):
+
+```python
+from sqlalchemy import text
+
+_RESOURCE_QUERY = text("""
+SELECT jsonb_build_object(
+  'tool_ids', (SELECT COALESCE(jsonb_agg(tool_id::text ORDER BY tool_id), '[]')
+               FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL),
+  'is_active', (SELECT archived_at IS NULL AS is_active FROM agent_skills WHERE agent_id=:id LIMIT 1),
+  'parent_ids', (SELECT COALESCE(jsonb_agg(parent_id ORDER BY parent_id), '[]')
+               FROM unpaired_links WHERE child_id=:id AND is_active))
+""")
+
+# An unqualified flag belongs to the innermost query: here the agents table, not the paired subquery's table.
+_AGENTS = text("""
+SELECT a.id FROM agents a
+WHERE EXISTS (SELECT 1 FROM agent_tools t WHERE t.agent_id = a.id AND t.archived_at IS NULL) AND is_active
+UNION ALL SELECT id FROM agents WHERE is_active
+""")
+
+# ON CONFLICT ... DO UPDATE SET writes the INSERT target (unpaired here), not the table the SELECT read.
+_ASSIGN = text("""
+INSERT INTO unpaired_links (agent_id, guardrail_id, is_active)
+SELECT :agent_id, g.id, true FROM guardrails g WHERE g.id = :guardrail_id AND g.archived_at IS NULL
+ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET is_active = true
+""")
+
+MESSAGE = "a guardrail removed from guardrails is no longer is_active"  # prose, not SQL
 ```
 
 <a id="data_6_table"></a>

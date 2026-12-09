@@ -440,7 +440,7 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
         SELECT CAST(:agent_id AS varchar(255)), gen_random_uuid(), :assignment_source,
                {", ".join(f"source.{field}" for field in fields)}
         FROM agent_guardrails AS source
-        JOIN guardrails AS catalog ON catalog.id = source.guardrail_id AND catalog.is_active = true
+        JOIN guardrails AS catalog ON catalog.id = source.guardrail_id AND catalog.archived_at IS NULL
         WHERE source.agent_id = :source_agent_id AND source.archived_at IS NULL
         FOR SHARE OF catalog
         ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET

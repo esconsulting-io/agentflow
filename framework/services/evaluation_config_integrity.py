@@ -74,7 +74,7 @@ _PROJECTIONS = {
     "guardrails": "SELECT to_jsonb(g) - ARRAY['created_at','updated_at','created_by_user_id','updated_by_user_id',"
     "'assignment_source','archived_at'] || jsonb_build_object('slug',c.slug,'available',c.available) AS value "
     "FROM agent_guardrails g JOIN reachable r ON r.id=g.agent_id "
-    "JOIN guardrails c ON c.id=g.guardrail_id AND c.is_active WHERE g.archived_at IS NULL",
+    "JOIN guardrails c ON c.id=g.guardrail_id AND c.archived_at IS NULL WHERE g.archived_at IS NULL",
     "prompt_configs": "SELECT to_jsonb(p) - ARRAY['created_at','updated_at','created_by_user_id','id',"
     "'configuration_source'] AS value FROM (SELECT DISTINCT ON (c.agent_id) c.* FROM prompt_configs c "
     "JOIN reachable r ON r.id=c.agent_id WHERE c.user_id IS NULL OR c.user_id=:user_id "

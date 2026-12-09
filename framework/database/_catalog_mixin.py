@@ -139,8 +139,7 @@ _UPSERT_GUARDRAILS_SQL = """
                             policy, model, config, replacement_message, cadence, check_every_n_messages, on_violation,
                             available, customized,
                             default_policy, default_model, default_config, default_replacement_message,
-                            default_cadence, default_check_every_n_messages, default_on_violation,
-                            is_active
+                            default_cadence, default_check_every_n_messages, default_on_violation
                         )
                         SELECT
                             s.id, s.slug, s.label, s.description, s.stage, s.execution_mode, s.evaluator_type,
@@ -148,8 +147,7 @@ _UPSERT_GUARDRAILS_SQL = """
                             s.default_cadence, s.default_check_every_n_messages, s.default_on_violation,
                             true, false,
                             s.default_policy, s.default_model, s.default_config, s.default_replacement_message,
-                            s.default_cadence, s.default_check_every_n_messages, s.default_on_violation,
-                            true
+                            s.default_cadence, s.default_check_every_n_messages, s.default_on_violation
                         FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS s(
                             id uuid, slug text, label text, description text, stage text, execution_mode text,
                             evaluator_type text, default_policy text, default_model text, default_config jsonb,
@@ -184,14 +182,14 @@ _UPSERT_GUARDRAILS_SQL = """
                                 THEN guardrails.check_every_n_messages ELSE EXCLUDED.default_check_every_n_messages END,
                             on_violation = CASE WHEN guardrails.customized
                                 THEN guardrails.on_violation ELSE EXCLUDED.default_on_violation END,
-                            is_active = true,
+                            archived_at = NULL,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE (guardrails.slug, guardrails.label, guardrails.description,
                                guardrails.stage, guardrails.execution_mode, guardrails.evaluator_type,
                                guardrails.default_policy, guardrails.default_model,
                                guardrails.default_config, guardrails.default_replacement_message,
                                guardrails.default_cadence, guardrails.default_check_every_n_messages,
-                               guardrails.default_on_violation, guardrails.is_active)
+                               guardrails.default_on_violation, guardrails.archived_at IS NULL)
                             IS DISTINCT FROM
                               (EXCLUDED.slug, EXCLUDED.label, EXCLUDED.description,
                                EXCLUDED.stage, EXCLUDED.execution_mode, EXCLUDED.evaluator_type,
@@ -929,7 +927,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                 result = await scoped_session.execute(
                     text(
                         f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails "  # noqa: S608  # QRY-5[literal-fragment]: _GUARDRAIL_COLUMNS constant and a literal lock clause
-                        f"WHERE slug = :slug AND is_active = true{lock}"
+                        f"WHERE slug = :slug AND archived_at IS NULL{lock}"
                     ),
                     {"slug": slug},
                 )
@@ -944,7 +942,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
-                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE is_active = true ORDER BY slug")  # noqa: S608  # QRY-5[module-constant]: _GUARDRAIL_COLUMNS class constant
+                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE archived_at IS NULL ORDER BY slug")  # noqa: S608  # QRY-5[module-constant]: _GUARDRAIL_COLUMNS class constant
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -977,12 +975,12 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     replacement_message, cadence, check_every_n_messages, on_violation,
                     default_policy, default_model, default_replacement_message, default_cadence,
                     default_check_every_n_messages, default_on_violation,
-                    created_by_user_id, updated_by_user_id, is_active
+                    created_by_user_id, updated_by_user_id
                 ) VALUES (
                     gen_random_uuid(), :slug, :label, :description, :stage, :execution_mode, 'llm', :policy, :model,
                     :replacement_message, :cadence, :check_every_n_messages, :on_violation,
                     :policy, :model, :replacement_message, :cadence, :check_every_n_messages, :on_violation,
-                    :created_by, :created_by, true
+                    :created_by, :created_by
                 )
                 RETURNING {self._GUARDRAIL_COLUMNS}
                 """  # noqa: S608  # QRY-5[module-constant]: _GUARDRAIL_COLUMNS class constant
@@ -1048,7 +1046,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     ),
                     updated_by_user_id = :updated_by,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE slug = :slug AND is_active = true
+                WHERE slug = :slug AND archived_at IS NULL
                 RETURNING {self._GUARDRAIL_COLUMNS}
                 """  # noqa: S608  # QRY-5[module-constant]: _GUARDRAIL_COLUMNS class constant
             ),
@@ -1078,8 +1076,9 @@ class _ContentCatalogMixin(ContentCatalogHost):
                 """
                 WITH archived AS (
                     UPDATE guardrails
-                    SET is_active = false, updated_by_user_id = :archived_by, updated_at = CURRENT_TIMESTAMP
-                    WHERE slug = :slug AND is_active = true
+                    SET archived_at = CURRENT_TIMESTAMP, updated_by_user_id = :archived_by,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE slug = :slug AND archived_at IS NULL
                     RETURNING id
                 )
                 UPDATE agent_guardrails AS instance

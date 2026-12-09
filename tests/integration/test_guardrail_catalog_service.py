@@ -14,6 +14,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
 from framework.guardrails.catalog import (
     GuardrailBuiltInError,
@@ -155,6 +156,67 @@ async def test_workspace_guardrail_delete_permissions_and_effect(monkeypatch: py
         with pytest.raises(GuardrailBuiltInError):
             await delete_guardrail(PII_GUARDRAIL_ID, deleted_by="tenant-admin", is_tenant_admin=True)
         assert await db.get_db_guardrail(PII_GUARDRAIL_ID) is not None
+
+
+@pytest.mark.asyncio
+async def test_archived_catalog_guardrail_is_hidden_from_readers_until_the_catalog_sync_restores_it() -> None:
+    """Fails when a catalog guardrail with ``archived_at`` set still reaches a reader or can be assigned, when the
+    tenant catalog sync does not bring a built-in back, or when the legacy ``is_active`` stops following
+    ``archived_at`` (CQ-093)."""
+    async with disposable_guardrail_tenant("archived") as (tenant, db):
+        agent = await db.upsert_agent({"name": f"Guardrail Archived {uuid.uuid4().hex}"})
+        await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="t")
+
+        async def readers() -> tuple[bool, ...]:
+            plan = await resolve_guardrail_execution_plan(agent.id)
+            setting = next(setting for setting in await get_guardrail_settings() if setting["id"] == PII_GUARDRAIL_ID)
+            return (
+                await db.get_db_guardrail(PII_GUARDRAIL_ID) is not None,
+                PII_GUARDRAIL_ID in {row["slug"] for row in await db.list_active_db_guardrails()},
+                setting["model"] is not None,  # an archived built-in reads as awaiting initialization
+                await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is not None,
+                PII_GUARDRAIL_ID in {row["slug"] for row in await db.list_agent_guardrail_instances(agent.id)},
+                PII_GUARDRAIL_ID in {row["slug"] for row in await db.list_active_agent_guardrails(agent.id)},
+                bool((await db.get_agent_refs_by_guardrail([PII_GUARDRAIL_ID]))[PII_GUARDRAIL_ID]),
+                PII_GUARDRAIL_ID
+                in {
+                    item.slug
+                    for group in (
+                        plan.prompt_blocking,
+                        plan.prompt_background,
+                        plan.response_blocking,
+                        plan.response_background,
+                    )
+                    for item in group
+                },
+            )
+
+        async def stored() -> tuple[bool, bool]:
+            async with db.async_session_factory() as session:
+                row = (
+                    await session.execute(
+                        text("SELECT archived_at IS NULL, is_active FROM guardrails WHERE slug = :slug"),
+                        {"slug": PII_GUARDRAIL_ID},
+                    )
+                ).one()
+            return (row[0], row[1])
+
+        assert await readers() == (True,) * 8
+        assert await stored() == (True, True)
+
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE guardrails SET archived_at = now() WHERE slug = :slug"), {"slug": PII_GUARDRAIL_ID}
+            )
+            await session.commit()
+        assert await readers() == (False,) * 8
+        assert await stored() == (False, False)
+        with pytest.raises(GuardrailUnavailableError):
+            await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="t")
+
+        await _sync_guardrail_catalog(db, tenant)
+        assert await stored() == (True, True)
+        assert await readers() == (True,) * 8
 
 
 @pytest.mark.asyncio

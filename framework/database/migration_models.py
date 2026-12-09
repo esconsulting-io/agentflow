@@ -2866,7 +2866,15 @@ class GuardrailModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # NULL = live; deleting a workspace guardrail archives it. Migration 0492 keeps the legacy is_active column
+    # derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a catalog guardrail is live until archived (deleted)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         CheckConstraint("check_every_n_messages BETWEEN 1 AND 10000", name="check_guardrails_check_every_n_messages"),
@@ -2904,8 +2912,7 @@ class GuardrailModel(Base):
         CheckConstraint("jsonb_typeof(config) = 'object'", name="check_guardrails_config_object"),
         CheckConstraint("jsonb_typeof(default_config) = 'object'", name="check_guardrails_default_config_object"),
         Index("idx_guardrails_slug", "slug", unique=True),
-        Index("idx_guardrails_available_active", "available", "is_active"),
-        Index("idx_guardrails_is_active", "is_active"),
+        Index("idx_guardrails_live_available", "available", postgresql_where=sa.text("archived_at IS NULL")),
     )
 
 

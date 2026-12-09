@@ -1181,7 +1181,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                        ) AS already_assigned
                 FROM guardrails g
                 WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[]))
-                  AND g.is_active = true
+                  AND g.archived_at IS NULL
                 FOR UPDATE OF g
                 """
             ),
@@ -1229,7 +1229,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     g.config, g.replacement_message, g.cadence, g.check_every_n_messages, g.on_violation,
                     :assignment_source, :assigned_by, :assigned_by
                 FROM guardrails g
-                WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.is_active = true
+                WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.archived_at IS NULL
                 FOR SHARE OF g
                 ON CONFLICT (agent_id, guardrail_id) DO NOTHING
                 """
@@ -1272,7 +1272,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     CAST(:assigned_by AS varchar(255)), CAST(:assigned_by AS varchar(255))
                 FROM guardrails g
                 WHERE g.id = CAST(:guardrail_id AS uuid)
-                  AND g.is_active = true
+                  AND g.archived_at IS NULL
                   AND (
                       g.available = true
                       OR EXISTS (
@@ -1332,7 +1332,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         SET archived_at = CURRENT_TIMESTAMP, assignment_source = :assignment_source,
                             updated_at = CURRENT_TIMESTAMP
                         FROM guardrails AS g
-                        WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.is_active = true
+                        WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.archived_at IS NULL
                           AND a.agent_id = :agent_id AND a.archived_at IS NULL
                         """
                     ),
@@ -1361,7 +1361,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                                a.policy, a.model, a.config, a.replacement_message, a.cadence,
                                a.check_every_n_messages, a.on_violation
                         FROM agent_guardrails a
-                        JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
+                        JOIN guardrails g ON g.id = a.guardrail_id AND g.archived_at IS NULL
                         WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
                         ORDER BY g.slug
                         """
@@ -1384,7 +1384,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         f"""
                         SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
                         FROM agent_guardrails a
-                        JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
+                        JOIN guardrails g ON g.id = a.guardrail_id AND g.archived_at IS NULL
                         WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
                         ORDER BY g.slug
                         """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
@@ -1407,7 +1407,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         f"""
                         SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
                         FROM agent_guardrails a
-                        JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
+                        JOIN guardrails g ON g.id = a.guardrail_id AND g.archived_at IS NULL
                         WHERE a.agent_id = :agent_id AND g.slug = :guardrail_slug AND a.archived_at IS NULL
                         """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
                     ),
@@ -1449,7 +1449,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     updated_by_user_id = :updated_by,
                     updated_at = CURRENT_TIMESTAMP
                 FROM guardrails AS g
-                WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.is_active = true
+                WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.archived_at IS NULL
                   AND a.agent_id = :agent_id AND a.archived_at IS NULL
                 RETURNING {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
                 """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
@@ -1631,7 +1631,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     text(
                         "SELECT g.slug, a.id::text, a.name "
                         "FROM agent_guardrails j JOIN agents a ON a.id = j.agent_id "
-                        "JOIN guardrails g ON g.id = j.guardrail_id AND g.is_active = true "
+                        "JOIN guardrails g ON g.id = j.guardrail_id AND g.archived_at IS NULL "
                         "WHERE j.archived_at IS NULL AND a.is_active = true "
                         "AND g.slug = ANY(:slugs) "
                         "ORDER BY g.slug, a.name"
