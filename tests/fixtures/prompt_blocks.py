@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from framework.database.base import PromptBlockData
 
-_CREATED_AT = datetime(2026, 1, 1)
+_CREATED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 def prompt_block_row(name: str, *, type: str = "static", **fields: Any) -> PromptBlockData:

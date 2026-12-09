@@ -15,6 +15,7 @@ from framework.database.connection import tenant_context
 from framework.memory import memory_service
 from framework.memory.auto_recall import auto_recall_archival_memory
 from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
+from framework.memory.memory_service import format_memory_timestamp
 from framework.memory.reembed_job import MEMORY_REEMBED_OPERATION, queue_memory_reembed_if_needed
 from framework.models.executable import EventType
 from framework.models.memory_policy import MemoryPolicy
@@ -117,7 +118,7 @@ async def test_a_stored_scope_over_the_budget_still_loads_and_only_new_growth_is
             {
                 "content": "Fact 0: short",
                 "memory_id": ids[0],
-                "expected_updated_at": target["updated_at"].isoformat() + "Z",
+                "expected_updated_at": format_memory_timestamp(target["updated_at"]),
             },
         )
     )
@@ -158,7 +159,7 @@ async def test_expired_memories_are_listed_with_their_expiry_and_deletable_but_n
             assert {memory.id for memory in listed} == {expired, current}
             [expired_row] = [memory for memory in listed if memory.id == expired]
             assert expired_row.valid_until is not None
-            assert expired_row.valid_until < datetime.now(timezone.utc).replace(tzinfo=None)
+            assert expired_row.valid_until < datetime.now(timezone.utc)
             assert await memory_service.count_memories(tenant.user_id, scope="all") == 2
         finally:
             clear_context()

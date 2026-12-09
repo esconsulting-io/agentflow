@@ -43,7 +43,7 @@ from framework.integrations.manifests import INTEGRATION_SPECS
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tools.tool import reject_reserved_tool_parameters
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 _UNSET = object()
 
@@ -573,7 +573,7 @@ class CustomApiIntegrationService:
                         """
                 ),
                 {
-                    "now": utc_now_naive(),
+                    "now": utc_now_aware(),
                     "created_via": CUSTOM_API_CREATED_VIA,
                     "integration_id": integration_id,
                 },
@@ -588,7 +588,7 @@ class CustomApiIntegrationService:
                         """
                 ),
                 {
-                    "now": utc_now_naive(),
+                    "now": utc_now_aware(),
                     "created_via": CUSTOM_API_CREATED_VIA,
                     "integration_id": integration_id,
                 },
@@ -712,7 +712,7 @@ class CustomApiIntegrationService:
             if collisions:
                 raise ValueError(f"Generated tool names already exist: {sorted(collisions)}")
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         active_tool_ids: list[str] = []
         for key, (name, description, config, _input_schema) in prepared.items():
             existing = existing_by_key.get(key)

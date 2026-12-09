@@ -74,7 +74,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
@@ -568,7 +568,7 @@ class AgentConfigurationService:
             raise AgentConfigurationConflict("require_approval must be a boolean")
 
         agent_id = str(uuid.uuid4())
-        _created_at = utc_now_naive()
+        _created_at = utc_now_aware()
         agent_label = label if label else None
         selected_tool_ids = await validate_tool_ids(db, tool_ids, clone_source_agent_id=clone_source_agent_id)
         validated_kb_ids = await validate_knowledge_base_ids(

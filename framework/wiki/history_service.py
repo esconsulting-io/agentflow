@@ -17,6 +17,7 @@ from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import PersonalScopePartition
+from framework.utils.datetime_utils import as_utc_aware
 from framework.wiki.citation import parse_wiki_citation_locator
 from framework.wiki.cursors import decode_wiki_cursor, encode_wiki_cursor
 from framework.wiki.wiki_service import (
@@ -87,7 +88,7 @@ def _cursor_position(
     if set(position) != {"recorded_at", "id"} or not isinstance(recorded_at, str):
         raise ValueError("cursor is invalid")
     try:
-        return datetime.fromisoformat(recorded_at), _validate_version_id(position["id"])
+        return as_utc_aware(datetime.fromisoformat(recorded_at)), _validate_version_id(position["id"])
     except ValueError as exc:
         raise ValueError("cursor is invalid") from exc
 

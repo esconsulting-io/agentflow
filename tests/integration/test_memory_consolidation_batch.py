@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from types import SimpleNamespace
@@ -24,7 +24,7 @@ from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.memory import memory_service, sleep_time
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
@@ -317,13 +317,13 @@ async def test_expired_archival_stays_listed_and_counted(
                 content="This archival fact expired before the live test started.",
                 content_embedding=_vector(0),
                 content_embedding_model=DEFAULT_EMBEDDING_MODEL,
-                valid_until=utc_now_naive() - timedelta(minutes=1),
+                valid_until=utc_now_aware() - timedelta(minutes=1),
             )
         ],
     )
 
     [expired] = await database.list_memories(user_id, kind="archival")
-    assert expired.valid_until is not None and expired.valid_until < utc_now_naive()
+    assert expired.valid_until is not None and expired.valid_until < utc_now_aware()
     assert await database.count_memories(user_id, kind="archival") == 1
 
 
@@ -741,7 +741,7 @@ async def test_archival_add_does_not_revive_an_expired_row(
                 content="Acme renewal closes September 30.",
                 content_embedding=_vector(0),
                 content_embedding_model=DEFAULT_EMBEDDING_MODEL,
-                valid_until=datetime(2020, 1, 1),
+                valid_until=datetime(2020, 1, 1, tzinfo=timezone.utc),
             )
         ],
     )
@@ -760,7 +760,7 @@ async def test_archival_add_does_not_revive_an_expired_row(
                 action="add",
                 kind="archival",
                 content="Acme renewal closes September 30.",
-                valid_until=datetime(2020, 1, 1),
+                valid_until=datetime(2020, 1, 1, tzinfo=timezone.utc),
             )
         ],
     )
@@ -768,7 +768,7 @@ async def test_archival_add_does_not_revive_an_expired_row(
     assert result.id != existing.id
     expired = await database.get_memory(user_id, existing.id)
     assert expired is not None
-    assert expired.valid_until == datetime(2020, 1, 1)
+    assert expired.valid_until == datetime(2020, 1, 1, tzinfo=timezone.utc)
 
 
 async def test_core_budget_rejects_service_create_without_partial_write(memory_case: MemoryTestCase) -> None:
@@ -1306,7 +1306,7 @@ async def test_exact_archival_repeat_keeps_source_and_expiry_and_stays_in_its_ow
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
-    expiry = (utc_now_naive() + timedelta(days=14)).replace(microsecond=0)
+    expiry = (utc_now_aware() + timedelta(days=14)).replace(microsecond=0)
     content = "Meeting with Alex on November 20."
     agent_id = str(uuid4()) if scope == "agent" else None
     existing = (
@@ -1537,7 +1537,7 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
     database, user_id = memory_case.database, memory_case.user_id
     foreign_user = user_id + "-foreign"
     partition = MemoryScopePartition("prompt-partition")
-    now = utc_now_naive()
+    now = utc_now_aware()
     rows = []
 
     def row(content, **overrides):

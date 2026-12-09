@@ -30,6 +30,7 @@ from framework.wiki.history_service import (
     list_wiki_trash_page,
     restore_wiki_page_version,
 )
+from framework.wiki.wiki_service import wiki_version_token
 from framework.workers.scheduled_job_handlers import handle_wiki_page_version_reaper
 from tests.integration.tools.memory_wiki_harness import (
     UNPARTITIONED_WIKI,
@@ -52,7 +53,7 @@ _AGENT_ID = "agent-wiki-history"
 
 
 def _ts(value: datetime) -> str:
-    return value.isoformat()
+    return wiki_version_token(value)
 
 
 async def _versions(tenant: Tenant, path: str | None = None) -> list[dict[str, Any]]:
@@ -458,4 +459,6 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
     await asyncio.to_thread(run_step, migration.downgrade)
     assert await schema() == ([], [], [])
     await asyncio.to_thread(run_step, migration.upgrade)
+    # 0280 creates naive timestamps; 0464 converts them to timestamptz on the way back to head.
+    await asyncio.to_thread(run_step, importlib.import_module("migrations.versions.0464_catalog_timestamptz").upgrade)
     assert await schema() == (columns, indexes, checks)

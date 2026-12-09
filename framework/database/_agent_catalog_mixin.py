@@ -51,7 +51,7 @@ from framework.tools.assignment import (
     USER_ASSIGNMENT_SOURCE,
     ToolAssignmentSource,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
@@ -298,7 +298,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             updates = {**updates, "metadata": metadata}
         self._apply_updates(db_agent, updates)
         retain_agent_definition_change(session, db_agent, before_definition, actor_user_id)
-        db_agent.updated_at = utc_now_naive()
+        db_agent.updated_at = utc_now_aware()
         return db_agent
 
     async def update_agent(
@@ -627,7 +627,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     result = await session.execute(stmt)
                     db_agent = result.scalar_one_or_none()
 
-                now = utc_now_naive()
+                now = utc_now_aware()
 
                 if db_agent:
                     await acquire_locks(session, [agent_lock_key(str(db_agent.id))])

@@ -2,12 +2,14 @@
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 from typing import Any
 
 from sqlalchemy import text
 
+from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope
 
 
@@ -28,6 +30,13 @@ class ActiveSubAgentRelationship:
     fingerprint: str
 
 
+def _fingerprint_instant(value: object) -> str:
+    """Render ``agents.updated_at`` as the naive column did (UTC wall clock), so fingerprints survive CQ-038."""
+    if isinstance(value, datetime):
+        return str(as_utc_aware(value).replace(tzinfo=None))
+    return str(value)
+
+
 def _relationship_fingerprint(row: Any) -> str:
     child_metadata = {} if row[3] is None else row[3]
     if not isinstance(child_metadata, dict):
@@ -35,7 +44,7 @@ def _relationship_fingerprint(row: Any) -> str:
     payload = json.dumps(
         {
             "child_metadata": child_metadata,
-            "child_updated_at": str(row[4]),
+            "child_updated_at": _fingerprint_instant(row[4]),
         },
         ensure_ascii=False,
         separators=(",", ":"),

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from typing import Any
@@ -40,6 +40,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
+from framework.wiki.wiki_service import wiki_version_token
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -120,7 +121,7 @@ async def _seed_page(tenant: Tenant) -> str:
             page = await upsert_wiki_page(tenant.user_id, _PAGE_PATH, _PAGE_CONTENT, partition=_LEGACY)
         finally:
             clear_context()
-    return page.updated_at.isoformat()
+    return wiki_version_token(page.updated_at)
 
 
 async def _page(tenant: Tenant) -> tuple[str, str] | None:
@@ -130,7 +131,7 @@ async def _page(tenant: Tenant) -> tuple[str, str] | None:
             page = await get_wiki_page(tenant.user_id, _PAGE_PATH, partition=_LEGACY)
         finally:
             clear_context()
-    return None if page is None else (page.content, page.updated_at.isoformat())
+    return None if page is None else (page.content, wiki_version_token(page.updated_at))
 
 
 async def _opt_out_of_approval(tenant: Tenant) -> None:
@@ -302,12 +303,12 @@ async def test_delete_wiki_rejects_a_page_edited_while_approval_was_pending(tena
                     tenant.user_id,
                     _PAGE_PATH,
                     edited_content,
-                    expected_updated_at=datetime.fromisoformat(token),
+                    expected_updated_at=datetime.fromisoformat(token).replace(tzinfo=timezone.utc),
                     partition=_LEGACY,
                 )
             finally:
                 clear_context()
-        edited.append(page.updated_at.isoformat())
+        edited.append(wiki_version_token(page.updated_at))
         await _decide(tenant, ApprovalStatus.APPROVED)(request)
 
     run = await _delete(tenant, token, on_approval_required=edit_then_approve)
@@ -330,7 +331,10 @@ async def test_delete_wiki_reports_a_page_removed_while_approval_was_pending(ten
             _bind(tenant)
             try:
                 await delete_wiki_page(
-                    tenant.user_id, _PAGE_PATH, expected_updated_at=datetime.fromisoformat(token), partition=_LEGACY
+                    tenant.user_id,
+                    _PAGE_PATH,
+                    expected_updated_at=datetime.fromisoformat(token).replace(tzinfo=timezone.utc),
+                    partition=_LEGACY,
                 )
             finally:
                 clear_context()

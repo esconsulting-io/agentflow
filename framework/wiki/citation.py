@@ -4,14 +4,17 @@ from datetime import datetime
 import re
 from urllib.parse import quote, unquote
 
+from framework.utils.datetime_utils import as_utc_aware
 from framework.wiki.wiki_service import validate_wiki_page_path
 
 
 def wiki_citation_locator(path: str, updated_at: datetime, digest: str) -> str:
+    """The persisted citation locator; the revision is the UTC wall clock without an offset (stable since v1)."""
     validate_wiki_page_path(path)
-    if updated_at.tzinfo is not None or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+    if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         raise ValueError("Invalid wiki revision identity")
-    return f"wiki://{quote(path, safe='')}/{updated_at.isoformat(timespec='microseconds')}/{digest}"
+    wall_clock = as_utc_aware(updated_at).replace(tzinfo=None)
+    return f"wiki://{quote(path, safe='')}/{wall_clock.isoformat(timespec='microseconds')}/{digest}"
 
 
 def parse_wiki_citation_locator(source: str) -> tuple[str, datetime, str]:
@@ -22,6 +25,6 @@ def parse_wiki_citation_locator(source: str) -> tuple[str, datetime, str]:
         raise ValueError("Invalid wiki revision source")
     path = unquote(parts[0], errors="strict")
     updated_at = datetime.fromisoformat(parts[1])
-    if wiki_citation_locator(path, updated_at, parts[2]) != source:
+    if updated_at.tzinfo is not None or wiki_citation_locator(path, updated_at, parts[2]) != source:
         raise ValueError("Invalid wiki revision source")
-    return path, updated_at, parts[2]
+    return path, as_utc_aware(updated_at), parts[2]

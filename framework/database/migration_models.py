@@ -335,10 +335,10 @@ class Agent(Base):
     keep_messages: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
     extra_metadata: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), server_default=func.now(), nullable=False
+        DateTime(timezone=True), default=func.now(), server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), server_default=func.now(), onupdate=func.now(), nullable=False
+        DateTime(timezone=True), default=func.now(), server_default=func.now(), onupdate=func.now(), nullable=False
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa.true(), nullable=False)
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
@@ -2553,10 +2553,10 @@ class SkillModel(Base):
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     owner_scope: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     revision: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("1"))
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
@@ -2604,8 +2604,8 @@ class SkillFile(Base):
     )
     path: Mapped[str] = mapped_column(String(500), primary_key=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (Index("idx_skill_files_skill", "skill_id"),)
 
@@ -2627,10 +2627,10 @@ class WikiPage(Base):
     path: Mapped[str] = mapped_column(String(500), primary_key=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
 
@@ -2648,10 +2648,10 @@ class WikiPageVersion(Base):
     scope_partition_key: Mapped[str] = mapped_column(Text, nullable=False)
     path: Mapped[str] = mapped_column(String(500), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     op: Mapped[WikiPageVersionOp] = mapped_column(String(16), nullable=False)
-    recorded_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     agent_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     __table_args__ = (
@@ -2705,10 +2705,10 @@ class ArtifactModel(Base):
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     owner_scope: Mapped[Any | None] = mapped_column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
@@ -2799,10 +2799,10 @@ class GuardrailModel(Base):
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
@@ -2869,10 +2869,10 @@ class MentionTypeModel(Base):
     )
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
@@ -3163,10 +3163,10 @@ class UserSettings(Base):
     user_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)  # Auth0 user ID string
     settings: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
 
@@ -3324,10 +3324,10 @@ class PromptConfig(Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("1"))
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
     __table_args__ = (
@@ -3399,10 +3399,10 @@ class PromptBlock(Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("1"))
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
 
@@ -3464,17 +3464,17 @@ class Memory(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     source_conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     scope_partition_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    valid_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     content_tsvector: Mapped[Any | None] = mapped_column(
         TSVECTOR, sa.Computed("to_tsvector('english', content)", persisted=True), deferred=True
     )
     content_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
     content_embedding_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
     __table_args__ = (
@@ -3805,14 +3805,14 @@ class ToolModel(Base):
     source: Mapped[str] = mapped_column(String(32), nullable=False)
 
     # Metadata
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
     # Workspace switch: an unavailable tool is not assignable and is not offered to the model in any run.
     available: Mapped[bool] = mapped_column(Boolean, server_default=sa.true(), nullable=False)
     # Set when the tool is deleted; the row stays so saved conversations that reference it still resolve.
-    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     extra_metadata: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
@@ -3916,9 +3916,9 @@ class AgentSubagents(Base):
     parent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     child_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
     __table_args__ = (
@@ -3944,8 +3944,8 @@ class AgentTools(Base):
     config: Mapped[Any] = mapped_column(JSONB, server_default="{}", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -3969,8 +3969,8 @@ class AgentKnowledgeBases(Base):
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index("idx_agent_knowledge_bases_agent", "agent_id"),
@@ -3990,8 +3990,8 @@ class AgentSkills(Base):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("assignment_source IN ('system_default', 'user')", name="check_agent_skills_assignment_source"),
@@ -4012,8 +4012,8 @@ class AgentArtifacts(Base):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint(
@@ -4054,8 +4054,8 @@ class AgentGuardrails(Base):
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index(
@@ -4177,8 +4177,8 @@ class LLMConfigurationModel(Base):
     pricing_authorization: Mapped[str] = mapped_column(String(32), nullable=False, server_default="unconfigured")
     created_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)  # Auth0 user ID string
     updated_by_user_id: Mapped[str] = mapped_column(String(255), nullable=False)  # Auth0 user ID string
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # NULL = live
     # Derived from archived_at by the 0468 trigger until the contract revision drops them; mapped for schema parity
     # only, nothing reads or writes them.

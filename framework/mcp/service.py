@@ -58,7 +58,7 @@ from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.tool_service import ToolData, ToolService
 from framework.tools.tool import reject_reserved_tool_parameters
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 @asynccontextmanager
@@ -252,7 +252,7 @@ async def _bulk_update_imported_tool_configurations(
         """),
         {
             "updates": json.dumps(updates),
-            "updated_at": utc_now_naive(),
+            "updated_at": utc_now_aware(),
         },
     )
 

@@ -42,7 +42,7 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
@@ -175,9 +175,9 @@ class ToolData:
         if "icon_type" in self.configuration:
             self.configuration = {key: value for key, value in self.configuration.items() if key != "icon_type"}
         if self.created_at is None:
-            self.created_at = utc_now_naive()
+            self.created_at = utc_now_aware()
         if self.updated_at is None:
-            self.updated_at = utc_now_naive()
+            self.updated_at = utc_now_aware()
 
     @property
     def runtime_available(self) -> bool:
@@ -617,7 +617,7 @@ class ToolService:
         metadata_payload["version"] = int(metadata_payload.get("version") or 1)
 
         tool_id = str(uuid.uuid4())
-        now = utc_now_naive()
+        now = utc_now_aware()
         tool_data = ToolData(
             id=tool_id,
             created_by_user_id=user_id,
@@ -737,7 +737,7 @@ class ToolService:
             }
         )
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         params = {
             "tool_id": tool_id,
             "user_id": user_id,
@@ -832,7 +832,7 @@ class ToolService:
         metadata_payload["version"] = int(metadata_payload.get("version") or 1)
 
         tool_id = str(uuid.uuid4())
-        now = utc_now_naive()
+        now = utc_now_aware()
         tool_data = ToolData(
             id=tool_id,
             created_by_user_id=user_id,
@@ -1272,7 +1272,7 @@ class ToolService:
                     WHERE id = :tool_id AND archived_at IS NULL
                     RETURNING *
                 """),
-                {"tool_id": tool_id, "available": available, "updated_at": utc_now_naive()},
+                {"tool_id": tool_id, "available": available, "updated_at": utc_now_aware()},
             )
             row = result.fetchone()
             return ToolService._row_to_tool_data(row) if row else None
@@ -1327,7 +1327,7 @@ class ToolService:
                 {
                     "tool_id": tool_id,
                     "configuration": json.dumps(updated_configuration),
-                    "updated_at": utc_now_naive(),
+                    "updated_at": utc_now_aware(),
                 },
             )
             row = result.fetchone()
@@ -1409,7 +1409,7 @@ class ToolService:
             {
                 "tool_id": tool_id,
                 "configuration": json.dumps(updated_configuration),
-                "updated_at": utc_now_naive(),
+                "updated_at": utc_now_aware(),
             },
         )
         row = result.fetchone()
@@ -1485,7 +1485,7 @@ class ToolService:
         ]
         params: dict[str, Any] = {
             "tool_id": tool_id,
-            "updated_at": utc_now_naive(),
+            "updated_at": utc_now_aware(),
             "configuration": json.dumps(updated_configuration),
             "metadata": json.dumps(updated_metadata),
         }
@@ -1571,7 +1571,7 @@ class ToolService:
                     await session.commit()
                 logger.info(f"Skipped archiving tool '{tool.name}': active assignments exist")
                 return False
-            now = utc_now_naive()
+            now = utc_now_aware()
             await session.execute(
                 sa.text("""
                     UPDATE tools SET archived_at = :now, updated_at = :now

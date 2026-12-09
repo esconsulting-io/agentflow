@@ -60,8 +60,8 @@ def _core_memory(content: str) -> MemoryData:
         scope="user",
         kind="core",
         content=content,
-        created_at=(_NOW - timedelta(days=1)).replace(tzinfo=None),
-        updated_at=(_NOW - timedelta(days=1)).replace(tzinfo=None),
+        created_at=_NOW - timedelta(days=1),
+        updated_at=_NOW - timedelta(days=1),
     )
 
 
@@ -99,7 +99,7 @@ _VARIANTS = pytest.mark.parametrize("variant", ["user_only", "with_agent"])
 async def test_maintainer_respects_a_later_saved_correction(variant: str, source_is_newer: bool) -> None:
     """A delayed transcript cannot revert a correction; a genuinely newer user correction still updates the row."""
     memory = _core_memory("User prefers detailed replies.")
-    memory.updated_at = _NOW.replace(tzinfo=None)
+    memory.updated_at = _NOW
     conversation = _transcript(
         ("user", "Correction: I prefer concise replies. Please remember this preference."),
         ("agent", "Understood: concise replies."),
@@ -118,7 +118,7 @@ async def test_maintainer_respects_a_later_saved_correction(variant: str, source
 @_VARIANTS
 async def test_stale_forget_cannot_delete_a_newer_saved_preference(variant: str) -> None:
     memory = _core_memory("User prefers detailed replies.")
-    memory.updated_at = _NOW.replace(tzinfo=None)
+    memory.updated_at = _NOW
     conversation = _transcript(
         ("user", "Forget my reply-length preference. Do not keep a replacement preference."),
         ("agent", "I will forget your reply-length preference."),

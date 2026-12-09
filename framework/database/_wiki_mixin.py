@@ -30,7 +30,7 @@ from framework.database.base import (
 from framework.database.migration_models import WikiPage, WikiPageVersion
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ def _wiki_public_partition_key(scope_partition_key: str) -> str | None:
 def _next_wiki_updated_at(previous_updated_at: datetime) -> datetime:
     """Return a CAS token strictly newer than the token it replaces."""
     try:
-        return max(utc_now_naive(), previous_updated_at + timedelta(microseconds=1))
+        return max(utc_now_aware(), previous_updated_at + timedelta(microseconds=1))
     except OverflowError as exc:
         raise ValueError("updated_at must be earlier than the maximum supported datetime") from exc
 
@@ -466,7 +466,7 @@ class _WikiMixin(SessionHost):
                     row.content = content
                     row.updated_at = _next_wiki_updated_at(row.updated_at)
                 else:
-                    now = utc_now_naive()
+                    now = utc_now_aware()
                     row = WikiPage(
                         owner_user_id=owner_user_id,
                         scope_partition_key=storage_partition_key,

@@ -42,6 +42,7 @@ from framework.wiki import (
 )
 from framework.wiki.citation import wiki_citation_locator
 from framework.wiki.history_service import WIKI_PAGE_VERSION_RETENTION_DAYS
+from framework.wiki.wiki_service import wiki_version_token
 
 WikiLoadAction = Literal["read", "list", "search"]
 WikiPath = Annotated[
@@ -134,7 +135,7 @@ def _raise_conflict(tool_name: str, error: WikiPageConflict, unchanged: str, inp
     _raise_wiki_error(
         tool_name,
         "WIKI_PAGE_CONFLICT",
-        f"{error.path} changed after you read it (current updated_at {error.current_updated_at.isoformat()}); "
+        f"{error.path} changed after you read it (current updated_at {wiki_version_token(error.current_updated_at)}); "
         f"{unchanged}. Re-read it with load_wiki(action='read') and retry with the new updated_at if the change "
         "still applies.",
         inputs,
@@ -257,7 +258,7 @@ async def load_wiki(
                 _raise_wiki_error(
                     "load_wiki", "WIKI_PAGE_NOT_FOUND", f"Wiki page not found: {read_path}. {_FIND_PAGE_HINT}", inputs
                 )
-            rendered = f"path: {page.path}\nupdated_at: {page.updated_at.isoformat()}\n\n{page.content}"
+            rendered = f"path: {page.path}\nupdated_at: {wiki_version_token(page.updated_at)}\n\n{page.content}"
             return await cited_read_page(
                 rendered,
                 WikiCitation(wiki_citation_locator(page.path, page.updated_at, source_text_sha256(page.content))),
@@ -273,7 +274,7 @@ async def load_wiki(
                     rendered_rows.append(f"- {row.path}/ ({row.page_count} pages)")
                 else:
                     rendered_rows.append(
-                        f"- {row.path} ({row.size_chars} chars, updated_at {row.updated_at.isoformat()})"
+                        f"- {row.path} ({row.size_chars} chars, updated_at {wiki_version_token(row.updated_at)})"
                     )
             if not tree_page.entries:
                 rendered_rows.append("(none)")
@@ -363,7 +364,7 @@ async def write_wiki(
         _raise_wiki_error("write_wiki", "VALIDATION_ERROR", str(e), inputs)
     except SQLAlchemyError:
         _raise_storage_unavailable("write_wiki", "saved", inputs)
-    return f"Wiki page saved: {page.path}\nupdated_at: {page.updated_at.isoformat()}"
+    return f"Wiki page saved: {page.path}\nupdated_at: {wiki_version_token(page.updated_at)}"
 
 
 @tool(
@@ -453,7 +454,10 @@ async def edit_wiki(
         _raise_wiki_error("edit_wiki", "VALIDATION_ERROR", str(e), inputs)
     except SQLAlchemyError:
         _raise_storage_unavailable("edit_wiki", "edited", inputs)
-    return f"Wiki page edited: {page.path}\nreplacements: {replacements}\nupdated_at: {page.updated_at.isoformat()}"
+    return (
+        f"Wiki page edited: {page.path}\nreplacements: {replacements}\n"
+        f"updated_at: {wiki_version_token(page.updated_at)}"
+    )
 
 
 @tool(
@@ -519,8 +523,8 @@ async def move_wiki(
         _raise_storage_unavailable("move_wiki", "moved", inputs)
     return (
         f"Wiki page moved: {source_path} -> {page.path}\n"
-        f"created_at: {page.created_at.isoformat()}\n"
-        f"updated_at: {page.updated_at.isoformat()}"
+        f"created_at: {wiki_version_token(page.created_at)}\n"
+        f"updated_at: {wiki_version_token(page.updated_at)}"
     )
 
 

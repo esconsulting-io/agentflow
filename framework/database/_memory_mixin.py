@@ -50,7 +50,7 @@ from framework.memory.recall import (
     fuse_archival_matches,
 )
 from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
@@ -79,7 +79,7 @@ def _recall_scope_filter(kind: Literal["core", "archival"] | None = None) -> str
 owner_user_id = :user_id
   AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
   {f"AND kind = '{kind}'" if kind is not None else ""}
-  AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+  AND (valid_until IS NULL OR valid_until > CURRENT_TIMESTAMP)
   AND (
       scope = 'user'
       OR (
@@ -199,7 +199,7 @@ WITH scoped AS MATERIALIZED (
       AND content_embedding_model = :embedding_model
       AND scope = :scope
       AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)
-      AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+      AND (valid_until IS NULL OR valid_until > CURRENT_TIMESTAMP)
 )
 SELECT id, owner_user_id, scope, agent_id, kind, content, source_conversation_id,
        scope_partition_key, valid_until, content_embedding_model, created_at, updated_at
@@ -475,7 +475,7 @@ class _MemoryMixin(SessionHost):
         """
         if not candidates:
             return {}
-        now = utc_now_naive()
+        now = utc_now_aware()
         predicates = []
         for scope, agent_id, kind, content, valid_until, embedding_model in candidates:
             conditions = [_scope_filter(scope, agent_id), Memory.kind == kind, Memory.content == content]
@@ -617,7 +617,7 @@ class _MemoryMixin(SessionHost):
                     await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
                 if kind == "archival":
                     await self._lock_archival_scopes(session, owner_user_id, [(scope, agent_id)], scope_partition_key)
-                now = utc_now_naive()
+                now = utc_now_aware()
                 key = _memory_duplicate_key(scope, agent_id, kind, content, valid_until, content_embedding_model)
                 duplicate = (
                     await self._find_memory_duplicates(
@@ -741,7 +741,7 @@ class _MemoryMixin(SessionHost):
                 if expected_updated_at is not None and typing_cast(datetime, row.updated_at) != expected_updated_at:
                     raise MemoryContentConflict("Memory changed. Recall it again before retrying.")
 
-                now = utc_now_naive()
+                now = utc_now_aware()
                 final_kind = kind if kind is not None else typing_cast(str, row.kind)
                 if final_kind == "core":
                     final_content = content if content is not None else typing_cast(str, row.content)
@@ -858,7 +858,7 @@ class _MemoryMixin(SessionHost):
                 .where(
                     Memory.owner_user_id == owner_user_id,
                     Memory.kind == "core",
-                    or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
+                    or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_aware()),
                     Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
                     or_(*scopes),
                 )
@@ -1173,7 +1173,7 @@ class _MemoryMixin(SessionHost):
         scope_partition_key: str | None,
     ) -> tuple[list[Memory], dict[MemoryDuplicateKey, Memory], list[tuple[Memory, list[float] | None, str | None]]]:
         """Stage adds (reusing exact duplicates), updates and deletes; return rows, new rows and embedding writes."""
-        now = utc_now_naive()
+        now = utc_now_aware()
         result_rows: list[Memory] = []
         # Rows this batch inserts, so an exact duplicate later in the batch shares one row.
         new_rows: dict[MemoryDuplicateKey, Memory] = {}
@@ -1268,7 +1268,7 @@ class _MemoryMixin(SessionHost):
                         Memory.owner_user_id == user_id,
                         Memory.kind == "archival",
                         Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
-                        or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
+                        or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_aware()),
                         scope_filter,
                     )
                     .limit(1)

@@ -4681,7 +4681,7 @@ class PostgreSQLDatabase(
         """
         try:
             async with self.async_session_factory() as session:
-                now = utc_now_naive()
+                now = utc_now_aware()
                 async with session.begin():
                     await session.execute(
                         pg_insert(UserSettings)
@@ -4711,7 +4711,7 @@ class PostgreSQLDatabase(
         """Create or atomically replace a user's settings document."""
         try:
             async with self.async_session_factory() as session:
-                now = utc_now_naive()
+                now = utc_now_aware()
                 async with session.begin():
                     await session.execute(
                         pg_insert(UserSettings)
@@ -4893,7 +4893,7 @@ class PostgreSQLDatabase(
         history: list[tuple[dict[str, Any], dict[str, Any] | None]],
         replace_existing_composition: bool = False,
     ) -> int:
-        now = utc_now_naive()
+        now = utc_now_aware()
         changed = 0
         if config is None:
             session.add(
@@ -5078,7 +5078,7 @@ class PostgreSQLDatabase(
                         )
                     )
                     shared_revisions = dict(shared_result.all())
-                now = utc_now_naive()
+                now = utc_now_aware()
                 changed = False
                 for mutation in block_mutations:
                     block_id = mutation["block_id"]
@@ -5301,7 +5301,7 @@ class PostgreSQLDatabase(
         try:
             async with session_scope(self, session) as session:
                 await validate_prompt_block_owners_in_session(session, [owner_scope])
-                now = utc_now_naive()
+                now = utc_now_aware()
                 db_block = PromptBlock(
                     id=uuid.uuid4(),
                     name=name,
@@ -5460,7 +5460,7 @@ class PostgreSQLDatabase(
                     column = column_updates.get(key)
                     if column is not None:
                         setattr(db_block, column, value)
-                db_block.updated_at = utc_now_naive()
+                db_block.updated_at = utc_now_aware()
                 db_block.revision += 1
                 await persist_prompt_block_history(session, history)
                 await session.flush()
@@ -5519,7 +5519,7 @@ class PostgreSQLDatabase(
                     raise PromptBlockReferenced(block_name=name, agent_ids=references)
                 db_block.is_active = False
                 db_block.available = False
-                db_block.updated_at = utc_now_naive()
+                db_block.updated_at = utc_now_aware()
                 await scoped_session.flush()
                 if owns_session:
                     await scoped_session.commit()

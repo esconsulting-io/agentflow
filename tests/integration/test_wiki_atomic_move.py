@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from unittest.mock import patch
 from uuid import uuid4
@@ -291,8 +291,8 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
     suffix = uuid4().hex
     owner_user_id = f"wiki-save-clock-{suffix}"
     path = f"clock/{suffix}.md"
-    created_at = datetime(2026, 7, 13, 12, 0, 0)
-    future_updated_at = datetime(2099, 7, 13, 12, 1, 0)
+    created_at = datetime(2026, 7, 13, 12, 0, 0, tzinfo=timezone.utc)
+    future_updated_at = datetime(2099, 7, 13, 12, 1, 0, tzinfo=timezone.utc)
 
     try:
         async with database.async_session_factory() as session:
@@ -307,7 +307,7 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
             )
             await session.commit()
 
-        with patch("framework.database._wiki_mixin.utc_now_naive", return_value=created_at):
+        with patch("framework.database._wiki_mixin.utc_now_aware", return_value=created_at):
             status, saved = await database.upsert_wiki_page(
                 owner_user_id,
                 path,
@@ -356,10 +356,10 @@ async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owne
     suffix = uuid4().hex
     owner_user_id = f"wiki-move-owner-{suffix}"
     other_user_id = f"wiki-move-other-{suffix}"
-    created_at = datetime(2026, 7, 13, 12, 0, 0)
+    created_at = datetime(2026, 7, 13, 12, 0, 0, tzinfo=timezone.utc)
     # Use a future CAS token to prove the move advances from the stored token,
     # rather than merely assigning the application clock.
-    updated_at = datetime(2099, 7, 13, 12, 1, 0)
+    updated_at = datetime(2099, 7, 13, 12, 1, 0, tzinfo=timezone.utc)
     source_path = f"projects/{suffix}.md"
     destination_path = f"archive/{suffix}.md"
     stale_source_path = f"stale/{suffix}.md"
@@ -486,8 +486,8 @@ async def test_concurrent_wiki_moves_to_same_destination_have_one_winner_and_pre
     owner_user_id = f"wiki-move-race-{suffix}"
     source_paths = [f"race/source-a-{suffix}.md", f"race/source-b-{suffix}.md"]
     destination_path = f"race/destination-{suffix}.md"
-    created_at = datetime(2026, 7, 13, 12, 0, 0)
-    updated_at = datetime(2026, 7, 13, 12, 1, 0)
+    created_at = datetime(2026, 7, 13, 12, 0, 0, tzinfo=timezone.utc)
+    updated_at = datetime(2026, 7, 13, 12, 1, 0, tzinfo=timezone.utc)
 
     try:
         async with database.async_session_factory() as session:

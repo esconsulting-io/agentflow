@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -83,7 +83,7 @@ class _SessionFactory:
 
 
 def _config(*, revision: int = 4, block_ids: list[str] | None = None) -> SimpleNamespace:
-    now = datetime(2026, 7, 13, 12, 0)
+    now = datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)
     return SimpleNamespace(
         id="config-1",
         agent_id="agent-a",
@@ -99,7 +99,7 @@ def _config(*, revision: int = 4, block_ids: list[str] | None = None) -> SimpleN
 
 
 def _block(name: str, *, revision: int, body: str) -> SimpleNamespace:
-    now = datetime(2026, 7, 13, 12, 0)
+    now = datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)
     return SimpleNamespace(
         id=f"agent-a:{name}",
         name=name,
@@ -195,7 +195,7 @@ async def test_prompt_snapshot_seed_converges_existing_system_default_compositio
     assert config.block_ids == ["new-default"]
     assert config.configuration_source == "system_default"
     assert config.revision == 5
-    assert config.updated_at > datetime(2026, 7, 13, 12, 0)
+    assert config.updated_at > datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)
     assert owned.body == "Central edit"
     assert owned.revision == 3
     assert session.added == []

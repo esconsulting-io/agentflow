@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -25,6 +25,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.prompt_read_budget import prompt_database_read
 from framework.utils.text_edits import replace_exact_text
 from framework.wiki.cursors import MAX_WIKI_CURSOR_CHARS, decode_wiki_cursor, encode_wiki_cursor
@@ -271,22 +272,32 @@ def validate_wiki_search_query(query: object) -> str:
 
 
 def validate_wiki_expected_updated_at(value: object) -> datetime:
-    """Parse the exact naive ISO ``updated_at`` token a wiki read returned."""
+    """Parse the ``updated_at`` token a wiki read returned into the aware UTC instant the page stores.
+
+    load_wiki returns the UTC wall clock without an offset (``wiki_version_token``); the REST API returns the same
+    instant ending in ``Z``. Both forms are accepted; an offset other than UTC is not.
+    """
     if not isinstance(value, str) or not value:
         raise ValueError("expected_updated_at must be an ISO datetime string")
     if len(value) > MAX_WIKI_UPDATED_AT_CHARS:
         raise ValueError(f"expected_updated_at cannot exceed {MAX_WIKI_UPDATED_AT_CHARS} characters")
     if value != value.strip():
         raise ValueError("expected_updated_at cannot include leading or trailing whitespace")
-    if not _EXPECTED_UPDATED_AT_RE.fullmatch(value):
+    wall_clock = value.removesuffix("Z") if value.endswith("Z") else value.removesuffix("+00:00")
+    if not _EXPECTED_UPDATED_AT_RE.fullmatch(wall_clock):
         raise ValueError("expected_updated_at must match the naive ISO timestamp returned by load_wiki")
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(wall_clock)
     except ValueError as exc:
         raise ValueError("expected_updated_at must match the naive ISO timestamp returned by load_wiki") from exc
     if parsed == datetime.max:  # noqa: DTZ901  # DATA-2: load_wiki returns naive timestamps by contract
         raise ValueError("expected_updated_at must be earlier than the maximum supported datetime")
-    return parsed
+    return parsed.replace(tzinfo=timezone.utc)
+
+
+def wiki_version_token(updated_at: datetime) -> str:
+    """The ``updated_at`` token load_wiki shows and write/edit/move take back: the UTC wall clock, no offset."""
+    return as_utc_aware(updated_at).replace(tzinfo=None).isoformat()
 
 
 WikiPagePath = Annotated[str, AfterValidator(validate_wiki_page_path)]

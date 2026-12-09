@@ -26,7 +26,7 @@ from framework.memory.maintenance_progress import MaintenanceClaim, record_maint
 from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.prompt_read_budget import prompt_database_read
 from framework.utils.validation import require_iso_datetime_tz
 
@@ -61,16 +61,17 @@ def validate_memory_id(value: object) -> str:
 
 
 def format_memory_timestamp(value: datetime) -> str:
-    """Render a stored memory timestamp (naive UTC wall clock) as ISO 8601 UTC ending in ``Z``."""
-    if value.tzinfo is not None:
-        raise ValueError("stored memory timestamps are timezone-naive UTC")
-    return value.isoformat() + "Z"
+    """Render a stored memory timestamp (timestamptz) as ISO 8601 UTC ending in ``Z``.
+
+    The wire form is the UTC wall clock with a ``Z`` suffix (never ``+00:00``), the version string clients send back.
+    """
+    return as_utc_aware(value).isoformat().removesuffix("+00:00") + "Z"
 
 
 def parse_memory_version(value: object) -> datetime:
     """Parse ``expected_updated_at``: exactly the ``updated_at`` string a memory read returned.
 
-    Returns the naive UTC datetime the row stores, for comparison with its ``updated_at``.
+    Returns the aware UTC instant the row stores, for comparison with its ``updated_at``.
     """
     message = "expected_updated_at must be the updated_at string a memory read returned, unchanged (UTC, ending in Z)"
     if not isinstance(value, str) or not value.endswith("Z"):
@@ -81,7 +82,7 @@ def parse_memory_version(value: object) -> datetime:
         raise ValueError(message) from e
     if version.tzinfo is not None or format_memory_timestamp(version) != value:
         raise ValueError(message)
-    return version
+    return as_utc_aware(version)
 
 
 def _validate_expiry_input(value: object) -> object:
@@ -158,7 +159,7 @@ class MemoryOperation:
         if self.valid_until is not None:
             if not isinstance(self.valid_until, datetime):
                 raise ValueError("valid_until must be a datetime or null")
-            self.valid_until = as_utc_naive(self.valid_until)
+            self.valid_until = as_utc_aware(self.valid_until)
         if self.content is not None and (not isinstance(self.content, str) or not self.content.strip()):
             raise ValueError("memory content is required")
 
@@ -238,7 +239,7 @@ async def create_memory(
     checked_kind = _validate_kind(kind)
     checked_scope = _validate_scope(scope, agent_id)
     _validate_content(content, checked_kind)
-    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
+    stored_valid_until = as_utc_aware(valid_until) if valid_until is not None else None
     if checked_kind == "core" and stored_valid_until is not None:
         raise ValueError("valid_until is only supported for archival memory")
     db = await get_database()
@@ -279,9 +280,9 @@ async def update_memory(
     checked_kind = _validate_kind(kind) if kind is not None else None
     if content is None and checked_kind is None and not set_valid_until:
         raise ValueError("at least one of content, kind, or valid_until is required")
-    if expected_updated_at is not None and expected_updated_at.tzinfo is not None:
-        raise ValueError("expected_updated_at must be the exact timezone-naive saved version")
-    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
+    if expected_updated_at is not None:
+        expected_updated_at = as_utc_aware(expected_updated_at)
+    stored_valid_until = as_utc_aware(valid_until) if valid_until is not None else None
     db = await get_database()
     partition_kwargs = _resolved_partition_kwargs(partition)
     if content is not None and checked_kind is not None and expected_updated_at is None and not enforce_agent_scope:

@@ -1,6 +1,6 @@
 """Required metadata/cursor write failures must abort their enclosing product operation."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -25,7 +25,7 @@ async def test_required_conversation_update_failure_propagates_and_preserves_pri
         session.add(Conversation(id=conversation_id, origin_type="user_chat", extra_metadata={"existing": 1}))
         if operation == "artifact_state":
             artifact_type = "failure_" + uuid4().hex[:12]
-            catalog_id, catalog_time = uuid4(), datetime(2026, 11, 28)
+            catalog_id, catalog_time = uuid4(), datetime(2026, 11, 28, tzinfo=timezone.utc)
             session.add(
                 ArtifactModel(
                     id=catalog_id,

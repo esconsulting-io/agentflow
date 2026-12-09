@@ -9,7 +9,7 @@ in ``Z``, the same string the ``recall_memory`` tool emits and ``expected_update
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import re
 from typing import Any
@@ -92,7 +92,7 @@ async def test_create_returns_utc_z_timestamps_and_resolves_duplicates_with_200(
     assert body["valid_until"] == "2099-01-01T14:00:00Z"
     stored = await _stored(tenant, body["id"])
     assert stored is not None
-    assert datetime.fromisoformat(body["updated_at"]).replace(tzinfo=None) == stored["updated_at"]
+    assert datetime.fromisoformat(body["updated_at"]) == stored["updated_at"]
 
     again = await client.post(
         "/api/v1/memories",
@@ -231,7 +231,7 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
 ):
     from uuid import uuid4
 
-    stamp = datetime(2026, 11, 29, 12)
+    stamp = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
     agent = str(uuid4())
     ids = []
     for kind, scope in (("core", "user"), ("core", "agent"), ("archival", "user"), ("archival", "agent")):
@@ -256,7 +256,9 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
     cursor = first["next_cursor"]
     assert isinstance(cursor, str)
     assert (await client.delete("/api/v1/memories/" + expected[2])).status_code == 204
-    await tenant.seed_memory("A concurrent new head", kind="core", updated_at=datetime(2026, 11, 30))
+    await tenant.seed_memory(
+        "A concurrent new head", kind="core", updated_at=datetime(2026, 11, 30, tzinfo=timezone.utc)
+    )
     for params in (
         {"scope": "user", "after": cursor},
         {"scope": "all", "kind": "core", "after": cursor},

@@ -1000,8 +1000,8 @@ def validate_memory_reviewed_version(
     if action == "add":
         if expected_updated_at is not None:
             raise ValueError("add memory operation must not include expected_updated_at")
-    elif not isinstance(expected_updated_at, datetime) or expected_updated_at.tzinfo is not None:
-        raise ValueError("update and delete require the reviewed memory's naive UTC expected_updated_at")
+    elif not isinstance(expected_updated_at, datetime) or expected_updated_at.utcoffset() is None:
+        raise ValueError("update and delete require the reviewed memory's timezone-aware expected_updated_at")
 
 
 class MemoryMutationData(BaseModel):

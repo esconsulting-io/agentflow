@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import os
 import time
 
@@ -321,7 +322,7 @@ async def test_effective_defaults_bound_managed_burst_and_retain_one_idle_connec
 
 @pytest.mark.asyncio
 async def test_database_timezone_cannot_shift_utc_naive_orm_defaults(processing_tenant):
-    """Legacy UTC-naive columns must not inherit an operator's database-local time zone."""
+    """ORM timestamp defaults must store the true UTC instant, whatever the operator's database-local time zone."""
     from uuid import uuid4
 
     from sqlalchemy import func, select
@@ -349,8 +350,9 @@ async def test_database_timezone_cannot_shift_utc_naive_orm_defaults(processing_
                 agent = Agent(id=uuid4().hex, name=f"TimezoneFixture-{uuid4().hex}", is_system_agent=False)
                 session.add(agent)
                 await session.flush()
-                utc = await session.scalar(select(func.timezone("UTC", func.now())))
+                utc = await session.scalar(select(func.now()))
                 assert agent.created_at == utc, (zone, agent.created_at, utc, pgbouncer_mode)
+                assert agent.created_at.utcoffset() == timedelta(0)
                 assert agent.updated_at == utc
                 assert zone == "UTC"
         finally:

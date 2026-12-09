@@ -1,6 +1,6 @@
 """Memory corrections preserve scope and pair content with its own embedding under races."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,7 +19,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
     owner = f"conditional-{uuid4().hex}"
     original_vector = [1.0] + [0.0] * 1535
     new_vector = [0.0, 1.0] + [0.0] * 1534
-    expiry = datetime(2099, 1, 1)
+    expiry = datetime(2099, 1, 1, tzinfo=timezone.utc)
     original = (
         await db.create_memory(
             owner,

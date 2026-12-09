@@ -1,6 +1,6 @@
 import asyncio
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -73,8 +73,8 @@ def _memory(
         kind=kind,
         content=content,
         valid_until=valid_until,
-        created_at="2026-01-01T00:00:00",
-        updated_at="2026-01-01T00:00:00",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
     )
 
 
@@ -353,11 +353,13 @@ def test_parse_memory_operations_converts_aware_valid_until_to_utc():
 
     operations = _parse_memory_operations(payload, current_memories=[], active_agent_id=None)
 
-    assert operations[0].valid_until == datetime(2026, 8, 1, 16)
+    assert operations[0].valid_until == datetime(2026, 8, 1, 16, tzinfo=timezone.utc)
 
 
 def test_format_current_memories_emits_parseable_utc_valid_until():
-    rendered = _format_current_memories([_memory(kind="archival", valid_until=datetime(2026, 8, 1, 12))])
+    rendered = _format_current_memories(
+        [_memory(kind="archival", valid_until=datetime(2026, 8, 1, 12, tzinfo=timezone.utc))]
+    )
     serialized_valid_until = rendered.split("valid_until=", 1)[1].split(";", 1)[0]
     valid_until = json.loads(serialized_valid_until)
 
@@ -377,11 +379,11 @@ def test_format_current_memories_emits_parseable_utc_valid_until():
                 }
             ]
         },
-        current_memories=[_memory(kind="archival", valid_until=datetime(2026, 8, 1, 12))],
+        current_memories=[_memory(kind="archival", valid_until=datetime(2026, 8, 1, 12, tzinfo=timezone.utc))],
         active_agent_id=None,
     )
 
-    assert operations[0].valid_until == datetime(2026, 8, 1, 12)
+    assert operations[0].valid_until == datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
 
 
 def test_parse_memory_operations_rejects_naive_valid_until():
@@ -484,7 +486,11 @@ async def test_generated_delete_is_valid_and_applied_to_reviewed_memory(monkeypa
     apply_mock.assert_awaited_once()
     assert apply_mock.await_args.args[1] == [
         MemoryOperation(
-            action="delete", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), scope=scope, agent_id=agent_id
+            action="delete",
+            id=TEST_MEMORY_ID,
+            expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            scope=scope,
+            agent_id=agent_id,
         )
     ]
     assert outcomes == ["updated"]
@@ -588,7 +594,7 @@ async def test_invalid_memory_number_never_reaches_apply(monkeypatch, action, me
     [
         (False, None, None),
         (True, None, None),
-        (True, "2026-08-01T12:00:00+00:00", datetime(2026, 8, 1, 12)),
+        (True, "2026-08-01T12:00:00+00:00", datetime(2026, 8, 1, 12, tzinfo=timezone.utc)),
     ],
 )
 async def test_update_preserves_expiry_unless_explicitly_changed(

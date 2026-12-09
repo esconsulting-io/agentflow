@@ -21,6 +21,7 @@ from framework.models.approval_models import ApprovalStatus
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.tools.runtime_context import ToolExecutionContext, ToolRuntimeContext
 from framework.wiki import MAX_WIKI_PAGE_CHARS
+from framework.wiki.wiki_service import wiki_version_token
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
 from tools.wiki.wiki_tools import delete_wiki, edit_wiki, load_wiki, move_wiki, write_wiki
 
@@ -34,7 +35,7 @@ _FIND_PAGE_HINT = "Use load_wiki(action='list' or action='search') to find the p
 
 
 def _ts(value: datetime) -> str:
-    return value.isoformat()
+    return wiki_version_token(value)
 
 
 def _conflict(path: str, current: datetime, unchanged: str) -> tuple[str, str, bool]:

@@ -28,14 +28,14 @@ def _make_memory(
         agent_id=agent_id,
         kind=kind,
         content=content,
-        created_at="2026-01-01T00:00:00",
-        updated_at="2026-01-01T00:00:00",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
     )
 
 
 @pytest.mark.parametrize("operation", [MemoryOperation, MemoryMutationData])
 @pytest.mark.parametrize("action", ["update", "delete"])
-@pytest.mark.parametrize("version", [None, "2026-01-01T00:00:00", datetime(2026, 1, 1, tzinfo=timezone.utc)])
+@pytest.mark.parametrize("version", [None, "2026-01-01T00:00:00", datetime(2026, 1, 1)])
 async def test_batch_mutations_reject_missing_or_noncanonical_reviewed_versions(operation, action, version):
     with pytest.raises(ValueError):
         operation(
@@ -207,7 +207,7 @@ async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_ut
         content_embedding=[0.1, 0.2],
         content_embedding_model=DEFAULT_EMBEDDING_MODEL,
         source_conversation_id="conv-source",
-        valid_until=datetime(2026, 8, 1, 16),
+        valid_until=datetime(2026, 8, 1, 16, tzinfo=timezone.utc),
     )
 
 
@@ -389,9 +389,16 @@ async def test_apply_memory_operations_add_update_delete():
             [
                 MemoryOperation(action="add", kind="core", content="added"),
                 MemoryOperation(
-                    action="update", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), content="updated"
+                    action="update",
+                    id=TEST_MEMORY_ID,
+                    expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    content="updated",
                 ),
-                MemoryOperation(action="delete", id=TEST_OTHER_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1)),
+                MemoryOperation(
+                    action="delete",
+                    id=TEST_OTHER_MEMORY_ID,
+                    expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                ),
             ],
         )
 
@@ -438,7 +445,7 @@ async def test_apply_memory_operations_stamps_conversation_source_expiry_and_one
     assert len(mutations) == count
     for mutation in mutations:
         assert mutation.source_conversation_id == "conv-source"
-        assert mutation.valid_until == datetime(2026, 8, 1)
+        assert mutation.valid_until == datetime(2026, 8, 1, tzinfo=timezone.utc)
         assert mutation.content_embedding_model == model
 
 
@@ -472,7 +479,10 @@ async def test_apply_memory_operations_preflights_before_first_write():
             [
                 MemoryOperation(action="add", kind="core", content="added"),
                 MemoryOperation(
-                    action="update", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), kind="core"
+                    action="update",
+                    id=TEST_MEMORY_ID,
+                    expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    kind="core",
                 ),
             ],
         )
@@ -493,7 +503,10 @@ async def test_apply_memory_operations_rejects_missing_existing_row_before_write
             "u1",
             [
                 MemoryOperation(
-                    action="update", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), content="updated"
+                    action="update",
+                    id=TEST_MEMORY_ID,
+                    expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    content="updated",
                 )
             ],
         )
@@ -514,11 +527,13 @@ async def test_apply_memory_operations_rejects_duplicate_existing_row_targets():
                 MemoryOperation(
                     action="update",
                     id=TEST_MEMORY_ID,
-                    expected_updated_at=datetime(2026, 1, 1),
+                    expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
                     content="updated",
                     kind="core",
                 ),
-                MemoryOperation(action="delete", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1)),
+                MemoryOperation(
+                    action="delete", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc)
+                ),
             ],
         )
 
@@ -537,7 +552,10 @@ async def test_apply_memory_operations_rejects_scope_mismatch_before_write():
             "u1",
             [
                 MemoryOperation(
-                    action="delete", id=TEST_MEMORY_ID, expected_updated_at=datetime(2026, 1, 1), scope="user"
+                    action="delete",
+                    id=TEST_MEMORY_ID,
+                    expected_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    scope="user",
                 )
             ],
         )

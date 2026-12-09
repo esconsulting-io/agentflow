@@ -33,7 +33,7 @@ from framework.services.evaluation_config_integrity import (
 )
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 class SourceChangeConflict(ValueError):
@@ -401,7 +401,7 @@ async def _rollback_source_change(
                 raise PermissionError("The current scope cannot roll back this owned prompt block")
             block.is_active = False
             block.revision += 1
-            block.updated_at = utc_now_naive()
+            block.updated_at = utc_now_aware()
         await session.flush()
         previous_by_name = {block.block_id: block for block in after.owned_prompt_blocks}
         restoring_blocks = [

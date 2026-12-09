@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -27,6 +27,7 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
 from framework.database.connection import get_database, tenant_context
 from framework.memory.embedding import MEMORY_EMBEDDING_DIM
+from framework.memory.memory_service import format_memory_timestamp
 from tests.integration.tools.memory_wiki_harness import (
     UUID_PATTERN,
     DeterministicEmbeddingProvider,
@@ -180,7 +181,7 @@ async def test_core_correction_into_another_rows_text_is_refused(tenant: Tenant)
     instead of refusing and naming it."""
     kept = _saved_id(tool_result(await tenant.run(save_memory, {"content": "User's name is Dana."})), "Memory saved.")
     edited = _saved_id(tool_result(await tenant.run(save_memory, {"content": "User is Dan."})), "Memory saved.")
-    version = (await _memory_row(tenant, edited))["updated_at"].isoformat() + "Z"
+    version = format_memory_timestamp((await _memory_row(tenant, edited))["updated_at"])
 
     error = tool_error(
         await tenant.run(
@@ -245,7 +246,7 @@ async def test_archival_saves_coalesce_only_exact_active_repeats(tenant: Tenant)
     assert (row["content"], row["source_conversation_id"], row["valid_until"]) == (
         original,
         "conv-memory-wiki",
-        datetime(2099, 10, 1),
+        datetime(2099, 10, 1, tzinfo=timezone.utc),
     )
     assert (await _memory_row(tenant, second))["content"] == restated
     assert len(await _rows(tenant)) == 3
@@ -276,7 +277,7 @@ async def test_correction_keeps_changes_or_clears_the_expiry(tenant: Tenant) -> 
     cancelled = "The November 20 meeting with Alex is cancelled."
 
     async def correct(**arguments: Any) -> str:
-        version = (await _memory_row(tenant, target))["updated_at"].isoformat() + "Z"
+        version = format_memory_timestamp((await _memory_row(tenant, target))["updated_at"])
         return tool_result(
             await tenant.run(
                 save_memory, {"content": cancelled, "memory_id": target, "expected_updated_at": version, **arguments}
@@ -289,11 +290,15 @@ async def test_correction_keeps_changes_or_clears_the_expiry(tenant: Tenant) -> 
 
     assert await correct() == f"Memory saved. id={target}\nContent: {cancelled}"
     row = await _memory_row(tenant, target)
-    assert (row["content"], row["kind"], row["valid_until"]) == (cancelled, "archival", datetime(2099, 11, 20, 18))
+    assert (row["content"], row["kind"], row["valid_until"]) == (
+        cancelled,
+        "archival",
+        datetime(2099, 11, 20, 18, tzinfo=timezone.utc),
+    )
     assert await recalled_ids() == {target, other}
 
     assert await correct(valid_until="2000-01-01T00:00:00+00:00") == f"Memory saved. id={target}\nContent: {cancelled}"
-    assert (await _memory_row(tenant, target))["valid_until"] == datetime(2000, 1, 1)
+    assert (await _memory_row(tenant, target))["valid_until"] == datetime(2000, 1, 1, tzinfo=timezone.utc)
     assert await recalled_ids() == {other}
 
     assert await correct(clear_expiry=True) == f"Memory saved. id={target}\nContent: {cancelled}"
