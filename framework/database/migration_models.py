@@ -3513,7 +3513,19 @@ class PromptBlock(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # NULL = live; deleting, resetting a shadow or retiring a block archives it. Migration 0495 keeps the legacy
+    # is_active column derived from it until the contract revision drops it; nothing reads it. The client-side
+    # default only keeps eager_defaults from fetching the column back, which would split batched INSERTs into one
+    # statement per row; the sync trigger overwrites the value from archived_at.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column(
+        "is_active", Boolean, default=True, nullable=False, server_default=sa.true()
+    )
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a prompt block is live until archived (deleted, reset or retired)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         CheckConstraint(
@@ -3538,20 +3550,20 @@ class PromptBlock(Base):
             name="ck_prompt_blocks_owner_agents_exclusive",
         ),
         Index(
-            "uq_prompt_blocks_active_shared_name",
+            "uq_prompt_blocks_live_shared_name",
             "name",
             unique=True,
-            postgresql_where=sa.text("is_active IS TRUE AND owner_agent_id IS NULL"),
+            postgresql_where=sa.text("archived_at IS NULL AND owner_agent_id IS NULL"),
         ),
         Index(
-            "uq_prompt_blocks_active_owner_name",
+            "uq_prompt_blocks_live_owner_name",
             "owner_agent_id",
             "name",
             unique=True,
-            postgresql_where=sa.text("is_active IS TRUE AND owner_agent_id IS NOT NULL"),
+            postgresql_where=sa.text("archived_at IS NULL AND owner_agent_id IS NOT NULL"),
         ),
         Index("idx_prompt_blocks_owner_agent_id", "owner_agent_id"),
-        Index("idx_prompt_blocks_available_active", "available", "is_active"),
+        Index("idx_prompt_blocks_available_live", "available", postgresql_where=sa.text("archived_at IS NULL")),
         Index("idx_prompt_blocks_created_by", "created_by_user_id"),
         Index("idx_prompt_blocks_order", "order_index"),
     )

@@ -82,9 +82,11 @@ _PROJECTIONS = {
     "'configuration_source'] AS value FROM (SELECT DISTINCT ON (c.agent_id) c.* FROM prompt_configs c "
     "JOIN reachable r ON r.id=c.agent_id WHERE c.user_id IS NULL OR c.user_id=:user_id "
     "ORDER BY c.agent_id,(c.user_id IS NOT NULL) DESC) p",
-    "prompt_blocks": "SELECT to_jsonb(p) - ARRAY['created_at','updated_at','created_by_user_id','previous','id'] "
-    "AS value "
-    "FROM prompt_blocks p WHERE p.is_active AND (p.owner_agent_id IN (SELECT id FROM reachable) "
+    # Only live rows are read, so the lifecycle columns carry no authored state: archived_at is left out and the
+    # legacy is_active key is pinned to true, keeping saved fingerprints stable across the CQ-093 expand/contract.
+    "prompt_blocks": "SELECT to_jsonb(p) - ARRAY['created_at','updated_at','created_by_user_id','previous','id',"
+    "'archived_at','is_active'] || jsonb_build_object('is_active',true) AS value "
+    "FROM prompt_blocks p WHERE p.archived_at IS NULL AND (p.owner_agent_id IN (SELECT id FROM reachable) "
     "OR (p.owner_agent_id IS NULL AND (p.agents='[]'::jsonb OR EXISTS "
     "(SELECT 1 FROM agents a JOIN reachable r ON r.id=a.id WHERE p.agents ? a.name))))",
     "agent_skills": "SELECT jsonb_build_array(a.agent_id,a.skill_id) AS value FROM agent_skills a "

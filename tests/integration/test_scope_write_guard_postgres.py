@@ -1075,7 +1075,7 @@ async def test_prompt_legacy_none_owner_remains_usable(guard_store: _Store, kind
             block = await session.scalar(query)
             assert block is not None
             assert block.owner_scope is None
-            assert block.is_active is True
+            assert block.archived_at is None
     finally:
         async with guard_store.sessions.begin() as session:
             await session.execute(sa.delete(PromptBlock).where(PromptBlock.name == name))
@@ -1178,7 +1178,7 @@ async def test_prompt_history_release_does_not_require_an_active_owner(guard_sto
         assert not await session.scalar(
             sa.select(
                 sa.exists().where(
-                    PromptBlock.owner_scope["provider"].astext == guard_store.provider, PromptBlock.is_active.is_(True)
+                    PromptBlock.owner_scope["provider"].astext == guard_store.provider, PromptBlock.live()
                 )
             )
         )

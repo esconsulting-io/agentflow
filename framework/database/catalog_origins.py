@@ -60,7 +60,7 @@ async def read_active_prompt_block_owner_scope(
         await session.execute(
             select(PromptBlock.owner_scope).where(
                 PromptBlock.name == name,
-                PromptBlock.is_active.is_(True),
+                PromptBlock.live(),
                 PromptBlock.owner_agent_id == owner_agent_id
                 if owner_agent_id is not None
                 else PromptBlock.owner_agent_id.is_(None),

@@ -385,7 +385,7 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
         stored = await session.scalar(
             select(PromptBlock).where(PromptBlock.name == name, PromptBlock.owner_agent_id.is_(None))
         )
-        assert stored.body == private_body and stored.is_active is False
+        assert stored.body == private_body and stored.archived_at is not None and stored.legacy_is_active is False
         audits = list(
             await session.scalars(
                 select(AdminAuditEvent).where(AdminAuditEvent.resource_id == name).order_by(AdminAuditEvent.created_at)

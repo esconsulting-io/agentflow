@@ -221,7 +221,7 @@ async def with_prompt_fingerprint(session: AsyncSession, accepted: JsonObject) -
         sa.literal("block"),
         sa.func.jsonb_build_object(*(value for key, column in metadata_columns.items() for value in (key, column))),
     ).where(
-        PromptBlock.is_active.is_(True),
+        PromptBlock.live(),
         sa.or_(PromptBlock.owner_agent_id.in_(agents), PromptBlock.owner_agent_id.is_(None)),
     )
     rows = list(await session.execute(configs.union_all(blocks)))

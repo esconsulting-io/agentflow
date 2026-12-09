@@ -94,7 +94,7 @@ _SOURCE_STATE = text("""
             'block_id',name,'body',body,'description',description,'message',message,'type',block_type,
             'mode',mode,'scope',scope,'tags',tags,'order',order_index,'ttl',ttl,'owner_scope',owner_scope,
             'available',available) ORDER BY name) FROM prompt_blocks
-            WHERE owner_agent_id=:id AND is_active),'[]'::jsonb),
+            WHERE owner_agent_id=:id AND archived_at IS NULL),'[]'::jsonb),
         'personal_composition', EXISTS(SELECT FROM prompt_configs WHERE agent_id=:id AND user_id=:user)
     )
 """)
@@ -389,7 +389,7 @@ async def _rollback_source_change(
                 await session.scalars(
                     select(PromptBlock).where(
                         PromptBlock.owner_agent_id == agent_id,
-                        PromptBlock.is_active.is_(True),
+                        PromptBlock.live(),
                         PromptBlock.name.not_in(names),
                     )
                 )
@@ -401,9 +401,10 @@ async def _rollback_source_change(
         for block in retiring:
             if not can_manage_catalog_owner(block.owner_scope, principal):
                 raise PermissionError("The current scope cannot roll back this owned prompt block")
-            block.is_active = False
+            retired_at = utc_now_aware()
+            block.archived_at = retired_at
             block.revision += 1
-            block.updated_at = utc_now_aware()
+            block.updated_at = retired_at
         await session.flush()
         previous_by_name = {block.block_id: block for block in after.owned_prompt_blocks}
         restoring_blocks = [
@@ -426,7 +427,7 @@ async def _rollback_source_change(
             await session.execute(
                 text("""UPDATE prompt_blocks p SET available=(v.value #>> '{}')::boolean
                 FROM jsonb_each(CAST(:values AS jsonb)) v
-                WHERE p.owner_agent_id=:id AND p.is_active AND p.name=v.key"""),
+                WHERE p.owner_agent_id=:id AND p.archived_at IS NULL AND p.name=v.key"""),
                 {"id": agent_id, "values": json.dumps(availability)},
             )
         updated = await _write_settings(db, session, agent, before.settings, principal, restoring=True)

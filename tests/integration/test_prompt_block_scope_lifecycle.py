@@ -159,3 +159,77 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
             await session.execute(sa.delete(PromptBlock).where(PromptBlock.name.in_([block_name, global_name])))
             await session.commit()
         await database.close()
+
+
+async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(monkeypatch):
+    """Fails when a block deleted through ``archived_at`` still reaches a reader (get, list, impact, owner scope,
+    prompt preparation) or an update, when the legacy ``is_active`` stops following ``archived_at``, or when creating
+    the same name again does not yield a live row (CQ-093)."""
+    from framework.database.catalog_origins import read_active_prompt_block_owner_scope
+
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+    name = f"archived_{uuid4().hex}"
+    token = current_auth_principal.set(None)
+
+    async def get_database():
+        return database
+
+    async def create(body: str):
+        return await database.create_prompt_block(
+            name=name,
+            description="Archived guidance",
+            message="system",
+            block_type="static",
+            mode="cached",
+            scope="conversation",
+            tags=[],
+            order=None,
+            ttl=None,
+            agents=[],
+            body=body,
+            available=True,
+            created_by_user_id=None,
+        )
+
+    async def readers() -> tuple[str | None, set[str], str | None, set[str], bool]:
+        block, _usage = await database.read_prompt_block_impact(name, authorize=lambda _block: None)
+        async with database.async_session_factory() as session:
+            owner_scope = await read_active_prompt_block_owner_scope(session, name, None)
+        got = await database.get_prompt_block(name)
+        return (
+            got.body if got is not None else None,
+            {row.body or "" for row in await database.list_prompt_blocks(include_all_owned=True) if row.name == name},
+            block.body if block is not None else None,
+            {row.body or "" for row in await db_blocks.load_db_prompt_blocks() if row.name == name},
+            owner_scope is not None,
+        )
+
+    async def stored() -> list[tuple[bool, bool]]:
+        async with database.async_session_factory() as session:
+            rows = await session.execute(
+                sa.select(PromptBlock.archived_at.is_(None), PromptBlock.legacy_is_active)
+                .where(PromptBlock.name == name)
+                .order_by(PromptBlock.created_at)
+            )
+            return [tuple(row) for row in rows]
+
+    monkeypatch.setattr(db_blocks, "get_database", get_database)
+    try:
+        await create("First body")
+        assert await readers() == ("First body", {"First body"}, "First body", {"First body"}, True)
+        assert await database.delete_prompt_block(name, expected_revision=1)
+
+        assert await readers() == (None, set(), None, set(), False)
+        assert await database.update_prompt_block(name, {"body": "Edited"}, expected_revision=1) is None
+        assert await stored() == [(False, False)]
+
+        await create("Second body")
+        assert await readers() == ("Second body", {"Second body"}, "Second body", {"Second body"}, True)
+        assert await stored() == [(False, False), (True, True)]
+    finally:
+        current_auth_principal.reset(token)
+        async with database.async_session_factory() as session:
+            await session.execute(sa.delete(PromptBlock).where(PromptBlock.name == name))
+            await session.commit()
+        await database.close()

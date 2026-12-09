@@ -4753,7 +4753,7 @@ class PostgreSQLDatabase(
         owned_result = await session.execute(
             select(PromptBlock).where(
                 PromptBlock.owner_agent_id == agent_id,
-                PromptBlock.is_active.is_(True),
+                PromptBlock.live(),
             )
         )
         owned_by_name = {row.name: row for row in owned_result.scalars().all()}
@@ -4803,9 +4803,7 @@ class PostgreSQLDatabase(
         owned = (
             (
                 await session.execute(
-                    select(PromptBlock).where(
-                        PromptBlock.owner_agent_id.in_(agent_ids), PromptBlock.is_active.is_(True)
-                    )
+                    select(PromptBlock).where(PromptBlock.owner_agent_id.in_(agent_ids), PromptBlock.live())
                 )
             )
             .scalars()
@@ -4929,7 +4927,6 @@ class PostgreSQLDatabase(
                     created_by_user_id=actor_user_id,
                     created_at=now,
                     updated_at=now,
-                    is_active=True,
                 )
             )
             changed += 1
@@ -4990,7 +4987,7 @@ class PostgreSQLDatabase(
                         .where(
                             PromptBlock.name.in_([mutation["block_id"] for mutation in block_mutations]),
                             PromptBlock.owner_agent_id == agent_id,
-                            PromptBlock.is_active.is_(True),
+                            PromptBlock.live(),
                         )
                         .order_by(PromptBlock.name)
                         .with_for_update()
@@ -5031,7 +5028,7 @@ class PostgreSQLDatabase(
                         select(PromptBlock.name, PromptBlock.revision).where(
                             PromptBlock.name.in_(shared_revision_names),
                             PromptBlock.owner_agent_id.is_(None),
-                            PromptBlock.is_active.is_(True),
+                            PromptBlock.live(),
                         )
                     )
                     shared_revisions = dict(shared_result.all())
@@ -5050,7 +5047,7 @@ class PostgreSQLDatabase(
                                 updated_by=row.created_by_user_id if row is not None else None,
                             )
                         history.append(capture_prompt_block_history(row, actor_user_id))
-                        row.is_active = False
+                        row.archived_at = now
                         row.available = False
                         row.revision += 1
                         row.updated_at = now
@@ -5086,7 +5083,6 @@ class PostgreSQLDatabase(
                             created_by_user_id=actor_user_id,
                             created_at=now,
                             updated_at=now,
-                            is_active=True,
                         )
                         session.add(row)
                         audit_rows[block_id] = row
@@ -5135,7 +5131,7 @@ class PostgreSQLDatabase(
                         select(PromptBlock.name)
                         .where(
                             PromptBlock.name.in_(db_backed_block_ids),
-                            PromptBlock.is_active.is_(True),
+                            PromptBlock.live(),
                             PromptBlock.available.is_(True),
                             or_(
                                 PromptBlock.owner_agent_id == agent_id,
@@ -5207,7 +5203,7 @@ class PostgreSQLDatabase(
             result = await session.execute(
                 select(PromptBlock).where(
                     PromptBlock.name == name,
-                    PromptBlock.is_active.is_(True),
+                    PromptBlock.live(),
                     PromptBlock.owner_agent_id == owner_agent_id,
                 )
             )
@@ -5222,7 +5218,7 @@ class PostgreSQLDatabase(
         shadow = exists().where(
             PromptBlock.name == name,
             PromptBlock.owner_agent_id == PromptConfig.agent_id,
-            PromptBlock.is_active.is_(True),
+            PromptBlock.live(),
         )
         result = await session.execute(
             select(Agent.id, Agent.name, shadow.label("has_override"))
@@ -5280,7 +5276,6 @@ class PostgreSQLDatabase(
                     created_by_user_id=created_by_user_id,
                     created_at=now,
                     updated_at=now,
-                    is_active=True,
                 )
                 session.add(db_block)
                 await session.flush()
@@ -5301,7 +5296,7 @@ class PostgreSQLDatabase(
     ) -> PromptBlockData | None:
         try:
             async with session_scope(self, session) as session:
-                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
+                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.live())
                 if owner_agent_id is None:
                     stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
                 else:
@@ -5329,7 +5324,7 @@ class PostgreSQLDatabase(
             async with session_scope(self, session) as scoped_session:
                 stmt = (
                     select(PromptBlock)
-                    .where(PromptBlock.is_active.is_(True))
+                    .where(PromptBlock.live())
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
                 if not include_body:
@@ -5395,7 +5390,7 @@ class PostgreSQLDatabase(
         owns_session = session is None
         try:
             async with session_scope(self, session) as session:
-                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
+                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.live())
                 if owner_agent_id is None:
                     stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
                 else:
@@ -5449,7 +5444,7 @@ class PostgreSQLDatabase(
         owns_session = session is None
         try:
             async with session_scope(self, session) as scoped_session:
-                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
+                stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.live())
                 if owner_agent_id is None:
                     stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
                 else:
@@ -5474,9 +5469,10 @@ class PostgreSQLDatabase(
                 references = sorted(references_result.scalars().all())
                 if references:
                     raise PromptBlockReferenced(block_name=name, agent_ids=references)
-                db_block.is_active = False
+                now = utc_now_aware()
+                db_block.archived_at = now
                 db_block.available = False
-                db_block.updated_at = utc_now_aware()
+                db_block.updated_at = now
                 await scoped_session.flush()
                 if owns_session:
                     await scoped_session.commit()

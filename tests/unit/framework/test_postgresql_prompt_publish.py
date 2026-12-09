@@ -121,7 +121,7 @@ def _block(name: str, *, revision: int, body: str) -> SimpleNamespace:
         created_by_user_id="admin-old",
         created_at=now,
         updated_at=now,
-        is_active=True,
+        archived_at=None,
     )
 
 
@@ -451,7 +451,7 @@ async def test_delete_prompt_block_rechecks_config_references_inside_the_transac
         await _db(session).delete_prompt_block("role", owner_agent_id="agent-a", expected_revision=6)
 
     assert exc_info.value.agent_ids == ["agent-a", "agent-b"]
-    assert row.is_active is True
+    assert row.archived_at is None
     assert session.commit_count == 0
 
 
@@ -463,5 +463,5 @@ async def test_delete_prompt_block_raises_conflict_instead_of_returning_false() 
         await _db(session).delete_prompt_block("role", owner_agent_id="agent-a", expected_revision=5)
 
     assert (exc_info.value.resource_id, exc_info.value.current_revision) == ("role", 6)
-    assert row.is_active is True
+    assert row.archived_at is None
     assert session.commit_count == 0

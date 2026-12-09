@@ -103,7 +103,7 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
                 PromptBlock.owner_scope["scope_id"].astext,
             ),
         )
-        .where(PromptBlock.is_active.is_(True))
+        .where(PromptBlock.live())
     )
     for kind, catalog in (("skill", SkillModel), ("artifact_type", ArtifactModel)):
         sources.append(

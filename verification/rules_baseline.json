@@ -1093,7 +1093,7 @@
       "framework/batch/job_store.py": 3298,
       "framework/batch/processor.py": 3874,
       "framework/database/_conversation_parts_mixin.py": 2187,
-      "framework/database/postgresql.py": 5667,
+      "framework/database/postgresql.py": 5663,
       "framework/llm/litellm_service.py": 6150,
       "framework/mcp/service.py": 2444,
       "framework/services/conversation_service.py": 2486,

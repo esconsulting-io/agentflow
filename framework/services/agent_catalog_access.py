@@ -32,7 +32,7 @@ async def require_agent_catalog_read_access(
         SELECT owner_scope FROM skills WHERE id=ANY(CAST(:skills AS uuid[]))
         UNION ALL SELECT owner_scope FROM artifacts WHERE id=ANY(CAST(:artifacts AS uuid[]))
         UNION ALL SELECT owner_scope FROM prompt_blocks
-            WHERE name=ANY(CAST(:blocks AS text[])) AND is_active
+            WHERE name=ANY(CAST(:blocks AS text[])) AND archived_at IS NULL
               AND (owner_agent_id IS NULL OR owner_agent_id=:agent_id)
     """),
                 {
