@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
-import os
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 import uuid
@@ -30,11 +29,11 @@ from framework.mcp.client import McpDiscoveryResult
 from framework.mcp.oauth_flow import _DiscoveredAuthorizationServer
 from framework.mcp.service import McpService
 from framework.utils.encryption import get_encryption_service
+from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-TENANT = os.environ["TENANT"]
 ISSUER = "https://auth.binding.example.com"
 CALLBACK_URL = "https://agentflow.binding.example.com/api/v1/mcp/oauth/callback"
 COMPLETION_URL = "https://app.binding.example.com/mcp/oauth/complete"
@@ -50,7 +49,7 @@ def _encryption_key(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(autouse=True)
 def _tenant_context():
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     try:
         yield
     finally:
@@ -156,7 +155,7 @@ async def browsers(provider: _Provider) -> AsyncIterator[dict[str, _Browser]]:
     for name in ("initiator", "other"):
         principal = authenticated_principal_fixture(
             user_id=f"binding-{name}-{uuid.uuid4().hex[:8]}",
-            tenant_name=TENANT,
+            tenant_name=session_tenant(),
             token_scopes=["agentflow:admin"],
         )
         client = httpx.AsyncClient(
@@ -363,7 +362,7 @@ async def test_callback_and_completion_configuration_derive_from_public_origins(
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
     monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", "https://agentflow.binding.example.com")
     monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", "https://{tenant}.binding.example.com")
-    completion_url = f"https://{TENANT}.binding.example.com/mcp/oauth/complete"
+    completion_url = f"https://{session_tenant()}.binding.example.com/mcp/oauth/complete"
     browser = browsers["initiator"]
     response = await browser.client.post(
         f"/mcp-servers/{oauth_server.id}/oauth-flows", json={"completion_url": completion_url}
@@ -486,7 +485,10 @@ async def test_standalone_pending_grant_status_outlives_authorization_deadline_o
     assert foreign.status_code == 403, foreign.text
     if outcome == "complete":
         await refresh_user_projection(
-            server=oauth_server, credential=result.credential, tenant_id=TENANT, reason="pending-status-lifecycle"
+            server=oauth_server,
+            credential=result.credential,
+            tenant_id=session_tenant(),
+            reason="pending-status-lifecycle",
         )
         assert await _flow_status(browser, oauth_server.id, flow) == "completed"
         async with db.async_session_factory() as session, session.begin():

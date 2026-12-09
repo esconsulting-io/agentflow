@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-import os
 import uuid
 
-import pytest
 from sqlalchemy.engine import make_url
 
 from framework.database.connection import (
@@ -17,6 +15,7 @@ from framework.database.connection import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.logging.enhanced_logger import get_logger
+from tests.fixtures.prerequisites import require_env
 from tests.fixtures.session_database import clone_migrated_tenant
 
 _TENANT_PREFIX = "guardrail-test-"
@@ -40,8 +39,7 @@ async def disposable_guardrail_tenant(label: str) -> AsyncIterator[tuple[str, ob
     at the same random ``guardrail-test-*`` database. A leaked process can leave
     a disposable database behind, but it cannot mutate a configured tenant.
     """
-    if not os.getenv("DATABASE_URL"):
-        pytest.skip("DATABASE_URL required")
+    require_env("DATABASE_URL", "guardrail tests provision a disposable PostgreSQL tenant database")
     safe_label = "".join(character for character in label.lower() if character.isalnum() or character == "-")
     tenant = f"{_TENANT_PREFIX}{safe_label[:20]}-{uuid.uuid4().hex[:10]}"
     if not tenant.startswith(_TENANT_PREFIX):

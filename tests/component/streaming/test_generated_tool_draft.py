@@ -10,12 +10,13 @@ import pytest
 from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactService
 from framework.tools.draft import ToolDraftValidationUnavailableError
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
-from framework.tools.sandbox.deno_argv import build_deno_run_argv, deno_executable_ready
+from framework.tools.sandbox.deno_argv import build_deno_run_argv
 from framework.tools.sandbox.registration import resolve_deno_tool_registration
 from framework.tools.sandbox.worker_pool import SandboxWorker
+from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
 from tests.fixtures.process_settings import configure_process_settings
 
-pytestmark = [pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno binary")]
+pytestmark = [pytest.mark.usefixtures("deno_executable")]
 
 
 @pytest.fixture

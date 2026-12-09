@@ -11,16 +11,12 @@ from app.endpoints.tools import (
     _integration_dependencies_payload,
     resolve_deno_runtime,
 )
-from framework.tools.sandbox.deno_argv import deno_executable_ready
 from framework.tools.sandbox.registration import (
     DenoToolRegistrationError,
     resolve_deno_tool_registration,
 )
 
-requires_deno = pytest.mark.skipif(
-    not deno_executable_ready(),
-    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
-)
+requires_deno = pytest.mark.usefixtures("deno_executable")
 
 _ADD_SOURCE = """
 /**

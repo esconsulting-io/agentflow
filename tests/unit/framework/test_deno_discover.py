@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from framework.tools.jsdoc_tool_parser import JSDocToolParserError, parse_sandbox_tools_from_source
-from framework.tools.sandbox.deno_argv import require_deno_executable
 from framework.tools.sandbox.deno_discover import DenoValidationUnavailable, discover_exported_tools_from_source
 from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
+from tests.fixtures.prerequisites import require_deno_executable
 
 _DENO_DOC_PAYLOAD = {
     "version": 2,
@@ -89,10 +89,7 @@ def test_discover_exported_tools_from_source_uses_deno_doc(monkeypatch: pytest.M
 
 
 def test_discover_exported_tools_from_source_resolves_agentflow_sandbox_import() -> None:
-    try:
-        require_deno_executable()
-    except FileNotFoundError:
-        pytest.skip("Deno executable not available")
+    require_deno_executable()
 
     source = (
         'import { integration } from "@agentflow/sandbox";\n'
@@ -110,10 +107,7 @@ def test_discover_exported_tools_from_source_resolves_agentflow_sandbox_import()
 @pytest.mark.parametrize("filename", ["module.js", "module.mjs", "module.ts", "module.mts"])
 @pytest.mark.parametrize("directive", ["", "// deno-lint-ignore-file\n"])
 def test_discover_rejects_missing_function_body_brace(filename: str, directive: str) -> None:
-    try:
-        require_deno_executable()
-    except FileNotFoundError:
-        pytest.skip("Deno executable not available")
+    require_deno_executable()
 
     source = directive + (
         "export function summarize_attendance(booked, attended) { return { booked, attended }; }\n"
@@ -126,10 +120,7 @@ def test_discover_rejects_missing_function_body_brace(filename: str, directive: 
 
 
 def test_discover_validates_without_enforcing_style_typechecking_or_executing_source() -> None:
-    try:
-        require_deno_executable()
-    except FileNotFoundError:
-        pytest.skip("Deno executable not available")
+    require_deno_executable()
 
     source = (
         "// deno-fmt-ignore-file\n"

@@ -9,7 +9,6 @@ not take the locks that caused the incident.
 from __future__ import annotations
 
 from decimal import Decimal
-import os
 import uuid
 
 import pytest
@@ -17,6 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from tests.fixtures.prerequisites import require_env
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
@@ -37,9 +37,7 @@ RETIRED_JOB_TYPES = (
 
 
 def _database_url() -> str:
-    value = os.getenv("BUDGET_TEST_DATABASE_URL")
-    if not value:
-        pytest.skip("BUDGET_TEST_DATABASE_URL is required")
+    value = require_env("BUDGET_TEST_DATABASE_URL", "budget storage runs against PostgreSQL")
     return value.replace("postgresql://", "postgresql+asyncpg://", 1)
 
 

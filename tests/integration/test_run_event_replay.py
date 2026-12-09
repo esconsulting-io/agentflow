@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -21,14 +20,13 @@ from framework.models.executable import Event, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.streaming.run_event_journal import RunEventJournal
 from framework.utils.redis_pool import close_shared_redis, get_shared_redis
+from tests.fixtures.prerequisites import require_env
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
 @pytest.mark.integration
 async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(processing_tenant, monkeypatch):
-    url = os.environ.get("BUDGET_TEST_REDIS_URL")
-    if not url:
-        pytest.skip("This test needs a disposable Redis")
+    url = require_env("BUDGET_TEST_REDIS_URL", "the run event journal is replayed from a disposable Redis")
     monkeypatch.setattr(settings, "REDIS_URL", url)
     await close_shared_redis()
     redis = await get_shared_redis()
@@ -132,9 +130,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
 
 @pytest.mark.integration
 async def test_concurrent_progress_from_one_producer_keeps_a_single_replay_sequence(processing_tenant, monkeypatch):
-    url = os.environ.get("BUDGET_TEST_REDIS_URL")
-    if not url:
-        pytest.skip("This test needs a disposable Redis")
+    url = require_env("BUDGET_TEST_REDIS_URL", "the run event journal is replayed from a disposable Redis")
     monkeypatch.setattr(settings, "REDIS_URL", url)
     await close_shared_redis()
     redis = await get_shared_redis()

@@ -9,12 +9,9 @@ from framework.tools.jsdoc_tool_parser import (
     parse_sandbox_tools_from_source,
     validate_module_name,
 )
-from framework.tools.sandbox.deno_argv import deno_executable_ready
+from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
 
-requires_deno = pytest.mark.skipif(
-    not deno_executable_ready(),
-    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
-)
+requires_deno = pytest.mark.usefixtures("deno_executable")
 
 _SAMPLE_SOURCE = """
 /**

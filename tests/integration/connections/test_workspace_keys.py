@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import json
-import os
 from typing import Any
 import uuid
 
@@ -32,12 +31,12 @@ from framework.integrations.probes import ProbeResult
 from framework.models.executable import EventType
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.workspace_keys import converge_platform_keys, delete_workspace_key, store_workspace_key
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
-TENANT = os.environ["TENANT"]
 _ADMIN = canonical_test_user_id("workspace-keys-admin")
 
 
@@ -47,7 +46,7 @@ def _workspace(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for env_var in ("NEWSAPI_API_KEY", "PERPLEXITY_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.delenv(env_var, raising=False)
     get_key_provider.cache_clear()
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     try:
         yield
     finally:
@@ -84,7 +83,7 @@ def registered_tools() -> Iterator[list[str]]:
 
 
 async def _resolve(provider_id: str) -> tuple[str, dict[str, str]]:
-    key = await resolve_tenant_workspace_api_key(TENANT, provider_id=provider_id)
+    key = await resolve_tenant_workspace_api_key(session_tenant(), provider_id=provider_id)
     return key.source, dict(key.fields)
 
 
@@ -96,10 +95,10 @@ async def test_a_saved_key_outranks_the_platform_key_until_it_is_deleted(
     not hand the provider back to the platform key, when the platform reference outlives the deployment's key, or
     when a listing reports a source, hint or configuration other than the store's default."""
     monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-perplexity")
-    await converge_platform_keys(TENANT)
+    await converge_platform_keys(session_tenant())
     assert await _resolve("perplexity") == ("platform", {"api_key": "platform-perplexity"})
 
-    await store_workspace_key(TENANT, "perplexity", {"api_key": "  workspace-perplexity-4321 "})
+    await store_workspace_key(session_tenant(), "perplexity", {"api_key": "  workspace-perplexity-4321 "})
     assert await _resolve("perplexity") == ("tenant", {"api_key": "workspace-perplexity-4321"})
     async with (await get_database()).async_session_factory() as session:
         status = {item.integration_id: item for item in await list_integration_statuses(session)}["perplexity"]
@@ -111,17 +110,17 @@ async def test_a_saved_key_outranks_the_platform_key_until_it_is_deleted(
     )
     assert status.fields[0].platform_configured is True
 
-    await delete_workspace_key(TENANT, "perplexity")
+    await delete_workspace_key(session_tenant(), "perplexity")
     assert await _resolve("perplexity") == ("platform", {"api_key": "platform-perplexity"})
 
-    assert await resolve_external_api_key("perplexity", tenant_id=TENANT) == "platform-perplexity"
+    assert await resolve_external_api_key("perplexity", tenant_id=session_tenant()) == "platform-perplexity"
 
     monkeypatch.delenv("PERPLEXITY_API_KEY")
-    await converge_platform_keys(TENANT)
+    await converge_platform_keys(session_tenant())
     with pytest.raises(WorkspaceApiKeyUnavailable) as unavailable:
         await _resolve("perplexity")
     assert unavailable.value.reason == "not_configured"
-    assert await resolve_external_api_key("perplexity", tenant_id=TENANT) is None
+    assert await resolve_external_api_key("perplexity", tenant_id=session_tenant()) is None
 
 
 @pytest.mark.asyncio
@@ -130,7 +129,7 @@ async def test_a_disabled_platform_key_stays_disabled_through_withdrawal_and_reo
 ) -> None:
     """Fails when convergence deletes or re-enables a platform connection an admin turned off."""
     monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-perplexity")
-    await converge_platform_keys(TENANT)
+    await converge_platform_keys(session_tenant())
     async with (await get_database()).async_session_factory() as session:
         await session.execute(
             sa.text(
@@ -151,10 +150,10 @@ async def test_a_disabled_platform_key_stays_disabled_through_withdrawal_and_reo
         return [(row.status, row.is_default) for row in rows]
 
     monkeypatch.delenv("PERPLEXITY_API_KEY")
-    await converge_platform_keys(TENANT)
+    await converge_platform_keys(session_tenant())
     assert await platform_rows() == [("disabled", True)]
     monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-perplexity")
-    await converge_platform_keys(TENANT)
+    await converge_platform_keys(session_tenant())
     assert await platform_rows() == [("disabled", True)]
     with pytest.raises(WorkspaceApiKeyUnavailable) as unavailable:
         await _resolve("perplexity")
@@ -170,7 +169,7 @@ async def test_a_key_missing_a_required_field_is_rejected_before_it_is_stored(cl
         ("slack_agent", {"api_key": "k"}, "is not an API-key integration"),
     ):
         with pytest.raises(ValueError, match=message):
-            await store_workspace_key(TENANT, provider_id, fields)
+            await store_workspace_key(session_tenant(), provider_id, fields)
     async with (await get_database()).async_session_factory() as session:
         stored = await session.execute(
             sa.text("SELECT count(*) FROM connections WHERE owner_kind = 'workspace' AND provider_id = 'reddit'")
@@ -200,7 +199,9 @@ def _newsapi_tool(registered: list[str]) -> Any:
 
 async def _run(tool_function: Any, arguments: dict[str, Any]) -> tuple[Any, dict[str, Any] | None]:
     runtime = build_tool_runtime_context(
-        call_id=f"call_{uuid.uuid4().hex[:12]}", tenant_id=TENANT, user_id=canonical_test_user_id("news-reader")
+        call_id=f"call_{uuid.uuid4().hex[:12]}",
+        tenant_id=session_tenant(),
+        user_id=canonical_test_user_id("news-reader"),
     )
     events = [event async for event in tool_function.get().run(input=json.dumps(arguments), runtime=runtime)]
     errors = [event for event in events if event.type == EventType.ERROR]
@@ -231,7 +232,7 @@ async def test_a_workspace_requirement_binds_the_default_key_or_names_the_integr
     )
     assert error["error_info"]["details"] == {"integration_id": "newsapi", "integration_display_name": "NewsAPI"}
 
-    await store_workspace_key(TENANT, "newsapi", {"api_key": "news-key-8888"})
+    await store_workspace_key(session_tenant(), "newsapi", {"api_key": "news-key-8888"})
     result, error = await _run(news, {"topic": "acme"})
     assert error is None
     assert result == {"topic": "acme", "source": "tenant", "key_suffix": "8888"}
@@ -281,7 +282,7 @@ async def _admin() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=_ADMIN,
         email="admin@example.com",
-        tenant_name=TENANT,
+        tenant_name=session_tenant(),
         name="Workspace Admin",
         principal_type="user",
         token_scopes=["agentflow:admin"],

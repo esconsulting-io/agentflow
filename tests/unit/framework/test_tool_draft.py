@@ -9,7 +9,7 @@ from framework.tools.draft import (
     ToolDraftState,
     validate_generated_tool_draft,
 )
-from framework.tools.sandbox.deno_argv import deno_executable_ready
+from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
 
 
 def _draft(**overrides: object) -> dict:
@@ -84,7 +84,7 @@ def test_tool_draft_content_rejects_partial_content_before_summary() -> None:
         ToolDraftContent.model_validate({"name": "lookup_account"})
 
 
-@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the provisioned Deno parser")
+@pytest.mark.usefixtures("deno_executable")
 @pytest.mark.parametrize(
     "source",
     [
@@ -99,7 +99,7 @@ def test_generated_draft_requires_one_named_callable_export(source: str) -> None
         validate_generated_tool_draft(_draft(function_code=source))
 
 
-@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the provisioned Deno parser")
+@pytest.mark.usefixtures("deno_executable")
 def test_comment_and_literal_export_examples_do_not_invalidate_a_real_draft() -> None:
     source = """// Example: export function example() {}
 export const lookup_account = async () => "export const unrelated = 1";"""

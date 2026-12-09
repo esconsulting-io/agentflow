@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
-import os
 import uuid
 
 import pytest
@@ -25,6 +24,7 @@ from framework.services.scoped_config_override_service import (
     ScopedConfigOverride,
     ScopedConfigOverrideService,
 )
+from tests.fixtures.prerequisites import require_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -36,9 +36,7 @@ async def budget_tenant_context():
 
 
 def _database_url() -> str:
-    value = os.getenv("BUDGET_TEST_DATABASE_URL")
-    if not value:
-        pytest.skip("BUDGET_TEST_DATABASE_URL is required")
+    value = require_env("BUDGET_TEST_DATABASE_URL", "budget storage runs against PostgreSQL")
     return value.replace("postgresql://", "postgresql+asyncpg://", 1)
 
 

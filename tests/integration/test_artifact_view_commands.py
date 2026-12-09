@@ -1,7 +1,6 @@
 """Real Redis proves view acknowledgments cannot cross tenant, user or browser scope."""
 
 import asyncio
-import os
 from uuid import UUID, uuid4
 
 import pytest
@@ -9,16 +8,15 @@ from redis.asyncio import Redis
 
 from framework.artifacts.view_models import ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
 from framework.services import artifact_view_service as views
+from tests.fixtures.prerequisites import require_session_redis_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
-_REDIS_URL = os.environ.get("REDIS_URL")
 
 
 @pytest.fixture
 async def view_storage(monkeypatch):
-    if not _REDIS_URL:
-        pytest.skip("REDIS_URL required for real cross-worker view coordination")
-    client = Redis.from_url(_REDIS_URL, decode_responses=True)
+    redis_url = require_session_redis_url("cross-worker view coordination runs against a real Redis")
+    client = Redis.from_url(redis_url, decode_responses=True)
     await client.ping()
 
     async def redis_client():

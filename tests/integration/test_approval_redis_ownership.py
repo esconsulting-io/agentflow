@@ -1,5 +1,4 @@
 import asyncio
-import os
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -9,15 +8,14 @@ from sqlalchemy import delete
 
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
+from tests.fixtures.prerequisites import require_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.fixture
 async def approval_redis():
-    url = os.environ.get("BUDGET_TEST_REDIS_URL")
-    if not url:
-        pytest.skip("BUDGET_TEST_REDIS_URL must point to disposable Redis")
+    url = require_env("BUDGET_TEST_REDIS_URL", "approval ownership tests write to a disposable Redis")
     async with Redis.from_url(url, decode_responses=True) as redis:
         yield redis
 

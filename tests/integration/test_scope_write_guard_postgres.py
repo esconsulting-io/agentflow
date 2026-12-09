@@ -48,6 +48,7 @@ from framework.services.scoped_resource_binding_service import (
 from framework.services.tenant_mapping_service import TenantMappingService
 from tests.fixtures.catalog_ownership import drain_receipt
 from tests.fixtures.knowledge_bases import make_knowledge_base
+from tests.fixtures.prerequisites import require_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _REFERENCE_WRITERS = (
@@ -315,9 +316,7 @@ class _Store:
 
 @pytest.fixture
 async def store(monkeypatch: pytest.MonkeyPatch):
-    url = os.getenv("BUDGET_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL is required for PostgreSQL integration")
+    url = require_env("BUDGET_TEST_DATABASE_URL", "scope storage runs against PostgreSQL")
     engine = create_async_engine(url.replace("postgresql://", "postgresql+asyncpg://", 1))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     provider = f"guard-{uuid.uuid4().hex}"

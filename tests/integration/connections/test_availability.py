@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 import dataclasses
 import json
-import os
 from typing import Any
 import uuid
 
@@ -39,6 +38,7 @@ from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runti
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import AUTH_HOST, provider_manifest
+from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,
@@ -48,12 +48,10 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
-TENANT = os.environ["TENANT"]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_context() -> Iterator[None]:
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     try:
         yield
     finally:
@@ -243,7 +241,7 @@ async def test_availability_reports_a_provider_the_deployment_no_longer_offers(
 @pytest_asyncio.fixture
 async def member_client(make_tool: Any, providers: list[IntegrationManifest]) -> AsyncIterator[tuple[Any, ...]]:
     principal = authenticated_principal_fixture(
-        user_id=RealTestDataFactory.create_unique_id("connections-availability-api"), tenant_name=TENANT
+        user_id=RealTestDataFactory.create_unique_id("connections-availability-api"), tenant_name=session_tenant()
     )
     agent_tools = connections_endpoints.AgentTools(
         agent_id="agent-under-test",
@@ -348,8 +346,10 @@ async def test_availability_refuses_an_agent_the_member_cannot_use_and_an_unknow
 
 
 async def _connection_required_event(tool_under_test: Tool, *, user_id: str) -> Event:
-    set_full_context_fixture(bearer_token=None, tenant_id=TENANT, user_id=user_id)
-    runtime = build_tool_runtime_context(call_id=f"call_{uuid.uuid4().hex[:12]}", tenant_id=TENANT, user_id=user_id)
+    set_full_context_fixture(bearer_token=None, tenant_id=session_tenant(), user_id=user_id)
+    runtime = build_tool_runtime_context(
+        call_id=f"call_{uuid.uuid4().hex[:12]}", tenant_id=session_tenant(), user_id=user_id
+    )
     events = [event async for event in tool_under_test.run(input=json.dumps({"path": "/doc"}), runtime=runtime)]
     [error] = [item for item in events if item.type == EventType.ERROR]
     return error

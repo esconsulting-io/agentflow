@@ -10,13 +10,14 @@ import pytest
 from redis.asyncio import Redis
 
 from app.middleware import auth0_middleware as auth, rate_limit
+from tests.fixtures.prerequisites import require_env
 
 
 @pytest.mark.integration
 async def test_principal_burst_preserves_shared_tenant_capacity(monkeypatch):
-    url = os.getenv("BUDGET_TEST_REDIS_URL") or os.getenv("REDIS_URL")
-    if not url:
-        pytest.skip("Redis required")
+    url = os.getenv("BUDGET_TEST_REDIS_URL") or require_env(
+        "REDIS_URL", "route rate limits are enforced in a real Redis"
+    )
     tenant = f"quota-{uuid4().hex}"
     redis = Redis.from_url(url)
 

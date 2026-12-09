@@ -53,13 +53,13 @@ from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import get_database, set_current_tenant
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.sandbox import module_source as module_source_module
-from framework.tools.sandbox.deno_argv import deno_executable_ready
+from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
 ]
-requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
+requires_deno = pytest.mark.usefixtures("deno_executable")
 
 
 TENANT = os.getenv("TENANT", "contoso")

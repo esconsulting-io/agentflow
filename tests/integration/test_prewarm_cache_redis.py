@@ -8,7 +8,6 @@ must still be sent.
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -18,19 +17,18 @@ from config import settings as config_settings
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.utils import redis_pool
+from tests.fixtures.prerequisites import require_session_redis_url
 from tests.unit.endpoints.test_prewarm_cache import _drain_background_warm, _FakeAgent, _patch_prewarm_dependencies
 from tests.utils.principal_fakes import principal_namespace
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
-_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 
 
 @pytest.fixture
 async def shared_redis(monkeypatch: pytest.MonkeyPatch):
-    if not _CONFIGURED_REDIS_URL:
-        pytest.skip("REDIS_URL required")
-    monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
-    monkeypatch.setattr(config_settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    redis_url = require_session_redis_url("the prewarm cache is shared through a real Redis")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
     await redis_pool.close_shared_redis()
     client = await redis_pool.get_shared_redis()
     run = uuid.uuid4().hex

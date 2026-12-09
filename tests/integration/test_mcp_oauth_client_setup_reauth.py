@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 import json
-import os
 from typing import Any
 import uuid
 
@@ -33,10 +32,10 @@ from framework.mcp.service import (
 from framework.oauth.flow_states import state_hash
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
+from tests.fixtures.prerequisites import session_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-TENANT = os.environ["TENANT"]
 ISSUER = "https://auth.client-setup.example.com"
 CREDENTIAL_STATUSES = ("active", "pending_projection", "needs_reauth", "disabled")
 
@@ -51,7 +50,7 @@ def _encryption_key(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(autouse=True)
 def _tenant_context():
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     try:
         yield
     finally:

@@ -72,8 +72,6 @@ from framework.services.tool_service import ToolService
 from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
-from framework.tools.sandbox.deno_executor import deno_runtime_available
-from framework.tools.sandbox.pyodide_assets import pyodide_assets_available
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils import pdf_pages
 from framework.utils.datetime_utils import utc_now_aware
@@ -87,6 +85,10 @@ from tests.fixtures.data_views.sales import (
     sales_orders,
     sales_timeseries,
     sales_warehouse_summary,
+)
+from tests.fixtures.prerequisites import (
+    deno_sandbox_runtime,  # noqa: F401 - pytest fixture
+    pyodide_assets,  # noqa: F401 - pytest fixture
 )
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
@@ -4599,8 +4601,8 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not deno_runtime_available(), reason="Deno runtime not available")
-@pytest.mark.skipif(not pyodide_assets_available(), reason="Pyodide assets not provisioned (AGENTFLOW_PYODIDE_DIR)")
+@pytest.mark.usefixtures("deno_sandbox_runtime")
+@pytest.mark.usefixtures("pyodide_assets")
 async def test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call(harness):
     conversation_id = await harness.new_conversation()
     expected_rows = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)["rows"]

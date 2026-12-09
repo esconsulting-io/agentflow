@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -17,6 +16,7 @@ from framework.budget.policy_store import (
     get_active_budget_policy_in_session,
 )
 from framework.database.connection import tenant_context
+from tests.fixtures.prerequisites import require_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -28,9 +28,7 @@ async def budget_tenant_context():
 
 
 async def test_policy_versions_are_immutable_and_stale_writers_are_rejected() -> None:
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL is required")
+    database_url = require_env("BUDGET_TEST_DATABASE_URL", "the budget policy store runs against PostgreSQL")
     if database_url.startswith("postgresql://"):
         database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
     engine = create_async_engine(database_url)

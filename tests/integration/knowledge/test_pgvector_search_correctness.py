@@ -272,7 +272,8 @@ def test_a_store_requires_its_kb_id():
 
 
 async def test_office_core_property_dates_are_stored_as_utc(tmp_path):
-    docx = pytest.importorskip("docx")
+    import docx
+
     path = tmp_path / "dated.docx"
     document = docx.Document()
     document.add_paragraph("Body")

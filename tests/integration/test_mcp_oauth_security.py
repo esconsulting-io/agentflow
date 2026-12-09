@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
-import os
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 import uuid
@@ -33,10 +32,10 @@ from framework.mcp.service import McpService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
+from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
-TENANT = os.environ["TENANT"]
 ORIGIN = "https://provider.oauth-security.example.com"
 ENDPOINT = ORIGIN + "/mcp"
 CALLBACK = "https://agentflow.oauth-security.example.com/api/v1/mcp/oauth/callback"
@@ -132,7 +131,7 @@ class Provider:
 
 @pytest.fixture(autouse=True)
 def tenant_and_encryption(monkeypatch: pytest.MonkeyPatch):
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     yield
@@ -272,7 +271,7 @@ async def test_runtime_401_refreshes_and_replays_once(provider: Provider, server
     provider.reject_refreshed = second_rejection
     runtime = build_tool_runtime_context(
         call_id="oauth-retry",
-        tenant_id=TENANT,
+        tenant_id=session_tenant(),
         user_id=USER,
         request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
     )
@@ -482,7 +481,7 @@ async def test_disconnect_waits_for_rotation_and_revokes_latest_tokens(
 
     monkeypatch.setattr(mcp_servers, "_is_mcp_admin", admin)
     monkeypatch.setattr(mcp_servers, "_require_mcp_admin", admin)
-    principal = authenticated_principal_fixture(user_id="oauth-admin", tenant_name=TENANT)
+    principal = authenticated_principal_fixture(user_id="oauth-admin", tenant_name=session_tenant())
     credential = await _grant(server)
     provider.refresh_started = asyncio.Event()
     provider.allow_refresh = asyncio.Event()
@@ -551,7 +550,11 @@ async def test_pending_discovery_refresh_preserves_pending_status_and_revocation
     assert stored is not None and stored.status == "pending_projection"
     with pytest.raises(McpCredentialError, match="not active"):
         headers_for_credential(
-            stored, credential_scope="user", supports_async=False, tenant_id=TENANT, tenant_context_header=None
+            stored,
+            credential_scope="user",
+            supports_async=False,
+            tenant_id=session_tenant(),
+            tenant_context_header=None,
         )
 
 
@@ -598,7 +601,9 @@ async def test_pending_credential_serializes_for_admin_and_self_without_exposing
     from tests.fixtures.principals import authenticated_principal_fixture
 
     credential = await _grant(server, status="pending_projection")
-    principal = authenticated_principal_fixture(user_id=USER, tenant_name=TENANT, token_scopes=["agentflow:admin"])
+    principal = authenticated_principal_fixture(
+        user_id=USER, tenant_name=session_tenant(), token_scopes=["agentflow:admin"]
+    )
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     app.add_exception_handler(ApiError, api_error_handler)

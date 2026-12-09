@@ -40,13 +40,11 @@ from framework.tools.sandbox.worker_pool import (
     get_sandbox_worker_pool,
     shutdown_sandbox_worker_pool,
 )
+from tests.fixtures.prerequisites import deno_sandbox_runtime  # noqa: F401 - pytest fixture
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not deno_module.deno_runtime_available(),
-        reason="Deno runtime not available",
-    ),
+    pytest.mark.usefixtures("deno_sandbox_runtime"),
 ]
 
 _ITK_TENANT_ID = "tenant-itk-pool-test"

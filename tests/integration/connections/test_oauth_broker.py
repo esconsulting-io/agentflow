@@ -11,7 +11,6 @@ import base64
 from collections.abc import AsyncIterator
 import hashlib
 import hmac
-import os
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 import uuid
@@ -32,17 +31,16 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.integrations.manifests import IntegrationManifest
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import AUTH_HOST, CALLBACK_URL, CLIENT_ID, COMPLETION_URL, FakeProvider
+from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
-TENANT = os.environ["TENANT"]
-
 
 @pytest.fixture(autouse=True)
 def _tenant_context():
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     try:
         yield
     finally:
@@ -74,7 +72,7 @@ async def browsers(fake_provider: FakeProvider) -> AsyncIterator[dict[str, _Brow
     opened: list[httpx.AsyncClient] = []
     for name in ("member", "other"):
         principal = authenticated_principal_fixture(
-            user_id=RealTestDataFactory.create_unique_id(f"connections-{name}"), tenant_name=TENANT
+            user_id=RealTestDataFactory.create_unique_id(f"connections-{name}"), tenant_name=session_tenant()
         )
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=_app_for(principal)), base_url="http://testserver/api/v1"
@@ -164,7 +162,7 @@ async def test_member_connects_through_the_callback_handoff(
     try:
         callback = await member.client.get("/connections/oauth/callback", params={"state": flow_id, "code": "code-1"})
     finally:
-        set_current_tenant(TENANT)
+        set_current_tenant(session_tenant())
 
     assert callback.status_code == 200
     assert "frame-ancestors 'none'" in callback.headers["content-security-policy"]
@@ -304,7 +302,7 @@ async def test_forged_or_altered_state_is_rejected(
     forged = f"{tenant}.{nonce}.{binding}.{signature[:-2]}AA"
     other_binding = f"{tenant}.{nonce}.{'A' * len(binding)}.{signature}"
 
-    for state in (forged, other_binding, f"{TENANT}.{uuid.uuid4().hex}"):
+    for state in (forged, other_binding, f"{session_tenant()}.{uuid.uuid4().hex}"):
         callback = await member.client.get("/connections/oauth/callback", params={"state": state, "code": "c"})
         assert callback.status_code == 400
         assert (await _complete(member, state, "c")).status_code == 422
@@ -407,7 +405,7 @@ async def test_ciphertext_is_bound_to_its_row(
         with pytest.raises(ConnectionSecretDecryptionError):
             decrypt_connection_secret(original)
     finally:
-        set_current_tenant(TENANT)
+        set_current_tenant(session_tenant())
     assert decrypt_connection_secret(original).access_token.startswith("access-")
 
 

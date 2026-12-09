@@ -20,15 +20,14 @@ from framework.execution.runtime_sessions import (
     revoke_runtime_snapshots_for_scope_in_session,
     runtime_principal_key,
 )
+from tests.fixtures.prerequisites import require_env
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 def _database_url() -> str:
-    value = os.getenv("RUNTIME_SESSION_TEST_DATABASE_URL")
-    if not value:
-        pytest.skip("RUNTIME_SESSION_TEST_DATABASE_URL is required")
+    value = require_env("RUNTIME_SESSION_TEST_DATABASE_URL", "runtime session generations run against PostgreSQL")
     return with_pgbouncer_dialect_args(value.replace("postgresql://", "postgresql+asyncpg://", 1))
 
 

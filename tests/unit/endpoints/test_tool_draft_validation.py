@@ -6,7 +6,7 @@ import pytest
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import tools
-from framework.tools.sandbox.deno_argv import deno_executable_ready
+from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.process_settings import configure_process_settings
 
@@ -39,7 +39,7 @@ def payload(**changes):
     }
 
 
-@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno parser")
+@pytest.mark.usefixtures("deno_executable")
 @pytest.mark.parametrize(
     "changes,field",
     [
@@ -70,7 +70,7 @@ def test_invalid_draft_returns_control_errors_without_registration(client, chang
         assert "file://" not in result["errors"][0]["message"]
 
 
-@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno parser")
+@pytest.mark.usefixtures("deno_executable")
 def test_validation_uses_registration_contract_without_execution(client):
     body = payload(
         description="",
@@ -189,7 +189,7 @@ def test_validation_requires_tool_write_permission(client):
     }
 
 
-@pytest.mark.skipif(not deno_executable_ready(), reason="Requires the CI-provisioned Deno parser")
+@pytest.mark.usefixtures("deno_executable")
 def test_review_lists_resolved_network_permissions_and_refuses_stale_save(client):
     body = payload(
         function_code="""/**

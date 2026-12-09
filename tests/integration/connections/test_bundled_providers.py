@@ -11,7 +11,6 @@ import base64
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 import json
-import os
 import sys
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -40,12 +39,12 @@ from framework.models.executable import EventType
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.connections import CALLBACK_URL, COMPLETION_URL
+from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
-TENANT = os.environ["TENANT"]
 PROVIDER_IDS = ("google_drive", "github", "notion")
 PROVIDER_SETTINGS = {
     "CONNECTIONS_GOOGLE_DRIVE_CLIENT_ID": "drive-client.apps.googleusercontent.com",
@@ -96,7 +95,7 @@ def _form(request: httpx.Request) -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def _tenant_context() -> Iterator[None]:
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     try:
         yield
     finally:
@@ -151,7 +150,7 @@ class Member:
 async def member(api: ProviderApi) -> AsyncIterator[Member]:
     del api
     principal = authenticated_principal_fixture(
-        user_id=RealTestDataFactory.create_unique_id("bundled-provider-member"), tenant_name=TENANT
+        user_id=RealTestDataFactory.create_unique_id("bundled-provider-member"), tenant_name=session_tenant()
     )
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -270,10 +269,12 @@ def _route_notion_oauth(api: ProviderApi) -> None:
 
 
 async def _run_tool(name: str, arguments: dict[str, Any], *, user_id: str) -> tuple[Any, dict[str, Any] | None]:
-    set_full_context_fixture(bearer_token=None, tenant_id=TENANT, user_id=user_id)
+    set_full_context_fixture(bearer_token=None, tenant_id=session_tenant(), user_id=user_id)
     registered = tool_registry.get_tool(name)
     assert registered is not None
-    runtime = build_tool_runtime_context(call_id=f"call_{uuid.uuid4().hex[:12]}", tenant_id=TENANT, user_id=user_id)
+    runtime = build_tool_runtime_context(
+        call_id=f"call_{uuid.uuid4().hex[:12]}", tenant_id=session_tenant(), user_id=user_id
+    )
     events = [event async for event in registered.run(input=json.dumps(arguments), runtime=runtime)]
     errors = [event for event in events if event.type == EventType.ERROR]
     if errors:

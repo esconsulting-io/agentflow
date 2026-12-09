@@ -5,10 +5,11 @@ import subprocess
 
 import pytest
 
-from framework.tools.sandbox.deno_argv import deno_executable_ready, resolve_deno_path
+from framework.tools.sandbox.deno_argv import resolve_deno_path
+from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
 
 
-@pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable required")
+@pytest.mark.usefixtures("deno_executable")
 def test_integration_client_contract():
     root = Path(__file__).resolve().parents[3]
     result = subprocess.run(

@@ -34,14 +34,16 @@ from framework.tools.runtime_context import (
     ToolPrincipalContext,
     ToolRuntimeContext,
 )
-from framework.tools.sandbox.deno_executor import deno_runtime_available
 from framework.tools.sandbox.pyodide_assets import (
     PyodideAssetError,
-    pyodide_assets_available,
     require_pyodide_dir,
     resolve_pyodide_dir,
 )
 from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool, shutdown_sandbox_worker_pool
+from tests.fixtures.prerequisites import (
+    deno_sandbox_runtime,  # noqa: F401 - pytest fixture
+    pyodide_assets,  # noqa: F401 - pytest fixture
+)
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.process_settings import configure_process_settings
 from tools.data import python_analysis as python_analysis_module
@@ -50,8 +52,8 @@ from tools.data.python_analysis import python_analysis, python_stats
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not deno_runtime_available(), reason="Deno runtime not available"),
-    pytest.mark.skipif(not pyodide_assets_available(), reason="Pyodide assets not provisioned (AGENTFLOW_PYODIDE_DIR)"),
+    pytest.mark.usefixtures("deno_sandbox_runtime"),
+    pytest.mark.usefixtures("pyodide_assets"),
 ]
 
 

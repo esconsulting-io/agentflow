@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -8,16 +7,14 @@ import pytest
 from config import settings as config_settings
 from framework.execution import request_lock
 from framework.utils import redis_pool
+from tests.fixtures.prerequisites import require_session_redis_url
 
 pytestmark = pytest.mark.integration
-_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 
 
 @pytest.mark.asyncio
 async def test_real_redis_request_lock_isolates_scopes_and_releases(monkeypatch):
-    redis_url = _CONFIGURED_REDIS_URL
-    if not redis_url:
-        pytest.skip("REDIS_URL required")
+    redis_url = require_session_redis_url("request locks are held in a real Redis")
 
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)

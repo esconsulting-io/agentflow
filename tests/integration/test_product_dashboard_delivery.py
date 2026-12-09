@@ -25,6 +25,7 @@ from framework.workers.batch_worker import _request_payload_from_job
 from scripts.eval import local_runner, product_queue
 from scripts.eval.product import ProductEvalClient
 from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.prerequisites import require_env
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
@@ -50,9 +51,7 @@ class LocalProvider(MockLLMService):
 async def test_queue_product_lifecycle_binary_result_and_lost_acceptance_recovery(
     funded_processing_tenant, monkeypatch, tmp_path
 ):
-    checkout = os.environ.get("EVAL_PRODUCT_DASHBOARD_CHECKOUT")
-    if checkout is None:
-        pytest.skip("Set EVAL_PRODUCT_DASHBOARD_CHECKOUT to the paired dashboard checkout")
+    checkout = require_env("EVAL_PRODUCT_DASHBOARD_CHECKOUT", "this real_api test drives the paired dashboard checkout")
     assert (Path(checkout) / "tests/helpers/product-dashboard-server.mjs").is_file()
     process = subprocess.Popen(
         ["node", "tests/helpers/product-dashboard-server.mjs"],

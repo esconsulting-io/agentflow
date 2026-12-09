@@ -1,7 +1,6 @@
 """Formal ownership blocks archival without opening or committing a transaction."""
 
 from dataclasses import dataclass, field
-import os
 import uuid
 
 import pytest
@@ -19,6 +18,7 @@ from framework.database.migration_models import (
 )
 from framework.plugins.contracts import ScopeRef
 from framework.services.scope_reference_service import has_scope_references_in_session
+from tests.fixtures.prerequisites import require_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -108,9 +108,7 @@ class _Store:
 
 @pytest.fixture
 async def store():
-    url = os.getenv("BUDGET_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL is required for PostgreSQL integration")
+    url = require_env("BUDGET_TEST_DATABASE_URL", "scope storage runs against PostgreSQL")
     engine = create_async_engine(url.replace("postgresql://", "postgresql+asyncpg://", 1))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     scope = ScopeRef(provider=f"refs-{uuid.uuid4().hex}", scope_type="node", scope_id=str(uuid.uuid4()))

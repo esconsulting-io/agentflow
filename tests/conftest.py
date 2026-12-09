@@ -22,7 +22,7 @@ import pytest_asyncio
 
 # ``api_client``, ``act_as``, ``app_dependency_overrides``, ``admin_principal``, ``member_principal``;
 # ``dev_auth_bypass``.
-pytest_plugins = ["tests.fixtures.api_client", "tests.fixtures.dev_auth_bypass"]
+pytest_plugins = ["tests.fixtures.api_client", "tests.fixtures.dev_auth_bypass", "tests.fixtures.prerequisites"]
 
 
 @pytest.fixture

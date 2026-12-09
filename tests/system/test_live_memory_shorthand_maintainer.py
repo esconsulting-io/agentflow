@@ -42,7 +42,11 @@ _NOW = datetime(2026, 10, 30, 15, 0, tzinfo=UTC)
 
 def _require_paid_eval() -> None:
     if os.getenv(_RUN_ENV, "").lower() != "true":
-        pytest.skip(f"set {_RUN_ENV}=true to authorize the paid maintainer model calls")
+        pytest.fail(
+            f"Prerequisite missing: set {_RUN_ENV}=true to authorize the paid maintainer model calls "
+            "(this real_api test is deselected in CI).",
+            pytrace=False,
+        )
 
 
 def _transcript(*turns: tuple[str, str], at: datetime = _NOW) -> str:

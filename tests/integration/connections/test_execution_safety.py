@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 import dataclasses
 import json
-import os
 from typing import Any
 import uuid
 
@@ -39,18 +38,18 @@ from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runti
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import API_BASE, AUTH_HOST, FakeProvider, provider_manifest
+from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression, pytest.mark.asyncio]
 
-TENANT = os.environ["TENANT"]
 SHARE_ASK = "Read the launch notes and post a summary to #sales-team."
 
 
 @pytest.fixture(autouse=True)
 def _tenant_context() -> Iterator[None]:
-    set_current_tenant(TENANT)
+    set_current_tenant(session_tenant())
     try:
         yield
     finally:
@@ -173,7 +172,7 @@ async def workspace(
 
     registered_tools.extend([read_launch_notes.get().name, share_to_channel.get().name, rename_document.get().name])
     user_id = canonical_test_user_id(RealTestDataFactory.create_unique_id("execution-safety-member"))
-    set_full_context_fixture(bearer_token=None, tenant_id=TENANT, user_id=user_id)
+    set_full_context_fixture(bearer_token=None, tenant_id=session_tenant(), user_id=user_id)
     access = f"access-{uuid.uuid4().hex}"
     fake_provider.valid_access_tokens.add(access)
     async with (await get_database()).async_session_factory() as session:
@@ -228,7 +227,7 @@ async def _call(
         root_call_id=f"run_{uuid.uuid4().hex[:12]}",
         conversation_id=conversation_id,
         conversation_history=history,
-        tenant_id=TENANT,
+        tenant_id=session_tenant(),
         user_id=ws.user_id,
     )
     events: list[Event] = []
@@ -470,7 +469,7 @@ def test_write_and_egress_tools_declare_their_operation_and_targets(
 
 
 async def test_a_host_write_from_a_tool_declared_as_a_read_is_refused() -> None:
-    runtime = build_tool_runtime_context(call_id=f"call_{uuid.uuid4().hex[:12]}", tenant_id=TENANT)
+    runtime = build_tool_runtime_context(call_id=f"call_{uuid.uuid4().hex[:12]}", tenant_id=session_tenant())
 
     with pytest.raises(ToolError) as refused:
         require_write_operation(runtime, tool_name="post_update")
@@ -618,7 +617,7 @@ async def test_a_missing_connection_returns_the_connect_prompt_before_any_confir
     """A member with no account connected gets the connect prompt, not an approval card the call could never use."""
     ws = workspace
     newcomer = canonical_test_user_id(RealTestDataFactory.create_unique_id("execution-safety-newcomer"))
-    set_full_context_fixture(bearer_token=None, tenant_id=TENANT, user_id=newcomer)
+    set_full_context_fixture(bearer_token=None, tenant_id=session_tenant(), user_id=newcomer)
     conversation_id = await _conversation(newcomer)
     await record_untrusted_content(
         conversation_id=conversation_id, tool_name="search_web", content_trust=UNTRUSTED_WEB, call_id="call_web"

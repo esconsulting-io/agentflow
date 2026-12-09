@@ -13,12 +13,9 @@ from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, IntegrationToolDependency
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
-from framework.tools.sandbox.deno_argv import deno_executable_ready
+from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
 
-requires_deno = pytest.mark.skipif(
-    not deno_executable_ready(),
-    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
-)
+requires_deno = pytest.mark.usefixtures("deno_executable")
 
 _SAMPLE_SOURCE = """
 /**

@@ -3,7 +3,6 @@
 import asyncio
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 from unittest.mock import AsyncMock
@@ -47,6 +46,7 @@ from framework.utils.redis_pool import close_shared_redis
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
+from tests.fixtures.prerequisites import require_binary
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -54,9 +54,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture
 async def restartable_redis(monkeypatch, tmp_path):
-    binary = shutil.which("redis-server")
-    if binary is None:
-        pytest.skip("A disposable redis-server binary is required for literal process restart proof")
+    binary = require_binary("redis-server", "the restart proof kills and restarts a disposable Redis process")
     directory = tempfile.TemporaryDirectory(prefix="approval-", dir="/tmp")
     socket = Path(directory.name) / "redis.sock"
     url = f"unix://{socket}"
