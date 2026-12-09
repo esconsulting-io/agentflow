@@ -291,8 +291,8 @@ async def test_no_timeout_request_refreshes_redis_liveness_lease(monkeypatch):
         return fake_redis
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module, "REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
     try:
@@ -317,7 +317,7 @@ async def test_no_timeout_requests_share_one_redis_response_coordinator(monkeypa
         return fake_redis
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     await manager.register_pending_request(first_request)
     coordinator = manager.redis_coordination.task
@@ -481,7 +481,7 @@ async def test_redis_coordinator_backs_off_during_outage(monkeypatch):
             future.set_result(_approval_response())
 
     monkeypatch.setattr(manager.redis_coordination, "read_responses", _unavailable)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.5)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.5)
     monkeypatch.setattr(approval_redis_module, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": _sleep})))
 
     await manager.redis_coordination.run()
@@ -516,7 +516,7 @@ async def test_redis_coordinator_backs_off_failed_durable_response_writes(monkey
 
     monkeypatch.setattr(manager.redis_coordination, "read_responses", _responses)
     monkeypatch.setattr(manager, "_resolve_request", _fail_resolution)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.5)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.5)
     monkeypatch.setattr(approval_redis_module, "time", SimpleNamespace(monotonic=lambda: clock))
     monkeypatch.setattr(approval_redis_module, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": _sleep})))
 
@@ -580,8 +580,8 @@ async def test_redis_outage_converges_owner_waiter_from_durable_orphan(monkeypat
         return await original_get_approval_response(request_id)
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module, "REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(ArtifactService, "get_approval_response", _flaky_get_approval_response)
 
     future = await owner.register_pending_request(request)
@@ -617,7 +617,7 @@ async def test_redis_response_retries_after_transient_persistence_failure(monkey
         return await original_persist_response_state(persisted_request, response)
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(manager, "_persist_response_state", _flaky_persist_response_state)
 
     future = await manager.register_pending_request(request)
@@ -644,7 +644,7 @@ async def test_malformed_redis_response_fails_closed_without_stranding_waiter(mo
         return fake_redis
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
     fake_redis.values[manager.redis_coordination.response_key(request.id, "approval-unit-tenant")] = '{"request_id":'
@@ -723,8 +723,8 @@ async def test_multi_worker_owner_restores_missing_liveness_lease(monkeypatch):
 
     configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module, "REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
     await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
@@ -750,8 +750,8 @@ async def test_single_worker_replica_restores_missing_liveness_lease(monkeypatch
     reset_process_settings(monkeypatch, "UVICORN_WORKERS", "WEB_CONCURRENCY", "GUNICORN_WORKERS")
     monkeypatch.setattr(approval_manager_module.config_settings, "REDIS_URL", "redis://approval-coordination")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module, "REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
     await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
@@ -888,8 +888,8 @@ async def test_restored_lease_retries_failed_durable_reconciliation(monkeypatch)
     configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
     monkeypatch.setattr(manager, "_settle_waiter_from_durable_terminal", _reconcile)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module, "REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
     await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
@@ -915,8 +915,8 @@ async def test_live_waiter_stays_pending_when_missing_lease_cannot_be_restored(m
 
     configure_process_settings(monkeypatch, WEB_CONCURRENCY="2")
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module, "REDIS_REQUEST_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await manager.register_pending_request(request)
     await fake_redis.delete(manager.redis_coordination.request_key(request.id, "approval-unit-tenant"))
@@ -1304,7 +1304,7 @@ async def test_accepted_remote_response_retries_durable_write_before_releasing_w
         return await original_persist_response_state(persisted_request, response)
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(owner, "_persist_response_state", _flaky_persist_response_state)
 
     future = await owner.register_pending_request(request)
@@ -1337,7 +1337,7 @@ async def test_accepted_remote_response_never_releases_waiter_when_durable_write
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(owner, "_persist_response_state", _fail_persist_response_state)
 
     future = await owner.register_pending_request(request)
@@ -1368,7 +1368,7 @@ async def test_remote_cancel_uses_redis_and_wakes_owner(monkeypatch):
         return fake_redis
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", _redis)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
 
     future = await owner.register_pending_request(request)
     coordinator_task = owner.redis_coordination.task
@@ -1696,7 +1696,7 @@ async def test_shared_approval_poller_settles_each_request_under_its_own_tenant(
 
     monkeypatch.setattr(approval_manager_module, "get_shared_redis", get_redis)
     monkeypatch.setattr(manager.redis_coordination, "start", lambda: None)
-    monkeypatch.setattr(approval_redis_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(approval_redis_module.settings, "APPROVAL_REDIS_POLL_INTERVAL_SECONDS", 0.001)
     requests = [
         (_approval_request().model_copy(update={"id": "approval_" + tenant}), tenant)
         for tenant in ("tenant_a", "tenant_b")

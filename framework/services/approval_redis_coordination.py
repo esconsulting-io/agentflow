@@ -23,9 +23,9 @@ _REDIS_REQUEST_PREFIX = "agentflow:approval:request:"
 _REDIS_RESPONSE_PREFIX = "agentflow:approval:response:"
 _REDIS_GLOBAL_TENANT = "_global"
 _REDIS_ORPHAN_CLAIM = "agentflow:approval:orphan-claim:v1"
-_REDIS_POLL_INTERVAL_SECONDS = settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS
 _REDIS_REQUEST_LIVENESS_TTL_SECONDS = 300
-_REDIS_REQUEST_HEARTBEAT_SECONDS = 30
+# How often a waiting process re-asserts its pending requests; must stay well under the liveness TTL.
+REDIS_REQUEST_HEARTBEAT_SECONDS = 30
 _REDIS_RETRY_MAX_SECONDS = 30.0
 _RESPOND_TO_OWNED_REQUEST_SCRIPT = """
 local current = redis.call("GET", KEYS[1])
@@ -370,8 +370,8 @@ class ApprovalRedisCoordinator:
                 yield
 
     async def _poll(self) -> None:
-        next_heartbeat = time.monotonic() + _REDIS_REQUEST_HEARTBEAT_SECONDS
-        redis_retry_seconds = min(_REDIS_POLL_INTERVAL_SECONDS, _REDIS_RETRY_MAX_SECONDS)
+        next_heartbeat = time.monotonic() + REDIS_REQUEST_HEARTBEAT_SECONDS
+        redis_retry_seconds = min(settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS, _REDIS_RETRY_MAX_SECONDS)
         response_retry_after: dict[str, float] = {}
         response_retry_seconds: dict[str, float] = {}
         while True:
@@ -399,7 +399,7 @@ class ApprovalRedisCoordinator:
             raw_responses, redis_error = await self.read_responses(requests)
             redis_available = redis_error is None
             if redis_available:
-                redis_retry_seconds = min(_REDIS_POLL_INTERVAL_SECONDS, _REDIS_RETRY_MAX_SECONDS)
+                redis_retry_seconds = min(settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS, _REDIS_RETRY_MAX_SECONDS)
             else:
                 logger.warning(
                     f"Redis approval response polling unavailable; retrying in {redis_retry_seconds:.1f}s: "
@@ -441,7 +441,7 @@ class ApprovalRedisCoordinator:
                         response_retry_seconds.pop(request.id, None)
                         continue
                     retry_seconds = min(
-                        response_retry_seconds.get(request.id, _REDIS_POLL_INTERVAL_SECONDS) * 2,
+                        response_retry_seconds.get(request.id, settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS) * 2,
                         _REDIS_RETRY_MAX_SECONDS,
                     )
                     response_retry_seconds[request.id] = retry_seconds
@@ -484,9 +484,11 @@ class ApprovalRedisCoordinator:
                             durable_terminal = await self.owner._settle_waiter_from_durable_terminal(request.id)
                         if durable_terminal is False and request.id in self.unconfirmed_lease_restore_ids:
                             self.unconfirmed_lease_restore_ids.discard(request.id)
-                next_heartbeat = time.monotonic() + _REDIS_REQUEST_HEARTBEAT_SECONDS
+                next_heartbeat = time.monotonic() + REDIS_REQUEST_HEARTBEAT_SECONDS
 
-            await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS if redis_available else redis_retry_seconds)
+            await asyncio.sleep(
+                settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS if redis_available else redis_retry_seconds
+            )
             if not redis_available:
                 redis_retry_seconds = min(redis_retry_seconds * 2, _REDIS_RETRY_MAX_SECONDS)
 

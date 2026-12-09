@@ -31,6 +31,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
+from framework.utils import redis_pool
 
 
 async def _flush_distributed_cancel_keys():
@@ -119,7 +120,7 @@ class TestCancellationCore:
         async def get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", get_redis)
         assert await queue_call_cancellation("queued-outage", tenant="tenant", user_id="owner") is False
         assert redis.values == {}
 
@@ -181,7 +182,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
 
         token = await register_call("local-after-redis-blip", tenant="tenant-a", user_id="user-a")
 
@@ -235,7 +236,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
 
         await redis.setex(
             cancellation_module._active_key("remote-call"),
@@ -252,18 +253,20 @@ class TestCancellationCore:
 
     @pytest.mark.asyncio
     async def test_wait_for_call_inactive_keeps_waiting_for_distributed_settlement(self, monkeypatch):
-        distributed_reads: list[object] = [RuntimeError("redis unavailable"), object(), None]
+        active_payload = json.dumps({"tenant": "tenant-a", "user_id": "user-a"})
+        distributed_reads: list[object] = [RuntimeError("redis unavailable"), active_payload, None]
 
-        async def _read_distributed_active_call(_call_id: str):
-            result = distributed_reads.pop(0)
-            if isinstance(result, Exception):
-                raise result
-            return result
+        class _SettlingRedis(_FakeRedis):
+            async def get(self, _key: str):
+                result = distributed_reads.pop(0)
+                if isinstance(result, Exception):
+                    raise result
+                return result
 
         async def _no_wait(_seconds: float):
             return None
 
-        monkeypatch.setattr(cancellation_module, "_read_distributed_active_call", _read_distributed_active_call)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", AsyncMock(return_value=_SettlingRedis()))
         monkeypatch.setattr(cancellation_module.asyncio, "sleep", _no_wait)
 
         assert await wait_for_call_inactive("remote-settling", timeout=1.0, poll_interval=0.01) is True
@@ -271,7 +274,9 @@ class TestCancellationCore:
 
     @pytest.mark.asyncio
     async def test_wait_for_call_inactive_reports_bounded_timeout_while_call_remains_active(self, monkeypatch):
-        monkeypatch.setattr(cancellation_module, "_read_distributed_active_call", AsyncMock(return_value=object()))
+        still_active = _FakeRedis()
+        await still_active.setex(cancellation_module._active_key("remote-active"), 3600, json.dumps({"tenant": "t"}))
+        monkeypatch.setattr(redis_pool, "get_shared_redis", AsyncMock(return_value=still_active))
 
         assert await wait_for_call_inactive("remote-active", timeout=0.0, poll_interval=0.01) is False
 
@@ -283,7 +288,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
 
         await redis.setex(
             cancellation_module._active_key("remote-bytes"),
@@ -313,7 +318,7 @@ class TestCancellationCore:
         async def fast_sleep(_seconds):
             return None
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", get_redis)
         monkeypatch.setattr(cancellation_module.asyncio, "sleep", fast_sleep)
         tokens = []
         for index in range(call_count):
@@ -376,7 +381,7 @@ class TestCancellationCore:
         async def advance_poll(_seconds):
             clock.now += 17 if clock.now == 190 else 20
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", get_redis)
         monkeypatch.setattr(cancellation_module, "time", SimpleNamespace(monotonic=lambda: clock.now))
         monkeypatch.setattr(cancellation_module.asyncio, "sleep", advance_poll)
         ids = ["lease-stopped", "lease-replaced", "lease-outage"]
@@ -413,7 +418,7 @@ class TestCancellationCore:
     @pytest.mark.asyncio
     async def test_long_running_foreground_call_renews_visibility_and_observes_remote_stop(self, monkeypatch):
         redis = _FakeRedis()
-        monkeypatch.setattr(cancellation_module, "_get_redis", AsyncMock(return_value=redis))
+        monkeypatch.setattr(redis_pool, "get_shared_redis", AsyncMock(return_value=redis))
         call_id = "old-attended-execution"
         generation = "live-owner"
         token = asyncio.Event()
@@ -467,7 +472,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
         await redis.setex(
             cancellation_module._active_key("remote-blocked"),
             3600,
@@ -510,7 +515,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
 
         assert (
             await queue_call_cancellation(
@@ -532,7 +537,7 @@ class TestCancellationCore:
     @pytest.mark.asyncio
     async def test_authorized_run_successor_reads_only_attributed_stop_across_generations(self, monkeypatch):
         redis = _FakeRedis()
-        monkeypatch.setattr(cancellation_module, "_get_redis", AsyncMock(return_value=redis))
+        monkeypatch.setattr(redis_pool, "get_shared_redis", AsyncMock(return_value=redis))
         call_id = "retained-run-call"
         marker = cancellation_module._cancel_key(call_id)
         payload = {
@@ -565,7 +570,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
         await queue_call_cancellation(
             "reused-call-id",
             tenant="tenant-a",
@@ -586,7 +591,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
         await redis.setex(cancellation_module._cancel_key("legacy-cancel"), 3600, "gen-a")
 
         assert (
@@ -601,7 +606,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
         await redis.setex(
             cancellation_module._cancel_key("bad-outcome"),
             3600,
@@ -617,7 +622,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
 
         await redis.setex(
             cancellation_module._active_key("remote-undeliverable"),
@@ -641,7 +646,7 @@ class TestCancellationCore:
         async def _get_redis():
             return next(redis_results)
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
 
         assert await cancel_call("remote-disappears", tenant="tenant-a", user_id="user-a") is False
 
@@ -652,7 +657,7 @@ class TestCancellationCore:
         async def _get_redis():
             return redis
 
-        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        monkeypatch.setattr(redis_pool, "get_shared_redis", _get_redis)
 
         await redis.setex(
             cancellation_module._cancel_key("call-reused"),
