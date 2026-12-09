@@ -9,7 +9,6 @@
 * <- held by framework/agents/configuration_service.py in create_agent
 * <- held by framework/batch/job_store.py in create_claimed_job
 * <- held by framework/batch/job_store.py in mark_cancelled
-* <- held by framework/integrations/failure_actions.py in integration_action_for_failure
 * <- held by framework/knowledge/creation_runtime.py in insert_file_creation_row
 * <- held by framework/knowledge/creation_runtime.py in submit_website_creation_job
 * <- held by framework/knowledge/system_kbs.py in sync_system_kb_catalog
@@ -21,4 +20,3 @@
 * <- held by framework/services/outbox_service.py in _apply_with_claim
 * <- held by framework/services/outbox_service.py in drain_outbox
 * <- held by framework/services/skill_draft_preview_service.py in publish_preview
-* <- held by framework/slack/app_provisioning.py in _session

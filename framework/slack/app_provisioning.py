@@ -309,6 +309,11 @@ class SlackAppProvisioningService:
         if not display_name or display_name != display_name.strip() or len(display_name) > 80:
             raise ValueError("Use a display name of 1–80 characters without leading or trailing spaces.")
         async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id)
+            app_id = await self._app_id(session, cast(Any, bot)) if bot is not None else None
+        # The authorization takes its own session, so fetch it before locking the bot (QRY-2).
+        token = await self._access_token(tenant_id=tenant_id, user_id=user_id) if app_id is not None else None
+        async with self._session(tenant_id) as session:
             bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
             if bot is None:
                 raise ValueError("Slack bot not found.")
@@ -316,9 +321,9 @@ class SlackAppProvisioningService:
             state = self._bot_status(bot)
             if state is not None and state.stage in {"creating", "creation_unknown"}:
                 raise SlackProvisioningConflictError("Finish Slack app creation before changing its display name.")
-            app_id = await self._app_id(session, stored)
-            if app_id is not None:
-                token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+            if await self._app_id(session, stored) != app_id:
+                raise SlackProvisioningConflictError("The Slack app changed during this update; try again.")
+            if app_id is not None and token is not None:
                 exported = await self._api("apps.manifest.export", {"app_id": app_id}, token=token)
                 manifest = exported.get("manifest")
                 features = manifest.get("features") if isinstance(manifest, dict) else None
@@ -577,6 +582,29 @@ class SlackAppProvisioningService:
             bot.updated_by_user_id = user_id
             await session.commit()
 
+    def _provisionable_state(self, bot: SlackBot | None, bot_username: str) -> SlackProvisioningStatus | None:
+        """The bot's provisioning state, refusing a bot that cannot start or resume app creation."""
+        if bot is None:
+            raise ValueError("Slack bot not found.")
+        stored = cast(Any, bot)
+        mentions_enabled = "app_mentions:read" in stored.bot_scopes
+        if not stored.commands and not mentions_enabled:
+            raise ValueError("Select slash commands, mentions, or both for this Slack bot.")
+        if len(stored.name) > 35 or len(stored.commands) > 50:
+            raise ValueError("Slack supports app names up to 35 characters and at most 50 commands.")
+        state = self._bot_status(bot)
+        if state is None and stored.encrypted_credentials:
+            raise SlackProvisioningConflictError(
+                "This bot uses a manually configured Slack app; it will not be replaced."
+            )
+        if state is not None and state.bot_username != bot_username:
+            raise ValueError("The Slack bot username cannot be changed after app creation starts.")
+        if state is not None and state.stage in {"creating", "creation_unknown"}:
+            raise SlackAppCreationUncertainError(
+                "Slack app creation is pending or uncertain. Check your Slack apps before creating another app."
+            )
+        return state
+
     async def provision_bot(
         self,
         *,
@@ -594,28 +622,14 @@ class SlackAppProvisioningService:
         if redirect is None:
             raise ValueError("Slack OAuth redirect URI is required.")
         _require_public_callback_urls(command_request_url, event_request_url, interactivity_request_url)
+        # A rejected bot never uses Slack authority. The authorization takes its own session, so it is fetched
+        # between this check and the locked re-check rather than while the bot is locked (QRY-2).
         async with self._session(tenant_id) as session:
-            bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
-            if bot is None:
-                raise ValueError("Slack bot not found.")
-            bot = cast(Any, bot)
-            mentions_enabled = "app_mentions:read" in bot.bot_scopes
-            if not bot.commands and not mentions_enabled:
-                raise ValueError("Select slash commands, mentions, or both for this Slack bot.")
-            if len(bot.name) > 35 or len(bot.commands) > 50:
-                raise ValueError("Slack supports app names up to 35 characters and at most 50 commands.")
-            state = self._bot_status(bot)
-            if state is None and bot.encrypted_credentials:
-                raise SlackProvisioningConflictError(
-                    "This bot uses a manually configured Slack app; it will not be replaced."
-                )
-            if state is not None and state.bot_username != bot_username:
-                raise ValueError("The Slack bot username cannot be changed after app creation starts.")
-            if state is not None and state.stage in {"creating", "creation_unknown"}:
-                raise SlackAppCreationUncertainError(
-                    "Slack app creation is pending or uncertain. Check your Slack apps before creating another app."
-                )
-            token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+            self._provisionable_state(await session.get(SlackBot, bot_id), bot_username)
+        token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+        async with self._session(tenant_id) as session:
+            bot = cast(Any, await session.get(SlackBot, bot_id, with_for_update={"nowait": True}))
+            state = self._provisionable_state(bot, bot_username)
             appearance = await self._appearance(session, bot)
             if len(appearance.display_name) > 80:
                 raise ValueError("Set a Slack display name of at most 80 characters before creating the app.")

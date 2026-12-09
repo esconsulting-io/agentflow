@@ -89,14 +89,15 @@ async def integration_action_for_failure(error: ToolError, *, runtime: ToolRunti
             if (entry.family == "connection" and entry.provider_id in provider_ids)
             or (entry.family == "mcp" and entry.server_id == server_id)
         ]
-        if not entries:
-            return None
-        entries = entries[:3]
-        if error.error_type == "MCP_INTERACTIVE_AUTH_REQUIRED":
-            await record_unattended_integration_attention(
-                principal=principal, runtime=runtime, entry_ids=[entry.entry_id for entry in entries]
-            )
-            return None
+    if not entries:
+        return None
+    entries = entries[:3]
+    if error.error_type == "MCP_INTERACTIVE_AUTH_REQUIRED":
+        await record_unattended_integration_attention(
+            principal=principal, runtime=runtime, entry_ids=[entry.entry_id for entry in entries]
+        )
+        return None
+    async with (await get_database()).async_session_factory() as session:
         for entry in entries:
             if error.error_type == "MCP_SCOPE_STEP_UP_REQUIRED":
                 scopes = details.get("required_scopes")

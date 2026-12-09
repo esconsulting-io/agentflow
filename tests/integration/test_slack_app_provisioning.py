@@ -100,6 +100,11 @@ async def _stored_authorization() -> tuple[SlackAuthorizationState, str]:
     return SlackAuthorizationState.model_validate_json(open_connection_secret(record)), str(record.secret_ciphertext)
 
 
+async def _slack_callback_read(read):
+    """Slack verifies a callback with its own inbound request, so the stub reads on a separate task."""
+    return await asyncio.create_task(read)
+
+
 @pytest.fixture(autouse=True)
 async def isolated_authorization(owned_tenant, monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -172,7 +177,9 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
         elif method == "apps.manifest.update":
             assert body["app_id"] == "A12345"
             # Callback verification is allowed only after its signing secret is durable.
-            credentials = await SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=owned_tenant)
+            credentials = await _slack_callback_read(
+                SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=owned_tenant)
+            )
             assert credentials.signing_secret == "sign-secret"
             manifests.append(body["manifest"])
             if methods[method] == 1:
@@ -476,7 +483,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
                 },
             )
         if method == "apps.manifest.update":
-            credentials = await bot_service.get_app_credentials(tenant_id=owned_tenant)
+            credentials = await _slack_callback_read(bot_service.get_app_credentials(tenant_id=owned_tenant))
             assert credentials.signing_secret == "signed-secret"
             assert body["app_id"] == created_app_id
             updates.append(manifest)
