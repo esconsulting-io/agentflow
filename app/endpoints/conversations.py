@@ -42,7 +42,6 @@ from app.endpoints.conversation_principal import (
     ConversationWriter,
     _require_conversation_api_access,
     get_conversation_principal,
-    resolve_conversation_principal as resolve_conversation_principal,  # re-exported for dependency overrides
 )
 from app.endpoints.conversation_read_scope import resolve_conversation_read_visibility
 from app.endpoints.conversation_trace_models import (

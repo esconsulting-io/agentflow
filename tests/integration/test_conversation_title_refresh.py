@@ -14,6 +14,7 @@ from sqlalchemy import event, text
 from app import agent_start_service as execution
 from app.endpoints import conversations
 from app.endpoints.chat_preparation import ChatRunPreparation
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import (
     close_database,
     get_async_session,
@@ -57,7 +58,7 @@ async def title_chat(requires_database, monkeypatch):
     principal = authenticated_principal_fixture(user_id=user, tenant_name=get_current_tenant())
     app = FastAPI()
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
-    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
+    app.dependency_overrides[resolve_conversation_principal] = lambda: principal
     app.include_router(conversations.router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         try:

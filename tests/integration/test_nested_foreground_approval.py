@@ -13,6 +13,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
@@ -272,7 +273,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     app.dependency_overrides[execution.get_current_principal] = lambda: principal
     app.dependency_overrides[approval.get_current_user] = lambda: principal
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
-    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
+    app.dependency_overrides[resolve_conversation_principal] = lambda: principal
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nested.test") as client:
             response = await asyncio.wait_for(

@@ -13,6 +13,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import get_database, tenant_context
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.models.executable import Event, EventType
@@ -527,9 +528,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             app.dependency_overrides[conversations_endpoint.get_conversation_principal] = lambda: (
                                 selector
                             )
-                            app.dependency_overrides[conversations_endpoint.resolve_conversation_principal] = lambda: (
-                                selector
-                            )
+                            app.dependency_overrides[resolve_conversation_principal] = lambda: selector
                             with detached_root_turn():
                                 set_auth_principal(selector)
                                 try:

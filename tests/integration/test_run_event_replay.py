@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import conversations, runs
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.detached_stream import _DetachedSseRelay
 from app.endpoints.sse_event_shapes import stream_run_started_event
 from config import settings
@@ -57,7 +58,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
     app.include_router(runs.router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
-    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
+    app.dependency_overrides[resolve_conversation_principal] = lambda: principal
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             legacy = f"/api/v1/conversations/{conversation.id}/runs/{run.id}"
@@ -82,7 +83,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
                     )
                 )
                 app.dependency_overrides[conversations.get_conversation_principal] = lambda: viewer
-                app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: viewer
+                app.dependency_overrides[resolve_conversation_principal] = lambda: viewer
                 shared = group.create_task(client.get(route, headers={"Last-Event-ID": first["sse_id"]}))
                 async with asyncio.timeout(10):
                     while await subscriber_count(root) != 3:
@@ -93,7 +94,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
             assert shared.result().status_code == 200
             assert not any(line.startswith("data:") for line in shared.result().text.splitlines())
             app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
-            app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
+            app.dependency_overrides[resolve_conversation_principal] = lambda: principal
             responses = [full.result(), resumed.result()]
             for response in responses:
                 assert response.status_code == 200, response.text
@@ -121,7 +122,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
             assert retained.status_code == 200 and retained.text == resumed.result().text
             stranger = authenticated_principal_fixture(user_id="other-user", tenant_name=processing_tenant)
             app.dependency_overrides[conversations.get_conversation_principal] = lambda: stranger
-            app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: stranger
+            app.dependency_overrides[resolve_conversation_principal] = lambda: stranger
             assert (await client.get(route)).status_code in {403, 404}
     finally:
         await redis.delete(journal.key)

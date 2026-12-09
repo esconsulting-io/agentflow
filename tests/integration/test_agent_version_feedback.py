@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints import conversations
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import get_current_tenant, get_database
 from framework.services import llm_parameter_receipts as receipts, llm_request_snapshot_service as snapshots
 from framework.services.conversation_service import ConversationService
@@ -71,7 +72,7 @@ async def test_feedback_uses_exact_root_version_without_current_or_later_call_fa
     app = FastAPI()
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: actor[0]
-    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: actor[0]
+    app.dependency_overrides[resolve_conversation_principal] = lambda: actor[0]
     app.dependency_overrides[conversations.get_conversation_debug_principal] = lambda: actor[0]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as api:
         for answer, revision in zip(answers, (before.revision, before.revision + 1), strict=True):

@@ -14,6 +14,7 @@ from redis.exceptions import ResponseError
 import sqlalchemy as sa
 
 from app.endpoints import conversations, runs
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from config import settings
 from framework.batch.job_store import JobMetadata, create_job_in_session, job_claim_scope, mark_processing
 from framework.database.connection import get_async_session, get_database
@@ -82,7 +83,7 @@ async def journal_client(handoff_conversation, processing_tenant, monkeypatch):
     app.include_router(runs.router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
-    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
+    app.dependency_overrides[resolve_conversation_principal] = lambda: principal
     reads, keys = [], []
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://approval.test") as client:
         try:

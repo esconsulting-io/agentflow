@@ -28,6 +28,7 @@ import pytest
 from sqlalchemy import text
 
 from app.endpoints import conversations, execution as execution_routes, internal_evals
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_SCOPE,
     MACHINE_EVAL_AGENTS_SCOPE,
@@ -108,7 +109,7 @@ def _build_goal_eval_app() -> FastAPI:
     app.include_router(execution_routes.internal_router)
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
-    app.dependency_overrides[conversations.resolve_conversation_principal] = _machine_principal
+    app.dependency_overrides[resolve_conversation_principal] = _machine_principal
     app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     return app
 

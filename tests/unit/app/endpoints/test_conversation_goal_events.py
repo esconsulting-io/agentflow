@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import conversations
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.goals.feature_policy import GoalFeatureDisabledError
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
@@ -65,7 +66,7 @@ def goal_events_client() -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = _viewer
-    app.dependency_overrides[conversations.resolve_conversation_principal] = _viewer
+    app.dependency_overrides[resolve_conversation_principal] = _viewer
     with TestClient(app) as test_client:
         yield test_client
 

@@ -40,6 +40,7 @@ from app.endpoints import (
     shared as shared_endpoint,
     skills as skills_endpoint,
 )
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -199,7 +200,7 @@ async def data_view_harness(processing_tenant: str, monkeypatch: pytest.MonkeyPa
     app.include_router(execution_routes.internal_router)
     app.include_router(conversations.router, prefix="/api/v1")
     app.dependency_overrides[conversations.get_conversation_principal] = get_principal
-    app.dependency_overrides[conversations.resolve_conversation_principal] = get_principal
+    app.dependency_overrides[resolve_conversation_principal] = get_principal
     app.dependency_overrides[execution_routes.get_current_principal] = get_principal
     app.include_router(skills_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[skills_endpoint.get_current_user] = get_principal

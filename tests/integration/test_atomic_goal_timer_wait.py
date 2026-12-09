@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import get_user_id, service_principal_context
 from framework.database.connection import get_database
@@ -413,7 +414,7 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
     app.include_router(conversations.router)
     app.dependency_overrides[conversations.get_current_principal] = lambda: principal
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
-    app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
+    app.dependency_overrides[resolve_conversation_principal] = lambda: principal
     created_conversations = []
     try:
         for days in (-1, 1):
