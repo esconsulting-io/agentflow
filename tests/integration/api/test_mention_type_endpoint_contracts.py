@@ -8,16 +8,14 @@ selection, agent search, delete unassigning the type, and the ``ApiError`` body.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 import os
 from uuid import uuid4
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -77,18 +75,6 @@ def _member():
     return _principal("auth0|mention-types-member")
 
 
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    set_current_tenant(os.environ["TENANT"])
-    await close_database()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
-            yield http_client
-    finally:
-        await close_database()
-        set_current_tenant(None)
-
-
 async def _create_agent(metadata: dict | None = None) -> tuple[str, str]:
     agent_id, name = str(uuid4()), f"MentionTypeContract{uuid4().hex}"
     await (await get_database()).create_agent(
@@ -126,8 +112,8 @@ async def _purge(mention_type: dict) -> None:
         await session.commit()
 
 
-async def _create(client: AsyncClient, **fields) -> dict:
-    created = await client.post(
+async def _create(contract_client: AsyncClient, **fields) -> dict:
+    created = await contract_client.post(
         "/api/v1/mention-types",
         json={
             "name": f"contract_{uuid4().hex[:12]}",
@@ -141,9 +127,9 @@ async def _create(client: AsyncClient, **fields) -> dict:
     return created.json()
 
 
-async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, client: AsyncClient) -> None:
+async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
-    created = await _create(client)
+    created = await _create(contract_client)
     try:
         assert set(created) == _DETAIL_FIELDS
         assert (created["source"], created["editable"], created["available"], created["default_for_new_agent"]) == (
@@ -155,25 +141,25 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, cl
         assert created["source_config"] == _OPTIONS
         assert (created["searchable"], created["source_connected"]) == (True, True)
 
-        listed = await client.get("/api/v1/mention-types", params={"name": created["name"]})
+        listed = await contract_client.get("/api/v1/mention-types", params={"name": created["name"]})
         assert listed.status_code == 200, listed.text
         [row] = listed.json()
         assert set(row) == _SUMMARY_FIELDS
         assert row["id"] == created["id"]
 
-        detail = await client.get(f"/api/v1/mention-types/{created['id']}")
+        detail = await contract_client.get(f"/api/v1/mention-types/{created['id']}")
         assert detail.json() == created
 
         # A member sees the type but not its provider configuration.
         act_as(_member())
-        member_detail = (await client.get(f"/api/v1/mention-types/{created['id']}")).json()
+        member_detail = (await contract_client.get(f"/api/v1/mention-types/{created['id']}")).json()
         assert (member_detail["editable"], member_detail["source_config"]) == (False, None)
 
         # Ids are canonical; a name is not an id.
-        by_name = await client.get(f"/api/v1/mention-types/{created['name']}")
+        by_name = await contract_client.get(f"/api/v1/mention-types/{created['name']}")
         assert by_name.status_code == 422, by_name.text
         missing_id = str(uuid4())
-        missing = await client.get(f"/api/v1/mention-types/{missing_id}")
+        missing = await contract_client.get(f"/api/v1/mention-types/{missing_id}")
         assert missing.status_code == 404
         assert missing.json() == {
             "request_id": missing.headers["X-Request-ID"],
@@ -189,22 +175,22 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, cl
         }
 
         act_as(_admin())
-        taken = await client.post("/api/v1/mention-types", json={"name": created["name"], "label": "Again"})
+        taken = await contract_client.post("/api/v1/mention-types", json={"name": created["name"], "label": "Again"})
         assert (taken.status_code, taken.json()["code"]) == (409, "mention_type_name_taken")
-        invalid = await client.post(
+        invalid = await contract_client.post(
             "/api/v1/mention-types",
             json={"name": f"invalid_{uuid4().hex[:12]}", "label": "Invalid", "provider_key": "missing_provider"},
         )
         assert (invalid.status_code, invalid.json()["code"]) == (422, "mention_type_invalid")
 
-        updated = await client.patch(f"/api/v1/mention-types/{created['id']}", json={"label": "Renamed"})
+        updated = await contract_client.patch(f"/api/v1/mention-types/{created['id']}", json={"label": "Renamed"})
         assert updated.status_code == 200, updated.text
         assert updated.json()["label"] == "Renamed"
     finally:
         await _purge(created)
 
 
-async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(act_as, client: AsyncClient) -> None:
+async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(act_as, contract_client: AsyncClient) -> None:
     system_id = get_builtin_mention_definitions()[0].id
     missing_type, missing_agent = str(uuid4()), str(uuid4())
     act_as(_member())
@@ -221,7 +207,7 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(act_as
         ("DELETE", f"/api/v1/agents/{missing_agent}/mention-types/{missing_type}", None),
     ]
     for method, path, body in requests:
-        response = await client.request(method, path, json=body)
+        response = await contract_client.request(method, path, json=body)
         assert (response.status_code, response.json()) == (
             403,
             {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
@@ -229,87 +215,87 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(act_as
 
 
 async def test_system_type_takes_only_availability_and_unavailable_types_gate_new_use(
-    act_as, client: AsyncClient
+    act_as, contract_client: AsyncClient
 ) -> None:
     system = get_builtin_mention_definitions()[0]
     agent_id, _name = await _create_agent()
     act_as(_admin())
     try:
-        renamed = await client.patch(f"/api/v1/mention-types/{system.id}", json={"label": "Renamed"})
+        renamed = await contract_client.patch(f"/api/v1/mention-types/{system.id}", json={"label": "Renamed"})
         assert (renamed.status_code, renamed.json()["code"]) == (409, "mention_type_not_editable")
-        deleted = await client.delete(f"/api/v1/mention-types/{system.id}")
+        deleted = await contract_client.delete(f"/api/v1/mention-types/{system.id}")
         assert (deleted.status_code, deleted.json()["code"]) == (409, "mention_type_not_editable")
 
-        paused = await client.patch(f"/api/v1/mention-types/{system.id}", json={"available": False})
+        paused = await contract_client.patch(f"/api/v1/mention-types/{system.id}", json={"available": False})
         assert paused.status_code == 200, paused.text
         assert (paused.json()["available"], paused.json()["source"], paused.json()["source_config"]) == (
             False,
             "system",
             None,
         )
-        default_list = [item["id"] for item in (await client.get("/api/v1/mention-types")).json()]
+        default_list = [item["id"] for item in (await contract_client.get("/api/v1/mention-types")).json()]
         assert system.id not in default_list
-        full_list = (await client.get("/api/v1/mention-types", params={"include_unavailable": "true"})).json()
+        full_list = (await contract_client.get("/api/v1/mention-types", params={"include_unavailable": "true"})).json()
         assert system.id in [item["id"] for item in full_list]
 
-        assigned = await client.get(f"/api/v1/agents/{agent_id}/mention-types")
+        assigned = await contract_client.get(f"/api/v1/agents/{agent_id}/mention-types")
         assert system.id not in [item["id"] for item in assigned.json()]
-        assigned_all = await client.get(f"/api/v1/agents/{agent_id}/mention-types?include_unavailable=true")
+        assigned_all = await contract_client.get(f"/api/v1/agents/{agent_id}/mention-types?include_unavailable=true")
         assert system.id in [item["id"] for item in assigned_all.json()]
 
-        assign = await client.put(f"/api/v1/agents/{agent_id}/mention-types/{system.id}")
+        assign = await contract_client.put(f"/api/v1/agents/{agent_id}/mention-types/{system.id}")
         assert (assign.status_code, assign.json()["code"]) == (409, "mention_type_unavailable")
-        search = await client.get(f"/api/v1/mention-types/{system.id}/search", params={"q": "x"})
+        search = await contract_client.get(f"/api/v1/mention-types/{system.id}/search", params={"q": "x"})
         assert (search.status_code, search.json()["code"]) == (409, "mention_type_unavailable")
     finally:
         await (await get_database()).set_db_mention_type_available(system.key, True)
         await _delete_agent(agent_id)
 
 
-async def test_agent_assignment_edits_the_stored_selection(act_as, client: AsyncClient) -> None:
+async def test_agent_assignment_edits_the_stored_selection(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
     open_agent, _ = await _create_agent()
-    created = await _create(client)
+    created = await _create(contract_client)
     listed_agent, _name = await _create_agent({"mention_type_keys": [created["name"]]})
     try:
-        all_types = (await client.get("/api/v1/mention-types")).json()
+        all_types = (await contract_client.get("/api/v1/mention-types")).json()
         catalog_keys = [item["name"] for item in all_types]
         # An agent without a selection is assigned every type, including ones created later.
-        assigned = await client.get(f"/api/v1/agents/{open_agent}/mention-types")
+        assigned = await contract_client.get(f"/api/v1/agents/{open_agent}/mention-types")
         assert assigned.status_code == 200, assigned.text
         assert [item["name"] for item in assigned.json()] == catalog_keys
         assert set(assigned.json()[0]) == _SUMMARY_FIELDS
 
-        detail = (await client.get(f"/api/v1/mention-types/{created['id']}")).json()
+        detail = (await contract_client.get(f"/api/v1/mention-types/{created['id']}")).json()
         assert {open_agent, listed_agent} <= {agent["id"] for agent in detail["agents"]}
 
-        removed = await client.delete(f"/api/v1/agents/{open_agent}/mention-types/{created['id']}")
+        removed = await contract_client.delete(f"/api/v1/agents/{open_agent}/mention-types/{created['id']}")
         assert removed.status_code == 204, removed.text
         assert await _selection(open_agent) == [key for key in catalog_keys if key != created["name"]]
-        again = await client.delete(f"/api/v1/agents/{open_agent}/mention-types/{created['id']}")
+        again = await contract_client.delete(f"/api/v1/agents/{open_agent}/mention-types/{created['id']}")
         assert again.status_code == 204
         assert created["name"] not in [
-            item["name"] for item in (await client.get(f"/api/v1/agents/{open_agent}/mention-types")).json()
+            item["name"] for item in (await contract_client.get(f"/api/v1/agents/{open_agent}/mention-types")).json()
         ]
-        not_assigned = await client.get(
+        not_assigned = await contract_client.get(
             f"/api/v1/agents/{open_agent}/mention-types/{created['id']}/search", params={"q": "ada"}
         )
         assert (not_assigned.status_code, not_assigned.json()["code"]) == (409, "mention_type_not_assigned")
 
-        put = await client.put(f"/api/v1/agents/{open_agent}/mention-types/{created['id']}")
+        put = await contract_client.put(f"/api/v1/agents/{open_agent}/mention-types/{created['id']}")
         assert put.status_code == 200, put.text
         assert set(put.json()) == _SUMMARY_FIELDS
         assert open_agent in [agent["id"] for agent in put.json()["agents"]]
         assert (await _selection(open_agent))[-1] == created["name"]
 
-        search = await client.get(
+        search = await contract_client.get(
             f"/api/v1/agents/{listed_agent}/mention-types/{created['id']}/search", params={"q": "ada"}
         )
         assert search.status_code == 200, search.text
         assert [(item["id"], item["name"]) for item in search.json()] == [("ada", "Ada Smith")]
 
         missing_agent = str(uuid4())
-        unknown = await client.put(f"/api/v1/agents/{missing_agent}/mention-types/{created['id']}")
+        unknown = await contract_client.put(f"/api/v1/agents/{missing_agent}/mention-types/{created['id']}")
         assert (unknown.status_code, unknown.json()["code"]) == (404, "agent_not_found")
     finally:
         await _purge(created)
@@ -317,39 +303,39 @@ async def test_agent_assignment_edits_the_stored_selection(act_as, client: Async
         await _delete_agent(listed_agent)
 
 
-async def test_create_assigns_agent_ids_atomically_and_delete_unassigns(act_as, client: AsyncClient) -> None:
+async def test_create_assigns_agent_ids_atomically_and_delete_unassigns(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
     agent_id, _name = await _create_agent({"mention_type_keys": []})
     name = f"contract_{uuid4().hex[:12]}"
     try:
-        rejected = await client.post(
+        rejected = await contract_client.post(
             "/api/v1/mention-types",
             json={"name": name, "label": "Contract", "source_config": _OPTIONS, "agent_ids": [agent_id, str(uuid4())]},
         )
         assert (rejected.status_code, rejected.json()["code"]) == (404, "agent_not_found")
-        assert (await client.get("/api/v1/mention-types", params={"name": name})).json() == []
+        assert (await contract_client.get("/api/v1/mention-types", params={"name": name})).json() == []
         assert await _selection(agent_id) == []
 
-        created = await _create(client, name=name, agent_ids=[agent_id])
+        created = await _create(contract_client, name=name, agent_ids=[agent_id])
         assert await _selection(agent_id) == [name]
         assert agent_id in [agent["id"] for agent in created["agents"]]
 
-        deleted = await client.delete(f"/api/v1/mention-types/{created['id']}")
+        deleted = await contract_client.delete(f"/api/v1/mention-types/{created['id']}")
         assert deleted.status_code == 204, deleted.text
         assert await _selection(agent_id) == []
-        assert (await client.get(f"/api/v1/mention-types/{created['id']}")).status_code == 404
+        assert (await contract_client.get(f"/api/v1/mention-types/{created['id']}")).status_code == 404
     finally:
         await _purge({"name": name})
         await _delete_agent(agent_id)
 
 
-async def test_saved_mentions_of_an_unavailable_type_still_resolve(act_as, client: AsyncClient) -> None:
+async def test_saved_mentions_of_an_unavailable_type_still_resolve(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
-    created = await _create(client)
+    created = await _create(contract_client)
     try:
-        paused = await client.patch(f"/api/v1/mention-types/{created['id']}", json={"available": False})
+        paused = await contract_client.patch(f"/api/v1/mention-types/{created['id']}", json={"available": False})
         assert paused.status_code == 200, paused.text
-        resolved = await client.post(
+        resolved = await contract_client.post(
             "/api/v1/mentions/resolve", json={"refs": [{"type": created["name"], "id": "ada"}]}
         )
         assert resolved.status_code == 200, resolved.text

@@ -728,33 +728,6 @@ def known_price_model(monkeypatch):
     yield KNOWN_PRICE_MODEL
 
 
-@pytest.fixture
-def authed_client(app_dependency_overrides):
-    """Client with Auth0 dependency overridden to ``TENANT``.
-
-    See test_brand_profile_endpoints.py admin_client for the dev-bypass rationale.
-    """
-    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|tenant-admin"),
-        email="admin@example.com",
-        tenant_name=TENANT,
-        token_scopes=["agentflow:admin"],
-    )
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-
-
-@pytest.fixture
-def non_admin_client(app_dependency_overrides):
-    """Client with a non-admin user override."""
-    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|viewer"),
-        email="viewer@example.com",
-        tenant_name=TENANT,
-        token_scopes=[],
-    )
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-
-
 async def test_usage_summary_rejects_non_admin_users(non_admin_client):
     async with non_admin_client as client:
         resp = await client.get("/api/v1/admin/usage/summary")

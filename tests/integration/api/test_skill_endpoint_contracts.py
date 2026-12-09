@@ -13,12 +13,11 @@ import os
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.skills import get_skill_by_id, list_skills
 from framework.skills.defaults import scan_skill_root, skill_id_for
@@ -74,18 +73,6 @@ def _member():
     return _principal("auth0|skills-member")
 
 
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    set_current_tenant(os.environ["TENANT"])
-    await close_database()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
-            yield http_client
-    finally:
-        await close_database()
-        set_current_tenant(None)
-
-
 async def _create_agent() -> tuple[str, str]:
     """A user agent with a UUID id, as the API creates them; returns ``(id, name)``."""
     agent_id, name = str(uuid4()), f"SkillContract{uuid4().hex}"
@@ -102,7 +89,7 @@ async def _delete_agent(agent_id: str) -> None:
 
 
 @pytest.fixture
-async def agent(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
+async def agent(contract_client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
     agent_id, name = await _create_agent()
     try:
         yield agent_id, name
@@ -115,25 +102,27 @@ async def _delete_skill(skill_id: str) -> None:
     await db.delete_db_skill(skill_id)
 
 
-async def _create(client: AsyncClient, **fields) -> dict:
-    created = await client.post(
+async def _create(contract_client: AsyncClient, **fields) -> dict:
+    created = await contract_client.post(
         "/api/v1/skills", json={"name": f"contract-{uuid4().hex[:12]}", "description": "Contract skill.", **fields}
     )
     assert created.status_code == 201, created.text
     return created.json()
 
 
-async def _skill_id_by_name(client: AsyncClient, name: str) -> str:
-    listed = await client.get("/api/v1/skills", params={"name": name, "include_unavailable": "true"})
+async def _skill_id_by_name(contract_client: AsyncClient, name: str) -> str:
+    listed = await contract_client.get("/api/v1/skills", params={"name": name, "include_unavailable": "true"})
     assert listed.status_code == 200, listed.text
     [row] = listed.json()
     return row["id"]
 
 
-async def test_uploaded_required_artifacts_survive_preview_create_and_reload(act_as, client: AsyncClient) -> None:
+async def test_uploaded_required_artifacts_survive_preview_create_and_reload(
+    act_as, contract_client: AsyncClient
+) -> None:
     name = f"report-guide-{uuid4().hex[:12]}"
     act_as(_admin())
-    preview = await client.post(
+    preview = await contract_client.post(
         "/api/v1/skills/preview",
         json={
             "files": {
@@ -149,7 +138,7 @@ async def test_uploaded_required_artifacts_survive_preview_create_and_reload(act
     assert draft["required_artifacts"] == ["report"]
     assert draft["files"] == {"references/outline.md": "Outline."}
 
-    created = await client.post("/api/v1/skills", json=draft)
+    created = await contract_client.post("/api/v1/skills", json=draft)
     assert created.status_code == 201, created.text
     skill_id = created.json()["id"]
     try:
@@ -168,22 +157,22 @@ async def test_uploaded_required_artifacts_survive_preview_create_and_reload(act
         assert stored is not None
         assert stored.required_artifacts == frozenset({"report"})
 
-        listed = await client.get("/api/v1/skills")
+        listed = await contract_client.get("/api/v1/skills")
         assert listed.status_code == 200, listed.text
         [row] = [item for item in listed.json() if item["id"] == skill_id]
         assert set(row) == _SUMMARY_FIELDS
         assert row["editable"] is True
 
-        with_files = await client.get("/api/v1/skills", params={"include_files": "true", "name": name})
+        with_files = await contract_client.get("/api/v1/skills", params={"include_files": "true", "name": name})
         assert with_files.status_code == 200, with_files.text
         [row] = with_files.json()
         assert set(row) == _SUMMARY_FIELDS | {"files"}
         assert row["files"] == [{"path": "references/outline.md", "size": len(b"Outline.")}]
 
-        support_file = await client.get(f"/api/v1/skills/{skill_id}/files/references/outline.md")
+        support_file = await contract_client.get(f"/api/v1/skills/{skill_id}/files/references/outline.md")
         assert support_file.status_code == 200, support_file.text
         assert support_file.json() == {"path": "references/outline.md", "content": "Outline."}
-        missing_file = await client.get(f"/api/v1/skills/{skill_id}/files/references/missing.md")
+        missing_file = await contract_client.get(f"/api/v1/skills/{skill_id}/files/references/missing.md")
         assert (missing_file.status_code, missing_file.json()) == (
             404,
             {
@@ -204,10 +193,12 @@ async def test_uploaded_required_artifacts_survive_preview_create_and_reload(act
         await _delete_skill(skill_id)
 
 
-async def test_uploaded_required_skills_survive_preview_create_reload_and_update(act_as, client: AsyncClient) -> None:
+async def test_uploaded_required_skills_survive_preview_create_reload_and_update(
+    act_as, contract_client: AsyncClient
+) -> None:
     name = f"canvas-guide-{uuid4().hex[:12]}"
     act_as(_admin())
-    self_required = await client.post(
+    self_required = await contract_client.post(
         "/api/v1/skills/preview",
         json={"files": {f"{name}/SKILL.md": f"---\ndescription: Loops.\nrequired_skills: [{name}]\n---\nBody.\n"}},
     )
@@ -215,7 +206,7 @@ async def test_uploaded_required_skills_survive_preview_create_reload_and_update
     assert self_required.json()["code"] == "skill_import_invalid"
     assert f"Skill '{name}' cannot require itself" in self_required.json()["message"]
 
-    preview = await client.post(
+    preview = await contract_client.post(
         "/api/v1/skills/preview",
         json={
             "files": {
@@ -230,7 +221,7 @@ async def test_uploaded_required_skills_survive_preview_create_reload_and_update
     assert draft["required_skills"] == ["html-template-registry"]
     assert "required_skills" not in draft["frontmatter"]
 
-    created = await client.post("/api/v1/skills", json=draft)
+    created = await contract_client.post("/api/v1/skills", json=draft)
     assert created.status_code == 201, created.text
     skill_id = created.json()["id"]
     try:
@@ -238,18 +229,18 @@ async def test_uploaded_required_skills_survive_preview_create_reload_and_update
         stored = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert stored is not None
         assert stored.required_skills == frozenset({"html-template-registry"})
-        listed = await client.get("/api/v1/skills")
+        listed = await contract_client.get("/api/v1/skills")
         [row] = [item for item in listed.json() if item["id"] == skill_id]
         assert row["required_skills"] == ["html-template-registry"]
 
-        cleared = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": []})
+        cleared = await contract_client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": []})
         assert cleared.status_code == 200, cleared.text
         assert cleared.json()["required_skills"] == []
         reloaded = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert reloaded is not None
         assert reloaded.required_skills == frozenset()
 
-        self_update = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": [name]})
+        self_update = await contract_client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": [name]})
         assert self_update.status_code == 422, self_update.text
         assert self_update.json()["code"] == "skill_definition_invalid"
         assert f"Skill '{name}' cannot require itself" in self_update.json()["message"]
@@ -257,7 +248,9 @@ async def test_uploaded_required_skills_survive_preview_create_reload_and_update
         assert unchanged is not None
         assert (unchanged.required_skills, unchanged.revision) == (frozenset(), reloaded.revision)
 
-        with_artifact = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_artifacts": ["report"]})
+        with_artifact = await contract_client.patch(
+            f"/api/v1/skills/{skill_id}", json={"required_artifacts": ["report"]}
+        )
         assert with_artifact.status_code == 200, with_artifact.text
         assert with_artifact.json()["required_artifacts"] == ["report"]
         stored_artifacts = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
@@ -268,7 +261,7 @@ async def test_uploaded_required_skills_survive_preview_create_reload_and_update
 
 
 async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_closure(
-    act_as, client: AsyncClient
+    act_as, contract_client: AsyncClient
 ) -> None:
     """Fails when a bundled skill's ``required_skills`` frontmatter does not reach its row, or when a tool's
     ``@tool(required_skills=...)`` closure through that row drifts from the catalog response."""
@@ -277,11 +270,11 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
         stored = await get_skill_by_id(await get_database(), UUID(skill_id_for(skill_name)), include_unavailable=False)
         assert stored is not None
         assert stored.required_skills == frozenset({"html-template-registry"})
-        detail = await client.get(f"/api/v1/skills/{await _skill_id_by_name(client, skill_name)}")
+        detail = await contract_client.get(f"/api/v1/skills/{await _skill_id_by_name(contract_client, skill_name)}")
         assert detail.status_code == 200, detail.text
         assert (detail.json()["required_skills"], detail.json()["source"]) == (["html-template-registry"], "system")
 
-    catalog = await client.get("/api/v1/tools")
+    catalog = await contract_client.get("/api/v1/tools")
     assert catalog.status_code == 200, catalog.text
     tools = {tool["name"]: tool for tool in catalog.json()}
     expected = {
@@ -292,15 +285,15 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
             required_tools,
             required_skills,
         ), tool_name
-    detail = await client.get(f"/api/v1/tools/{tools['planning']['id']}")
+    detail = await contract_client.get(f"/api/v1/tools/{tools['planning']['id']}")
     assert detail.status_code == 200, detail.text
     assert detail.json()["required_skills"] == ["planning"]
 
 
-async def test_upload_rejects_bundle_only_directives(act_as, client: AsyncClient) -> None:
+async def test_upload_rejects_bundle_only_directives(act_as, contract_client: AsyncClient) -> None:
     name = f"bundled-{uuid4().hex[:12]}"
     act_as(_admin())
-    preview = await client.post(
+    preview = await contract_client.post(
         "/api/v1/skills/preview",
         json={
             "files": {"SKILL.md": f"---\nname: {name}\ndescription: Bundled only.\nagents: [MainAgent]\n---\nBody.\n"}
@@ -315,13 +308,13 @@ async def test_upload_rejects_bundle_only_directives(act_as, client: AsyncClient
 
 
 async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
-    act_as, client: AsyncClient, agent: tuple[str, str]
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     """A non-admin gets the same 403 body for existing and missing skills and agents, so it learns nothing, and
     reads a custom skill as not editable."""
     agent_id, _name = agent
     act_as(_admin())
-    skill_id = (await _create(client, body="B."))["id"]
+    skill_id = (await _create(contract_client, body="B."))["id"]
     missing_skill, missing_agent = str(uuid4()), str(uuid4())
     try:
         act_as(_member())
@@ -340,15 +333,15 @@ async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
                     ("DELETE", f"/api/v1/agents/{target_agent}/skills/{target}", None),
                 ]
         for method, url, body in requests:
-            response = await client.request(method, url, json=body)
+            response = await contract_client.request(method, url, json=body)
             assert (response.status_code, response.json()) == (
                 403,
                 {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
             ), (method, url)
 
-        detail = await client.get(f"/api/v1/skills/{skill_id}")
+        detail = await contract_client.get(f"/api/v1/skills/{skill_id}")
         assert (detail.status_code, detail.json()["editable"]) == (200, False)
-        [row] = [item for item in (await client.get("/api/v1/skills")).json() if item["id"] == skill_id]
+        [row] = [item for item in (await contract_client.get("/api/v1/skills")).json() if item["id"] == skill_id]
         assert row["editable"] is False
 
         stored = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
@@ -359,7 +352,9 @@ async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
         await _delete_skill(skill_id)
 
 
-async def test_missing_resources_return_the_api_error_body(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_missing_resources_return_the_api_error_body(
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
+) -> None:
     agent_id, _name = agent
     act_as(_admin())
     missing_skill, missing_agent = str(uuid4()), str(uuid4())
@@ -370,7 +365,7 @@ async def test_missing_resources_return_the_api_error_body(act_as, client: Async
         ("PUT", f"/api/v1/agents/{agent_id}/skills/{missing_skill}"),
         ("DELETE", f"/api/v1/agents/{agent_id}/skills/{missing_skill}"),
     ]:
-        response = await client.request(method, url, json={"available": True} if method == "PATCH" else None)
+        response = await contract_client.request(method, url, json={"available": True} if method == "PATCH" else None)
         assert (response.status_code, response.json()) == (
             404,
             {
@@ -386,7 +381,7 @@ async def test_missing_resources_return_the_api_error_body(act_as, client: Async
                 },
             },
         ), (method, url)
-    unknown_agent = await client.get(f"/api/v1/agents/{missing_agent}/skills")
+    unknown_agent = await contract_client.get(f"/api/v1/agents/{missing_agent}/skills")
     assert (unknown_agent.status_code, unknown_agent.json()) == (
         404,
         {
@@ -403,17 +398,19 @@ async def test_missing_resources_return_the_api_error_body(act_as, client: Async
         },
     )
     # Skill ids are UUIDs; a name is not an id.
-    by_name = await client.get("/api/v1/skills/html-canvas")
+    by_name = await contract_client.get("/api/v1/skills/html-canvas")
     assert by_name.status_code == 422, by_name.text
 
 
-async def test_create_assigns_agent_ids_atomically(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_create_assigns_agent_ids_atomically(
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
+) -> None:
     agent_id, agent_name = agent
     db = await get_database()
     act_as(_admin())
     rolled_back_name = f"rollback-{uuid4().hex[:12]}"
     missing_agent = str(uuid4())
-    rejected = await client.post(
+    rejected = await contract_client.post(
         "/api/v1/skills",
         json={
             "name": rolled_back_name,
@@ -443,19 +440,19 @@ async def test_create_assigns_agent_ids_atomically(act_as, client: AsyncClient, 
         ) == 0
     assert await db.get_skills(agent_id) == []
 
-    created = await _create(client, agent_ids=[agent_id])
+    created = await _create(contract_client, agent_ids=[agent_id])
     try:
         assert created["agents"] == [{"id": agent_id, "name": agent_name}]
         assert await db.get_skills(agent_id) == [created["id"]]
-        assigned = await client.get(f"/api/v1/agents/{agent_id}/skills")
+        assigned = await contract_client.get(f"/api/v1/agents/{agent_id}/skills")
         assert assigned.status_code == 200, assigned.text
         assert [(row["id"], set(row)) for row in assigned.json()] == [(created["id"], _SUMMARY_FIELDS)]
 
-        duplicate = await client.post(
+        duplicate = await contract_client.post(
             "/api/v1/skills", json={"name": created["name"], "description": "Same name.", "agent_ids": [agent_id]}
         )
         assert (duplicate.status_code, duplicate.json()["code"]) == (409, "skill_name_taken")
-        repeated_agent = await client.post(
+        repeated_agent = await contract_client.post(
             "/api/v1/skills",
             json={"name": f"repeat-{uuid4().hex[:12]}", "description": "Repeated.", "agent_ids": [agent_id, agent_id]},
         )
@@ -465,16 +462,16 @@ async def test_create_assigns_agent_ids_atomically(act_as, client: AsyncClient, 
 
 
 async def test_skill_history_restores_files_and_definition_with_current_permissions_and_revision(
-    act_as, client: AsyncClient, agent
+    act_as, contract_client: AsyncClient, agent
 ):
     act_as(_admin())
     skill = await _create(
-        client, body="Original guidance", files={"reference.md": "Original file"}, agent_ids=[agent[0]]
+        contract_client, body="Original guidance", files={"reference.md": "Original file"}, agent_ids=[agent[0]]
     )
     endpoint = f"/api/v1/skills/{skill['id']}"
     try:
-        original = (await client.get(f"{endpoint}/export")).json()
-        updated = await client.patch(
+        original = (await contract_client.get(f"{endpoint}/export")).json()
+        updated = await contract_client.patch(
             endpoint,
             json={
                 "expected_revision": 1,
@@ -485,14 +482,14 @@ async def test_skill_history_restores_files_and_definition_with_current_permissi
             },
         )
         assert updated.status_code == 200, updated.text
-        listing = await client.get(f"{endpoint}/versions")
+        listing = await contract_client.get(f"{endpoint}/versions")
         assert listing.status_code == 200, listing.text
         [first] = listing.json()
         assert (first["revision"], first["superseded_by_user_id"]) == (1, _admin().user_id)
         assert "document" not in first
-        previous = await client.get(f"{endpoint}/versions/1")
+        previous = await contract_client.get(f"{endpoint}/versions/1")
         assert previous.json() == original
-        comparison = (await client.get(f"{endpoint}/versions/1/comparison")).json()
+        comparison = (await contract_client.get(f"{endpoint}/versions/1/comparison")).json()
         assert comparison["current_revision"] == 2
         assert [(row["field"], row["file_path"], row["previous"], row["current"]) for row in comparison["changes"]] == [
             ("body", None, "Original guidance", "New guidance"),
@@ -501,21 +498,21 @@ async def test_skill_history_restores_files_and_definition_with_current_permissi
         ]
         act_as(_member())
         for response in (
-            await client.get(f"{endpoint}/versions/1"),
-            await client.post(f"{endpoint}/versions/1/restore", json={"expected_revision": 2}),
+            await contract_client.get(f"{endpoint}/versions/1"),
+            await contract_client.post(f"{endpoint}/versions/1/restore", json={"expected_revision": 2}),
         ):
             assert response.status_code == 403, response.text
         act_as(_admin())
-        stale = await client.post(f"{endpoint}/versions/1/restore", json={"expected_revision": 1})
+        stale = await contract_client.post(f"{endpoint}/versions/1/restore", json={"expected_revision": 1})
         assert stale.status_code == 409, stale.text
-        restored = await client.post(f"{endpoint}/versions/1/restore", json={"expected_revision": 2})
+        restored = await contract_client.post(f"{endpoint}/versions/1/restore", json={"expected_revision": 2})
         assert restored.status_code == 200, restored.text
         assert (restored.json()["revision"], restored.json()["available"]) == (3, False)
         assert [row["id"] for row in restored.json()["agents"]] == [agent[0]]
-        assert (await client.get(f"{endpoint}/export")).json() == original
-        version_two = (await client.get(f"{endpoint}/versions/2")).json()
+        assert (await contract_client.get(f"{endpoint}/export")).json() == original
+        version_two = (await contract_client.get(f"{endpoint}/versions/2")).json()
         assert (version_two["body"], version_two["files"]) == ("New guidance", {"new.md": "New file"})
-        assert (await client.get(f"{endpoint}/versions?before_revision=2")).json() == [first]
+        assert (await contract_client.get(f"{endpoint}/versions?before_revision=2")).json() == [first]
         async with (await get_database()).async_session_factory() as session:
             audit = await session.scalar(
                 text("""SELECT "after" FROM admin_audit_events WHERE resource_id=:id AND action='skill.restore'"""),
@@ -526,7 +523,9 @@ async def test_skill_history_restores_files_and_definition_with_current_permissi
         await _delete_skill(skill["id"])
 
 
-async def test_skill_review_and_audit_agree_without_copying_private_content(act_as, client: AsyncClient) -> None:
+async def test_skill_review_and_audit_agree_without_copying_private_content(
+    act_as, contract_client: AsyncClient
+) -> None:
     act_as(_admin())
     name = f"review-{uuid4().hex[:12]}"
     private_url = "https://internal.example.invalid/private-review-location"
@@ -535,17 +534,17 @@ async def test_skill_review_and_audit_agree_without_copying_private_content(act_
         f"{name}/SKILL.md": f"---\ndescription: Review procedures.\n---\n{body}",
         f"{name}/references/check.md": f"{private_url}\u2066 sk-testcredential012345",
     }
-    preview = await client.post("/api/v1/skills/preview", json={"files": bundle})
+    preview = await contract_client.post("/api/v1/skills/preview", json={"files": bundle})
     assert preview.status_code == 200, preview.text
     doc = preview.json()
-    review = await client.post("/api/v1/skills/review", json=doc)
+    review = await contract_client.post("/api/v1/skills/review", json=doc)
     expected = ["credential", "external_url", "hidden_unicode", "instruction_override", "side_effect_tool"]
     assert review.json() == expected
-    created = await client.post("/api/v1/skills", json=doc)
+    created = await contract_client.post("/api/v1/skills", json=doc)
     assert created.status_code == 201, created.text
     skill_id = created.json()["id"]
     try:
-        updated = await client.patch(f"/api/v1/skills/{skill_id}", json={"body": private_url})
+        updated = await contract_client.patch(f"/api/v1/skills/{skill_id}", json={"body": private_url})
         assert updated.status_code == 200, updated.text
         async with (await get_database()).async_session_factory() as session:
             snapshots = (
@@ -561,7 +560,7 @@ async def test_skill_review_and_audit_agree_without_copying_private_content(act_
 
 
 async def test_shared_skill_edits_audit_actual_tool_grants_per_agent(
-    act_as, client: AsyncClient, agent: tuple[str, str]
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     db = await get_database()
     second, _ = await _create_agent()
@@ -569,23 +568,23 @@ async def test_shared_skill_edits_audit_actual_tool_grants_per_agent(
     skill = parent = None
     act_as(_admin())
     try:
-        skill = await _create(client, agent_ids=[agent[0]])
-        parent = await _create(client, agent_ids=[second], required_skills=[skill["name"]])
+        skill = await _create(contract_client, agent_ids=[agent[0]])
+        parent = await _create(contract_client, agent_ids=[second], required_skills=[skill["name"]])
         endpoint = f"/api/v1/skills/{skill['id']}"
         proposed = {"required_tools": ["edit_settings"], "expected_revision": skill["revision"]}
         preview_url = f"{endpoint}/tool-grants/preview"
-        preview = await client.post(preview_url, json=proposed)
+        preview = await contract_client.post(preview_url, json=proposed)
         assert preview.status_code == 200, preview.text
         assert {entry["agent_id"]: entry["added_tools"] for entry in preview.json()} == {
             agent_id: ["edit_settings"] for agent_id in selected
         }
         for required in (["edit_settings"], ["edit_settings"], []):
-            response = await client.patch(endpoint, json={"required_tools": required})
+            response = await contract_client.patch(endpoint, json={"required_tools": required})
             assert response.status_code == 200, response.text
             if required:
                 current = {**proposed, "expected_revision": response.json()["revision"]}
-                assert (await client.post(preview_url, json=current)).json() == []
-                assert (await client.post(preview_url, json=proposed)).status_code == 409
+                assert (await contract_client.post(preview_url, json=current)).json() == []
+                assert (await contract_client.post(preview_url, json=proposed)).status_code == 409
         async with db.async_session_factory() as session:
             tool_id = await session.scalar(text("SELECT id::text FROM tools WHERE name='edit_settings'"))
             events = (
@@ -611,18 +610,18 @@ async def test_shared_skill_edits_audit_actual_tool_grants_per_agent(
         await _delete_agent(second)
 
 
-async def test_agent_assignment_is_idempotent(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_agent_assignment_is_idempotent(act_as, contract_client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, agent_name = agent
     db = await get_database()
     act_as(_admin())
-    skill = await _create(client)
+    skill = await _create(contract_client)
     path = f"/api/v1/agents/{agent_id}/skills/{skill['id']}"
     try:
-        never_assigned = await client.delete(path)
+        never_assigned = await contract_client.delete(path)
         assert (never_assigned.status_code, never_assigned.content) == (204, b"")
 
         for _ in range(2):
-            assigned = await client.put(path)
+            assigned = await contract_client.put(path)
             assert assigned.status_code == 200, assigned.text
             assert set(assigned.json()) == _SUMMARY_FIELDS
             assert (assigned.json()["id"], assigned.json()["agents"]) == (
@@ -630,57 +629,61 @@ async def test_agent_assignment_is_idempotent(act_as, client: AsyncClient, agent
                 [{"id": agent_id, "name": agent_name}],
             )
         assert await db.get_skills(agent_id) == [skill["id"]]
-        listed = await client.get(f"/api/v1/agents/{agent_id}/skills")
+        listed = await contract_client.get(f"/api/v1/agents/{agent_id}/skills")
         assert [row["id"] for row in listed.json()] == [skill["id"]]
 
         for _ in range(2):
-            removed = await client.delete(path)
+            removed = await contract_client.delete(path)
             assert (removed.status_code, removed.content) == (204, b"")
         assert await db.get_skills(agent_id) == []
-        assert (await client.get(f"/api/v1/agents/{agent_id}/skills")).json() == []
+        assert (await contract_client.get(f"/api/v1/agents/{agent_id}/skills")).json() == []
     finally:
         await _delete_skill(skill["id"])
 
 
 async def test_paused_skills_keep_assignments_but_cannot_be_newly_assigned(
-    act_as, client: AsyncClient, agent: tuple[str, str]
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     agent_id, _name = agent
     act_as(_admin())
-    skill = await _create(client, agent_ids=[agent_id])
+    skill = await _create(contract_client, agent_ids=[agent_id])
     other_agent, _other_name = await _create_agent()
     try:
-        paused = await client.patch(f"/api/v1/skills/{skill['id']}", json={"available": False})
+        paused = await contract_client.patch(f"/api/v1/skills/{skill['id']}", json={"available": False})
         assert paused.status_code == 200, paused.text
         assert (paused.json()["available"], paused.json()["revision"]) == (False, skill["revision"] + 1)
 
-        assert skill["id"] not in [row["id"] for row in (await client.get("/api/v1/skills")).json()]
-        paused_rows = await client.get("/api/v1/skills", params={"name": skill["name"], "include_unavailable": "true"})
+        assert skill["id"] not in [row["id"] for row in (await contract_client.get("/api/v1/skills")).json()]
+        paused_rows = await contract_client.get(
+            "/api/v1/skills", params={"name": skill["name"], "include_unavailable": "true"}
+        )
         assert [row["available"] for row in paused_rows.json()] == [False]
-        assert (await client.get(f"/api/v1/agents/{agent_id}/skills")).json() == []
-        retained = await client.get(f"/api/v1/agents/{agent_id}/skills", params={"include_unavailable": "true"})
+        assert (await contract_client.get(f"/api/v1/agents/{agent_id}/skills")).json() == []
+        retained = await contract_client.get(
+            f"/api/v1/agents/{agent_id}/skills", params={"include_unavailable": "true"}
+        )
         assert [(row["id"], row["available"]) for row in retained.json()] == [(skill["id"], False)]
 
-        blocked = await client.put(f"/api/v1/agents/{other_agent}/skills/{skill['id']}")
+        blocked = await contract_client.put(f"/api/v1/agents/{other_agent}/skills/{skill['id']}")
         assert (blocked.status_code, blocked.json()["code"]) == (409, "skill_unavailable")
         assert await (await get_database()).get_skills(other_agent) == []
 
         act_as(_member())
-        hidden = await client.get(f"/api/v1/skills/{skill['id']}")
+        hidden = await contract_client.get(f"/api/v1/skills/{skill['id']}")
         assert (hidden.status_code, hidden.json()["code"]) == (404, "skill_not_found")
     finally:
         await _delete_agent(other_agent)
         await _delete_skill(skill["id"])
 
 
-async def test_system_skills_accept_only_availability_changes(act_as, client: AsyncClient) -> None:
+async def test_system_skills_accept_only_availability_changes(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
-    skill_id = await _skill_id_by_name(client, "html-template-registry")
+    skill_id = await _skill_id_by_name(contract_client, "html-template-registry")
     before = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
     assert before is not None and before.is_system_skill
     try:
         for change in ({"description": "Rewritten."}, {"available": False, "body": "Rewritten."}):
-            rejected = await client.patch(f"/api/v1/skills/{skill_id}", json=change)
+            rejected = await contract_client.patch(f"/api/v1/skills/{skill_id}", json=change)
             assert (rejected.status_code, rejected.json()) == (
                 409,
                 {
@@ -691,11 +694,11 @@ async def test_system_skills_accept_only_availability_changes(act_as, client: As
                     "detail": "Skill 'html-template-registry' is a system skill; only its availability can change.",
                 },
             )
-        undeletable = await client.delete(f"/api/v1/skills/{skill_id}")
+        undeletable = await contract_client.delete(f"/api/v1/skills/{skill_id}")
         assert (undeletable.status_code, undeletable.json()["code"]) == (409, "skill_not_editable")
         assert await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False) == before
 
-        paused = await client.patch(f"/api/v1/skills/{skill_id}", json={"available": False})
+        paused = await contract_client.patch(f"/api/v1/skills/{skill_id}", json={"available": False})
         assert paused.status_code == 200, paused.text
         assert (paused.json()["available"], paused.json()["source"], paused.json()["editable"]) == (
             False,
@@ -703,16 +706,16 @@ async def test_system_skills_accept_only_availability_changes(act_as, client: As
             False,
         )
     finally:
-        restored = await client.patch(f"/api/v1/skills/{skill_id}", json={"available": True})
+        restored = await contract_client.patch(f"/api/v1/skills/{skill_id}", json={"available": True})
         assert restored.status_code == 200, restored.text
 
 
-async def test_custom_skill_patch_checks_revision_and_delete_returns_204(act_as, client: AsyncClient) -> None:
+async def test_custom_skill_patch_checks_revision_and_delete_returns_204(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
-    skill = await _create(client, body="Old.", files={"old.md": "Old."})
+    skill = await _create(contract_client, body="Old.", files={"old.md": "Old."})
     deleted = False
     try:
-        stale = await client.patch(
+        stale = await contract_client.patch(
             f"/api/v1/skills/{skill['id']}", json={"body": "New.", "expected_revision": skill["revision"] + 1}
         )
         assert (stale.status_code, stale.json()) == (
@@ -730,7 +733,7 @@ async def test_custom_skill_patch_checks_revision_and_delete_returns_204(act_as,
                 },
             },
         )
-        updated = await client.patch(
+        updated = await contract_client.patch(
             f"/api/v1/skills/{skill['id']}",
             json={
                 "body": "New.",
@@ -749,10 +752,10 @@ async def test_custom_skill_patch_checks_revision_and_delete_returns_204(act_as,
             skill["revision"] + 1,
         )
 
-        removed = await client.delete(f"/api/v1/skills/{skill['id']}")
+        removed = await contract_client.delete(f"/api/v1/skills/{skill['id']}")
         assert (removed.status_code, removed.content) == (204, b"")
         deleted = True
-        gone = await client.get(f"/api/v1/skills/{skill['id']}")
+        gone = await contract_client.get(f"/api/v1/skills/{skill['id']}")
         assert (gone.status_code, gone.json()["code"]) == (404, "skill_not_found")
     finally:
         if not deleted:

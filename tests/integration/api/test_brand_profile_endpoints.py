@@ -20,13 +20,10 @@ from __future__ import annotations
 import os
 from unittest.mock import AsyncMock, patch
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.first_party.brand.website import (
     BrandAssetSuggestion,
     BrandLinkSuggestion,
@@ -41,7 +38,6 @@ from framework.services.tenant_config_service import (
     _SINGLETON_ID as CONFIG_SINGLETON,
     invalidate_tenant_cache,
 )
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.workspace_keys import converge_platform_keys
 from tests.utils.principal_fakes import principal_namespace
 
@@ -53,16 +49,7 @@ TENANT = os.getenv("TENANT", "contoso")
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
-async def _reset_brand_state(_tenant_context):
+async def _reset_brand_state(requires_database):
     """Clear brand_profile and tenant_config asset columns between tests."""
     await _wipe_state()
     invalidate_tenant_cache(TENANT)
@@ -98,20 +85,6 @@ async def _wipe_state() -> None:
             {"id": CONFIG_SINGLETON},
         )
         await session.commit()
-
-
-@pytest.fixture
-def admin_client(app_dependency_overrides):
-    principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|tenant-admin"),
-        email="admin@example.com",
-        tenant_name=TENANT,
-        principal_type="user",
-        token_scopes=["agentflow:admin"],
-    )
-    app_dependency_overrides[get_current_user] = lambda: principal
-    app_dependency_overrides[get_current_principal] = lambda: principal
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 # ---------------------------------------------------------------------------

@@ -41,20 +41,17 @@ import os
 from typing import Any
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.sandbox import module_source as module_source_module
 from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -105,7 +102,7 @@ def toolkit_s3_objects(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
 
 
 @pytest.fixture(autouse=True)
-async def _ensure_main_agent(_tenant_context) -> None:
+async def _ensure_main_agent(requires_database) -> None:
     """Ensure the main agent exists for management-route coverage."""
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -128,20 +125,13 @@ async def _ensure_main_agent(_tenant_context) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context() -> None:
-    set_current_tenant(TENANT)
-    yield  # type: ignore[misc]
-    set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
     monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", False)
 
 
 @pytest.fixture(autouse=True)
-async def _wipe_test_toolkit_rows(_tenant_context) -> None:
+async def _wipe_test_toolkit_rows(requires_database) -> None:
     """Drop any tools / agent_tools rows tagged with our test module prefix.
 
     Runs before and after every test so the suite is self-cleaning even when
@@ -150,20 +140,6 @@ async def _wipe_test_toolkit_rows(_tenant_context) -> None:
     await _delete_module_rows(prefix=_TEST_MODULE_PREFIX)
     yield  # type: ignore[misc]
     await _delete_module_rows(prefix=_TEST_MODULE_PREFIX)
-
-
-@pytest.fixture
-def admin_client(app_dependency_overrides):
-    principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|tenant-admin"),
-        email="admin@example.com",
-        tenant_name=TENANT,
-        principal_type="user",
-        token_scopes=["agentflow:admin"],
-    )
-    app_dependency_overrides[get_current_user] = lambda: principal
-    app_dependency_overrides[get_current_principal] = lambda: principal
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 @pytest.fixture

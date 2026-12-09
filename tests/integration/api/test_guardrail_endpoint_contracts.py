@@ -106,7 +106,7 @@ def _member():
 
 
 @pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
+async def guardrail_contract_client() -> AsyncIterator[AsyncClient]:
     set_current_tenant(os.environ["TENANT"])
     await close_database()
     try:
@@ -120,7 +120,7 @@ async def client() -> AsyncIterator[AsyncClient]:
 
 
 @pytest.fixture
-async def agent(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
+async def guardrail_agent(guardrail_contract_client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
     """A user agent with a UUID id, as the API creates them; yields ``(id, name)``."""
     agent_id, name = str(uuid4()), f"GuardrailContract{uuid4().hex}"
     db = await get_database()
@@ -137,15 +137,15 @@ async def agent(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
 
 
 @pytest.fixture
-async def restore_tenant_setting(act_as, client: AsyncClient) -> AsyncIterator[None]:
+async def restore_tenant_setting(act_as, guardrail_contract_client: AsyncClient) -> AsyncIterator[None]:
     """Put the built-in guardrail's tenant settings back to their values before the test."""
     act_as(_admin())
-    before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
+    before = (await guardrail_contract_client.get(f"/api/v1/guardrails/{_SLUG}")).json()
     try:
         yield
     finally:
         act_as(_admin())
-        restored = await client.patch(
+        restored = await guardrail_contract_client.patch(
             f"/api/v1/guardrails/{_SLUG}",
             json={
                 key: before[key]
@@ -162,9 +162,9 @@ async def restore_tenant_setting(act_as, client: AsyncClient) -> AsyncIterator[N
         assert restored.status_code == 200, restored.text
 
 
-async def test_catalog_and_detail_wire_shapes(act_as, client: AsyncClient) -> None:
+async def test_catalog_and_detail_wire_shapes(act_as, guardrail_contract_client: AsyncClient) -> None:
     act_as(_member())
-    listed = await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})
+    listed = await guardrail_contract_client.get("/api/v1/guardrails", params={"include_unavailable": "true"})
     assert listed.status_code == 200, listed.text
     rows = {row["id"]: row for row in listed.json()}
     assert {_SLUG, ADHERENCE_GUARDRAIL_ID} <= set(rows)
@@ -178,7 +178,7 @@ async def test_catalog_and_detail_wire_shapes(act_as, client: AsyncClient) -> No
     )
     assert row["evaluator_type"] == "llm"
 
-    detail = await client.get(f"/api/v1/guardrails/{_SLUG}")
+    detail = await guardrail_contract_client.get(f"/api/v1/guardrails/{_SLUG}")
     assert detail.status_code == 200, detail.text
     body = detail.json()
     assert set(body) == _DETAIL_FIELDS
@@ -187,14 +187,14 @@ async def test_catalog_and_detail_wire_shapes(act_as, client: AsyncClient) -> No
     assert body["editable"] is False
 
     act_as(_admin())
-    admin_detail = (await client.get(f"/api/v1/guardrails/{PII_GUARDRAIL_ID}")).json()
+    admin_detail = (await guardrail_contract_client.get(f"/api/v1/guardrails/{PII_GUARDRAIL_ID}")).json()
     assert admin_detail["editable"] is True
     # Built-ins are code-owned: not even a tenant admin may delete one.
     assert admin_detail["can_delete"] is False
     assert admin_detail["evaluator_type"] == "llm"
     assert admin_detail["model"] in admin_detail["available_models"]
 
-    missing = await client.get("/api/v1/guardrails/not_a_guardrail")
+    missing = await guardrail_contract_client.get("/api/v1/guardrails/not_a_guardrail")
     assert (missing.status_code, missing.json()) == (
         404,
         {
@@ -212,8 +212,10 @@ async def test_catalog_and_detail_wire_shapes(act_as, client: AsyncClient) -> No
     )
 
 
-async def test_writes_authorize_before_loading(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
-    agent_id, _name = agent
+async def test_writes_authorize_before_loading(
+    act_as, guardrail_contract_client: AsyncClient, guardrail_agent: tuple[str, str]
+) -> None:
+    agent_id, _name = guardrail_agent
     act_as(_member())
     for method, url, body in (
         ("PATCH", "/api/v1/guardrails/not_a_guardrail", {"available": False}),
@@ -222,17 +224,19 @@ async def test_writes_authorize_before_loading(act_as, client: AsyncClient, agen
         ("PUT", f"/api/v1/agents/{agent_id}/guardrails/{_SLUG}", None),
         ("DELETE", f"/api/v1/agents/{agent_id}/guardrails/{_SLUG}", None),
     ):
-        response = await client.request(method, url, json=body)
+        response = await guardrail_contract_client.request(method, url, json=body)
         assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
 
 
 async def test_partial_update_keeps_unchanged_settings(
-    act_as, client: AsyncClient, restore_tenant_setting: None
+    act_as, guardrail_contract_client: AsyncClient, restore_tenant_setting: None
 ) -> None:
     act_as(_admin())
-    before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
+    before = (await guardrail_contract_client.get(f"/api/v1/guardrails/{_SLUG}")).json()
 
-    edited = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"replacement_message": "Not in this workspace."})
+    edited = await guardrail_contract_client.patch(
+        f"/api/v1/guardrails/{_SLUG}", json={"replacement_message": "Not in this workspace."}
+    )
     assert edited.status_code == 200, edited.text
     body = edited.json()
     assert set(body) == _DETAIL_FIELDS
@@ -244,40 +248,42 @@ async def test_partial_update_keeps_unchanged_settings(
     )
     assert body["customized"] is True
 
-    unavailable = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": False})
+    unavailable = await guardrail_contract_client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": False})
     assert unavailable.status_code == 200, unavailable.text
     assert (unavailable.json()["available"], unavailable.json()["customized"]) == (False, True)
-    assert _SLUG not in {row["id"] for row in (await client.get("/api/v1/guardrails")).json()}
-    listed = (await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})).json()
+    assert _SLUG not in {row["id"] for row in (await guardrail_contract_client.get("/api/v1/guardrails")).json()}
+    listed = (await guardrail_contract_client.get("/api/v1/guardrails", params={"include_unavailable": "true"})).json()
     assert next(row for row in listed if row["id"] == _SLUG)["available"] is False
 
-    available = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": True})
+    available = await guardrail_contract_client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": True})
     assert (available.status_code, available.json()["available"]) == (200, True)
-    unknown_field = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"enforced": False})
+    unknown_field = await guardrail_contract_client.patch(f"/api/v1/guardrails/{_SLUG}", json={"enforced": False})
     assert unknown_field.status_code == 422, unknown_field.text
 
-    reverted = await client.patch(
+    reverted = await guardrail_contract_client.patch(
         f"/api/v1/guardrails/{_SLUG}", json={"replacement_message": before["default_replacement_message"]}
     )
     assert reverted.json()["customized"] is False
 
-    empty = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={})
+    empty = await guardrail_contract_client.patch(f"/api/v1/guardrails/{_SLUG}", json={})
     assert empty.status_code == 422, empty.text
-    bad_config = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"config": {"unexpected": "field"}})
+    bad_config = await guardrail_contract_client.patch(
+        f"/api/v1/guardrails/{_SLUG}", json={"config": {"unexpected": "field"}}
+    )
     assert (bad_config.status_code, bad_config.json()["code"]) == (422, "guardrail_invalid")
 
 
 async def test_agent_assignment_is_idempotent_assign_or_update(
-    act_as, client: AsyncClient, agent: tuple[str, str], restore_tenant_setting: None
+    act_as, guardrail_contract_client: AsyncClient, guardrail_agent: tuple[str, str], restore_tenant_setting: None
 ) -> None:
-    agent_id, agent_name = agent
+    agent_id, agent_name = guardrail_agent
     act_as(_admin())
     url = f"/api/v1/agents/{agent_id}/guardrails/{_SLUG}"
-    assert (await client.get(f"/api/v1/agents/{agent_id}/guardrails")).json() == []
-    tenant_setting = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
+    assert (await guardrail_contract_client.get(f"/api/v1/agents/{agent_id}/guardrails")).json() == []
+    tenant_setting = (await guardrail_contract_client.get(f"/api/v1/guardrails/{_SLUG}")).json()
     policy, model = tenant_setting["policy"], tenant_setting["model"]
 
-    assigned = await client.put(url)
+    assigned = await guardrail_contract_client.put(url)
     assert assigned.status_code == 200, assigned.text
     body = assigned.json()
     assert set(body) == _SUMMARY_FIELDS | {"assignment"}
@@ -286,7 +292,7 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     assert {"id": agent_id, "name": agent_name} in body["agents"]
     instance_id = body["assignment"]["instance_id"]
 
-    configured = await client.put(
+    configured = await guardrail_contract_client.put(
         url,
         json={
             "policy": policy,
@@ -312,7 +318,7 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
         "customized": True,
     }
     # The tenant setting is untouched: the instance is agent-owned.
-    after = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
+    after = (await guardrail_contract_client.get(f"/api/v1/guardrails/{_SLUG}")).json()
     assert (after["replacement_message"], after["cadence"], after["check_every_n_messages"]) == (
         tenant_setting["replacement_message"],
         tenant_setting["cadence"],
@@ -320,17 +326,17 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     )
 
     # The instance settings body is all-required, as a PUT replaces them.
-    partial = await client.put(
+    partial = await guardrail_contract_client.put(
         url,
         json={field: assignment[field] for field in ("policy", "model", "replacement_message", "config", "cadence")},
     )
     assert partial.status_code == 422, partial.text
 
-    again = await client.put(url)
+    again = await guardrail_contract_client.put(url)
     assert again.status_code == 200, again.text
     assert again.json()["assignment"] == assignment
 
-    invalid = await client.put(
+    invalid = await guardrail_contract_client.put(
         url,
         json={
             "policy": policy,
@@ -343,19 +349,25 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
         },
     )
     assert (invalid.status_code, invalid.json()["code"]) == (422, "guardrail_invalid")
-    incomplete = await client.put(url, json={"replacement_message": "Only this."})
+    incomplete = await guardrail_contract_client.put(url, json={"replacement_message": "Only this."})
     assert incomplete.status_code == 422, incomplete.text
 
-    listed = await client.get(f"/api/v1/agents/{agent_id}/guardrails")
+    listed = await guardrail_contract_client.get(f"/api/v1/agents/{agent_id}/guardrails")
     assert listed.status_code == 200, listed.text
     assert [(row["id"], row["assignment"]) for row in listed.json()] == [(_SLUG, assignment)]
 
     # Making the guardrail unavailable hides the assignment by default but keeps the instance intact.
-    assert (await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": False})).status_code == 200
-    assert (await client.get(f"/api/v1/agents/{agent_id}/guardrails")).json() == []
-    held = (await client.get(f"/api/v1/agents/{agent_id}/guardrails", params={"include_unavailable": "true"})).json()
+    assert (
+        await guardrail_contract_client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": False})
+    ).status_code == 200
+    assert (await guardrail_contract_client.get(f"/api/v1/agents/{agent_id}/guardrails")).json() == []
+    held = (
+        await guardrail_contract_client.get(
+            f"/api/v1/agents/{agent_id}/guardrails", params={"include_unavailable": "true"}
+        )
+    ).json()
     assert [(row["id"], row["available"], row["assignment"]) for row in held] == [(_SLUG, False, assignment)]
-    still_editable = await client.put(
+    still_editable = await guardrail_contract_client.put(
         url,
         json={
             "policy": policy,
@@ -369,20 +381,20 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     )
     assert still_editable.status_code == 200, still_editable.text
 
-    removed = await client.delete(url)
+    removed = await guardrail_contract_client.delete(url)
     assert removed.status_code == 204, removed.text
-    assert (await client.delete(url)).status_code == 204
-    unavailable = await client.put(url)
+    assert (await guardrail_contract_client.delete(url)).status_code == 204
+    unavailable = await guardrail_contract_client.put(url)
     assert (unavailable.status_code, unavailable.json()["code"]) == (409, "guardrail_unavailable")
 
-    unknown = await client.put(f"/api/v1/agents/{agent_id}/guardrails/not_a_guardrail")
+    unknown = await guardrail_contract_client.put(f"/api/v1/agents/{agent_id}/guardrails/not_a_guardrail")
     assert (unknown.status_code, unknown.json()["code"]) == (404, "guardrail_not_found")
-    no_agent = await client.put(f"/api/v1/agents/{uuid4()}/guardrails/{_SLUG}")
+    no_agent = await guardrail_contract_client.put(f"/api/v1/agents/{uuid4()}/guardrails/{_SLUG}")
     assert (no_agent.status_code, no_agent.json()["code"]) == (404, "agent_not_found")
 
 
 async def test_custom_guardrail_keeps_its_assignment_until_reset(
-    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    act_as, guardrail_contract_client: AsyncClient, guardrail_agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     probe = AsyncMock()
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", probe)
@@ -399,29 +411,29 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
     }
     path = "/api/v1/guardrails"
     act_as(_member())
-    assert (await client.post(path, json=payload)).status_code == 403
+    assert (await guardrail_contract_client.post(path, json=payload)).status_code == 403
     probe.assert_not_awaited()
 
     act_as(_admin())
-    models = await client.get(f"{path}/models")
+    models = await guardrail_contract_client.get(f"{path}/models")
     assert models.status_code == 200
     assert payload["model"] in models.json()
     # Ending a run with the replacement message is a response-stage action; a prompt guardrail asking for it is
     # rejected by the request model before any probe or write.
-    prompt_replace = await client.post(path, json={**payload, "stage": "prompt"})
+    prompt_replace = await guardrail_contract_client.post(path, json={**payload, "stage": "prompt"})
     assert prompt_replace.status_code == 422, prompt_replace.text
     probe.assert_not_awaited()
-    created = await client.post(path, json=payload)
+    created = await guardrail_contract_client.post(path, json=payload)
     assert created.status_code == 201, created.text
     rule = created.json()
     slug = rule["id"]
     detail_path = f"{path}/{slug}"
-    assignment_path = f"/api/v1/agents/{agent[0]}/guardrails/{slug}"
+    assignment_path = f"/api/v1/agents/{guardrail_agent[0]}/guardrails/{slug}"
     try:
         assert (rule["source"], rule["can_delete"]) == ("custom", True)
         assert not rule["agents"]
-        assert slug in {row["id"] for row in (await client.get(path)).json()}
-        assigned = await client.put(assignment_path)
+        assert slug in {row["id"] for row in (await guardrail_contract_client.get(path)).json()}
+        assigned = await guardrail_contract_client.put(assignment_path)
         assert assigned.status_code == 200, assigned.text
         snapshot = assigned.json()["assignment"]
         # A workspace guardrail's instance compares against the settings it was created with.
@@ -432,22 +444,22 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
             "replace",
         )
 
-        edited = await client.patch(
+        edited = await guardrail_contract_client.patch(
             detail_path, json={"policy": "Allow revenue analysis only.", "check_every_n_messages": 3}
         )
         assert edited.status_code == 200, edited.text
-        plan = await resolve_guardrail_execution_plan(agent[0])
+        plan = await resolve_guardrail_execution_plan(guardrail_agent[0])
         active = next(item for item in plan.response_blocking if item.slug == slug)
         assert (active.policy, active.model, active.check_every_n_messages) == (payload["policy"], payload["model"], 2)
 
-        latest = (await client.get(detail_path)).json()
-        reset = await client.put(
+        latest = (await guardrail_contract_client.get(detail_path)).json()
+        reset = await guardrail_contract_client.put(
             assignment_path, json={key: latest[key] for key in _ASSIGNMENT_FIELDS - {"instance_id", "customized"}}
         )
         assert reset.status_code == 200, reset.text
         assert reset.json()["assignment"]["instance_id"] == snapshot["instance_id"]
         assert reset.json()["assignment"]["customized"] is True
-        plan = await resolve_guardrail_execution_plan(agent[0])
+        plan = await resolve_guardrail_execution_plan(guardrail_agent[0])
         active = next(item for item in plan.response_blocking if item.slug == slug)
         assert (active.policy, active.check_every_n_messages, active.on_violation) == (
             latest["policy"],
@@ -485,7 +497,7 @@ async def _workspace_guardrail(created_by: str) -> str:
 
 
 async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creator(
-    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    act_as, guardrail_contract_client: AsyncClient, guardrail_agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", AsyncMock())
     creator, stranger = _member(), _principal("auth0|guardrails-stranger")
@@ -493,40 +505,45 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
     by_creator = await _workspace_guardrail(creator.user_id)
     for_admin = await _workspace_guardrail(creator.user_id)
     slugs = (by_creator, for_admin)
-    assignment_path = f"/api/v1/agents/{agent[0]}/guardrails/{by_creator}"
+    assignment_path = f"/api/v1/agents/{guardrail_agent[0]}/guardrails/{by_creator}"
     try:
         act_as(_admin())
-        assert (await client.put(assignment_path)).status_code == 200
-        plan = await resolve_guardrail_execution_plan(agent[0])
+        assert (await guardrail_contract_client.put(assignment_path)).status_code == 200
+        plan = await resolve_guardrail_execution_plan(guardrail_agent[0])
         assert by_creator in {item.slug for item in plan.response_background}
 
         act_as(stranger)
-        listed = {row["id"]: row for row in (await client.get("/api/v1/guardrails")).json()}
+        listed = {row["id"]: row for row in (await guardrail_contract_client.get("/api/v1/guardrails")).json()}
         assert (listed[by_creator]["can_delete"], listed[_SLUG]["can_delete"]) == (False, False)
-        refused = await client.delete(f"/api/v1/guardrails/{by_creator}")
+        refused = await guardrail_contract_client.delete(f"/api/v1/guardrails/{by_creator}")
         assert (refused.status_code, refused.json()["code"]) == (403, "permission_denied")
-        built_in_for_member = await client.delete(f"/api/v1/guardrails/{_SLUG}")
+        built_in_for_member = await guardrail_contract_client.delete(f"/api/v1/guardrails/{_SLUG}")
         assert (built_in_for_member.status_code, built_in_for_member.json()["code"]) == (403, "permission_denied")
 
         act_as(creator)
-        detail = (await client.get(f"/api/v1/guardrails/{by_creator}")).json()
+        detail = (await guardrail_contract_client.get(f"/api/v1/guardrails/{by_creator}")).json()
         assert (detail["can_delete"], detail["editable"]) == (True, False)
-        deleted = await client.delete(f"/api/v1/guardrails/{by_creator}")
+        deleted = await guardrail_contract_client.delete(f"/api/v1/guardrails/{by_creator}")
         assert (deleted.status_code, deleted.content) == (204, b"")
         assert by_creator not in {
-            row["id"] for row in (await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})).json()
+            row["id"]
+            for row in (
+                await guardrail_contract_client.get("/api/v1/guardrails", params={"include_unavailable": "true"})
+            ).json()
         }
-        gone = await client.get(f"/api/v1/guardrails/{by_creator}")
+        gone = await guardrail_contract_client.get(f"/api/v1/guardrails/{by_creator}")
         assert (gone.status_code, gone.json()["code"]) == (404, "guardrail_not_found")
-        again = await client.delete(f"/api/v1/guardrails/{by_creator}")
+        again = await guardrail_contract_client.delete(f"/api/v1/guardrails/{by_creator}")
         assert (again.status_code, again.json()["code"]) == (404, "guardrail_not_found")
 
         act_as(_admin())
-        held = await client.get(f"/api/v1/agents/{agent[0]}/guardrails", params={"include_unavailable": "true"})
+        held = await guardrail_contract_client.get(
+            f"/api/v1/agents/{guardrail_agent[0]}/guardrails", params={"include_unavailable": "true"}
+        )
         assert held.json() == []
-        reassigned = await client.put(assignment_path)
+        reassigned = await guardrail_contract_client.put(assignment_path)
         assert (reassigned.status_code, reassigned.json()["code"]) == (404, "guardrail_not_found")
-        plan = await resolve_guardrail_execution_plan(agent[0])
+        plan = await resolve_guardrail_execution_plan(guardrail_agent[0])
         assert by_creator not in {item.slug for item in plan.response_background}
 
         # Archived, not erased: the catalog row and the agent instance stay, both inactive.
@@ -538,14 +555,14 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
                         "JOIN agent_guardrails a ON a.guardrail_id = g.id "
                         "WHERE g.slug = :slug AND a.agent_id = :agent_id"
                     ),
-                    {"slug": by_creator, "agent_id": agent[0]},
+                    {"slug": by_creator, "agent_id": guardrail_agent[0]},
                 )
             ).all()
         assert [tuple(row) for row in states] == [(False, False)]
 
-        assert (await client.get(f"/api/v1/guardrails/{for_admin}")).json()["can_delete"] is True
-        assert (await client.delete(f"/api/v1/guardrails/{for_admin}")).status_code == 204
-        built_in = await client.delete(f"/api/v1/guardrails/{_SLUG}")
+        assert (await guardrail_contract_client.get(f"/api/v1/guardrails/{for_admin}")).json()["can_delete"] is True
+        assert (await guardrail_contract_client.delete(f"/api/v1/guardrails/{for_admin}")).status_code == 204
+        built_in = await guardrail_contract_client.delete(f"/api/v1/guardrails/{_SLUG}")
         assert (built_in.status_code, built_in.json()) == (
             409,
             {
@@ -561,8 +578,8 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
                 },
             },
         )
-        assert (await client.get(f"/api/v1/guardrails/{_SLUG}")).status_code == 200
-        unknown = await client.delete("/api/v1/guardrails/not_a_guardrail")
+        assert (await guardrail_contract_client.get(f"/api/v1/guardrails/{_SLUG}")).status_code == 200
+        unknown = await guardrail_contract_client.delete("/api/v1/guardrails/not_a_guardrail")
         assert (unknown.status_code, unknown.json()["code"]) == (404, "guardrail_not_found")
     finally:
         async with (await get_database()).async_session_factory() as session:
@@ -592,7 +609,7 @@ def test_no_built_in_slug_is_shadowed_by_a_guardrail_sub_path() -> None:
 
 
 async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned_guards(
-    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    act_as, guardrail_contract_client: AsyncClient, guardrail_agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No eligible evaluator must not turn the admin catalog into a 500 or disable existing guards."""
     from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
@@ -613,38 +630,40 @@ async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned
             )
             await session.commit()
         for slug in retained:
-            await guardrail_catalog.assign_agent_guardrail(agent[0], slug, settings=None, updated_by=_admin().user_id)
-        instances = {slug: await db.get_agent_guardrail_instance(agent[0], slug) for slug in retained}
-        plan = await resolve_guardrail_execution_plan(agent[0])
+            await guardrail_catalog.assign_agent_guardrail(
+                guardrail_agent[0], slug, settings=None, updated_by=_admin().user_id
+            )
+        instances = {slug: await db.get_agent_guardrail_instance(guardrail_agent[0], slug) for slug in retained}
+        plan = await resolve_guardrail_execution_plan(guardrail_agent[0])
         assert {item.slug for item in plan.prompt_blocking} == {ADHERENCE_GUARDRAIL_ID}
         assert {item.slug for item in plan.prompt_background} == {PII_GUARDRAIL_ID}
         with monkeypatch.context() as policy_patch:
             use_tenant_model_policy(policy_patch, platform_model_policy(enabled=set()))
             assert await _sync_guardrail_catalog(db, os.environ["TENANT"]) == 0
-            listed = await client.get("/api/v1/guardrails?include_unavailable=true")
+            listed = await guardrail_contract_client.get("/api/v1/guardrails?include_unavailable=true")
             assert listed.status_code == 200, listed.text
             rows = {row["id"]: row for row in listed.json()}
             assert rows[missing]["catalog_unavailable_reason"] == "not_initialized"
             assert rows[missing]["available"] is False
             assert rows[missing]["editable"] is False
             assert rows[missing]["model"] is None
-            detail = await client.get(f"/api/v1/guardrails/{missing}")
+            detail = await guardrail_contract_client.get(f"/api/v1/guardrails/{missing}")
             assert detail.status_code == 200, detail.text
             assert detail.json()["catalog_unavailable_reason"] == "no_evaluator_model"
             assert detail.json()["available_models"] == []
             assert detail.json()["created_at"] is None
-            rejected = await client.patch(f"/api/v1/guardrails/{missing}", json={"available": True})
+            rejected = await guardrail_contract_client.patch(f"/api/v1/guardrails/{missing}", json={"available": True})
             assert rejected.status_code == 409, rejected.text
             assert rejected.json()["code"] == "guardrail_unavailable"
             assert await db.get_db_guardrail(missing) is None  # GET/PATCH cannot initialize or invent a model.
-            assert await resolve_guardrail_execution_plan(agent[0]) == plan
+            assert await resolve_guardrail_execution_plan(guardrail_agent[0]) == plan
             for slug in retained:
                 assert rows[slug]["available"] == before[slug]["available"]
                 assert rows[slug]["model"] == before[slug]["model"]
-                assert await db.get_agent_guardrail_instance(agent[0], slug) == instances[slug]
+                assert await db.get_agent_guardrail_instance(guardrail_agent[0], slug) == instances[slug]
         # Explicit normal convergence after the operator repairs model configuration restores the catalog entry.
         await _sync_guardrail_catalog(db, os.environ["TENANT"])
-        recovered = await client.get(f"/api/v1/guardrails/{missing}")
+        recovered = await guardrail_contract_client.get(f"/api/v1/guardrails/{missing}")
         assert recovered.status_code == 200, recovered.text
         assert recovered.json()["catalog_unavailable_reason"] is None
         assert recovered.json()["model"] in recovered.json()["available_models"]

@@ -16,18 +16,15 @@ import os
 from types import SimpleNamespace
 import uuid
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
 import app.endpoints.usage as usage_endpoints
-from app.middleware.auth0_middleware import get_current_user
 from framework.billing.usage_summary import refresh_usage_summary_day
 from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
 from framework.budget.identity import canonical_budget_subject_key_for
 from framework.database.base import DatabaseConfig
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import (
     TenantDatabaseRegistry,
@@ -53,16 +50,7 @@ TENANT = os.getenv("TENANT", "")
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
-async def _cleanup_usage_metric_sources(_tenant_context):
+async def _cleanup_usage_metric_sources(requires_database):
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM conversation_parts"))
@@ -79,28 +67,6 @@ async def _cleanup_usage_metric_sources(_tenant_context):
         await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_metrics_agent_%'"))
         await session.commit()
-
-
-@pytest.fixture
-def authed_client(app_dependency_overrides):
-    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|tenant-admin"),
-        email="admin@example.com",
-        tenant_name=TENANT,
-        token_scopes=["agentflow:admin"],
-    )
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-
-
-@pytest.fixture
-def non_admin_client(app_dependency_overrides):
-    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|viewer"),
-        email="viewer@example.com",
-        tenant_name=TENANT,
-        token_scopes=[],
-    )
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 def _naive_utc(value: datetime) -> datetime:

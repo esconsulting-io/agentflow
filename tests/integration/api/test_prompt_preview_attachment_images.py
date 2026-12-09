@@ -59,7 +59,7 @@ def provider_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-async def client(app_dependency_overrides, provider_boundary: None) -> AsyncIterator[AsyncClient]:
+async def prompt_preview_client(app_dependency_overrides, provider_boundary: None) -> AsyncIterator[AsyncClient]:
     tenant = os.environ["TENANT"]
     set_current_tenant(tenant)
     await close_database()
@@ -85,7 +85,7 @@ async def client(app_dependency_overrides, provider_boundary: None) -> AsyncIter
 
 
 @pytest.fixture
-async def agent_conversation(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
+async def agent_conversation(prompt_preview_client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
     agent_id = str(uuid4())
     await (await get_database()).create_agent(
         AgentConfig(
@@ -112,7 +112,7 @@ async def agent_conversation(client: AsyncClient) -> AsyncIterator[tuple[str, st
 
 
 async def test_preview_includes_uploaded_image_as_chat_sends_it(
-    client: AsyncClient, agent_conversation: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+    prompt_preview_client: AsyncClient, agent_conversation: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import json
 
@@ -140,7 +140,7 @@ async def test_preview_includes_uploaded_image_as_chat_sends_it(
         } in blocks
         return httpx.Response(200, json={"input_tokens": 413})
 
-    upload = await client.post(
+    upload = await prompt_preview_client.post(
         f"/api/v1/agents/{agent_id}/attachments",
         data={"conversation_id": conversation_id},
         files={"file": ("chart.png", image, "image/png")},
@@ -148,7 +148,7 @@ async def test_preview_includes_uploaded_image_as_chat_sends_it(
     assert upload.status_code == 200, upload.text
     file_id = upload.json()["file_id"]
 
-    preview = await client.post(
+    preview = await prompt_preview_client.post(
         f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
         json={"message": "What is in this image?", "attachment_ids": [file_id], "model": _VISION_MODEL},
     )
@@ -171,7 +171,7 @@ async def test_preview_includes_uploaded_image_as_chat_sends_it(
         before = await session.scalar(text("SELECT count(*) FROM llm_usage_events"))
     async with httpx.AsyncClient(transport=httpx.MockTransport(count_transport)) as provider:
         monkeypatch.setattr(provider_chat, "get_shared_http_client", lambda: provider)
-        local = await client.post(
+        local = await prompt_preview_client.post(
             f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
             json={
                 "message": "What is in this image?",
@@ -183,7 +183,7 @@ async def test_preview_includes_uploaded_image_as_chat_sends_it(
         assert local.json()["token_count_model"] == "anthropic/claude-sonnet-4-6"
         assert local.json()["token_count_method"] == "local_estimate"
         assert requests == []
-        counted = await client.post(
+        counted = await prompt_preview_client.post(
             f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
             json={
                 "message": "What is in this image?",
@@ -201,7 +201,7 @@ async def test_preview_includes_uploaded_image_as_chat_sends_it(
     unavailable = True
     async with httpx.AsyncClient(transport=httpx.MockTransport(count_transport)) as provider:
         monkeypatch.setattr(provider_chat, "get_shared_http_client", lambda: provider)
-        failed = await client.post(
+        failed = await prompt_preview_client.post(
             f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
             json={
                 "message": "What is in this image?",
@@ -216,7 +216,7 @@ async def test_preview_includes_uploaded_image_as_chat_sends_it(
     async with db.async_session_factory() as session:
         assert await session.scalar(text("SELECT count(*) FROM llm_usage_events")) == before
 
-    unsupported = await client.post(
+    unsupported = await prompt_preview_client.post(
         f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
         json={"message": "Count only", "model": _VISION_MODEL, "token_count_mode": "provider"},
     )

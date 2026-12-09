@@ -7,15 +7,12 @@ import json
 import os
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
 import app.endpoints.usage as usage_endpoint
-from app.middleware.auth0_middleware import get_current_user
-from framework.database.connection import get_database, set_current_tenant
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from framework.database.connection import get_database
 
 TENANT = os.getenv("TENANT", "")
 
@@ -26,16 +23,7 @@ pytestmark = [
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
-async def _cleanup_execution_metrics(_tenant_context):
+async def _cleanup_execution_metrics(requires_database):
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM execution_metrics"))
@@ -44,17 +32,6 @@ async def _cleanup_execution_metrics(_tenant_context):
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.commit()
-
-
-@pytest.fixture
-def authed_client(app_dependency_overrides):
-    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|tenant-admin"),
-        email="admin@example.com",
-        tenant_name=TENANT,
-        token_scopes=["agentflow:admin"],
-    )
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 @pytest.fixture

@@ -124,7 +124,7 @@ async def _delete_contract_rows() -> None:
 
 
 @pytest.fixture
-async def client(act_as) -> AsyncIterator[AsyncClient]:
+async def tool_contract_client(act_as) -> AsyncIterator[AsyncClient]:
     set_current_tenant(os.environ["TENANT"])
     await close_database()
     try:
@@ -138,7 +138,7 @@ async def client(act_as) -> AsyncIterator[AsyncClient]:
 
 
 @pytest.fixture
-async def agent(client: AsyncClient) -> AsyncIterator[str]:
+async def tool_contract_agent(tool_contract_client: AsyncClient) -> AsyncIterator[str]:
     agent_id = str(uuid4())
     db = await get_database()
     await db.create_agent(
@@ -163,8 +163,10 @@ def _draft(name: str, **fields) -> dict:
     }
 
 
-async def _create(client: AsyncClient, **fields) -> dict:
-    created = await client.post("/api/v1/tools", json=_draft(f"{_TOOL_PREFIX}{uuid4().hex[:10]}", **fields))
+async def _create(tool_contract_client: AsyncClient, **fields) -> dict:
+    created = await tool_contract_client.post(
+        "/api/v1/tools", json=_draft(f"{_TOOL_PREFIX}{uuid4().hex[:10]}", **fields)
+    )
     assert created.status_code == 201, created.text
     return created.json()
 
@@ -175,8 +177,10 @@ async def _runtime_tool_names(agent_id: str) -> set[str]:
     return set(assignments[agent_id].tool_names)
 
 
-async def test_unavailable_tool_leaves_every_run_and_cannot_be_assigned(client: AsyncClient, agent: str) -> None:
-    created = await _create(client, agent_ids=[agent])
+async def test_unavailable_tool_leaves_every_run_and_cannot_be_assigned(
+    tool_contract_client: AsyncClient, tool_contract_agent: str
+) -> None:
+    created = await _create(tool_contract_client, agent_ids=[tool_contract_agent])
     assert set(created) == _DETAIL_FIELDS
     assert (created["source"], created["kind"], created["available"], created["editable"]) == (
         "custom",
@@ -184,41 +188,45 @@ async def test_unavailable_tool_leaves_every_run_and_cannot_be_assigned(client: 
         True,
         True,
     )
-    assert [ref["id"] for ref in created["agents"]] == [agent]
-    listed = await client.get("/api/v1/tools", params={"name": created["name"]})
+    assert [ref["id"] for ref in created["agents"]] == [tool_contract_agent]
+    listed = await tool_contract_client.get("/api/v1/tools", params={"name": created["name"]})
     assert listed.status_code == 200, listed.text
     [summary] = listed.json()
     assert set(summary) == _SUMMARY_FIELDS
-    assert created["name"] in await _runtime_tool_names(agent)
+    assert created["name"] in await _runtime_tool_names(tool_contract_agent)
 
-    paused = await client.patch(f"/api/v1/tools/{created['id']}", json={"available": False})
+    paused = await tool_contract_client.patch(f"/api/v1/tools/{created['id']}", json={"available": False})
     assert paused.status_code == 200, paused.text
     assert paused.json()["available"] is False
-    assert (await client.get("/api/v1/tools", params={"name": created["name"]})).json() == []
+    assert (await tool_contract_client.get("/api/v1/tools", params={"name": created["name"]})).json() == []
     [hidden] = (
-        await client.get("/api/v1/tools", params={"name": created["name"], "include_unavailable": "true"})
+        await tool_contract_client.get("/api/v1/tools", params={"name": created["name"], "include_unavailable": "true"})
     ).json()
     assert hidden["available"] is False
-    assert created["name"] not in await _runtime_tool_names(agent)
-    assert created["id"] not in {tool["id"] for tool in (await client.get(f"/api/v1/agents/{agent}/tools")).json()}
-    kept = await client.get(f"/api/v1/agents/{agent}/tools", params={"include_unavailable": "true"})
+    assert created["name"] not in await _runtime_tool_names(tool_contract_agent)
+    assert created["id"] not in {
+        tool["id"] for tool in (await tool_contract_client.get(f"/api/v1/agents/{tool_contract_agent}/tools")).json()
+    }
+    kept = await tool_contract_client.get(
+        f"/api/v1/agents/{tool_contract_agent}/tools", params={"include_unavailable": "true"}
+    )
     assert created["id"] in {tool["id"] for tool in kept.json()}
 
     other_agent_id = str(uuid4())
-    refused = await client.put(f"/api/v1/agents/{other_agent_id}/tools/{created['id']}")
+    refused = await tool_contract_client.put(f"/api/v1/agents/{other_agent_id}/tools/{created['id']}")
     assert refused.status_code == 404
     assert refused.json()["code"] == "agent_not_found"
-    refused = await client.put(f"/api/v1/agents/{agent}/tools/{created['id']}")
+    refused = await tool_contract_client.put(f"/api/v1/agents/{tool_contract_agent}/tools/{created['id']}")
     assert refused.status_code == 409
     assert refused.json()["code"] == "tool_unavailable"
 
-    restored = await client.patch(f"/api/v1/tools/{created['id']}", json={"available": True})
+    restored = await tool_contract_client.patch(f"/api/v1/tools/{created['id']}", json={"available": True})
     assert restored.status_code == 200, restored.text
-    assert created["name"] in await _runtime_tool_names(agent)
+    assert created["name"] in await _runtime_tool_names(tool_contract_agent)
 
 
 async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_read(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    tool_contract_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the catalog omits a tool whose integration is unconfigured, reports a requirement the tool does
     not declare or without its integration's display name, or reads tenant integration state once per listed tool."""
@@ -234,7 +242,7 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
 
     monkeypatch.setattr(integration_availability, "list_integration_statuses", counted_load_statuses)
 
-    listed = await client.get("/api/v1/tools", params={"include_unavailable": True})
+    listed = await tool_contract_client.get("/api/v1/tools", params={"include_unavailable": True})
 
     assert listed.status_code == 200, listed.text
     assert status_reads == 1
@@ -286,18 +294,20 @@ async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_
         by_name["get_url_context"]["integration_availability"],
     ) == ([], None)
 
-    detail = await client.get(f"/api/v1/tools/{by_name['search_youtube_videos']['id']}")
+    detail = await tool_contract_client.get(f"/api/v1/tools/{by_name['search_youtube_videos']['id']}")
     assert detail.status_code == 200, detail.text
     assert {key: detail.json()[key] for key in ("integration_dependencies", "integration_availability")} == {
         key: by_name["search_youtube_videos"][key] for key in ("integration_dependencies", "integration_availability")
     }
 
 
-async def test_assignment_body_sets_overrides_and_bodyless_put_keeps_them(client: AsyncClient, agent: str) -> None:
-    created = await _create(client)
-    path = f"/api/v1/agents/{agent}/tools/{created['id']}"
+async def test_assignment_body_sets_overrides_and_bodyless_put_keeps_them(
+    tool_contract_client: AsyncClient, tool_contract_agent: str
+) -> None:
+    created = await _create(tool_contract_client)
+    path = f"/api/v1/agents/{tool_contract_agent}/tools/{created['id']}"
 
-    assigned = await client.put(path, json={"approval_required": True, "approval_timeout": 120})
+    assigned = await tool_contract_client.put(path, json={"approval_required": True, "approval_timeout": 120})
     assert assigned.status_code == 200, assigned.text
     assert assigned.json()["assignment"] == {
         "approval_required": True,
@@ -306,52 +316,56 @@ async def test_assignment_body_sets_overrides_and_bodyless_put_keeps_them(client
         "automatically_attached": False,
         "required_by": [],
     }
-    reasserted = await client.put(path)
+    reasserted = await tool_contract_client.put(path)
     assert reasserted.status_code == 200, reasserted.text
     assert reasserted.json()["assignment"]["approval_required"] is True
-    cleared = await client.put(path, json={})
+    cleared = await tool_contract_client.put(path, json={})
     assert cleared.status_code == 200, cleared.text
     assert (cleared.json()["assignment"]["approval_required"], cleared.json()["assignment"]["approval_timeout"]) == (
         None,
         None,
     )
-    invalid = await client.put(path, json={"approval_timeout": 30})
+    invalid = await tool_contract_client.put(path, json={"approval_timeout": 30})
     assert invalid.status_code == 422
 
-    assert (await client.delete(path)).status_code == 204
-    assert (await client.delete(path)).status_code == 204
-    assert created["id"] not in {tool["id"] for tool in (await client.get(f"/api/v1/agents/{agent}/tools")).json()}
-    assert created["name"] not in await _runtime_tool_names(agent)
+    assert (await tool_contract_client.delete(path)).status_code == 204
+    assert (await tool_contract_client.delete(path)).status_code == 204
+    assert created["id"] not in {
+        tool["id"] for tool in (await tool_contract_client.get(f"/api/v1/agents/{tool_contract_agent}/tools")).json()
+    }
+    assert created["name"] not in await _runtime_tool_names(tool_contract_agent)
 
 
-async def test_system_tool_accepts_only_availability_and_approval(client: AsyncClient) -> None:
-    listed = await client.get("/api/v1/tools")
+async def test_system_tool_accepts_only_availability_and_approval(tool_contract_client: AsyncClient) -> None:
+    listed = await tool_contract_client.get("/api/v1/tools")
     assert listed.status_code == 200, listed.text
     system_tool = next(
         tool for tool in listed.json() if tool["kind"] == "system" and not tool["required_for"] and not tool["agents"]
     )
     path = f"/api/v1/tools/{system_tool['id']}"
 
-    refused = await client.patch(path, json={"description": "Rewritten"})
+    refused = await tool_contract_client.patch(path, json={"description": "Rewritten"})
     assert refused.status_code == 409
     assert refused.json()["code"] == "tool_not_editable"
-    assert (await client.delete(path)).json()["code"] == "tool_not_deletable"
+    assert (await tool_contract_client.delete(path)).json()["code"] == "tool_not_deletable"
 
-    approved = await client.patch(path, json={"approval_required": True, "approval_timeout": 60})
+    approved = await tool_contract_client.patch(path, json={"approval_required": True, "approval_timeout": 60})
     assert approved.status_code == 200, approved.text
     assert (approved.json()["approval_required"], approved.json()["approval_timeout"]) == (True, 60)
     try:
-        paused = await client.patch(path, json={"available": False})
+        paused = await tool_contract_client.patch(path, json={"available": False})
         assert paused.status_code == 200, paused.text
         assert paused.json()["available"] is False
     finally:
         assert (
-            await client.patch(path, json={"available": True, "approval_required": system_tool["approval_required"]})
+            await tool_contract_client.patch(
+                path, json={"available": True, "approval_required": system_tool["approval_required"]}
+            )
         ).status_code == 200
 
 
-async def _system_tool(client: AsyncClient, name: str) -> dict:
-    listed = await client.get("/api/v1/tools", params={"name": name, "include_unavailable": "true"})
+async def _system_tool(tool_contract_client: AsyncClient, name: str) -> dict:
+    listed = await tool_contract_client.get("/api/v1/tools", params={"name": name, "include_unavailable": "true"})
     assert listed.status_code == 200, listed.text
     [tool] = listed.json()
     return tool
@@ -359,7 +373,7 @@ async def _system_tool(client: AsyncClient, name: str) -> dict:
 
 @pytest.mark.usefixtures("argument_lock_probes")
 async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_defaults(
-    act_as, client: AsyncClient, agent: str, monkeypatch: pytest.MonkeyPatch
+    act_as, tool_contract_client: AsyncClient, tool_contract_agent: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an invalid lock or a lock on a model the workspace has not enabled is saved, a save does not
     replace the whole map, a system-tool sync drops a lock,
@@ -380,7 +394,7 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
         return reasoning.effort if reasoning.mode == "effort" else "none" if reasoning.mode == "disabled" else None
 
     await TenantToolState().sync_system_tools_to_db(await get_database())
-    probe = await _system_tool(client, "argument_lock_probe")
+    probe = await _system_tool(tool_contract_client, "argument_lock_probe")
     assert probe["locked_arguments"] == {}
     assert probe["lockable_arguments"] == [
         {"name": "model", "kind": "chat_model", "options": None, "nullable": True, "resolved_default": default_model},
@@ -399,10 +413,10 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
             "resolved_default": "16:9",
         },
     ]
-    assert (await _system_tool(client, "calculator"))["lockable_arguments"] == []
+    assert (await _system_tool(tool_contract_client, "calculator"))["lockable_arguments"] == []
     path = f"/api/v1/tools/{probe['id']}"
-    custom = await _create(client)
-    image = await _system_tool(client, "generate_image")
+    custom = await _create(tool_contract_client)
+    image = await _system_tool(tool_contract_client, "generate_image")
     # Valid for the argument's type, but its provider has no platform key here, so the workspace has not enabled it.
     not_enabled_chat_model = next(
         model
@@ -441,15 +455,17 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
             "'gemini/gemini-3.1-flash-image' is not enabled in this workspace",
         ),
     ]:
-        refused = await client.patch(target, json={"locked_arguments": locked_arguments})
+        refused = await tool_contract_client.patch(target, json={"locked_arguments": locked_arguments})
         assert refused.status_code == 422, refused.text
         assert refused.json()["code"] == "tool_invalid"
         assert refused.json()["message"].startswith(reason)
-    assert (await client.patch(path, json={"locked_arguments": None})).status_code == 422
-    assert (await _system_tool(client, "argument_lock_probe"))["locked_arguments"] == {}
+    assert (await tool_contract_client.patch(path, json={"locked_arguments": None})).status_code == 422
+    assert (await _system_tool(tool_contract_client, "argument_lock_probe"))["locked_arguments"] == {}
 
     try:
-        locked = await client.patch(path, json={"locked_arguments": {"model": other_model, "reasoning_effort": "high"}})
+        locked = await tool_contract_client.patch(
+            path, json={"locked_arguments": {"model": other_model, "reasoning_effort": "high"}}
+        )
         assert locked.status_code == 200, locked.text
         assert locked.json()["locked_arguments"] == {"model": other_model, "reasoning_effort": "high"}
         # The effort default follows the model that will run, which is now the locked one.
@@ -459,36 +475,36 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
             "16:9",
         ]
         await TenantToolState().sync_system_tools_to_db(await get_database())
-        assert (await _system_tool(client, "argument_lock_probe"))["locked_arguments"] == {
+        assert (await _system_tool(tool_contract_client, "argument_lock_probe"))["locked_arguments"] == {
             "model": other_model,
             "reasoning_effort": "high",
         }
 
-        assigned = await client.put(f"/api/v1/agents/{agent}/tools/{probe['id']}")
+        assigned = await tool_contract_client.put(f"/api/v1/agents/{tool_contract_agent}/tools/{probe['id']}")
         assert assigned.status_code == 200, assigned.text
         assert assigned.json()["locked_arguments"] == {"model": other_model, "reasoning_effort": "high"}
         act_as(_member())
-        as_member = await client.get(f"/api/v1/agents/{agent}/tools")
+        as_member = await tool_contract_client.get(f"/api/v1/agents/{tool_contract_agent}/tools")
         act_as(_admin())
         assert as_member.status_code == 200, as_member.text
         [member_view] = [tool for tool in as_member.json() if tool["id"] == probe["id"]]
         assert (member_view["locked_arguments"], member_view["lockable_arguments"]) == ({}, [])
 
-        replaced = await client.patch(path, json={"locked_arguments": {"model": None}})
+        replaced = await tool_contract_client.patch(path, json={"locked_arguments": {"model": None}})
         assert replaced.status_code == 200, replaced.text
         assert replaced.json()["locked_arguments"] == {"model": None}
-        assert (await client.get(path)).json()["locked_arguments"] == {"model": None}
+        assert (await tool_contract_client.get(path)).json()["locked_arguments"] == {"model": None}
     finally:
-        cleared = await client.patch(path, json={"locked_arguments": {}})
+        cleared = await tool_contract_client.patch(path, json={"locked_arguments": {}})
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["locked_arguments"] == {}
 
     act_as(_member())
-    assert (await client.patch(path, json={"locked_arguments": {"model": None}})).status_code == 403
+    assert (await tool_contract_client.patch(path, json={"locked_arguments": {"model": None}})).status_code == 403
 
 
 async def test_catalog_resolves_lockable_defaults_from_one_model_policy_read(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    tool_contract_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when listing the catalog reads the tenant model policy once per tool instead of once per request."""
     policy_reads = 0
@@ -501,7 +517,7 @@ async def test_catalog_resolves_lockable_defaults_from_one_model_policy_read(
 
     monkeypatch.setattr(TenantLLMService, "get_model_policy", counted_read_policy)
 
-    listed = await client.get("/api/v1/tools", params={"include_unavailable": True})
+    listed = await tool_contract_client.get("/api/v1/tools", params={"include_unavailable": True})
 
     assert listed.status_code == 200, listed.text
     assert sum(1 for tool in listed.json() if tool["lockable_arguments"]) >= 2
@@ -509,13 +525,13 @@ async def test_catalog_resolves_lockable_defaults_from_one_model_policy_read(
 
 
 async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(
-    act_as, client: AsyncClient, agent: str
+    act_as, tool_contract_client: AsyncClient, tool_contract_agent: str
 ) -> None:
     creator = _member()
     elevated = creator.model_copy(update={"token_scopes": ("agentflow:admin",)})
     act_as(elevated)
-    created = await _create(client, agent_ids=[agent])
-    refused = await client.delete(f"/api/v1/tools/{created['id']}")
+    created = await _create(tool_contract_client, agent_ids=[tool_contract_agent])
+    refused = await tool_contract_client.delete(f"/api/v1/tools/{created['id']}")
     assert refused.status_code == 409
     assert refused.json() == {
         "request_id": refused.headers["X-Request-ID"],
@@ -531,17 +547,19 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(
             "agent_count": 1,
         },
     }
-    assert (await client.delete(f"/api/v1/agents/{agent}/tools/{created['id']}")).status_code == 204
+    assert (
+        await tool_contract_client.delete(f"/api/v1/agents/{tool_contract_agent}/tools/{created['id']}")
+    ).status_code == 204
 
     # The original author's current tenant role controls deletion after demotion.
     act_as(creator)
-    denied_creator = await client.delete(f"/api/v1/tools/{created['id']}")
+    denied_creator = await tool_contract_client.delete(f"/api/v1/tools/{created['id']}")
     assert denied_creator.status_code == 403, denied_creator.text
     assert denied_creator.json()["code"] == "permission_denied"
 
     act_as(elevated)
-    assert (await client.delete(f"/api/v1/tools/{created['id']}")).status_code == 204
-    missing = await client.get(f"/api/v1/tools/{created['id']}")
+    assert (await tool_contract_client.delete(f"/api/v1/tools/{created['id']}")).status_code == 204
+    missing = await tool_contract_client.get(f"/api/v1/tools/{created['id']}")
     assert missing.status_code == 404
     assert missing.json()["code"] == "tool_not_found"
     async with (await get_database()).async_session_factory() as session:
@@ -550,22 +568,22 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(
         )
     assert archived_at is not None
 
-    recreated = await client.post("/api/v1/tools", json=_draft(created["name"]))
+    recreated = await tool_contract_client.post("/api/v1/tools", json=_draft(created["name"]))
     assert recreated.status_code == 201, recreated.text
     assert recreated.json()["id"] == created["id"]
     assert recreated.json()["available"] is True
 
 
 async def test_export_keeps_tool_source_and_approval_without_transferring_grants(
-    act_as, client: AsyncClient, agent
+    act_as, tool_contract_client: AsyncClient, tool_contract_agent
 ) -> None:
-    original = await _create(client, agent_ids=[agent], approval_required=True)
+    original = await _create(tool_contract_client, agent_ids=[tool_contract_agent], approval_required=True)
     route = f"/api/v1/tools/{original['id']}/export"
     act_as(_member())
-    denied = await client.get(route)
+    denied = await tool_contract_client.get(route)
     assert denied.status_code == 403, denied.text
     act_as(_admin())
-    exported = await client.get(route)
+    exported = await tool_contract_client.get(route)
     assert exported.status_code == 200, exported.text
     document = exported.json()
     assert document["function_code"] == _draft(original["name"])["function_code"]
@@ -574,17 +592,17 @@ async def test_export_keeps_tool_source_and_approval_without_transferring_grants
     # A same-tenant copy needs a new name and a matching JavaScript export.
     copy_name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
     document.update(name=copy_name, export_name=copy_name, function_code=_draft(copy_name)["function_code"])
-    copied = await client.post("/api/v1/tools", json=document)
+    copied = await tool_contract_client.post("/api/v1/tools", json=document)
     assert copied.status_code == 201, copied.text
     assert copied.json()["agents"] == []
-    readback = await client.get(f"/api/v1/tools/{copied.json()['id']}/export")
+    readback = await tool_contract_client.get(f"/api/v1/tools/{copied.json()['id']}/export")
     assert readback.json() == document
 
 
-async def test_create_with_unknown_agent_writes_nothing(client: AsyncClient) -> None:
+async def test_create_with_unknown_agent_writes_nothing(tool_contract_client: AsyncClient) -> None:
     name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
     missing_agent = str(uuid4())
-    response = await client.post("/api/v1/tools", json=_draft(name, agent_ids=[missing_agent]))
+    response = await tool_contract_client.post("/api/v1/tools", json=_draft(name, agent_ids=[missing_agent]))
     assert response.status_code == 404
     assert response.json() == {
         "request_id": response.headers["X-Request-ID"],
@@ -602,14 +620,18 @@ async def test_create_with_unknown_agent_writes_nothing(client: AsyncClient) -> 
         assert await session.scalar(text("SELECT count(*) FROM tools WHERE name = :name"), {"name": name}) == 0
 
 
-async def test_non_admin_is_refused_before_the_tool_is_loaded(act_as, client: AsyncClient, agent: str) -> None:
+async def test_non_admin_is_refused_before_the_tool_is_loaded(
+    act_as, tool_contract_client: AsyncClient, tool_contract_agent: str
+) -> None:
     act_as(_member())
     unknown = uuid4()
     for response in (
-        await client.get(f"/api/v1/tools/{unknown}"),
-        await client.patch(f"/api/v1/tools/{unknown}", json={"available": False}),
-        await client.get("/api/v1/tools"),
-        await client.get(f"/api/v1/agents/{agent}/tools", params={"include_unavailable": True}),
+        await tool_contract_client.get(f"/api/v1/tools/{unknown}"),
+        await tool_contract_client.patch(f"/api/v1/tools/{unknown}", json={"available": False}),
+        await tool_contract_client.get("/api/v1/tools"),
+        await tool_contract_client.get(
+            f"/api/v1/agents/{tool_contract_agent}/tools", params={"include_unavailable": True}
+        ),
     ):
         assert response.status_code == 403
         assert response.json() == {
@@ -620,14 +642,14 @@ async def test_non_admin_is_refused_before_the_tool_is_loaded(act_as, client: As
             "detail": "Tenant admin permission required to access tool configuration.",
         }
     # Ordinary assignment reads remain available without granting access to hidden configuration.
-    visible = await client.get(f"/api/v1/agents/{agent}/tools")
+    visible = await tool_contract_client.get(f"/api/v1/agents/{tool_contract_agent}/tools")
     assert visible.status_code == 200, visible.text
     assert visible.json() == []
 
 
-async def test_validate_reports_draft_problems_without_saving(client: AsyncClient) -> None:
+async def test_validate_reports_draft_problems_without_saving(tool_contract_client: AsyncClient) -> None:
     name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
-    valid = await client.post("/api/v1/tools/validate", json=_draft(name))
+    valid = await tool_contract_client.post("/api/v1/tools/validate", json=_draft(name))
     assert valid.status_code == 200, valid.text
     result = valid.json()
     permissions = result.pop("permissions")
@@ -645,14 +667,14 @@ async def test_validate_reports_draft_problems_without_saving(client: AsyncClien
     inferred = _draft(f"{name}_inferred")
     del inferred["args_schema"]
     del inferred["export_name"]
-    saved_inferred = await client.post("/api/v1/tools", json=inferred)
+    saved_inferred = await tool_contract_client.post("/api/v1/tools", json=inferred)
     assert saved_inferred.status_code == 201, saved_inferred.text
-    inferred_preview = await client.post("/api/v1/tools/validate", json=inferred)
+    inferred_preview = await tool_contract_client.post("/api/v1/tools/validate", json=inferred)
     assert inferred_preview.status_code == 200, inferred_preview.text
     assert inferred_preview.json()["valid"] is True, inferred_preview.text
     assert inferred_preview.json()["permissions"]["parameters"] == ["value"]
 
-    invalid = await client.post("/api/v1/tools/validate", json=_draft(name, export_name="other_name"))
+    invalid = await tool_contract_client.post("/api/v1/tools/validate", json=_draft(name, export_name="other_name"))
     assert invalid.status_code == 200, invalid.text
     assert invalid.json()["valid"] is False
     assert [error["field"] for error in invalid.json()["errors"]] == ["export_name"]
@@ -661,17 +683,17 @@ async def test_validate_reports_draft_problems_without_saving(client: AsyncClien
 
 
 async def test_tool_creation_reports_author_error_and_rolls_back_internal_failure(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    tool_contract_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     name = f"{_TOOL_PREFIX}{uuid4().hex[:10]}"
     invalid = _draft(name, auth="user", supports_async=True)
-    preview = await client.post("/api/v1/tools/validate", json=invalid)
+    preview = await tool_contract_client.post("/api/v1/tools/validate", json=invalid)
     assert preview.json()["errors"][0]["field"] == "auth"
-    refusal = await client.post("/api/v1/tools", json=invalid)
+    refusal = await tool_contract_client.post("/api/v1/tools", json=invalid)
     assert (refusal.status_code, refusal.json()["code"]) == (422, "tool_invalid")
 
     monkeypatch.setattr("app.asgi.local_development_features_enabled", lambda: False)
-    existing = await _create(client)
+    existing = await _create(tool_contract_client)
     failure = "catalog audit serialization failed"
     monkeypatch.setattr("app.endpoints.tools.record_catalog_mutation", AsyncMock(side_effect=TypeError(failure)))
     async with AsyncClient(
@@ -681,7 +703,7 @@ async def test_tool_creation_reports_author_error_and_rolls_back_internal_failur
         patched = await transport.patch(f"/api/v1/tools/{existing['id']}", json={"available": False})
     assert response.status_code == patched.status_code == 500
     assert failure not in response.text and failure not in patched.text
-    assert (await client.get(f"/api/v1/tools/{existing['id']}")).json()["available"] is True
+    assert (await tool_contract_client.get(f"/api/v1/tools/{existing['id']}")).json()["available"] is True
     async with (await get_database()).async_session_factory() as session:
         assert await session.scalar(text("SELECT count(*) FROM tools WHERE name=:name"), {"name": name}) == 0
 
@@ -696,25 +718,29 @@ def _admin_machine(*scopes: str):
     )
 
 
-async def test_admin_machine_needs_the_tool_scope_for_each_kind_of_write(act_as, client: AsyncClient) -> None:
-    created = await _create(client)
+async def test_admin_machine_needs_the_tool_scope_for_each_kind_of_write(
+    act_as, tool_contract_client: AsyncClient
+) -> None:
+    created = await _create(tool_contract_client)
     path = f"/api/v1/tools/{created['id']}"
 
     act_as(_admin_machine())
-    assert (await client.patch(path, json={"available": False})).json()["code"] == "permission_denied"
+    assert (await tool_contract_client.patch(path, json={"available": False})).json()["code"] == "permission_denied"
     act_as(_admin_machine("tools:write"))
-    assert (await client.patch(path, json={"approval_required": True})).json()["code"] == "permission_denied"
-    paused = await client.patch(path, json={"available": False})
+    assert (await tool_contract_client.patch(path, json={"approval_required": True})).json()[
+        "code"
+    ] == "permission_denied"
+    paused = await tool_contract_client.patch(path, json={"available": False})
     assert paused.status_code == 200, paused.text
     act_as(_admin_machine("tools:approve-config"))
-    approved = await client.patch(path, json={"approval_required": True})
+    approved = await tool_contract_client.patch(path, json={"approval_required": True})
     assert approved.status_code == 200, approved.text
     assert approved.json()["approval_required"] is True
 
 
-async def test_stats_of_a_tool_without_approvals_are_zero(client: AsyncClient) -> None:
-    created = await _create(client)
-    stats = await client.get(f"/api/v1/tools/{created['id']}/stats")
+async def test_stats_of_a_tool_without_approvals_are_zero(tool_contract_client: AsyncClient) -> None:
+    created = await _create(tool_contract_client)
+    stats = await tool_contract_client.get(f"/api/v1/tools/{created['id']}/stats")
     assert stats.status_code == 200, stats.text
     assert stats.json() == {
         "tool_id": created["id"],
@@ -727,4 +753,4 @@ async def test_stats_of_a_tool_without_approvals_are_zero(client: AsyncClient) -
         "success_rate": 0.0,
         "avg_response_time": 0.0,
     }
-    assert (await client.get(f"/api/v1/tools/{uuid4()}/stats")).json()["code"] == "tool_not_found"
+    assert (await tool_contract_client.get(f"/api/v1/tools/{uuid4()}/stats")).json()["code"] == "tool_not_found"

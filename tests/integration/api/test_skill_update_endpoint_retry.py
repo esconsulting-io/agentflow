@@ -10,53 +10,22 @@ from __future__ import annotations
 import os
 import uuid
 
-from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.skills import filter_skills_for_runtime, get_skill_by_id
 from framework.tools.catalog import SKILL_LOADER_TOOL_NAME
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
 ]
 
 TENANT = os.getenv("TENANT", "contoso")
 _OWNER = "skill-retry-endpoint-test"
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance():
-    await close_database()
-    yield
-    await close_database()
-
-
-@pytest.fixture
-def admin_client(app_dependency_overrides):
-    app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|tenant-admin"),
-        email="admin@example.com",
-        tenant_name=TENANT,
-        principal_type="user",
-        token_scopes=["agentflow:admin"],
-    )
-    yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 async def _agent_tool_names(db, agent_id: str) -> set[str]:

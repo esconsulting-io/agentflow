@@ -12,12 +12,11 @@ from collections.abc import AsyncIterator
 import os
 from uuid import uuid4
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -92,18 +91,6 @@ def _member():
     return _principal("auth0|artifact-types-member")
 
 
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    set_current_tenant(os.environ["TENANT"])
-    await close_database()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
-            yield http_client
-    finally:
-        await close_database()
-        set_current_tenant(None)
-
-
 async def _create_agent() -> tuple[str, str]:
     """A user agent with a UUID id, as the API creates them; returns ``(id, name)``."""
     agent_id, name = str(uuid4()), f"ArtifactTypeContract{uuid4().hex}"
@@ -120,7 +107,7 @@ async def _delete_agent(agent_id: str) -> None:
 
 
 @pytest.fixture
-async def agent(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
+async def agent(contract_client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
     agent_id, name = await _create_agent()
     try:
         yield agent_id, name
@@ -134,8 +121,8 @@ async def _purge(artifact_type_id: str) -> None:
         await session.commit()
 
 
-async def _create(client: AsyncClient, **fields) -> dict:
-    created = await client.post(
+async def _create(contract_client: AsyncClient, **fields) -> dict:
+    created = await contract_client.post(
         "/api/v1/artifact-types",
         json={
             "name": f"contract_{uuid4().hex[:12]}",
@@ -149,16 +136,16 @@ async def _create(client: AsyncClient, **fields) -> dict:
     return created.json()
 
 
-async def _id_by_name(client: AsyncClient, name: str) -> str:
-    listed = await client.get("/api/v1/artifact-types", params={"name": name, "include_unavailable": "true"})
+async def _id_by_name(contract_client: AsyncClient, name: str) -> str:
+    listed = await contract_client.get("/api/v1/artifact-types", params={"name": name, "include_unavailable": "true"})
     assert listed.status_code == 200, listed.text
     [row] = listed.json()
     return row["id"]
 
 
-async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, client: AsyncClient) -> None:
+async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
-    created = await _create(client)
+    created = await _create(contract_client)
     try:
         assert set(created) == _DETAIL_FIELDS
         assert (created["source"], created["editable"], created["available"], created["agents"]) == (
@@ -169,21 +156,21 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, cl
         )
         assert created["body"] == "Emit <contract>...</contract>."
 
-        listed = await client.get("/api/v1/artifact-types")
+        listed = await contract_client.get("/api/v1/artifact-types")
         assert listed.status_code == 200, listed.text
         [row] = [item for item in listed.json() if item["id"] == created["id"]]
         assert set(row) == _SUMMARY_FIELDS
-        assert await _id_by_name(client, created["name"]) == created["id"]
+        assert await _id_by_name(contract_client, created["name"]) == created["id"]
 
-        detail = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        detail = await contract_client.get(f"/api/v1/artifact-types/{created['id']}")
         assert detail.status_code == 200, detail.text
         assert detail.json() == created
 
         # Artifact type ids are UUIDs; a name is not an id.
-        by_name = await client.get(f"/api/v1/artifact-types/{created['name']}")
+        by_name = await contract_client.get(f"/api/v1/artifact-types/{created['name']}")
         assert by_name.status_code == 422, by_name.text
 
-        invalid = await client.post(
+        invalid = await contract_client.post(
             "/api/v1/artifact-types",
             json={
                 "name": f"invalid_{uuid4().hex[:12]}",
@@ -200,7 +187,7 @@ async def test_custom_type_round_trips_through_the_catalog_wire_shape(act_as, cl
 
 @pytest.mark.parametrize("mdx", [False, True])
 async def test_custom_artifact_export_recreates_the_renderer_without_grants(
-    act_as, client: AsyncClient, mdx: bool
+    act_as, contract_client: AsyncClient, mdx: bool
 ) -> None:
     act_as(_admin())
     fields = (
@@ -212,14 +199,16 @@ async def test_custom_artifact_export_recreates_the_renderer_without_grants(
         if mdx
         else {}
     )
-    original = await _create(client, **fields)
+    original = await _create(contract_client, **fields)
     clone_id = None
     try:
-        response = await client.get(f"/api/v1/artifact-types/{original['id']}/export")
+        response = await contract_client.get(f"/api/v1/artifact-types/{original['id']}/export")
         assert response.status_code == 200, response.text
         document = response.json()
         assert not {"agent_ids", "id", "created_by_user_id", "owner_scope"} & document.keys()
-        clone = await client.post("/api/v1/artifact-types", json={**document, "name": f"copy_{uuid4().hex[:12]}"})
+        clone = await contract_client.post(
+            "/api/v1/artifact-types", json={**document, "name": f"copy_{uuid4().hex[:12]}"}
+        )
         assert clone.status_code == 201, clone.text
         copied = clone.json()
         clone_id = copied["id"]
@@ -237,12 +226,12 @@ async def test_custom_artifact_export_recreates_the_renderer_without_grants(
 
 
 async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
-    act_as, client: AsyncClient, agent: tuple[str, str]
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     """A non-admin gets the same 403 body for existing and missing types and agents, so it learns nothing."""
     agent_id, _name = agent
     act_as(_admin())
-    created = await _create(client)
+    created = await _create(contract_client)
     missing_type, missing_agent = str(uuid4()), str(uuid4())
     try:
         act_as(_member())
@@ -261,7 +250,7 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
                     ("DELETE", f"/api/v1/agents/{target_agent}/artifact-types/{target}", None),
                 ]
         for method, url, body in requests:
-            response = await client.request(method, url, json=body)
+            response = await contract_client.request(method, url, json=body)
             assert (response.status_code, response.json()) == (
                 403,
                 {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
@@ -272,14 +261,16 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
         assert (stored["description"], stored["available"]) == ("Contract type.", True)
         assert await (await get_database()).get_artifacts(agent_id) == []
 
-        readable = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        readable = await contract_client.get(f"/api/v1/artifact-types/{created['id']}")
         assert readable.status_code == 200, readable.text
         assert readable.json()["editable"] is False
     finally:
         await _purge(created["id"])
 
 
-async def test_missing_resources_return_the_api_error_body(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_missing_resources_return_the_api_error_body(
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
+) -> None:
     agent_id, _name = agent
     act_as(_admin())
     missing_type, missing_agent = str(uuid4()), str(uuid4())
@@ -290,7 +281,7 @@ async def test_missing_resources_return_the_api_error_body(act_as, client: Async
         ("PUT", f"/api/v1/agents/{agent_id}/artifact-types/{missing_type}"),
         ("DELETE", f"/api/v1/agents/{agent_id}/artifact-types/{missing_type}"),
     ]:
-        response = await client.request(method, url, json={"available": True} if method == "PATCH" else None)
+        response = await contract_client.request(method, url, json={"available": True} if method == "PATCH" else None)
         assert (response.status_code, response.json()) == (
             404,
             {
@@ -306,10 +297,10 @@ async def test_missing_resources_return_the_api_error_body(act_as, client: Async
                 },
             },
         ), (method, url)
-    unknown_agent = await client.get(f"/api/v1/agents/{missing_agent}/artifact-types")
+    unknown_agent = await contract_client.get(f"/api/v1/agents/{missing_agent}/artifact-types")
     assert (unknown_agent.status_code, unknown_agent.json()["code"]) == (404, "agent_not_found")
     missing_draft = str(uuid4())
-    draft = await client.post("/api/v1/artifact-types/from-draft", json={"draft_id": missing_draft})
+    draft = await contract_client.post("/api/v1/artifact-types/from-draft", json={"draft_id": missing_draft})
     assert (draft.status_code, draft.json()) == (
         404,
         {
@@ -327,13 +318,15 @@ async def test_missing_resources_return_the_api_error_body(act_as, client: Async
     )
 
 
-async def test_create_assigns_agent_ids_atomically(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_create_assigns_agent_ids_atomically(
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
+) -> None:
     agent_id, agent_name = agent
     db = await get_database()
     act_as(_admin())
     rolled_back_name = f"rollback_{uuid4().hex[:12]}"
     missing_agent = str(uuid4())
-    rejected = await client.post(
+    rejected = await contract_client.post(
         "/api/v1/artifact-types",
         json={
             "name": rolled_back_name,
@@ -364,20 +357,20 @@ async def test_create_assigns_agent_ids_atomically(act_as, client: AsyncClient, 
         ) == 0
     assert await db.get_artifacts(agent_id) == []
 
-    created = await _create(client, agent_ids=[agent_id])
+    created = await _create(contract_client, agent_ids=[agent_id])
     try:
         assert created["agents"] == [{"id": agent_id, "name": agent_name}]
         assert await db.get_artifacts(agent_id) == [created["id"]]
-        assigned = await client.get(f"/api/v1/agents/{agent_id}/artifact-types")
+        assigned = await contract_client.get(f"/api/v1/agents/{agent_id}/artifact-types")
         assert assigned.status_code == 200, assigned.text
         assert [(row["id"], set(row)) for row in assigned.json()] == [(created["id"], _SUMMARY_FIELDS)]
 
-        duplicate = await client.post(
+        duplicate = await contract_client.post(
             "/api/v1/artifact-types",
             json={"name": created["name"], "description": "Same.", "label": "Same", "body": "Same."},
         )
         assert (duplicate.status_code, duplicate.json()["code"]) == (409, "artifact_type_name_taken")
-        repeated_agent = await client.post(
+        repeated_agent = await contract_client.post(
             "/api/v1/artifact-types",
             json={
                 "name": f"repeat_{uuid4().hex[:12]}",
@@ -392,18 +385,18 @@ async def test_create_assigns_agent_ids_atomically(act_as, client: AsyncClient, 
         await _purge(created["id"])
 
 
-async def test_agent_assignment_is_idempotent(act_as, client: AsyncClient, agent: tuple[str, str]) -> None:
+async def test_agent_assignment_is_idempotent(act_as, contract_client: AsyncClient, agent: tuple[str, str]) -> None:
     agent_id, agent_name = agent
     db = await get_database()
     act_as(_admin())
-    created = await _create(client)
+    created = await _create(contract_client)
     path = f"/api/v1/agents/{agent_id}/artifact-types/{created['id']}"
     try:
-        never_assigned = await client.delete(path)
+        never_assigned = await contract_client.delete(path)
         assert (never_assigned.status_code, never_assigned.content) == (204, b"")
 
         for _ in range(2):
-            assigned = await client.put(path)
+            assigned = await contract_client.put(path)
             assert assigned.status_code == 200, assigned.text
             assert set(assigned.json()) == _SUMMARY_FIELDS
             assert (assigned.json()["id"], assigned.json()["agents"]) == (
@@ -413,56 +406,58 @@ async def test_agent_assignment_is_idempotent(act_as, client: AsyncClient, agent
         assert await db.get_artifacts(agent_id) == [created["id"]]
 
         for _ in range(2):
-            removed = await client.delete(path)
+            removed = await contract_client.delete(path)
             assert (removed.status_code, removed.content) == (204, b"")
         assert await db.get_artifacts(agent_id) == []
-        assert (await client.get(f"/api/v1/agents/{agent_id}/artifact-types")).json() == []
+        assert (await contract_client.get(f"/api/v1/agents/{agent_id}/artifact-types")).json() == []
     finally:
         await _purge(created["id"])
 
 
 async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assigned(
-    act_as, client: AsyncClient, agent: tuple[str, str]
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     agent_id, _name = agent
     act_as(_admin())
-    created = await _create(client, agent_ids=[agent_id])
+    created = await _create(contract_client, agent_ids=[agent_id])
     other_agent, _other_name = await _create_agent()
     try:
-        paused = await client.patch(f"/api/v1/artifact-types/{created['id']}", json={"available": False})
+        paused = await contract_client.patch(f"/api/v1/artifact-types/{created['id']}", json={"available": False})
         assert paused.status_code == 200, paused.text
         assert paused.json()["available"] is False
 
-        assert created["id"] not in [row["id"] for row in (await client.get("/api/v1/artifact-types")).json()]
-        assert (await client.get(f"/api/v1/agents/{agent_id}/artifact-types")).json() == []
-        retained = await client.get(f"/api/v1/agents/{agent_id}/artifact-types", params={"include_unavailable": "true"})
+        assert created["id"] not in [row["id"] for row in (await contract_client.get("/api/v1/artifact-types")).json()]
+        assert (await contract_client.get(f"/api/v1/agents/{agent_id}/artifact-types")).json() == []
+        retained = await contract_client.get(
+            f"/api/v1/agents/{agent_id}/artifact-types", params={"include_unavailable": "true"}
+        )
         assert [(row["id"], row["available"]) for row in retained.json()] == [(created["id"], False)]
 
-        blocked = await client.put(f"/api/v1/agents/{other_agent}/artifact-types/{created['id']}")
+        blocked = await contract_client.put(f"/api/v1/agents/{other_agent}/artifact-types/{created['id']}")
         assert (blocked.status_code, blocked.json()["code"]) == (409, "artifact_type_unavailable")
         assert await (await get_database()).get_artifacts(other_agent) == []
 
         # Saved artifacts of a paused type still render, so every caller can read it.
         act_as(_member())
-        member_rows = await client.get(
+        member_rows = await contract_client.get(
             "/api/v1/artifact-types", params={"name": created["name"], "include_unavailable": "true"}
         )
         assert [row["available"] for row in member_rows.json()] == [False]
-        member_detail = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        member_detail = await contract_client.get(f"/api/v1/artifact-types/{created['id']}")
         assert (member_detail.status_code, member_detail.json()["available"]) == (200, False)
     finally:
         await _delete_agent(other_agent)
         await _purge(created["id"])
 
 
-async def test_system_types_accept_only_availability_changes(act_as, client: AsyncClient) -> None:
+async def test_system_types_accept_only_availability_changes(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
-    type_id = await _id_by_name(client, "report")
+    type_id = await _id_by_name(contract_client, "report")
     before = await (await get_database()).get_db_artifact(id=type_id, include_unavailable=True)
     assert before is not None
     try:
         for change in ({"description": "Rewritten."}, {"available": False, "label": "Rewritten"}):
-            rejected = await client.patch(f"/api/v1/artifact-types/{type_id}", json=change)
+            rejected = await contract_client.patch(f"/api/v1/artifact-types/{type_id}", json=change)
             assert (rejected.status_code, rejected.json()) == (
                 409,
                 {
@@ -473,11 +468,11 @@ async def test_system_types_accept_only_availability_changes(act_as, client: Asy
                     "detail": "Artifact type 'report' is a system artifact type; only its availability can change.",
                 },
             )
-        undeletable = await client.delete(f"/api/v1/artifact-types/{type_id}")
+        undeletable = await contract_client.delete(f"/api/v1/artifact-types/{type_id}")
         assert (undeletable.status_code, undeletable.json()["code"]) == (409, "artifact_type_not_editable")
         assert await (await get_database()).get_db_artifact(id=type_id, include_unavailable=True) == before
 
-        paused = await client.patch(f"/api/v1/artifact-types/{type_id}", json={"available": False})
+        paused = await contract_client.patch(f"/api/v1/artifact-types/{type_id}", json={"available": False})
         assert paused.status_code == 200, paused.text
         assert (paused.json()["available"], paused.json()["source"], paused.json()["editable"]) == (
             False,
@@ -485,20 +480,20 @@ async def test_system_types_accept_only_availability_changes(act_as, client: Asy
             False,
         )
     finally:
-        restored = await client.patch(f"/api/v1/artifact-types/{type_id}", json={"available": True})
+        restored = await contract_client.patch(f"/api/v1/artifact-types/{type_id}", json={"available": True})
         assert restored.status_code == 200, restored.text
 
 
 async def test_custom_type_patch_updates_definition_and_availability_then_delete_returns_204(
     act_as,
-    client: AsyncClient,
+    contract_client: AsyncClient,
 ) -> None:
     act_as(_admin())
-    created = await _create(client)
+    created = await _create(contract_client)
     try:
-        empty = await client.patch(f"/api/v1/artifact-types/{created['id']}", json={})
+        empty = await contract_client.patch(f"/api/v1/artifact-types/{created['id']}", json={})
         assert empty.status_code == 422, empty.text
-        updated = await client.patch(
+        updated = await contract_client.patch(
             f"/api/v1/artifact-types/{created['id']}",
             json={"label": "Renamed", "body": "Emit <renamed/>.", "available": False},
         )
@@ -509,34 +504,36 @@ async def test_custom_type_patch_updates_definition_and_availability_then_delete
             False,
         )
 
-        removed = await client.delete(f"/api/v1/artifact-types/{created['id']}")
+        removed = await contract_client.delete(f"/api/v1/artifact-types/{created['id']}")
         assert (removed.status_code, removed.content) == (204, b"")
-        gone = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        gone = await contract_client.get(f"/api/v1/artifact-types/{created['id']}")
         assert (gone.status_code, gone.json()["code"]) == (404, "artifact_type_not_found")
         assert created["id"] not in [
             row["id"]
-            for row in (await client.get("/api/v1/artifact-types", params={"include_unavailable": "true"})).json()
+            for row in (
+                await contract_client.get("/api/v1/artifact-types", params={"include_unavailable": "true"})
+            ).json()
         ]
     finally:
         await _purge(created["id"])
 
 
 async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read_only(
-    act_as, client: AsyncClient, agent: tuple[str, str]
+    act_as, contract_client: AsyncClient, agent: tuple[str, str]
 ) -> None:
     """Saved artifacts of a deleted custom type keep rendering: the list returns it on request, nothing else does."""
     agent_id, _name = agent
     act_as(_admin())
-    created = await _create(client)
+    created = await _create(contract_client)
     try:
         assert created["archived"] is False
-        removed = await client.delete(f"/api/v1/artifact-types/{created['id']}")
+        removed = await contract_client.delete(f"/api/v1/artifact-types/{created['id']}")
         assert removed.status_code == 204, removed.text
 
         params = {"name": created["name"], "include_unavailable": "true"}
-        assert (await client.get("/api/v1/artifact-types", params=params)).json() == []
+        assert (await contract_client.get("/api/v1/artifact-types", params=params)).json() == []
         act_as(_member())
-        archived = await client.get("/api/v1/artifact-types", params={**params, "include_archived": "true"})
+        archived = await contract_client.get("/api/v1/artifact-types", params={**params, "include_archived": "true"})
         assert archived.status_code == 200, archived.text
         [row] = archived.json()
         assert set(row) == _SUMMARY_FIELDS
@@ -555,7 +552,7 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
             ("DELETE", f"/api/v1/artifact-types/{created['id']}", None),
             ("PUT", f"/api/v1/agents/{agent_id}/artifact-types/{created['id']}", None),
         ]:
-            response = await client.request(method, url, json=body)
+            response = await contract_client.request(method, url, json=body)
             assert (response.status_code, response.json()["code"]) == (404, "artifact_type_not_found"), (method, url)
         assert await (await get_database()).get_artifacts(agent_id) == []
     finally:
@@ -563,14 +560,14 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
 
 
 async def test_catalog_mutations_roll_back_when_audit_fails_and_persist_content_free_evidence(
-    act_as, client: AsyncClient, agent: tuple[str, str], monkeypatch
+    act_as, contract_client: AsyncClient, agent: tuple[str, str], monkeypatch
 ) -> None:
     from app.endpoints import artifact_types
 
     act_as(_admin())
     db = await get_database()
     real_audit = artifact_types.record_catalog_mutation
-    created = await _create(client)
+    created = await _create(contract_client)
     resource_id = created["id"]
     agent_id = agent[0]
     base = f"/api/v1/artifact-types/{resource_id}"
@@ -583,7 +580,7 @@ async def test_catalog_mutations_roll_back_when_audit_fails_and_persist_content_
         monkeypatch.setattr(artifact_types, "record_catalog_mutation", audit_unavailable)
         try:
             with pytest.raises(RuntimeError, match="controlled catalog audit outage"):
-                await client.request(method, path, json=payload)
+                await contract_client.request(method, path, json=payload)
         finally:
             monkeypatch.setattr(artifact_types, "record_catalog_mutation", real_audit)
 
@@ -627,13 +624,13 @@ async def test_catalog_mutations_roll_back_when_audit_fails_and_persist_content_
         assert await state() == (created["label"], True, 0)
         await fails_without_audit("PUT", assignment)
         assert await state() == (created["label"], True, 0)
-        assigned = await client.put(assignment)
+        assigned = await contract_client.put(assignment)
         assert assigned.status_code == 200, assigned.text
         await fails_without_audit("DELETE", assignment)
         assert await state() == (created["label"], True, 1)
-        assert (await client.delete(assignment)).status_code == 204
-        assert (await client.patch(base, json={"label": "Updated"})).status_code == 200
-        assert (await client.delete(base)).status_code == 204
+        assert (await contract_client.delete(assignment)).status_code == 204
+        assert (await contract_client.patch(base, json={"label": "Updated"})).status_code == 200
+        assert (await contract_client.delete(base)).status_code == 204
         async with db.async_session_factory() as session:
             events = (
                 await session.execute(

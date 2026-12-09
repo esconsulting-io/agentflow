@@ -17,33 +17,19 @@ import sqlalchemy as sa
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.attachments import save_attachment_metadata
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database", "fresh_database_instance"),
     pytest.mark.integration,
 ]
 
 TENANT = os.getenv("TENANT", "contoso")
 VIEWER_ID = f"auth0|viewer-{uuid.uuid4().hex[:8]}"
 UPLOADER_ID = f"auth0|uploader-{uuid.uuid4().hex[:8]}"
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance():
-    await close_database()
-    yield
 
 
 @pytest.fixture
