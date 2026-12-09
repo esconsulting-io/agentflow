@@ -342,7 +342,6 @@ async def test_real_authorization_helper_returns_404_for_sibling_bound_kb(monkey
             return SimpleNamespace(effective_resource_bindings=[])
 
     monkeypatch.setattr(authorization, "ScopedConfigEffectiveService", _EffectiveService)
-    monkeypatch.setattr(authorization, "_is_tenant_admin", AsyncMock(return_value=True))
     monkeypatch.setattr(authorization, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
 
     with pytest.raises(ApiError) as exc_info:
@@ -378,7 +377,6 @@ async def test_runtime_session_direct_id_enforces_owner_before_public_access(
             )
         ),
     )
-    monkeypatch.setattr(authorization, "_is_tenant_admin", AsyncMock(return_value=True))
     monkeypatch.setattr(authorization, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
 
     with pytest.raises(ApiError) as exc_info:

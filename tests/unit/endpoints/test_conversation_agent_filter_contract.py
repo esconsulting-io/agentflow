@@ -71,7 +71,6 @@ def agent_row(monkeypatch):
     db = SimpleNamespace(async_session_factory=session_factory, get_agent=AsyncMock(return_value=None))
     monkeypatch.setattr(conversations_endpoint, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(catalog_service, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     monkeypatch.setattr(
         conversations_endpoint.ConversationService, "count_conversation_inbox", AsyncMock(return_value=[])
     )

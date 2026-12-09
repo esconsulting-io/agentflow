@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from app.endpoints import shared as shared_module, toolkits as module
@@ -10,6 +8,11 @@ from framework.services.customer_toolkit_service import (
     CustomerToolkitError,
     CustomerToolkitImportResult,
     ImportedToolkitTool,
+)
+from tests.fixtures.principals import authenticated_principal_fixture
+
+_TOOLKIT_ADMIN = authenticated_principal_fixture(
+    user_id="user-1", tenant_name="tenant-a", token_scopes=("agentflow:admin",)
 )
 
 _SAMPLE_SOURCE = """
@@ -90,14 +93,13 @@ async def test_validate_toolkit_maps_source_errors_to_422(monkeypatch: pytest.Mo
     def fake_preview(_source, *, module_name, filename):
         raise CustomerToolkitError("bad source")
 
-    # The admin gate is a route dependency; a direct handler call only meets the deployment feature flag.
-    monkeypatch.setattr(module, "_require_customer_toolkits_enabled", lambda: None)
+    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
     monkeypatch.setattr(module, "preview_customer_toolkit_source", fake_preview)
 
     with pytest.raises(Exception) as exc_info:
         await module.validate_toolkit(
             ToolkitValidateRequest(source=_SAMPLE_SOURCE, module_name="acme-tools"),
-            current_user=SimpleNamespace(),
+            current_user=_TOOLKIT_ADMIN,
         )
 
     assert exc_info.value.status_code == 422
@@ -135,8 +137,7 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
             assert agent_id is None
             invalidated["registry"] = True
 
-    # The admin gate is a route dependency; a direct handler call only meets the deployment feature flag.
-    monkeypatch.setattr(module, "_require_customer_toolkits_enabled", lambda: None)
+    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
     monkeypatch.setattr(module, "import_customer_toolkit", fake_import)
     monkeypatch.setattr(shared_module, "tool_registry", FakeToolRegistry())
     monkeypatch.setattr(shared_module, "get_agent_registry", lambda: FakeRegistry())
@@ -145,7 +146,7 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
         ToolkitImportRequest(
             source=_SAMPLE_SOURCE, module_name="acme-tools", agent_id="agent-main", assign_to_agent=assign_to_agent
         ),
-        current_user=SimpleNamespace(tenant_name="tenant-a", user_id="user-1"),
+        current_user=_TOOLKIT_ADMIN,
     )
 
     assert invalidated["tenant"] is True
@@ -174,15 +175,14 @@ async def test_import_toolkit_survives_invalidation_failures(monkeypatch: pytest
     def unavailable_agent_registry():
         raise RuntimeError("agent registry unavailable")
 
-    # The admin gate is a route dependency; a direct handler call only meets the deployment feature flag.
-    monkeypatch.setattr(module, "_require_customer_toolkits_enabled", lambda: None)
+    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
     monkeypatch.setattr(module, "import_customer_toolkit", fake_import)
     monkeypatch.setattr(shared_module, "tool_registry", FailingToolRegistry())
     monkeypatch.setattr(shared_module, "get_agent_registry", unavailable_agent_registry)
 
     response = await module.import_toolkit(
         ToolkitImportRequest(source=_SAMPLE_SOURCE, module_name="acme-tools", agent_id="agent-main"),
-        current_user=SimpleNamespace(tenant_name="tenant-a", user_id="user-1"),
+        current_user=_TOOLKIT_ADMIN,
     )
 
     assert response["module_name"] == "acme-tools"

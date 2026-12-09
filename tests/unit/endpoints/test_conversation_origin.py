@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock
 from uuid import uuid4
 
 from fastapi import HTTPException, Request
@@ -16,6 +16,7 @@ from app.agent_start_service import (
 )
 import app.endpoints.conversations as conversations_endpoint
 from app.endpoints.conversations import ConversationCreateRequest
+from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_ALL_SCOPE
 from app.endpoints.shared import (
     BaseAgentRequest,
     ConversationAccessPolicy,
@@ -24,6 +25,7 @@ from app.endpoints.shared import (
 )
 from framework.database.base import ConversationData, validate_conversation_origin_type_filter
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE
+from tests.fixtures.principals import authenticated_principal_fixture
 
 
 @pytest.mark.parametrize(
@@ -50,6 +52,16 @@ def test_authoring_origin_metadata_obeys_catalog_limits_before_conversation_crea
         assert error["loc"] == ("origin_metadata", "custom_artifact_authoring", field)
         assert error["type"] == "string_too_long"
         assert error["ctx"] == {"max_length": maximum}
+
+
+_ALICE = authenticated_principal_fixture(user_id="auth0|alice", tenant_name="tenant-good")
+# Holds only the tenant-wide listing scope, so the per-user conversation guard would reject it.
+_TENANT_READER = authenticated_principal_fixture(
+    user_id="svc|tenant-reader",
+    principal_type="machine",
+    tenant_name="tenant-good",
+    token_scopes=(MACHINE_CONVERSATIONS_ALL_SCOPE,),
+)
 
 
 @pytest.fixture(autouse=True)
@@ -303,7 +315,6 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
 
 
 async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -> None:
-    require_user_scope = Mock()
     count_conversation_inbox = AsyncMock(
         return_value={
             "all": 12,
@@ -314,7 +325,6 @@ async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -
             "needs_review": 3,
         }
     )
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", require_user_scope)
     monkeypatch.setattr(
         conversations_endpoint.ConversationService,
         "count_conversation_inbox",
@@ -322,7 +332,7 @@ async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -
     )
 
     response = await conversations_endpoint.count_conversation_inbox(
-        current_user=SimpleNamespace(user_id="auth0|alice"),
+        current_user=_ALICE,
         agent_id=None,
         scope="visible",
         origin_type="user_chat,workflow_chat",
@@ -343,24 +353,22 @@ async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -
         "needs_reply": 2,
         "needs_review": 3,
     }
-    require_user_scope.assert_called_once()
     count_conversation_inbox.assert_awaited_once_with(
-        user_id="auth0|alice",
+        user_id=_ALICE.user_id,
         agent_id=None,
         origin_type="user_chat,workflow_chat",
         context_ref_filter=None,
         exclude_origin_type="workflow_chat",
-        attention_user_id="auth0|alice",
+        attention_user_id=_ALICE.user_id,
         access_level="owner",
         unread=None,
-        viewer_user_id="auth0|alice",
+        viewer_user_id=_ALICE.user_id,
         session=ANY,
     )
 
 
 async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> None:
     count_conversation_inbox = AsyncMock()
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     monkeypatch.setattr(
         conversations_endpoint.ConversationService,
         "count_conversation_inbox",
@@ -369,7 +377,7 @@ async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> No
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
-            current_user=SimpleNamespace(user_id="auth0|alice"),
+            current_user=_ALICE,
             agent_id=None,
             scope="visible",
             origin_type=None,
@@ -389,7 +397,6 @@ async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> No
 
 async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(monkeypatch) -> None:
     count_conversation_inbox = AsyncMock()
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     monkeypatch.setattr(
         conversations_endpoint.ConversationService,
         "count_conversation_inbox",
@@ -398,7 +405,7 @@ async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(mon
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
-            current_user=SimpleNamespace(user_id="auth0|alice"),
+            current_user=_ALICE,
             agent_id=None,
             scope="visible",
             origin_type="user_chat",
@@ -417,7 +424,6 @@ async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(mon
 
 
 async def test_count_conversation_inbox_service_validation_errors_return_400(monkeypatch) -> None:
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     monkeypatch.setattr(
         conversations_endpoint.ConversationService,
         "count_conversation_inbox",
@@ -426,7 +432,7 @@ async def test_count_conversation_inbox_service_validation_errors_return_400(mon
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
-            current_user=SimpleNamespace(user_id="auth0|alice"),
+            current_user=_ALICE,
             agent_id=None,
             scope="visible",
             origin_type=None,
@@ -444,8 +450,6 @@ async def test_count_conversation_inbox_service_validation_errors_return_400(mon
 
 
 async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monkeypatch) -> None:
-    require_tenant_scope = AsyncMock()
-    require_user_scope = Mock()
     count_conversation_inbox = AsyncMock(
         return_value={
             "all": 0,
@@ -456,8 +460,6 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
             "needs_review": 0,
         }
     )
-    monkeypatch.setattr(conversations_endpoint, "_require_tenant_scope_conversation_access", require_tenant_scope)
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", require_user_scope)
     monkeypatch.setattr(
         conversations_endpoint.ConversationService,
         "count_conversation_inbox",
@@ -465,7 +467,7 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
     )
 
     await conversations_endpoint.count_conversation_inbox(
-        current_user=SimpleNamespace(user_id="auth0|alice"),
+        current_user=_TENANT_READER,
         agent_id=None,
         scope="tenant",
         origin_type=None,
@@ -478,18 +480,16 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
         unread=None,
     )
 
-    require_tenant_scope.assert_awaited_once()
-    require_user_scope.assert_not_called()
     count_conversation_inbox.assert_awaited_once_with(
         user_id=None,
         agent_id=None,
         origin_type=None,
         context_ref_filter=None,
         exclude_origin_type="experiment",
-        attention_user_id="auth0|alice",
+        attention_user_id=_TENANT_READER.user_id,
         access_level=None,
         unread=None,
-        viewer_user_id="auth0|alice",
+        viewer_user_id=_TENANT_READER.user_id,
         session=ANY,
     )
 
@@ -508,12 +508,11 @@ def test_conversation_counts_response_rejects_extra_fields() -> None:
 
 
 async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeypatch) -> None:
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations_endpoint.list_all_conversations(
             request=Request({"type": "http", "headers": [], "query_string": b""}),
-            current_user=SimpleNamespace(user_id="auth0|alice"),
+            current_user=_ALICE,
             limit=50,
             cursor=None,
             agent_id=None,
@@ -534,12 +533,11 @@ async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeyp
 
 
 async def test_list_all_conversations_rejects_invalid_excluded_origin_type(monkeypatch) -> None:
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations_endpoint.list_all_conversations(
             request=Request({"type": "http", "headers": [], "query_string": b""}),
-            current_user=SimpleNamespace(user_id="auth0|alice"),
+            current_user=_ALICE,
             limit=50,
             cursor=None,
             agent_id=None,

@@ -8,6 +8,7 @@ import pytest
 from app.endpoints import agents
 from framework.agents import configuration_service as agent_configuration_service
 from framework.llm.reasoning import ReasoningNotSupportedError
+from tests.fixtures.principals import authenticated_principal_fixture
 
 
 class _SessionContext:
@@ -56,16 +57,17 @@ async def test_agent_update_preserves_typed_reasoning_error_from_database_write(
 
 async def test_agent_update_route_preserves_typed_reasoning_error(monkeypatch: pytest.MonkeyPatch) -> None:
     error = ReasoningNotSupportedError("the selected model cannot honor this reasoning intent")
+    admin = authenticated_principal_fixture(
+        user_id="agent-admin", tenant_name="contoso", token_scopes=("agentflow:admin",)
+    )
 
     async def raise_from_update(*_args: object, **_kwargs: object) -> None:
         raise error
 
-    monkeypatch.setattr(agents, "_require_admin", AsyncMock())
     monkeypatch.setattr(agents, "load_assignment_agent", AsyncMock(return_value=SimpleNamespace(id="a", name="A")))
-    monkeypatch.setattr(agents, "_detail", AsyncMock())
     monkeypatch.setattr(agents.AgentConfigurationService, "update_agent", raise_from_update)
 
     with pytest.raises(ReasoningNotSupportedError) as exc_info:
-        await agents.update_agent("a", agents.AgentUpdateRequest(description="Updated"), SimpleNamespace())
+        await agents.update_agent("a", agents.AgentUpdateRequest(description="Updated"), admin)
 
     assert exc_info.value is error

@@ -22,6 +22,12 @@ from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
+_SCOPE_HEADERS = [
+    (b"x-agentflow-scope-provider", b"fabrikam"),
+    (b"x-agentflow-scope-type", b"product"),
+    (b"x-agentflow-scope-id", b"product-a"),
+]
+
 
 @pytest.mark.parametrize("kb_count", [1, 3])
 @pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])
@@ -31,7 +37,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
     product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a")
     path = ScopePath(segments=(ScopeOption(ref=product, display_name="Product A"),))
     selected = AsyncMock(return_value=("fabrikam", path))
-    monkeypatch.setattr(authorization, "_verified_header_scope", selected)
+    monkeypatch.setattr(authorization, "resolve_admin_scope_selection", selected)
     context = BudgetContext(
         provider="fabrikam",
         funderSubject=BudgetSubject(
@@ -49,7 +55,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
         principal = principal.model_copy(
             update={"token_use": RUNTIME_SESSION_TOKEN_USE, "runtime_budget_context": context}
         )
-    request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": _SCOPE_HEADERS})
     observed: list[str] = []
 
     async def provider_search(**_kwargs):
@@ -110,13 +116,13 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
 
 async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        authorization, "_verified_header_scope", AsyncMock(side_effect=HTTPException(403, "Scope denied"))
+        authorization, "resolve_admin_scope_selection", AsyncMock(side_effect=HTTPException(403, "Scope denied"))
     )
     load = AsyncMock()
     monkeypatch.setattr(search, "get_authorized_kb_from_database", load)
     with pytest.raises(HTTPException) as error:
         await search.search_knowledge_base(
-            Request({"type": "http", "headers": []}),
+            Request({"type": "http", "headers": _SCOPE_HEADERS}),
             KBSearchRequest(query="welcome"),
             knowledge_base_id="kb-a",
             current_user=authenticated_principal_fixture(user_id="search-owner", tenant_name="tenant-a"),

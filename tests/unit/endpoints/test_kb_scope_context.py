@@ -324,7 +324,6 @@ async def test_unauthorized_scope_selector_is_rejected_before_kb_lookup(
     rejected_scope = AsyncMock(side_effect=HTTPException(status_code=403, detail="scope forbidden"))
     database_lookup = AsyncMock(side_effect=AssertionError("foreign selector must be rejected before KB lookup"))
     monkeypatch.setattr(authorization_module, "knowledge_base_owner_scope_path", rejected_scope)
-    monkeypatch.setattr(authorization_module, "_is_tenant_admin", AsyncMock(return_value=False))
     monkeypatch.setattr(authorization_module, "load_knowledge_base_for_runtime", database_lookup)
     monkeypatch.setattr(authorization_module, "load_knowledge_base_without_initialization", database_lookup)
 

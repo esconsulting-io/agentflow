@@ -64,7 +64,6 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     selection = AsyncMock(return_value=("external", path))
     monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", selection)
     monkeypatch.setattr(skills, "resolve_admin_scope_selection", selection, raising=False)
-    monkeypatch.setattr(skills, "_require_skill_write", AsyncMock())
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(skills, "_written_skill_detail", AsyncMock(return_value=_detail_response(created)))
     monkeypatch.setattr(skills, "record_catalog_mutation", AsyncMock())
@@ -91,7 +90,6 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
 
 async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):
     db = AsyncMock()
-    monkeypatch.setattr(skills, "_require_skill_write", AsyncMock())
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(
         skills,
@@ -102,7 +100,9 @@ async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):
     with pytest.raises(HTTPException) as denied:
         await skills.create_skill(
             skills.SkillCreateRequest(name="studio-summary", description="Summarize supplied notes"),
-            authenticated_principal_fixture(user_id="admin@example.com", tenant_name="studio"),
+            authenticated_principal_fixture(
+                user_id="admin@example.com", tenant_name="studio", token_scopes=("agentflow:admin",)
+            ),
             http_request=Request({"type": "http", "headers": [(b"x-agentflow-scope-id", b"unauthorized")]}),
         )
     assert denied.value.status_code == 403
