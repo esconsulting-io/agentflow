@@ -18,8 +18,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Path, Security
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
-from sqlalchemy import text
-from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 
 from app.api_errors import ApiError, api_error_content
 from app.conversation_access import require_conversation_access
@@ -49,6 +47,8 @@ from framework.cancellation import (
 )
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
 from framework.database.connection import get_database
+from framework.database.conversation_part_statuses import read_part_statuses
+from framework.database.errors import DATABASE_UNREACHABLE_ERRORS, DatabaseError
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import parse_canonical_principal_id
@@ -458,7 +458,7 @@ async def _cancel_conversation_run(
             stopped = await stop_retained_run(terminal_run, current_user, authority=authority)
         except PermissionError as exc:
             raise ApiError(404, ErrorCode.NOT_FOUND, "The owned terminal run source is no longer available") from exc
-        except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError) as exc:
+        except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
             raise ApiError(
                 503, ErrorCode.SERVICE_UNAVAILABLE, "Retained run cancellation evidence is unavailable"
             ) from exc
@@ -638,22 +638,13 @@ async def _mark_active_execution_children_cancelled(
     if settled_request_ids:
         try:
             async with db.async_session_factory() as session:
-                settled_rows = await session.execute(
-                    text(
-                        "SELECT id, status FROM conversation_parts WHERE conversation_id=:conversation_id "
-                        "AND root_call_id=:root_call_id AND id = ANY(:ids)"
-                    ),
-                    {
-                        "conversation_id": conversation_id,
-                        "root_call_id": root_call_id,
-                        "ids": settled_request_ids,
-                    },
+                settled_statuses = await read_part_statuses(
+                    session, conversation_id=conversation_id, root_call_id=root_call_id, part_ids=settled_request_ids
                 )
-                settled_statuses = {row.id: row.status for row in settled_rows}
             all_children_confirmed = all_children_confirmed and all(
                 settled_statuses.get(part_id) == "cancelled" for part_id in settled_request_ids
             )
-        except (OperationalError, InterfaceError, SQLAlchemyTimeoutError, ConnectionError, TimeoutError) as exc:
+        except (*DATABASE_UNREACHABLE_ERRORS, ConnectionError, TimeoutError) as exc:
             logger.warning(
                 "Child cancellation settlement could not be confirmed",
                 event="cancellation.child_settlement_unavailable",
@@ -872,7 +863,7 @@ async def cancel_all_executions(
         try:
             db = await get_database()
             targets = await db.get_cancelled_call_roots(cancelled_calls)
-        except SQLAlchemyError:
+        except DatabaseError:
             logger.exception("Failed to resolve cancelled calls", event="cancelled_call_lookup_failed")
             all_events_written = False
 
@@ -1147,7 +1138,7 @@ async def prepare_durable_client_request(
         return await prepare_client_request_scope(request.client_call_id)
     except PermissionError as exc:
         raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Client-request execution identity is unavailable.") from exc
-    except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError) as exc:
+    except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
         raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Client-request scope preparation is unavailable.") from exc
 
 
@@ -1168,7 +1159,7 @@ async def cancel_durable_client_request(
         )
     except PermissionError as exc:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Client-request cancellation scope was not found.") from exc
-    except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError) as exc:
+    except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
         raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Client-request cancellation state is unavailable.") from exc
 
 

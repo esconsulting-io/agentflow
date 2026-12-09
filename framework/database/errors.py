@@ -6,13 +6,22 @@ endpoints catch them without importing SQLAlchemy (LAYER-2). ``framework.databas
 
 from typing import TypeAlias
 
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import (
+    IntegrityError,
+    InterfaceError,
+    OperationalError,
+    SQLAlchemyError,
+    TimeoutError as PoolTimeoutError,
+)
 
 DatabaseError: TypeAlias = SQLAlchemyError
 """Any failure raised by the database layer (connection, timeout, SQL or constraint)."""
 
 ConstraintViolation: TypeAlias = IntegrityError
 """A write rejected by a database constraint (unique, foreign key, not-null or check)."""
+
+DATABASE_UNREACHABLE_ERRORS: tuple[type[SQLAlchemyError], ...] = (OperationalError, InterfaceError, PoolTimeoutError)
+"""Failures meaning the database could not be reached or did not answer in time (no SQL or constraint error)."""
 
 
 class DatabaseBusyError(RuntimeError):

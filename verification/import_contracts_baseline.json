@@ -12,7 +12,6 @@
     ],
     "endpoints-no-sqlalchemy": [
       "app.endpoints.artifact_types -> sqlalchemy",
-      "app.endpoints.cancellation -> sqlalchemy",
       "app.endpoints.integration_actions -> sqlalchemy",
       "app.endpoints.tools -> sqlalchemy",
       "app.endpoints.usage -> sqlalchemy"
