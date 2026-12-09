@@ -164,6 +164,9 @@ class EnhancedJSONFormatter(logging.Formatter):
             "level": record.levelname,
             "logger": record.name,
             "message": _sink_redact(record, record.getMessage()),
+            "module": record.module,
+            "function": record.funcName,
+            "line": record.lineno,
         }
 
         conversation_id = getattr(record, "conversation_id", conversation_id_var.get(None))
@@ -296,6 +299,9 @@ class DatadogHandler(logging.Handler):
             "message": _sink_redact(record, record.getMessage()),
             "level": record.levelname,
             "logger": record.name,
+            "module": record.module,
+            "function": record.funcName,
+            "line": record.lineno,
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             "ddsource": "python",
             "service": envvars.DD_SERVICE.get("agentflow"),
@@ -383,10 +389,14 @@ class EnhancedLogger:
     and context tracking capabilities.
     """
 
-    def __init__(self, name: str = "enhanced_logger", level: int = logging.WARNING):
+    def __init__(self, name: str = "enhanced_logger", level: int = logging.WARNING, *, configure: bool = True):
         self.logger = logging.getLogger(name)
         self.name = name
         self.min_level = level
+        if not configure:
+            # A named child (get_logger(name)): no level or handlers of its own, so records propagate to the
+            # framework logger, which filters by its level and owns the console and Datadog handlers.
+            return
         self.logger.setLevel(self.min_level)
 
         if not self.logger.handlers:
@@ -435,7 +445,7 @@ class EnhancedLogger:
         call_id: str | None = None,
     ) -> None:
         """Internal logging method with context."""
-        if level < self.min_level:
+        if not self.logger.isEnabledFor(level):
             return
 
         log_agent = agent or agent_var.get(None)
@@ -459,7 +469,8 @@ class EnhancedLogger:
             safe_message,
             exc_info=_effective_exc_info(exc_info),
             extra=extra_context,
-            stacklevel=2,
+            # 1 is _log, 2 the public method (info, error, ...), 3 the code that called it.
+            stacklevel=3,
         )
 
     def debug(
@@ -652,22 +663,36 @@ class EnhancedLogger:
         )
 
 
-class _LoggerSlot:
-    """The process-wide EnhancedLogger, created by the first ``get_logger`` call."""
+FRAMEWORK_LOGGER_NAME = "agent_framework"
 
-    __slots__ = ("logger",)
+
+class _Loggers:
+    """The framework EnhancedLogger (created by the first ``get_logger`` call) and its named children, by name."""
+
+    __slots__ = ("framework", "named")
 
     def __init__(self) -> None:
-        self.logger: EnhancedLogger | None = None
+        self.framework: EnhancedLogger | None = None
+        self.named: dict[str, EnhancedLogger] = {}
 
 
-_logger_slot = _LoggerSlot()
+_loggers = _Loggers()
 
 
-def get_logger() -> EnhancedLogger:
-    """Returns the singleton EnhancedLogger instance."""
-    logger = _logger_slot.logger
-    if logger is None:
-        logger = _logger_slot.logger = EnhancedLogger("agent_framework", level=logging.INFO)
+def get_logger(name: str | None = None) -> EnhancedLogger:
+    """Return the framework logger, or with ``name`` (pass ``__name__``) its child ``agent_framework.<name>``.
+
+    A child has no handlers or level of its own: its records reach the framework logger's console and Datadog handlers,
+    obey its level (``set_verbosity``), and carry the child's name in the ``logger`` field.
+    """
+    framework = _loggers.framework
+    if framework is None:
+        framework = _loggers.framework = EnhancedLogger(FRAMEWORK_LOGGER_NAME, level=logging.INFO)
         logging.info("EnhancedLogger singleton created.")  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
+    if name is None or name == FRAMEWORK_LOGGER_NAME:
+        return framework
+    logger = _loggers.named.get(name)
+    if logger is None:
+        child = EnhancedLogger(f"{FRAMEWORK_LOGGER_NAME}.{name}", configure=False)
+        logger = _loggers.named.setdefault(name, child)
     return logger

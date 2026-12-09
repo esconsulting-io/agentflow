@@ -1509,7 +1509,9 @@
   },
   "framework.extensions.api.diagnostics.get_logger": {
    "kind": "callable",
-   "params": []
+   "params": [
+    "name:positional_or_keyword?"
+   ]
   },
   "framework.extensions.api.diagnostics.redact_text": {
    "kind": "callable",
