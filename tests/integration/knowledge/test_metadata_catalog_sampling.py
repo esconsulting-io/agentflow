@@ -174,9 +174,25 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
             assert all("secret" not in item for item in metadata)
             return
         if read_kind == "browse":
-            total, docs = await db.fetch_chunk_page(page=1, page_size=count, denied_resource_ids=denied)
+            total, docs = await db.fetch_chunk_page(limit=count, denied_resource_ids=denied)
             assert len(reads) == 2
             assert total == count
+            # Anchored pages walk every visible chunk exactly once, in the single-page SQL order.
+            expected = [doc.id for doc in docs]
+            assert sorted(expected) == sorted(str(uuid.UUID(int=i + 10)) for i in range(count))
+            walked: list[str] = []
+            anchor = None
+            while True:
+                reads.clear()
+                page_total, page = await db.fetch_chunk_page(
+                    limit=400, after_chunk_id=anchor, denied_resource_ids=denied
+                )
+                assert len(reads) == 2 and page_total == count
+                walked.extend(doc.id for doc in page)
+                if len(page) < 400:
+                    break
+                anchor = page[-1].id
+            assert walked == expected
         else:
             ranked_lists = await pgvector_db.search_chunks(
                 [

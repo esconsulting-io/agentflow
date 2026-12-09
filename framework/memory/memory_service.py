@@ -389,7 +389,6 @@ async def list_memories(
     agent_id: str | None = None,
     kind: MemoryKind | None = None,
     limit: int | None = None,
-    offset: int = 0,
     after: MemoryListPosition | None = None,
     partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
@@ -403,7 +402,6 @@ async def list_memories(
             agent_id=agent_id,
             kind=checked_kind,
             limit=limit,
-            offset=offset,
             after=after,
             **_resolved_partition_kwargs(partition),
         )
@@ -678,11 +676,11 @@ async def list_recallable_memories(
     *,
     agent_id: str | None,
     limit: int,
-    offset: int,
+    after: tuple[datetime, str] | None = None,
     partition: MemoryScopePartition | None = None,
 ) -> MemoryListingPage:
-    """One bounded, live page across all active memories this agent can recall for its user."""
+    """One bounded, live page across all active memories this agent can recall for its user, after ``after``."""
     db = await get_database()
     return await db.list_recallable_memories(
-        user_id, agent_id=agent_id, limit=limit, offset=offset, **_resolved_partition_kwargs(partition)
+        user_id, agent_id=agent_id, limit=limit, after=after, **_resolved_partition_kwargs(partition)
     )

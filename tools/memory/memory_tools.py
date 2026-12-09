@@ -9,6 +9,7 @@ from framework import ToolRuntimeContext
 from framework.database.base import MemoryContentConflict
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
+from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
@@ -85,14 +86,11 @@ MemoryQuery = Annotated[
         ),
     ),
 ]
-MemoryOffset = Annotated[
-    int,
-    # PostgreSQL OFFSET accepts a signed bigint.
+MemoryCursor = Annotated[
+    str,
     Field(
-        strict=True,
-        ge=0,
-        le=2**63 - 1,
-        description="Empty-query listing only: copy next_offset from the preceding page; start at 0.",
+        max_length=2048,
+        description="Empty-query listing only: copy next_cursor from the preceding page exactly; omit for the first.",
     ),
 ]
 MemoryId = Annotated[
@@ -336,12 +334,12 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
         "Search the current user's saved memories: facts and preferences stored with save_memory or learned from "
         "past chats. Returns JSON {memories: [{id, content, kind, scope, agent_id?, updated_at, "
         "valid_until?, source_conversation_id?}], "
-        "search, truncated, stored, content_trust, next_offset}, best match first. "
+        "search, truncated, stored, content_trust, next_cursor}, best match first. "
         "Core memories already in your context appear only when they match the query. "
         "search is 'hybrid' (semantic plus keyword), 'list' for an empty "
         "query, or 'none' when no archival memory is stored to search. An empty query lists a bounded page of active "
-        "memories, newest first: keep calling with the returned next_offset until it is null. Offset pages reflect "
-        "live memory; concurrent changes can shift rows, so restart at 0 if the store changes while listing. "
+        "memories, newest first: keep calling with the returned next_cursor until it is null. Each page continues "
+        "after the previous page's last memory; a memory edited while listing moves to the front and is not repeated. "
         "For search, truncated=true means more matches exist; narrow the query or list pages with an empty query. "
         "Large individual pages use the framework's cached-result paging. "
         "stored=false means no active memories exist in your scope. When semantic search is "
@@ -356,26 +354,37 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
     group="Memory",
     icon="sparkles",
 )
-async def recall_memory(query: MemoryQuery = "", offset: MemoryOffset = 0, *, runtime: ToolRuntimeContext) -> str:
+async def recall_memory(query: MemoryQuery = "", cursor: MemoryCursor = "", *, runtime: ToolRuntimeContext) -> str:
     user_id = require_runtime_user_id(runtime, "recall_memory")
     agent_id = runtime.identity.agent_id
     policy = runtime.memory_policy
     if policy is None:
         _raise_memory_error("recall_memory", "MISSING_CONTEXT", "recall_memory requires the run's memory policy.")
     listing = not query.strip()
-    if not listing and offset != 0:
+    if not listing and cursor:
         _raise_memory_error(
-            "recall_memory", "VALIDATION_ERROR", "offset is only supported with an empty listing query."
+            "recall_memory", "VALIDATION_ERROR", "cursor is only supported with an empty listing query."
         )
+    cursor_context = listing_context(listing="recall_memory", user=user_id, agent=agent_id)
+    after = None
+    if cursor:
+        try:
+            after = decode_timestamp_cursor(cursor, context=cursor_context, field="updated_at")
+        except ValueError:
+            _raise_memory_error(
+                "recall_memory", "VALIDATION_ERROR", "cursor must be the exact next_cursor of the preceding page."
+            )
     try:
         if listing:
-            page = await list_recallable_memories(
-                user_id, agent_id=agent_id, limit=policy.archival_limit, offset=offset
-            )
+            page = await list_recallable_memories(user_id, agent_id=agent_id, limit=policy.archival_limit, after=after)
             ranked = page.matches
             search: RecallSearch = "list"
-            next_offset = page.next_offset
-            truncated = next_offset is not None
+            next_cursor = (
+                encode_timestamp_cursor(*page.next_after, context=cursor_context, field="updated_at")
+                if page.next_after is not None
+                else None
+            )
+            truncated = next_cursor is not None
             stored = page.stored
         else:
             # A sibling failure cancels the other task, so a storage error stops a paid embedding in flight.
@@ -391,7 +400,7 @@ async def recall_memory(query: MemoryQuery = "", offset: MemoryOffset = 0, *, ru
             truncated = len(archival_matches) > policy.archival_limit
             search = archival.search if archival is not None else "none"
             ranked = [*archival_matches[: policy.archival_limit], *core.matches]
-            next_offset = None
+            next_cursor = None
             stored = archival is not None or core.stored
         accessible_sources = await accessible_memory_sources(
             user_id, [match.source_conversation_id for match in ranked]
@@ -416,7 +425,7 @@ async def recall_memory(query: MemoryQuery = "", offset: MemoryOffset = 0, *, ru
             "search": search,
             "truncated": truncated,
             "stored": stored,
-            "next_offset": next_offset,
+            "next_cursor": next_cursor,
             "content_trust": STORED_USER_DATA,
         },
         separators=(",", ":"),

@@ -77,10 +77,13 @@ class CoreRecall:
 
 @dataclass(frozen=True, kw_only=True)
 class MemoryListingPage:
-    """One bounded page of active memories visible to the current agent, across both kinds."""
+    """One bounded page of active memories visible to the current agent, across both kinds.
+
+    ``next_after`` is the (updated_at, id) of the page's last match when more follow; pass it back as ``after``.
+    """
 
     matches: list[MemoryRecallMatch]
-    next_offset: int | None
+    next_after: tuple[datetime, str] | None
     stored: bool
 
 

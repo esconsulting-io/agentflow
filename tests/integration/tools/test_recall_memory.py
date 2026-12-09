@@ -20,12 +20,12 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="module"),
 ]
 
-_ENVELOPE_KEYS = {"memories", "search", "truncated", "stored", "content_trust", "next_offset"}
+_ENVELOPE_KEYS = {"memories", "search", "truncated", "stored", "content_trust", "next_cursor"}
 
 
-async def _recall(tenant: Tenant, query: str, *, offset: int = 0, **run_options: Any) -> dict[str, Any]:
+async def _recall(tenant: Tenant, query: str, *, cursor: str = "", **run_options: Any) -> dict[str, Any]:
     envelope = json.loads(
-        tool_result(await tenant.run(recall_memory, {"query": query, "offset": offset}, **run_options))
+        tool_result(await tenant.run(recall_memory, {"query": query, "cursor": cursor}, **run_options))
     )
     assert set(envelope) == _ENVELOPE_KEYS
     assert envelope["content_trust"] == "stored_user_data"
@@ -80,7 +80,7 @@ async def test_unrelated_query_returns_nothing_under_the_policy_floor(tenant: Te
         "truncated": False,
         "stored": True,
         "content_trust": "stored_user_data",
-        "next_offset": None,
+        "next_cursor": None,
     }
 
     unfloored = await _recall(tenant, "photosynthesis chlorophyll", memory_policy=MemoryPolicy(min_score=0.0))
@@ -130,7 +130,7 @@ async def test_empty_store_reports_nothing_stored_without_embedding(tenant: Tena
         "truncated": False,
         "stored": False,
         "content_trust": "stored_user_data",
-        "next_offset": None,
+        "next_cursor": None,
     }
     assert tenant.provider.requests == []
 
@@ -162,24 +162,43 @@ async def test_listing_empty_page_preserves_store_presence_without_embedding(ten
         scope="agent",
         agent_id=RealTestDataFactory.create_unique_id("other-agent"),
     )
-    empty = await _recall(tenant, "", offset=999)
-    assert (empty["memories"], empty["stored"], empty["next_offset"]) == ([], False, None)
+    empty = await _recall(tenant, "")
+    assert (empty["memories"], empty["stored"], empty["next_cursor"]) == ([], False, None)
+    newer = await tenant.seed_memory("A newer stored preference.", kind="core")
+    older = await tenant.seed_memory("An older stored preference.", kind="core", updated_at=datetime(2020, 1, 1))
+    one_per_page = {"memory_policy": MemoryPolicy(archival_limit=1)}
+    first = await _recall(tenant, "", **one_per_page)
+    assert ([m["id"] for m in first["memories"]], first["truncated"]) == ([newer], True)
+    second = await _recall(tenant, "", cursor=first["next_cursor"], **one_per_page)
+    assert ([m["id"] for m in second["memories"]], second["next_cursor"]) == ([older], None)
+    # A continuation past every remaining row still reports that memories are stored.
+    await tenant.sql("DELETE FROM memories WHERE id = CAST(:id AS uuid)", {"id": older})
+    past_end = await _recall(tenant, "", cursor=first["next_cursor"], **one_per_page)
+    assert (past_end["memories"], past_end["stored"], past_end["next_cursor"]) == ([], True, None)
+    assert tenant.provider.requests == []
+
+
+@pytest.mark.parametrize(
+    ("cursor", "error_type"),
+    [
+        (1, "ToolValidationError"),
+        (None, "ToolValidationError"),
+        ("x" * 2049, "ToolValidationError"),
+        ("not-a-cursor", "VALIDATION_ERROR"),
+    ],
+)
+async def test_listing_rejects_malformed_cursors_before_provider_work(
+    tenant: Tenant, cursor: Any, error_type: str
+) -> None:
     await tenant.seed_memory("A stored preference.", kind="core")
-    past_end = await _recall(tenant, "", offset=999)
-    assert (past_end["memories"], past_end["stored"], past_end["next_offset"]) == ([], True, None)
+    rejected = tool_error(await tenant.run(recall_memory, {"query": "", "cursor": cursor}))
+    assert (rejected["error_type"], rejected["retryable"]) == (error_type, False)
     assert tenant.provider.requests == []
 
 
-@pytest.mark.parametrize("offset", [-1, True, 1.5, "1", None, 2**63])
-async def test_listing_rejects_malformed_offsets_before_provider_work(tenant: Tenant, offset: Any) -> None:
-    rejected = tool_error(await tenant.run(recall_memory, {"query": "", "offset": offset}))
-    assert (rejected["error_type"], rejected["retryable"]) == ("ToolValidationError", False)
-    assert tenant.provider.requests == []
-
-
-async def test_search_rejects_listing_offsets_before_provider_work(tenant: Tenant) -> None:
+async def test_search_rejects_listing_cursors_before_provider_work(tenant: Tenant) -> None:
     await tenant.seed_memory("Project Heronfield is current.")
-    rejected = tool_error(await tenant.run(recall_memory, {"query": "Heronfield", "offset": 1}))
+    rejected = tool_error(await tenant.run(recall_memory, {"query": "Heronfield", "cursor": "abc"}))
     assert (rejected["error_type"], rejected["retryable"]) == ("VALIDATION_ERROR", False)
     assert tenant.provider.requests == []
 

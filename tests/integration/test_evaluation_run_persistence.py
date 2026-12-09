@@ -1071,7 +1071,7 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
 
     async def costs() -> tuple:
         report = (await EvaluationRunService.get_reports([await EvaluationRunService.get_run(run_id=run_id)]))[run_id]
-        listed_runs, _total = await EvaluationRunService.list_runs(limit=50, offset=0)
+        listed_runs, _total = await EvaluationRunService.list_runs(limit=50)
         (listed,) = [item for item in listed_runs if item.id == run_id]
         return tuple(
             (metric.status, metric.value, metric.denominator, metric.covered_attempts, metric.total_attempts)
@@ -1119,7 +1119,7 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(pro
 
     try:
         # The list is tenant-wide, so rows other tests left in this tenant stay in the total.
-        _, runs_before = await EvaluationRunService.list_runs(limit=1, offset=0)
+        _, runs_before = await EvaluationRunService.list_runs(limit=1)
         question_set_id = await EvaluationRunService.create_question_set(
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
@@ -1163,13 +1163,13 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(pro
         assert database.engine is not None
         event.listen(database.engine.sync_engine, "before_cursor_execute", count_queries)
         listener_installed = True
-        await EvaluationRunService.list_runs(limit=1, offset=0)
+        await EvaluationRunService.list_runs(limit=1)
         assert query_count == 3
         # A materialized attempts CTE hides the attempt tables' statistics from the ledger lookups, and the planner
         # then scans the tenant's whole ledger.
         assert sum("WITH evaluation_attempts AS NOT MATERIALIZED" in statement for statement in statements) == 1
         query_count = 0
-        runs, total = await EvaluationRunService.list_runs(limit=50, offset=0)
+        runs, total = await EvaluationRunService.list_runs(limit=50)
 
         assert total == runs_before + 2
         assert [(run.created_at, run.id) for run in runs] == sorted(

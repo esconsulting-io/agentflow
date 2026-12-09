@@ -122,11 +122,12 @@ class KnowledgeBaseContentPage(BaseModel):
 
     chunks: list[KnowledgeBaseSearchDocumentResponse]
     total_chunks: int
-    page: int
+    page: int = Field(1, description="Deprecated; always 1. Use next_cursor.")
     page_size: int
     total_pages: int
     has_next: bool
     has_previous: bool
+    next_cursor: str | None
     filter: KnowledgeBaseContentFilter
 
 

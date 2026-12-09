@@ -90,6 +90,7 @@ async def _listed_question_sets(tenant: str, user_id: str) -> list[tuple[str, st
         response = await list_evaluation_question_sets(
             limit=50,
             offset=0,
+            cursor=None,
             current_user=authenticated_principal_fixture(user_id=user_id, tenant_name=tenant),
         )
     return [(item.id, item.source, item.excluded_scenario_count) for item in response.question_sets]

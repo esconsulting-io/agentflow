@@ -1455,18 +1455,19 @@ class EvaluationRunService:
             )
 
     @staticmethod
-    async def list_question_sets(*, limit: int, offset: int) -> tuple[list[EvaluationQuestionSet], int]:
+    async def list_question_sets(
+        *, limit: int, after: tuple[datetime, str] | None = None
+    ) -> tuple[list[EvaluationQuestionSet], int]:
         database = await get_database()
+        statement = select(EvaluationQuestionSet).options(selectinload(EvaluationQuestionSet.questions))
+        if after is not None:
+            statement = statement.where(tuple_(EvaluationQuestionSet.updated_at, EvaluationQuestionSet.id) < after)
+        statement = statement.order_by(EvaluationQuestionSet.updated_at.desc(), EvaluationQuestionSet.id.desc()).limit(
+            limit
+        )
         async with database.async_session_factory() as session:
             total = int(await session.scalar(select(func.count()).select_from(EvaluationQuestionSet)) or 0)
-            result = await session.scalars(
-                select(EvaluationQuestionSet)
-                .options(selectinload(EvaluationQuestionSet.questions))
-                .order_by(EvaluationQuestionSet.updated_at.desc(), EvaluationQuestionSet.id.desc())
-                .limit(limit)
-                .offset(offset)
-            )
-            return list(result), total
+            return list(await session.scalars(statement)), total
 
     @staticmethod
     async def page_question_sets(
@@ -2799,7 +2800,7 @@ class EvaluationRunService:
 
     @staticmethod
     async def list_runs(
-        *, limit: int, offset: int = 0, after: tuple[datetime, str] | None = None, include_total: bool = True
+        *, limit: int, after: tuple[datetime, str] | None = None, include_total: bool = True
     ) -> tuple[list[EvaluationRunListItem], int]:
         database = await get_database()
         async with database.async_session_factory() as session:
@@ -2832,7 +2833,6 @@ class EvaluationRunService:
                 .where(page_filter)
                 .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .limit(limit)
-                .offset(offset)
                 .cte("evaluation_run_page")
             )
             question_summary = (

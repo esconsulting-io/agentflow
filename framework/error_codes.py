@@ -328,6 +328,11 @@ class ErrorCode(StrEnum):
         "evals",
         "The Idempotency-Key header is malformed, for example with surrounding whitespace.",
     )
+    INVALID_LISTING_CURSOR = (
+        "invalid_listing_cursor",
+        "core",
+        "A listing cursor is malformed or was issued for another listing, filter set or caller.",
+    )
     INVALID_SOURCE_CURSOR = "invalid_source_cursor", "knowledge_bases", "Example message: Use an exact cursor."
     INVALID_SOURCE_ID = "invalid_source_id", "knowledge_bases", "Example message: Use the exact source identifier."
     INVALID_SOURCE_REPLACEMENT = (

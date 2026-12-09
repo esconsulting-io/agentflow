@@ -16,6 +16,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.requests import Request
+from starlette.responses import Response
 
 from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
 from framework.database import connection as database_connection
@@ -216,10 +217,10 @@ async def test_omitted_scope_catalog_and_assignments_exclude_owned_knowledge_bas
             request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "state": {}})
             catalog = await kb_catalog.list_knowledge_bases(
                 request=request,
+                response=Response(),
                 current_user=principal,
                 include_unavailable=False,
                 limit=100,
-                offset=0,
                 search=None,
             )
             assert [item.id for item in catalog] == [legacy_id]

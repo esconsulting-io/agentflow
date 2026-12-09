@@ -878,7 +878,6 @@ class _MemoryMixin(SessionHost):
         agent_id: str | None = None,
         kind: str | None = None,
         limit: int | None = None,
-        offset: int = 0,
         after: MemoryListPosition | None = None,
         scope_partition_key: str | None = None,
         session: AsyncSession | None = None,
@@ -907,8 +906,6 @@ class _MemoryMixin(SessionHost):
                     )
                 )
                 if after is not None:
-                    if offset:
-                        raise ValueError("after and a nonzero offset cannot be combined")
                     stmt = stmt.where(
                         tuple_(kind_rank, scope_rank, Memory.updated_at, Memory.id)
                         < tuple_(
@@ -918,8 +915,6 @@ class _MemoryMixin(SessionHost):
                             uuid.UUID(after.id),
                         )
                     )
-                if offset:
-                    stmt = stmt.offset(offset)
                 if limit is not None:
                     stmt = stmt.limit(limit)
                 result = await scoped.execute(stmt)
@@ -1354,44 +1349,49 @@ class _MemoryMixin(SessionHost):
         *,
         agent_id: str | None,
         limit: int,
-        offset: int,
+        after: tuple[datetime, str] | None = None,
         scope_partition_key: str | None = None,
         session: AsyncSession | None = None,
     ) -> MemoryListingPage:
-        """Page active user/agent memories by updated_at DESC, id DESC; offsets reflect the current live store."""
-        if limit <= 0 or offset < 0:
-            raise ValueError("memory listing requires a positive limit and nonnegative offset")
-        parameters = {
+        """Page active user/agent memories by updated_at DESC, id DESC, strictly after the ``after`` position."""
+        if limit <= 0:
+            raise ValueError("memory listing requires a positive limit")
+        parameters: dict[str, object] = {
             "user_id": user_id,
             "agent_id": agent_id,
             "scope_partition_key": scope_partition_key,
             "limit": limit + 1,
-            "offset": offset,
         }
+        seek = ""
+        if after is not None:
+            seek = "AND (updated_at, id) < (:after_updated_at, CAST(:after_id AS uuid))"
+            parameters["after_updated_at"], parameters["after_id"] = after
         async with session_scope(self, session) as scoped:
             result = await scoped.execute(
                 text(f"""
                     SELECT id::text AS id, scope, agent_id, kind, content, source_conversation_id,
                            valid_until, updated_at, 1.0 AS score
                     FROM memories
-                    WHERE {_recall_scope_filter()}
+                    WHERE {_recall_scope_filter()} {seek}
                     ORDER BY updated_at DESC, id DESC
-                    LIMIT :limit OFFSET :offset
-                """),  # noqa: S608  # QRY-5[sql-builder]: _recall_scope_filter() returns fixed SQL; values are bind params
+                    LIMIT :limit
+                """),  # noqa: S608  # QRY-5[sql-builder]: _recall_scope_filter() and seek are fixed SQL; values are bind params
                 parameters,
             )
-            matches = [_recall_match(row) for row in result.mappings().all()]
+            rows = list(result.mappings().all())
+            matches = [_recall_match(row) for row in rows]
             stored = bool(matches)
-            if not matches and offset:
+            if not matches and after is not None:
                 stored = (
                     await scoped.execute(
                         text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_recall_scope_filter()})"),  # noqa: S608  # QRY-5[sql-builder]: fixed SQL from _recall_scope_filter()
                         parameters,
                     )
                 ).scalar_one()
+        last = rows[limit - 1] if len(rows) > limit else None
         return MemoryListingPage(
             matches=matches[:limit],
-            next_offset=offset + limit if len(matches) > limit else None,
+            next_after=(last["updated_at"], last["id"]) if last is not None else None,
             stored=stored,
         )
 

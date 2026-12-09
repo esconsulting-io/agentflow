@@ -1,10 +1,11 @@
 from collections.abc import Sequence
+from datetime import timezone
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, Query, Request
+from fastapi import Depends, Query, Request, Response
 
-from app.api_errors import api_error_responses
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
 from app.endpoints.knowledge_bases.authorization import (
@@ -20,6 +21,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
 from framework.database.connection import get_database
 from framework.database.session import DbRow
+from framework.error_codes import ErrorCode
 from framework.knowledge.access_policy import can_write_knowledge_base
 from framework.knowledge.kb_catalog_reads import read_catalog_rows
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -28,6 +30,7 @@ from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
     owner_scope_from_columns,
 )
+from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 
@@ -38,10 +41,11 @@ _KB_ADMIN_DETAIL = "Tenant admin permission required for this knowledge base ope
     "",
     summary="List knowledge bases",
     response_model=list[KnowledgeBaseSummary],
-    responses=api_error_responses(403),
+    responses=api_error_responses(400, 403),
 )
 async def list_knowledge_bases(
     request: Request,
+    response: Response,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
     include_unavailable: Annotated[bool, Query(description="Include unavailable knowledge bases")] = False,
     management_view: Annotated[
@@ -58,9 +62,25 @@ async def list_knowledge_bases(
         str | None, Query(max_length=255, description="Substring of the name or description, case-insensitive")
     ] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=0, description="Deprecated; use cursor-based pagination.")] = 0,
+    cursor: Annotated[
+        str | None,
+        Query(min_length=1, max_length=2048, description="The X-Next-Cursor header of the previous page"),
+    ] = None,
 ) -> list[KnowledgeBaseSummary]:
+    """Newest first; when more rows follow, the ``X-Next-Cursor`` response header holds the next page's cursor."""
     access = await knowledge_base_catalog_access(request, current_user, include_unavailable=include_unavailable)
+    context = listing_context(
+        listing="knowledge_bases",
+        tenant=current_user.tenant_name,
+        caller=current_user.user_id,
+        access_sql=access.sql,
+        access_params=access.params,
+        include_unavailable=include_unavailable,
+        management_view=management_view,
+        name=name,
+        search=search,
+    )
     db = await get_database()
     async with db.async_session_factory() as session:
         where_clause = (
@@ -68,7 +88,7 @@ async def list_knowledge_bases(
             if management_view
             else "WHERE k.is_active = true"
         )
-        params: dict[str, object] = {**access.params, "limit": limit, "offset": offset}
+        params: dict[str, object] = {**access.params, "limit": limit + 1}
         if not include_unavailable and not (management_view and access.is_tenant_admin):
             if management_view:
                 where_clause += " AND (k.available = true OR k.created_by_user_id = :catalog_user_id)"
@@ -86,7 +106,23 @@ async def list_knowledge_bases(
             escaped_search = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             where_clause += " AND (k.name ILIKE :search OR k.description ILIKE :search)"
             params["search"] = f"%{escaped_search}%"
+        if cursor is not None:
+            try:
+                after_created_at, after_id = decode_timestamp_cursor(cursor, context=context, field="created_at")
+            except ValueError as exc:
+                raise ApiError(
+                    400, ErrorCode.INVALID_LISTING_CURSOR, "Use the exact X-Next-Cursor returned for this listing."
+                ) from exc
+            where_clause += " AND (k.created_at, k.id) < (:after_created_at, CAST(:after_id AS uuid))"
+            params["after_created_at"] = after_created_at.replace(tzinfo=timezone.utc)
+            params["after_id"] = after_id
         rows = await read_catalog_rows(session, where_clause=where_clause, params=params)
+    if len(rows) > limit:
+        rows = rows[:limit]
+        last = rows[-1]
+        response.headers["X-Next-Cursor"] = encode_timestamp_cursor(
+            last["created_at"], last["id"], context=context, field="created_at"
+        )
 
     summaries = await knowledge_base_summaries(
         rows,
@@ -239,7 +275,6 @@ async def authorized_knowledge_base_detail(
             params={
                 "kb_id": kb.id,
                 "limit": 1,
-                "offset": 0,
                 "denied_files": denied_managed_file_identifiers(current_user),
             },
             include_stats=True,

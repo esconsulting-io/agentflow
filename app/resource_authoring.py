@@ -57,13 +57,13 @@ async def _read(kind: ResourceType, resource_id: str | None, principal: Authenti
             case "knowledge_base":
                 result = await kb_read.list_knowledge_bases(
                     _request(),
+                    Response(),
                     principal,
                     include_unavailable=True,
                     management_view=True,
                     name=None,
                     search=None,
                     limit=100,
-                    offset=0,
                 )
         return _json(result)
     match kind:

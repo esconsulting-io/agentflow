@@ -3,10 +3,11 @@
 from datetime import datetime, timedelta, timezone
 import uuid
 
-from fastapi import Request
+from fastapi import Request, Response
 import pytest
 import sqlalchemy as sa
 
+from app.api_errors import ApiError
 import app.endpoints.knowledge_bases.list_get as endpoint
 from framework.database.base import DatabaseConfig
 from framework.database.migration_models import KnowledgeBaseModel
@@ -85,13 +86,20 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
             token_scopes=[],
         )
         request = Request({"type": "http", "headers": []})
+        first_response = Response()
+        first = await endpoint.list_knowledge_bases(
+            request, first_response, principal, include_unavailable=False, limit=1, search=prefix
+        )
+        assert [row.id for row in first] == [str(ids[0])]
+        captured.clear()
         result = await endpoint.list_knowledge_bases(
             request,
+            Response(),
             principal,
             include_unavailable=False,
             limit=2,
-            offset=1,
             search=prefix,
+            cursor=first_response.headers["X-Next-Cursor"],
         )
         assert [row.id for row in result] == [str(ids[1]), str(ids[2])]
         assert all(row.chunk_count == 300 and row.document_count == 2 for row in result)
@@ -110,16 +118,20 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
             )
             return own + sum(chunk_rows(child) for child in node.get("Plans", []))
 
-        assert chunk_rows(plan) <= 600
-        empty = await endpoint.list_knowledge_bases(
-            request,
-            principal,
-            include_unavailable=False,
-            limit=2,
-            offset=100,
-            search=prefix,
-        )
-        assert empty == []
+        # Chunk reads stay bounded by the page (2 rows) plus its one look-ahead row, not by the catalog.
+        assert chunk_rows(plan) <= 3 * 300
+        # The cursor is bound to its listing: another search cannot replay it.
+        with pytest.raises(ApiError) as mismatched:
+            await endpoint.list_knowledge_bases(
+                request,
+                Response(),
+                principal,
+                include_unavailable=False,
+                limit=2,
+                search=f"{prefix}-0",
+                cursor=first_response.headers["X-Next-Cursor"],
+            )
+        assert mismatched.value.status_code == 400
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
         async with db.async_session_factory() as session:
@@ -180,13 +192,17 @@ async def test_kb_pages_with_tied_created_at_are_stable_and_disjoint(
 
         async def traverse(limit: int) -> list[str]:
             seen: list[str] = []
-            for offset in range(0, len(ids) + limit, limit):
+            cursor: str | None = None
+            while True:
+                response = Response()
                 page = await endpoint.list_knowledge_bases(
-                    request, principal, include_unavailable=False, limit=limit, offset=offset, search=prefix
+                    request, response, principal, include_unavailable=False, limit=limit, search=prefix, cursor=cursor
                 )
                 assert all(row.chunk_count == 4 and row.document_count == 2 for row in page)
                 seen.extend(row.id for row in page)
-            return seen
+                cursor = response.headers.get("X-Next-Cursor")
+                if cursor is None:
+                    return seen
 
         expected = [str(id_) for id_ in sorted(ids, reverse=True)]
         for limit in (2, 4, len(ids)):

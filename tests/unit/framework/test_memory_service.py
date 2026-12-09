@@ -170,7 +170,6 @@ async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition()
         agent_id=None,
         kind=None,
         limit=None,
-        offset=0,
         after=None,
         scope_partition_key=None,
     )

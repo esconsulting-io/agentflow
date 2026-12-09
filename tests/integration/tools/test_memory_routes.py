@@ -262,7 +262,6 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
     for params in (
         {"scope": "user", "after": cursor},
         {"scope": "all", "kind": "core", "after": cursor},
-        {"scope": "all", "offset": 1, "after": cursor},
         {"scope": "all", "after": cursor + "="},
     ):
         rejected = await client.get("/api/v1/memories", params=params)
@@ -299,8 +298,9 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
         remaining.extend(row["id"] for row in page["memories"])
         cursor = page["next_cursor"]
     assert remaining == expected[3:]
-    offset = (await client.get("/api/v1/memories", params={"scope": "all", "offset": 1, "limit": 2})).json()
-    assert offset["offset"] == 1 and len(offset["memories"]) == 2
+    # Offsets are retired: a client still skipping rows gets a validation error, not page one again.
+    skipped = await client.get("/api/v1/memories", params={"scope": "all", "offset": 1, "limit": 2})
+    assert skipped.status_code == 422, skipped.text
 
 
 async def test_memory_cursor_seek_avoids_deep_offset_scan_with_matching_index(tenant: Tenant):

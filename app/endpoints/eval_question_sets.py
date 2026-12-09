@@ -108,6 +108,7 @@ class EvaluationQuestionSetListResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool
+    next_cursor: str | None = Field(default=None, description="Continue the listing; null on the last page.")
     supports_idempotent_create: bool = Field(
         default=True, description="Clients can send Idempotency-Key when creating a question set."
     )

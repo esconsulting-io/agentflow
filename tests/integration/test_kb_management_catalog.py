@@ -329,10 +329,10 @@ async def test_provisional_kb_is_absent_from_management_reads_and_mutations(sour
 
 
 @pytest.mark.parametrize("literal", ["%", "_", "\\"])
-async def test_catalog_search_matches_literal_text_and_applies_offset(
+async def test_catalog_search_matches_literal_text_and_pages_by_cursor(
     source_kb, catalog_owner, processing_tenant, literal
 ):
-    """Search punctuation cannot match a different KB, and the database must apply the requested page offset."""
+    """Search punctuation cannot match a different KB; the last page carries no cursor and offsets are rejected."""
     kb, _database = source_kb
     needle = f"Supplier{literal}renewal"
     decoy = make_knowledge_base(
@@ -347,11 +347,12 @@ async def test_catalog_search_matches_literal_text_and_applies_offset(
                 sa.text("UPDATE knowledge_bases SET name=:name WHERE id=:id"), {"name": needle, "id": UUID(kb.id)}
             )
             await session.commit()
-        first = await _request(catalog_owner, "GET", params={"search": needle, "limit": 1, "offset": 0})
+        first = await _request(catalog_owner, "GET", params={"search": needle, "limit": 1})
         assert first.status_code == 200, first.text
         assert [(row["id"], row["name"]) for row in first.json()] == [(kb.id, needle)]
-        after = await _request(catalog_owner, "GET", params={"search": needle, "limit": 1, "offset": 1})
-        assert after.status_code == 200 and after.json() == []
+        assert "x-next-cursor" not in first.headers
+        skipped = await _request(catalog_owner, "GET", params={"search": needle, "limit": 1, "offset": 1})
+        assert skipped.status_code == 422, skipped.text
     finally:
         async with get_async_session() as session:
             await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id=:id"), {"id": UUID(decoy.id)})

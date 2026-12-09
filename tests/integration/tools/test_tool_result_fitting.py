@@ -271,12 +271,12 @@ async def test_bounded_memory_listing_pages_back_every_authorized_fact():
     event.listen(database.engine.sync_engine, "after_cursor_execute", capture_rows)
     try:
         memories = []
-        offset = 0
+        cursor = ""
         fitted_pages = 0
         while True:
             async with _executed(
                 tool=recall_memory.get(),
-                arguments={"offset": offset},
+                arguments={"cursor": cursor},
                 request_context=RuntimeContext(memory_enabled=True, memory_policy=MemoryPolicy(archival_limit=1)),
             ) as executed:
                 fitted = json.loads(executed.fitted())
@@ -290,12 +290,11 @@ async def test_bounded_memory_listing_pages_back_every_authorized_fact():
             assert recovered["search"] == "list" and recovered["stored"] is True
             assert len(recovered["memories"]) == 1
             memories.extend(recovered["memories"])
-            following = recovered["next_offset"]
+            following = recovered["next_cursor"]
             assert recovered["truncated"] is (following is not None)
             if following is None:
                 break
-            assert following == offset + 1
-            offset = following
+            cursor = following
         assert fitted_pages == 1
         assert {memory["id"] for memory in memories} == {row.id for row in [*rows, agent_row]}
         assert len(memories) == 13

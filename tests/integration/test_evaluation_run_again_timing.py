@@ -198,7 +198,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
                     request_overrides={},
                 )
             )
-        listed, _ = await EvaluationRunService.list_runs(limit=100, offset=0)
+        listed, _ = await EvaluationRunService.list_runs(limit=100)
         summary = next(item for item in listed if item.id == source_id)
         assert summary.candidate_attempt_count == 1
         assert summary.completed_candidate_attempt_count == 0

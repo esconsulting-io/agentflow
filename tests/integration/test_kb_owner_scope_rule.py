@@ -16,6 +16,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.requests import Request
+from starlette.responses import Response
 
 from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
 from framework.context.tool_context import clear_context, set_auth_principal
@@ -173,10 +174,10 @@ async def test_root_owned_kbs_become_tenant_wide_and_every_caller_keeps_its_read
                 principal = _principal(path)
                 listed = await kb_catalog.list_knowledge_bases(
                     request=_request(),
+                    response=Response(),
                     current_user=principal,
                     include_unavailable=False,
                     limit=100,
-                    offset=0,
                     search=None,
                 )
                 batched = await kb_authorization.visible_knowledge_base_ids(_request(), principal, _ACTIVE)

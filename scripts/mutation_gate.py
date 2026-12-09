@@ -484,8 +484,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M131-memory-listing-fetch-cap",
         "framework/database/_memory_mixin.py",
-        "LIMIT :limit OFFSET :offset",
-        "OFFSET :offset",
+        "ORDER BY updated_at DESC, id DESC LIMIT :limit",
+        "ORDER BY updated_at DESC, id DESC",
         "A bounded memory page silently loads the full corpus before slicing, exhausting worker memory.",
         (
             "tests/integration/tools/test_tool_result_fitting.py::test_bounded_memory_listing_pages_back_every_authorized_fact",
@@ -495,8 +495,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M134-memory-listing-continuation",
         "framework/database/_memory_mixin.py",
-        "next_offset=offset + limit if len(matches) > limit else None,",
-        "next_offset=None,",
+        'next_after=(last["updated_at"], last["id"]) if last is not None else None,',
+        "next_after=None,",
         "Listing silently stops at the first page and makes remaining authorized memories unreachable.",
         (
             "tests/integration/tools/test_tool_result_fitting.py::test_bounded_memory_listing_pages_back_every_authorized_fact",

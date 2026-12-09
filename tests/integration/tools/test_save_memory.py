@@ -412,7 +412,7 @@ async def test_rows_written_before_the_result_change_are_recalled(tenant: Tenant
         "truncated": False,
         "stored": True,
         "content_trust": "stored_user_data",
-        "next_offset": None,
+        "next_cursor": None,
     }
     assert {key: memory[key] for key in ("id", "content", "kind", "scope")} == {
         "id": memory_id,

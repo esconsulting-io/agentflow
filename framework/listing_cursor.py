@@ -2,7 +2,9 @@
 
 import base64
 import binascii
+from collections.abc import Mapping
 from datetime import datetime, timezone
+import hashlib
 import json
 from typing import Literal
 
@@ -40,22 +42,40 @@ def _decode_position(cursor: str, *, context: str, order: str, fields: tuple[str
         raise ValueError("Invalid or mismatched listing cursor.") from exc
 
 
+def listing_context(**parts: object) -> str:
+    """Digest of everything a page depends on (caller, filters), so a cursor cannot cross into another listing.
+
+    The digest, not the parts, travels in the cursor: the opaque token never carries a caller's identity or filters.
+    """
+    encoded = json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def encode_keyset_cursor(position: Mapping[str, str], *, context: str, order: str) -> str:
+    """An opaque cursor for the last row of a page, ordered by ``order`` (for example ``"created_at:desc,id:desc"``)."""
+    return _encode_position(dict(position), context=context, order=order)
+
+
+def decode_keyset_cursor(cursor: str, *, context: str, order: str, fields: tuple[str, ...]) -> dict[str, str]:
+    """The exact position ``encode_keyset_cursor`` wrote, or ``ValueError`` for any other token, listing or order."""
+    position = _decode_position(cursor, context=context, order=order, fields=fields)
+    for value in position.values():
+        _require_identifier(value)
+    return position
+
+
 def _require_identifier(value: str) -> None:
     if not value or len(value) > 255 or value != value.strip() or any(ord(c) < 32 for c in value):
         raise ValueError("Invalid listing position.")
     value.encode("utf-8")
 
 
-def encode_timestamp_cursor(
-    timestamp: datetime, id: str, *, context: str, field: Literal["created_at", "updated_at"]
-) -> str:
+def encode_timestamp_cursor(timestamp: datetime, id: str, *, context: str, field: str) -> str:
     instant = timestamp.replace(tzinfo=timezone.utc) if timestamp.tzinfo is None else timestamp
     return _encode_position({field: instant.isoformat(), "id": id}, context=context, order=f"{field}:desc,id:desc")
 
 
-def decode_timestamp_cursor(
-    cursor: str, *, context: str, field: Literal["created_at", "updated_at"]
-) -> tuple[datetime, str]:
+def decode_timestamp_cursor(cursor: str, *, context: str, field: str) -> tuple[datetime, str]:
     try:
         position = _decode_position(cursor, context=context, order=f"{field}:desc,id:desc", fields=(field, "id"))
         _require_identifier(position["id"])

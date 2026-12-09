@@ -8,7 +8,6 @@ import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
-import hashlib
 import json
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -31,6 +30,7 @@ from app.authorization import HUMAN_USER, authorize
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
 from app.endpoints.detached_stream import agent_turn_http_response
+from app.endpoints.eval_question_set_listing import evaluation_page_context, list_evaluation_question_sets
 from app.endpoints.eval_question_sets import (
     EvaluationQuestionSetItemRequest,
     EvaluationQuestionSetListResponse,
@@ -130,8 +130,6 @@ from framework.evals.question_set_persistence import (
 )
 from framework.evals.question_sets import (
     find_packaged_question_set,
-    packaged_question_set_count,
-    packaged_question_set_page,
 )
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
 from framework.evals.regression import ProductRunReceipt, request_overrides_digest
@@ -155,7 +153,6 @@ from framework.execution.model_policy_snapshot import (
     runtime_model_policy_overlay_scope,
 )
 from framework.execution.request_lock import RequestLockUnavailable
-from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import (
@@ -636,6 +633,7 @@ class EvaluationRunListResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool
+    next_cursor: str | None = Field(default=None, description="Continue the listing; null on the last page.")
 
 
 class EvaluationRunPageResponse(BaseModel):
@@ -2121,35 +2119,9 @@ async def create_evaluation_question_set(
     return evaluation_question_set_response(question_set)
 
 
-@router.get("/question-sets", response_model=EvaluationQuestionSetListResponse)
-async def list_evaluation_question_sets(
-    limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> EvaluationQuestionSetListResponse:
-    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
-    packaged_count = packaged_question_set_count()
-    packaged_offset = min(offset, packaged_count)
-    packaged_question_sets = packaged_question_set_page(
-        offset=packaged_offset,
-        limit=min(limit, packaged_count - packaged_offset),
-    )
-    user_question_sets, user_total = await EvaluationRunService.list_question_sets(
-        limit=max(1, limit - len(packaged_question_sets)),
-        offset=max(0, offset - packaged_count),
-    )
-    question_sets = [
-        *packaged_question_sets,
-        *user_question_sets[: max(0, limit - len(packaged_question_sets))],
-    ]
-    total = packaged_count + user_total
-    return EvaluationQuestionSetListResponse(
-        question_sets=[evaluation_question_set_response(question_set) for question_set in question_sets],
-        total=total,
-        limit=limit,
-        offset=offset,
-        has_more=offset + limit < total,
-    )
+router.add_api_route(
+    "/question-sets", list_evaluation_question_sets, methods=["GET"], response_model=EvaluationQuestionSetListResponse
+)
 
 
 @router.get("/environments", response_model=EvaluationEnvironmentListResponse)
@@ -2181,11 +2153,11 @@ async def page_saved_evaluation_question_sets(
 ) -> EvaluationQuestionSetPageResponse:
     """Page saved sets in immutable creation order, independently of packaged read-only content."""
     require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
-    context = _evaluation_page_context(current_user, "saved-evaluation-question-sets")
+    context = evaluation_page_context(current_user, "saved-evaluation-question-sets")
     try:
         after = decode_timestamptz_cursor(cursor, context=context, field="created_at") if cursor is not None else None
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, str(exc)) from exc
     items = await EvaluationRunService.page_question_sets(limit=limit + 1, after=after)
     next_cursor = None
     if len(items) > limit:
@@ -2519,27 +2491,30 @@ async def preflight_evaluation_run(
 @router.get("/runs", response_model=EvaluationRunListResponse)
 async def list_evaluation_runs(
     limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=0, description="Deprecated; use cursor-based pagination."),
+    cursor: str | None = Query(None, min_length=1, max_length=2048, description="next_cursor of the previous page"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunListResponse:
+    """Newest first; continue with next_cursor (the same cursors as ``/runs/page``)."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
-    runs, total = await EvaluationRunService.list_runs(limit=limit, offset=offset)
+    context = evaluation_page_context(current_user, "evaluation-runs")
+    try:
+        after = decode_timestamptz_cursor(cursor, context=context, field="created_at") if cursor is not None else None
+    except ValueError as exc:
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, str(exc)) from exc
+    runs, total = await EvaluationRunService.list_runs(limit=limit + 1, after=after)
+    next_cursor = None
+    if len(runs) > limit:
+        anchor = runs[limit - 1]
+        next_cursor = encode_timestamp_cursor(anchor.created_at, anchor.id, context=context, field="created_at")
     return EvaluationRunListResponse(
-        runs=[_evaluation_run_list_item_response(run) for run in runs],
+        runs=[_evaluation_run_list_item_response(run) for run in runs[:limit]],
         total=total,
         limit=limit,
-        offset=offset,
-        has_more=offset + limit < total,
+        offset=0,
+        has_more=next_cursor is not None,
+        next_cursor=next_cursor,
     )
-
-
-def _evaluation_page_context(principal: AuthenticatedPrincipal, listing: str) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            [principal.tenant_name, principal.user_id, current_runtime_scope_partition(), listing],
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
 
 
 @router.get("/runs/page", response_model=EvaluationRunPageResponse)
@@ -2550,11 +2525,11 @@ async def page_evaluation_runs(
 ) -> EvaluationRunPageResponse:
     """Continue immutable creation order; new runs are picked up by refreshing page one."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
-    context = _evaluation_page_context(current_user, "evaluation-runs")
+    context = evaluation_page_context(current_user, "evaluation-runs")
     try:
         after = decode_timestamptz_cursor(cursor, context=context, field="created_at") if cursor is not None else None
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, str(exc)) from exc
     runs, _ = await EvaluationRunService.list_runs(limit=limit + 1, after=after, include_total=False)
     next_cursor = None
     if len(runs) > limit:

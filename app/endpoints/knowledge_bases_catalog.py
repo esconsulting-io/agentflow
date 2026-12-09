@@ -58,7 +58,7 @@ async def _summaries(
     """Summaries of already-authorized KBs, in ``kb_ids`` order."""
     owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
     denied_files = denied_managed_file_identifiers(current_user)
-    params: dict[str, object] = {"kb_ids": kb_ids, "limit": len(kb_ids), "offset": 0, "denied_files": denied_files}
+    params: dict[str, object] = {"kb_ids": kb_ids, "limit": len(kb_ids), "denied_files": denied_files}
     where_clause = "WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))"
     if session is None:
         async with (await get_database()).async_session_factory() as owned_session:

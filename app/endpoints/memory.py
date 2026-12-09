@@ -136,10 +136,10 @@ async def list_memories(
     agent_id: Annotated[str | None, Query(description="Required when scope=agent")] = None,
     kind: Annotated[MemoryKind | None, Query(description="Optional memory kind filter")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=0, description="Deprecated; use cursor-based pagination.")] = 0,
     after: Annotated[
         str | None,
-        Query(min_length=1, max_length=2048, description="Opaque next_cursor; do not combine with nonzero offset."),
+        Query(min_length=1, max_length=2048, description="Opaque next_cursor of the previous page."),
     ] = None,
 ) -> MemoryListResponse:
     """List the caller's memories, including archival rows past their expiry."""
@@ -153,8 +153,6 @@ async def list_memories(
         kind=kind,
     )
     try:
-        if after is not None and offset:
-            raise ValueError("after and a nonzero offset cannot be combined")
         position = decode_memory_cursor(after, binding=binding) if after is not None else None
         memories = await list_memories_service(
             context.principal.user_id,
@@ -162,7 +160,6 @@ async def list_memories(
             agent_id=agent_id,
             kind=kind,
             limit=limit + 1,
-            offset=offset,
             after=position,
             partition=partition,
         )

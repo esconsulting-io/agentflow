@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import evals
+from app.endpoints import eval_question_set_listing, evals
 from app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
@@ -558,23 +558,50 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
             )
         ],
     )
-    list_mock = AsyncMock(return_value=([user_set], 1))
-    monkeypatch.setattr(evals, "packaged_question_set_count", lambda: 2)
-    monkeypatch.setattr(evals, "packaged_question_set_page", lambda *, offset, limit: packaged[offset : offset + limit])
+    second_user_set = SimpleNamespace(**{**vars(user_set), "id": "question-set-older"})
+    saved = [user_set, second_user_set]
+
+    async def list_question_sets(*, limit, after=None):
+        start = 0 if after is None else next(i for i, row in enumerate(saved) if row.id == after[1]) + 1
+        return saved[start : start + limit], len(saved)
+
+    list_mock = AsyncMock(side_effect=list_question_sets)
+    monkeypatch.setattr(eval_question_set_listing, "packaged_question_set_count", lambda: 2)
+    monkeypatch.setattr(
+        eval_question_set_listing,
+        "packaged_question_set_page",
+        lambda *, offset, limit: packaged[offset : offset + limit],
+    )
     monkeypatch.setattr(evals.EvaluationRunService, "list_question_sets", list_mock)
 
-    response = client.get("/api/v1/evals/question-sets?limit=2&offset=1")
+    pages = []
+    cursor = None
+    while True:
+        response = client.get(
+            "/api/v1/evals/question-sets", params={"limit": 1, **({"cursor": cursor} if cursor else {})}
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["total"] == 4
+        assert payload["supports_idempotent_create"] is True
+        assert payload["has_more"] is (payload["next_cursor"] is not None)
+        pages.append([item["id"] for item in payload["question_sets"]])
+        cursor = payload["next_cursor"]
+        if cursor is None:
+            break
+    # Shared defaults first, then saved sets, each exactly once.
+    assert pages == [["packaged:demo:set-1"], ["packaged:demo:set-2"], ["question-set-private"], ["question-set-older"]]
 
-    assert response.status_code == 200
+    response = client.get("/api/v1/evals/question-sets?limit=3")
     payload = response.json()
-    assert payload["total"] == 3
-    assert payload["supports_idempotent_create"] is True
-    assert payload["has_more"] is False
-    assert [item["id"] for item in payload["question_sets"]] == ["packaged:demo:set-2", "question-set-private"]
-    assert [item["source"] for item in payload["question_sets"]] == ["packaged", "user"]
-    assert [item["question_item_ids"] for item in payload["question_sets"]] == [None, [user_set.questions[0].id]]
+    assert [item["source"] for item in payload["question_sets"]] == ["packaged", "packaged", "user"]
+    assert payload["question_sets"][2]["question_item_ids"] == [user_set.questions[0].id]
     assert payload["question_sets"][0]["eval_environment"] == "demo"
-    list_mock.assert_awaited_once_with(limit=1, offset=0)
+    following = client.get("/api/v1/evals/question-sets", params={"limit": 3, "cursor": payload["next_cursor"]})
+    assert [item["id"] for item in following.json()["question_sets"]] == ["question-set-older"]
+
+    assert client.get("/api/v1/evals/question-sets?offset=1").status_code == 422
+    assert client.get("/api/v1/evals/question-sets", params={"cursor": "bogus"}).status_code == 400
 
 
 @pytest.mark.parametrize(
@@ -620,8 +647,8 @@ def test_saved_question_set_remains_readable_when_its_environment_is_inactive(
             )
         ],
     )
-    monkeypatch.setattr(evals, "packaged_question_set_count", lambda: 0)
-    monkeypatch.setattr(evals, "packaged_question_set_page", lambda **_: [])
+    monkeypatch.setattr(eval_question_set_listing, "packaged_question_set_count", lambda: 0)
+    monkeypatch.setattr(eval_question_set_listing, "packaged_question_set_page", lambda **_: [])
     monkeypatch.setattr(evals.EvaluationRunService, "list_question_sets", AsyncMock(return_value=([saved], 1)))
     monkeypatch.setattr(evals.EvaluationRunService, "get_question_set", AsyncMock(return_value=saved))
     for path in ("/api/v1/evals/question-sets", "/api/v1/evals/question-sets/question-set-inactive"):
@@ -705,7 +732,9 @@ def test_eval_runs_list_returns_bounded_summaries_with_batched_cost_and_time(mon
     assert response.json()["runs"][0]["agent_ids"] == ["agent-a"]
     assert response.json()["runs"][0]["model_ids"] == ["model-a", "model-b"]
     assert response.json()["runs"][0]["owner_user_id"] == principal.user_id
-    list_mock.assert_awaited_once_with(limit=50, offset=0)
+    list_mock.assert_awaited_once_with(limit=51, after=None)
+    assert response.json()["next_cursor"] is None
+    assert client.get("/api/v1/evals/runs?offset=50").status_code == 422
 
 
 def _judge_sections(message: str) -> dict[str, object]:

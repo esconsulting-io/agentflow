@@ -36,7 +36,7 @@ async def read_catalog_rows(
                 FROM knowledge_bases k
                 {where_clause}
                 ORDER BY k.created_at DESC, k.id DESC
-                LIMIT :limit OFFSET :offset
+                LIMIT :limit
             )
             SELECT
                 k.id::text AS id,

@@ -148,15 +148,16 @@ class PGVectorDB:
     async def fetch_chunk_page(
         self,
         *,
-        page: int,
-        page_size: int,
+        limit: int,
+        after_chunk_id: str | None = None,
         source_file: str | None = None,
         denied_resource_ids: list[str] | None = None,
     ) -> tuple[int, list[Document]]:
-        """One page of this KB's chunks ordered by (source_file, chunk_index, id).
+        """Up to ``limit`` of this KB's chunks ordered by (source_file, chunk_index, id), after ``after_chunk_id``.
 
-        Returns ``(total_count, documents)``. ``source_file`` is the exact
-        persisted source identity, not a basename or pattern.
+        Returns ``(total_count, documents)``; the total counts every matching chunk, not only those after the anchor.
+        The anchor is a chunk id from an earlier page; a page after an anchor that has since been deleted is empty.
+        ``source_file`` is the exact persisted source identity, not a basename or pattern.
         """
         where_sql = "kb_id = $1::uuid"
         params: list[Any] = [self.kb_id]
@@ -167,17 +168,20 @@ class PGVectorDB:
             params.append(sorted(set(denied_resource_ids)))
             denied_param = f"${len(params)}::text[]"
             where_sql += " AND " + managed_file_read_predicate(denied_param)
+        anchor = len(params) + 1
         page_sql = (
             f"SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key "  # noqa: S608  # QRY-5[bind-placeholder]: where_sql holds literal clauses, $N placeholders and the validated denied-id predicate
-            f"FROM kb_documents WHERE {where_sql} "
-            f"ORDER BY source_file, chunk_index, id LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
+            f"FROM kb_documents WHERE {where_sql} AND (${anchor}::text IS NULL OR (source_file, chunk_index, id) > "
+            f"(SELECT a.source_file, a.chunk_index, a.id FROM kb_documents a "
+            f"WHERE a.kb_id = $1::uuid AND a.id = ${anchor})) "
+            f"ORDER BY source_file, chunk_index, id LIMIT ${anchor + 1}"
         )
         async with tenant_asyncpg_connection() as conn:
             total_count = cast(
                 int,
                 await conn.fetchval(f"SELECT COUNT(*) FROM kb_documents WHERE {where_sql}", *params),  # noqa: S608  # QRY-5[bind-placeholder]: where_sql holds literal clauses, $N placeholders and the validated denied-id predicate
             )
-            rows = await conn.fetch(page_sql, *params, page_size, (page - 1) * page_size)
+            rows = await conn.fetch(page_sql, *params, after_chunk_id, limit)
         return total_count, [Document(id=r["id"], content=r["content"], metadata=chunk_metadata(r)) for r in rows]
 
     async def fetch_neighbor_chunks_batch(

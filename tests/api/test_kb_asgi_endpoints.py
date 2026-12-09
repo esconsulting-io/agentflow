@@ -171,9 +171,7 @@ class FakeSession:
                     if record.id in scoped_kb_ids or (include_legacy_unbound and record.id not in self._bound_kb_ids)
                 ]
             if params:
-                offset = int(params.get("offset") or 0)
-                limit = int(params.get("limit") or len(records))
-                records = records[offset : offset + limit]
+                records = records[: int(params.get("limit") or len(records))]
             return FakeQueryResult(
                 mapping_rows=[
                     {
@@ -289,8 +287,14 @@ class FakeBrowseConnection:
 
     async def fetch(self, statement: str, *params: Any) -> list[dict[str, Any]]:
         self.statements.append((statement, params))
-        rows = self._authorized_rows(params)
-        return rows[int(params[-1]) : int(params[-1]) + int(params[-2])]
+        rows = sorted(
+            self._authorized_rows(params), key=lambda row: (row["source_file"], row["chunk_index"], row["id"])
+        )
+        after_chunk_id, limit = params[-2], int(params[-1])
+        if after_chunk_id is not None:
+            anchor = next(index for index, row in enumerate(rows) if row["id"] == after_chunk_id)
+            rows = rows[anchor + 1 :]
+        return rows[:limit]
 
     def _authorized_rows(self, params: tuple[Any, ...]) -> list[dict[str, Any]]:
         denied = next((set(value) for value in params if isinstance(value, list)), set())
