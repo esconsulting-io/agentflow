@@ -1226,10 +1226,11 @@ through its normal approval flow after confirming its prior outcome.
 `PLATFORM_LLM_API_KEY_SOURCE` selects the installation's API key authority:
 
 - `secrets_manager_then_environment` preserves existing genuine-absence behavior: a Secrets Manager
-  `ResourceNotFoundException` permits the provider's documented environment key. This is the default.
+  `ResourceNotFoundException` permits the provider's documented environment key. Hosted deployments that keep
+  platform keys in Secrets Manager set this (or `secrets_manager`) explicitly.
 - `secrets_manager` never falls back to environment API keys. A missing secret means no platform API key.
-- `environment` skips Secrets Manager entirely; set this explicitly for local or credential-less environments that
-  intentionally use environment provider keys.
+- `environment` skips Secrets Manager entirely. This is the default, so an installation without AWS credentials
+  never reaches Secrets Manager for provider keys.
 
 Access denial, AWS credential/transport failure, malformed JSON and missing/invalid `api_key` values raise
 `PlatformSecretUnavailable`. These failures are not negatively cached and cannot silently change the payer to an

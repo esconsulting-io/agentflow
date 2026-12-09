@@ -983,10 +983,10 @@ class Settings(BaseSettings):
         description="Seconds a fetched platform LLM API key stays cached; 0 disables reuse of completed lookups.",
     )
     PLATFORM_LLM_API_KEY_SOURCE: Literal["secrets_manager_then_environment", "secrets_manager", "environment"] = Field(
-        default="secrets_manager_then_environment",
+        default="environment",
         description=(
-            "Where platform LLM provider keys come from: Secrets Manager then environment, Secrets Manager only, or "
-            "environment only."
+            "Where platform LLM provider keys come from: environment only (default), Secrets Manager then environment, "
+            "or Secrets Manager only. Hosted deployments that keep keys in Secrets Manager set it explicitly."
         ),
     )
 

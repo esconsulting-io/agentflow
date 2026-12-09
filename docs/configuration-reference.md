@@ -101,7 +101,7 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `PGVECTOR_MAX_SEARCH_PROBES` | int | `32` |  | Most ANN probes one KB search statement runs. Every semantic list keeps its body-embedding probe; title/field probes are dropped lightest-weight first to stay under the cap. |
 | `PGVECTOR_SEMANTIC_CANDIDATE_FLOOR` | int | `64` |  | Minimum semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR). |
 | `PGVECTOR_SEMANTIC_OVERFETCH` | int | `4` |  | Multiplier on top_k for the semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR). |
-| `PLATFORM_LLM_API_KEY_SOURCE` | Literal['secrets_manager_then_environment', 'secrets_manager', 'environment'] | `'secrets_manager_then_environment'` |  | Where platform LLM provider keys come from: Secrets Manager then environment, Secrets Manager only, or environment only. |
+| `PLATFORM_LLM_API_KEY_SOURCE` | Literal['secrets_manager_then_environment', 'secrets_manager', 'environment'] | `'environment'` |  | Where platform LLM provider keys come from: environment only (default), Secrets Manager then environment, or Secrets Manager only. Hosted deployments that keep keys in Secrets Manager set it explicitly. |
 | `QUESTION_REDIS_POLL_INTERVAL_SECONDS` | float | `0.5` |  | Seconds between Redis polls while waiting for a question answer coordinated across workers. |
 | `QUESTION_TIMEOUT_SECONDS` | int \| None | `None` |  | Seconds an agent question waits for an answer before timing out; None waits indefinitely. |
 | `S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT` | bool | `False` | development | Local-only opt-in for S3-compatible endpoints lacking bucket public-access and encryption APIs; remote or unknown endpoints still fail closed. |
