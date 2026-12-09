@@ -36,6 +36,7 @@ import threading
 from typing import Any, Protocol
 
 from config import environment as envvars
+from config.env_types import parse_bool
 
 
 class Signal(StrEnum):
@@ -139,7 +140,7 @@ def _datadog_factory() -> ObservabilityBackend:
 
 def _datadog_requested() -> bool:
     return (
-        envvars.DD_TRACE_ENABLED.get("").strip().lower() == "true"
+        parse_bool("DD_TRACE_ENABLED", envvars.DD_TRACE_ENABLED.get("")) is True
         or envvars.DD_LLMOBS_ENABLED.get("").strip().lower() in _TRUE
     )
 

@@ -14,6 +14,7 @@ from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from config.env_types import StrictEnvBool, env_bool as _env_bool
 from framework.agents.identity import MAIN_AGENT_NAME as MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.registry import is_builtin_provider
@@ -30,18 +31,6 @@ _ASYMMETRIC_JWT_ALGORITHMS = frozenset(
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-
-
-def _env_bool(name: str, *, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    normalized = raw.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
 
 
 def _positive_int_env(name: str, default: str) -> int:
@@ -429,21 +418,14 @@ DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 
 # Operational containment for both memory and Wiki maintenance. This does not
 # disable interactive memory reads/writes or provider accounting settlement.
-def _sleep_time_switch(name: str) -> bool:
-    value = os.getenv(name, "false")
-    if value not in {"true", "false"}:
-        raise ValueError(f"{name} must be exactly true or false")
-    return value == "true"
-
-
-AGENTFLOW_SLEEP_TIME_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_ENABLED")
+AGENTFLOW_SLEEP_TIME_ENABLED = _env_bool("AGENTFLOW_SLEEP_TIME_ENABLED", default=False)
 # Resume newly active conversations separately from the historical recovery scan.
-AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED")
+AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED = _env_bool("AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", default=False)
 # Evidence-based reconciliation of interrupted maintenance claims. It makes no
 # provider call and can never complete an interval whose call is not shown to
 # have settled, so it is independent of the two spend switches above; it still
 # fails closed so a rollout can enable claim repair deliberately.
-AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _sleep_time_switch("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED")
+AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED = _env_bool("AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", default=False)
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 REDIS_URL: str | None = os.getenv("REDIS_URL")
 # Optional per-process PostgreSQL connection ceiling. When set, startup fails if
@@ -678,13 +660,13 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    CUSTOMER_TOOLKITS_ENABLED: bool = Field(
+    CUSTOMER_TOOLKITS_ENABLED: StrictEnvBool = Field(
         default=True,
         description=(
             "Expose the tenant-managed customer toolkit import, list and validate endpoints in this deployment."
         ),
     )
-    CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER: bool | None = Field(
+    CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER: StrictEnvBool | None = Field(
         default=None,
         description=(
             "Require Deno sandbox runner readiness before customer toolkits run; None requires it whenever ENVIRONMENT "
@@ -803,7 +785,7 @@ class Settings(BaseSettings):
             "minutes."
         ),
     )
-    AGENTFLOW_ENABLE_PUBLIC_DOCS: bool | None = Field(
+    AGENTFLOW_ENABLE_PUBLIC_DOCS: StrictEnvBool | None = Field(
         default=None,
         description=(
             "Serve public Swagger, ReDoc and OpenAPI docs; None enables them only when ENVIRONMENT is dev, "
@@ -842,7 +824,7 @@ class Settings(BaseSettings):
         default=None,
         description="Anthropic prompt-cache TTL for conversation-history breakpoints (5m or 1h); None uses 5m.",
     )
-    ANTHROPIC_PRIOR_TURN_CACHE: bool = Field(
+    ANTHROPIC_PRIOR_TURN_CACHE: StrictEnvBool = Field(
         default=True,
         description=(
             "Place a separate Anthropic cache breakpoint on prior conversation history, in addition to the system and "
@@ -889,7 +871,7 @@ class Settings(BaseSettings):
             "Prefix of tenant S3 bucket names ({BUCKET_PREFIX}-{ENVIRONMENT}-{tenant}-pipeline); None uses agentflow."
         ),
     )
-    S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT: bool = Field(
+    S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT: StrictEnvBool = Field(
         default=False,
         description=(
             "Local-only opt-in for S3-compatible endpoints lacking bucket public-access and encryption APIs; remote or "
@@ -903,7 +885,7 @@ class Settings(BaseSettings):
             "hosts are always accepted."
         ),
     )
-    AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED: bool = Field(
+    AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED: StrictEnvBool = Field(
         default=False,
         description=(
             "Queue tenant provisioning requests and run the provisioning worker; enable on API and worker processes "
@@ -1055,7 +1037,7 @@ class Settings(BaseSettings):
     # Agent-as-MCP-server: each opted-in agent is served at {AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}.
     # AgentFlow is the OAuth authorization server for those URLs (issuer = AGENT_MCP_PUBLIC_BASE_URL) and signs
     # its own audience-bound access tokens; Auth0 (AGENT_MCP_AUTH0_*) is only the upstream user login.
-    AGENT_MCP_SERVER_ENABLED: bool = Field(
+    AGENT_MCP_SERVER_ENABLED: StrictEnvBool = Field(
         default=False,
         description="Serve opted-in agents as MCP servers, with AgentFlow as their OAuth authorization server.",
     )
@@ -1239,14 +1221,14 @@ class Settings(BaseSettings):
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
-    DEV_AUTH_BYPASS: bool = Field(
+    DEV_AUTH_BYPASS: StrictEnvBool = Field(
         default=False,
         description=(
             "Development only: requests without a bearer token act as the mock dev user; startup fails outside local "
             "development."
         ),
     )
-    SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED: bool = Field(
+    SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED: StrictEnvBool = Field(
         default=True,
         description=(
             "Compatibility switch letting sandboxed code read raw integration credentials; false makes such reads fail "
@@ -1254,7 +1236,7 @@ class Settings(BaseSettings):
         ),
     )
 
-    LOCAL_DEVELOPMENT: bool = Field(
+    LOCAL_DEVELOPMENT: StrictEnvBool = Field(
         default=False,
         description=(
             "Enable local-only conveniences such as the default localhost CORS regex and local runtime session key; "
@@ -1272,7 +1254,7 @@ class Settings(BaseSettings):
     )
 
     # Datadog
-    DD_TRACE_ENABLED: bool = Field(
+    DD_TRACE_ENABLED: StrictEnvBool = Field(
         default=False,
         description=(
             "Datadog APM tracing and DogStatsD metrics; the runtime reads DD_TRACE_ENABLED directly from the "
@@ -1285,11 +1267,11 @@ class Settings(BaseSettings):
             "DogStatsD UDP port for Datadog metrics; the runtime reads DD_DOGSTATSD_PORT directly from the environment."
         ),
     )
-    DD_LLMOBS_ENABLED: bool = Field(
+    DD_LLMOBS_ENABLED: StrictEnvBool = Field(
         default=False,
         description="Datadog LLM Observability; the runtime reads DD_LLMOBS_ENABLED directly from the environment.",
     )
-    DD_LLMOBS_CAPTURE_CONTENT: bool = Field(
+    DD_LLMOBS_CAPTURE_CONTENT: StrictEnvBool = Field(
         default=False,
         description=(
             "Capture raw prompt and tool content in Datadog LLM Observability spans; when off, traces are recorded "
@@ -1509,16 +1491,6 @@ class Settings(BaseSettings):
             raise ValueError("Wake limits must be positive ASCII integers")
         if isinstance(value, bool):
             raise ValueError("Wake limits must be positive integers")
-        return value
-
-    @field_validator("ANTHROPIC_PRIOR_TURN_CACHE", mode="before")
-    @classmethod
-    def _prior_turn_cache_switch(cls, value: object) -> object:
-        if isinstance(value, str):
-            raw = value.strip().lower()
-            if not raw:
-                raise PydanticUseDefault()
-            return raw
         return value
 
     @field_validator("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", mode="before")

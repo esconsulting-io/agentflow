@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal, Self, TypeAlias, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from config import environment as envvars
+from config.env_types import env_bool
 from framework.conversation_scope import ConversationCreationScope
 from framework.json_types import JsonObject
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
@@ -49,18 +50,6 @@ DB_POOL_SIZE_DEFAULT = 1
 DB_MAX_OVERFLOW_DEFAULT = 10
 
 
-def parse_env_bool(name: str, default: bool) -> bool:
-    raw = envvars.read_env(name)
-    if raw is None:
-        return default
-    value = raw.strip().lower()
-    if value in {"1", "true", "t", "yes", "y", "on"}:
-        return True
-    if value in {"0", "false", "f", "no", "n", "off"}:
-        return False
-    raise ValueError(f"{name} must be a boolean value")
-
-
 def parse_env_int(name: str, default: int, *, minimum: int) -> int:
     """Read an integer env var, holding it to ``minimum``.
 
@@ -90,7 +79,7 @@ class _PgbouncerMode:
 
     def enabled(self) -> bool:
         if self.value is None:
-            self.value = parse_env_bool("DB_PGBOUNCER_MODE", False)
+            self.value = env_bool("DB_PGBOUNCER_MODE", default=False)
         return self.value
 
 

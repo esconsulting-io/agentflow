@@ -107,22 +107,22 @@ def test_sleep_time_maintenance_defaults_to_disabled():
     assert result.stdout.strip() == "False False"
 
 
-@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False)])
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("TRUE", True), ("1", True), ("off", False)])
 @pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
-def test_sleep_time_maintenance_accepts_exact_boolean_values(monkeypatch, setting_name, value, expected):
+def test_sleep_time_maintenance_uses_the_shared_boolean_dialect(monkeypatch, setting_name, value, expected):
     from config import settings as config_settings
 
     monkeypatch.setenv(setting_name, value)
-    assert config_settings._sleep_time_switch(setting_name) is expected
+    assert config_settings._env_bool(setting_name, default=False) is expected
 
 
 @pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
 def test_sleep_time_maintenance_rejects_ambiguous_values(monkeypatch, setting_name):
     from config import settings as config_settings
 
-    monkeypatch.setenv(setting_name, "TRUE")
-    with pytest.raises(ValueError, match=f"{setting_name} must be exactly true or false"):
-        config_settings._sleep_time_switch(setting_name)
+    monkeypatch.setenv(setting_name, "enabled")
+    with pytest.raises(ValueError, match=f"{setting_name} must be a boolean value"):
+        config_settings._env_bool(setting_name, default=False)
 
 
 def test_env_bool_uses_default_for_unset_or_blank_values(monkeypatch):
@@ -658,7 +658,7 @@ def test_malformed_toolkit_policy_refuses_startup_instead_of_weakening_sandbox(n
     result = _import_with_env("import config.settings", **{name: "ture"})
     assert result.returncode == 1
     assert name in result.stderr
-    assert "bool_parsing" in result.stderr
+    assert "must be a boolean value" in result.stderr
 
 
 @pytest.mark.parametrize("name", ["SEMAPHORE_LIMIT", "AGENTFLOW_TOOL_EVENT_MAX_CHARS", "QUESTION_TIMEOUT_SECONDS"])

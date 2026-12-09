@@ -160,6 +160,9 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `AGENTFLOW_SCOPE_DIRECTORY_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_SCOPE_RESOLVER_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | shared integration actions cutover |
+| `AGENTFLOW_SLEEP_TIME_ENABLED` | bool | `False` | operational | Operational containment for both memory and Wiki maintenance. This does not disable interactive memory reads/writes or provider accounting settlement. |
+| `AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED` | bool | `False` | operational | Evidence-based reconciliation of interrupted maintenance claims. It makes no provider call and can never complete an interval whose call is not shown to have settled, so it is independent of the two spend switches above; it still fails closed so a rollout can enable claim repair deliberately. |
+| `AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED` | bool | `False` | operational | Resume newly active conversations separately from the historical recovery scan. |
 | `AGENTFLOW_TENANT_MAPPING_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_TOOL_PACKAGES` | string | `"tools"` |  |  |
 | `AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS` | string | `"86400"` |  | An approval requested by an automated (workflow) run waits this long for the owner (24 hours by default, A7) before it expires with a recorded timeout outcome. Bounded by the shared approval timeout contract (30..86400 seconds). |

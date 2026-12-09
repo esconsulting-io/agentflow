@@ -93,6 +93,13 @@ FLAGS: dict[str, Flag] = {
         "operational", "queue tenant provisioning and run its worker (API and workers together)"
     ),
     "AGENTFLOW_ALLOW_NO_DATABASE": Flag("operational", "health/docs-only startup with no database"),
+    "AGENTFLOW_SLEEP_TIME_ENABLED": Flag("operational", "containment switch for memory and Wiki maintenance spend"),
+    "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED": Flag(
+        "operational", "containment switch for resuming newly active conversations' maintenance"
+    ),
+    "AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED": Flag(
+        "operational", "evidence-based reconciliation of interrupted maintenance claims"
+    ),
     # --- capability ----------------------------------------------------------------------------------------------
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT": Flag("capability", "default for per-user LLM budgets on new tenants"),
     "AGENTFLOW_DEFAULT_CONTENT_ENABLED": Flag("capability", "load the bundled default agents, tools and prompts"),

@@ -25,6 +25,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
+| [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside config/env_types.py | block | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | block | visitor |
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
@@ -1313,6 +1314,47 @@ from config.settings import settings
 
 TIMEOUT = settings.REQUEST_TIMEOUT_SECONDS
 TOKEN = envvars.GITHUB_TOKEN.get()
+```
+
+<a id="cfg_2_env_bool_parse"></a>
+
+## CFG-2/env-bool-parse: environment value parsed as a boolean outside config/env_types.py
+
+- Mode: block
+- Detector: visitor in `rules/cfg_2_env_bool_parse.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/env_types.py
+- Waiver: none
+- Why: Each hand-written truthy set accepts a different spelling, and the ones that compare with `== 'true'` turn every typo into false, so a deployment can believe a switch is on while it is off.
+- Fix: Declare the flag once and use the one dialect: a `StrictEnvBool` field on `Settings` (`from config.env_types import StrictEnvBool`), or `env_bool(NAME, default=...)` from config/env_types.py for a value read at call time. Unknown values raise instead of silently meaning false.
+- Good example in the tree: `config/env_types.py:35`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import os
+
+from config import environment as envvars
+
+TRACING = envvars.DD_TRACE_ENABLED.get("").lower() == "true"
+LLMOBS = envvars.DD_LLMOBS_ENABLED.get("").strip().lower() in {"1", "true", "yes", "on"}
+DEBUG = bool(os.getenv("APP_DEBUG"))
+ECHO = os.environ.get("DB_ECHO", "false") in ("1", "t")
+VERBOSE = os.environ["VERBOSE"] == "yes"
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from config import environment as envvars
+from config.env_types import env_bool
+
+TRACING = env_bool("DD_TRACE_ENABLED", default=False)
+MODE = envvars.ENVIRONMENT.get("") == "production"
+STATUS = {"status": "true"}["status"] == "true"
+
+
+def has_endpoint() -> bool:
+    return bool(envvars.AURORA_ENDPOINT.get() and envvars.AURORA_USERNAME.get())
 ```
 
 <a id="conn_2_redis_client"></a>

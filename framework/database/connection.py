@@ -17,6 +17,7 @@ from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
+from config.env_types import env_bool
 from config.settings import settings
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database.admission_retry import acquire_with_retry
@@ -25,7 +26,6 @@ from framework.database.base import (
     DB_POOL_SIZE_DEFAULT,
     DatabaseConfig,
     db_pgbouncer_mode_enabled,
-    parse_env_bool,
     parse_env_int,
 )
 from framework.database.postgresql import PostgreSQLDatabase
@@ -178,9 +178,9 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
         max_overflow=parse_env_int("DB_MAX_OVERFLOW", DB_MAX_OVERFLOW_DEFAULT, minimum=0),
         pool_timeout=parse_env_int("DB_POOL_TIMEOUT", 30, minimum=1),
         pool_recycle=parse_env_int("DB_POOL_RECYCLE", 3600, minimum=1),
-        pool_pre_ping=parse_env_bool("DB_POOL_PRE_PING", True),
-        pool_use_lifo=parse_env_bool("DB_POOL_USE_LIFO", True),
-        echo=parse_env_bool("DB_ECHO", False),
+        pool_pre_ping=env_bool("DB_POOL_PRE_PING", default=True),
+        pool_use_lifo=env_bool("DB_POOL_USE_LIFO", default=True),
+        echo=env_bool("DB_ECHO", default=False),
         pgbouncer_mode=db_pgbouncer_mode_enabled(),
     )
 

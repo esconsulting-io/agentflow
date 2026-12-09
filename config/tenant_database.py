@@ -6,7 +6,8 @@ import os
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.database.base import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_bool, parse_env_int
+from config.env_types import env_bool
+from framework.database.base import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_int
 
 
 def pool_capacity() -> int:
@@ -45,7 +46,7 @@ class TenantDatabaseRegistrySettings(BaseModel):
     def from_env(cls) -> TenantDatabaseRegistrySettings:
         process_limit = parse_env_int("DB_PROCESS_ADMISSION_LIMIT", 50, minimum=1)
         return cls(
-            DB_TENANT_REGISTRY_ENABLED=parse_env_bool("DB_TENANT_REGISTRY_ENABLED", True),
+            DB_TENANT_REGISTRY_ENABLED=env_bool("DB_TENANT_REGISTRY_ENABLED", default=True),
             MAX_TENANT_DATABASE_INSTANCES=parse_env_int("MAX_TENANT_DATABASE_INSTANCES", 200, minimum=1),
             DB_TENANT_ADMISSION_LIMIT=parse_env_int(
                 "DB_TENANT_ADMISSION_LIMIT", min(pool_capacity(), process_limit), minimum=1
@@ -53,7 +54,7 @@ class TenantDatabaseRegistrySettings(BaseModel):
             DB_PROCESS_ADMISSION_LIMIT=process_limit,
             DB_ADMISSION_TIMEOUT_SECONDS=_float_env("DB_ADMISSION_TIMEOUT_SECONDS", 1.0),
             DB_BUSY_RETRY_AFTER_SECONDS=parse_env_int("DB_BUSY_RETRY_AFTER_SECONDS", 1, minimum=1),
-            DB_TENANT_IDLE_EVICTION_ENABLED=parse_env_bool("DB_TENANT_IDLE_EVICTION_ENABLED", True),
+            DB_TENANT_IDLE_EVICTION_ENABLED=env_bool("DB_TENANT_IDLE_EVICTION_ENABLED", default=True),
             DB_TENANT_IDLE_TTL_SECONDS=_float_env("DB_TENANT_IDLE_TTL_SECONDS", 900.0),
             DB_TENANT_SWEEP_INTERVAL_SECONDS=_float_env("DB_TENANT_SWEEP_INTERVAL_SECONDS", 60.0),
             DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS=_float_env("DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS", 20.0),

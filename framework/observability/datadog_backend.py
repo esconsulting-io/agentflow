@@ -16,6 +16,7 @@ import ddtrace
 from ddtrace.trace import tracer as _dd_tracer
 
 from config import environment as envvars
+from config.env_types import parse_bool
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.backend import MetricsSink, ObservabilityBackend, Span, Tracer
 
@@ -90,7 +91,7 @@ def _enable_llm_observability(llmobs: Any) -> None:
 
 def build_backend(*, metrics: bool, traces: bool, log_correlation: bool, llm_traces: bool) -> ObservabilityBackend:
     """The Datadog backend with each signal on only where AgentFlow's switch and Datadog's own config both allow it."""
-    apm = envvars.DD_TRACE_ENABLED.get("").strip().lower() == "true"
+    apm = parse_bool("DD_TRACE_ENABLED", envvars.DD_TRACE_ENABLED.get("")) is True
     notes: list[str] = []
     sink: MetricsSink | None = None
     if metrics and apm:

@@ -18,8 +18,12 @@ from __future__ import annotations
 import argparse
 import ast
 from dataclasses import dataclass, field
+import functools
+import operator
 from pathlib import Path
 import sys
+import types
+import typing
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,12 +124,22 @@ def module_env_reads(root: Path = ROOT) -> list[Entry]:
     return list(entries.values())
 
 
+def _strip_annotated(annotation: Any) -> Any:
+    """The annotation without ``Annotated`` metadata (validators render as object addresses)."""
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _strip_annotated(typing.get_args(annotation)[0])
+    if origin in (typing.Union, types.UnionType):
+        return functools.reduce(operator.or_, (_strip_annotated(arg) for arg in typing.get_args(annotation)))
+    return annotation
+
+
 def settings_fields() -> list[Entry]:
     from config.settings import Settings
 
     entries = []
     for name, info in Settings.model_fields.items():
-        annotation = info.annotation
+        annotation = _strip_annotated(info.annotation)
         parsed = annotation.__name__ if isinstance(annotation, type) else str(annotation).replace("typing.", "")
         parsed = parsed.replace("pydantic.types.", "")
         default = "required" if info.is_required() else repr(info.get_default(call_default_factory=False))
