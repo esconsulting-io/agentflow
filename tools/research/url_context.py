@@ -36,6 +36,7 @@ from framework.security.url_safety import (
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils import pdf_pages
+from framework.utils.client_registry import ClientRegistry
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
@@ -136,24 +137,26 @@ _pages: SingleFlightTtlCache[PageCacheKey, dict[str, Any]] = SingleFlightTtlCach
     ttl_seconds=PAGE_CACHE_TTL_SECONDS,
     should_cache=lambda page: page["status"] == "ok",
 )
-_sessions_by_loop: dict[asyncio.AbstractEventLoop, aiohttp.ClientSession] = {}
+
+
+def _new_session(_loop: asyncio.AbstractEventLoop) -> aiohttp.ClientSession:
+    connector = aiohttp.TCPConnector(resolver=PublicNetworkResolver(), limit=MAX_POOLED_CONNECTIONS)
+    return aiohttp.ClientSession(connector=connector)
+
+
+# One SSRF-safe session per event loop, closed by lifespan shutdown.
+_sessions: ClientRegistry[asyncio.AbstractEventLoop, aiohttp.ClientSession] = ClientRegistry(
+    _new_session, is_closed=lambda session: session.closed
+)
 
 
 def _get_pooled_session() -> aiohttp.ClientSession:
     """The SSRF-safe session shared by every get_url_context call on this event loop."""
-    loop = asyncio.get_running_loop()
-    session = _sessions_by_loop.get(loop)
-    if session is None or session.closed:
-        connector = aiohttp.TCPConnector(resolver=PublicNetworkResolver(), limit=MAX_POOLED_CONNECTIONS)
-        session = aiohttp.ClientSession(connector=connector)
-        _sessions_by_loop[loop] = session
-    return session
+    return _sessions.get(asyncio.get_running_loop())
 
 
 async def close_url_context_sessions() -> None:
-    sessions = list(_sessions_by_loop.values())
-    _sessions_by_loop.clear()
-    for session in sessions:
+    for session in _sessions.drain():
         if not session.closed:
             await session.close()
 

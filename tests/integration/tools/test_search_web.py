@@ -186,17 +186,17 @@ async def tenant_keys(tenants: tuple[str, str], configure_web_search: ConfigureW
 async def provider_http() -> AsyncIterator[RecordedProvider]:
     recorded = RecordedProvider()
     loop = asyncio.get_running_loop()
-    previous = web_search_client._http_clients_by_loop.get(loop)
+    previous = web_search_client._http_clients.clients.get(loop)
     client = httpx.AsyncClient(transport=httpx.MockTransport(recorded.handle))
-    web_search_client._http_clients_by_loop[loop] = client
+    web_search_client._http_clients.clients[loop] = client
     try:
         yield recorded
     finally:
         await client.aclose()
         if previous is None:
-            web_search_client._http_clients_by_loop.pop(loop, None)
+            web_search_client._http_clients.clients.pop(loop, None)
         else:
-            web_search_client._http_clients_by_loop[loop] = previous
+            web_search_client._http_clients.clients[loop] = previous
 
 
 async def _run_search_web(tenant: str, arguments: dict[str, Any]) -> list[Event]:

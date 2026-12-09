@@ -154,17 +154,17 @@ async def site(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RecordedSite]:
     await server.start()
     port = runner.addresses[0][1]
     loop = asyncio.get_running_loop()
-    previous = url_context_module._sessions_by_loop.get(loop)
+    previous = url_context_module._sessions.clients.get(loop)
     session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=RecordedHostsResolver(port)))
-    url_context_module._sessions_by_loop[loop] = session
+    url_context_module._sessions.clients[loop] = session
     try:
         yield recorded
     finally:
         await session.close()
         if previous is None:
-            url_context_module._sessions_by_loop.pop(loop, None)
+            url_context_module._sessions.clients.pop(loop, None)
         else:
-            url_context_module._sessions_by_loop[loop] = previous
+            url_context_module._sessions.clients[loop] = previous
         await runner.cleanup()
 
 

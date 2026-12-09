@@ -34,6 +34,7 @@ from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_web_search_provider
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
+from framework.utils.client_registry import ClientRegistry
 from framework.utils.http_headers import parse_retry_after
 from framework.utils.loop_local import LoopKeyed
 from framework.utils.single_flight_cache import SingleFlightTtlCache
@@ -61,7 +62,6 @@ SEARCH_RESPONSE_CACHE_MAX_ENTRIES = 256
 
 SearchWebResultCount = Annotated[int, Field(ge=1, le=MAX_SEARCH_WEB_RESULTS)]
 
-_http_clients_by_loop: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
 # Per loop and provider; a gate lives while a request holds or waits on it.
 _request_gates: LoopKeyed[str, asyncio.Semaphore] = LoopKeyed(
     lambda: asyncio.Semaphore(MAX_CONCURRENT_PROVIDER_REQUESTS)
@@ -75,17 +75,22 @@ _search_responses: SingleFlightTtlCache[SearchCacheKey, tuple[WebSearchSource, .
 )
 
 
+def _new_http_client(_loop: asyncio.AbstractEventLoop) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=PROVIDER_HTTP_TIMEOUT,
+        limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+        http2=True,
+    )
+
+
+# One client per event loop, closed by lifespan shutdown.
+_http_clients: ClientRegistry[asyncio.AbstractEventLoop, httpx.AsyncClient] = ClientRegistry(
+    _new_http_client, is_closed=lambda client: client.is_closed
+)
+
+
 def _get_http_client() -> httpx.AsyncClient:
-    loop = asyncio.get_running_loop()
-    client = _http_clients_by_loop.get(loop)
-    if client is None or client.is_closed:
-        client = httpx.AsyncClient(
-            timeout=PROVIDER_HTTP_TIMEOUT,
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
-            http2=True,
-        )
-        _http_clients_by_loop[loop] = client
-    return client
+    return _http_clients.get(asyncio.get_running_loop())
 
 
 def _get_request_gate(provider: WebSearchProvider) -> asyncio.Semaphore:
@@ -99,9 +104,7 @@ def _retry_after_seconds(response: httpx.Response) -> float:
 
 
 async def close_web_search_http_clients() -> None:
-    clients = list(_http_clients_by_loop.values())
-    _http_clients_by_loop.clear()
-    for client in clients:
+    for client in _http_clients.drain():
         if not client.is_closed:
             await client.aclose()
 

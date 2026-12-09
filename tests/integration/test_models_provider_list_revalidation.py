@@ -58,7 +58,7 @@ class _OpenAIModelList:
 def openai_model_list(monkeypatch: pytest.MonkeyPatch) -> _OpenAIModelList:
     provider = _OpenAIModelList()
     monkeypatch.setitem(
-        provider_metadata_http._clients,
+        provider_metadata_http._clients.clients,
         _OPENAI_ORIGIN,
         httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)),
     )
