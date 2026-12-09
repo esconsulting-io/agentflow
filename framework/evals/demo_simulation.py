@@ -280,7 +280,7 @@ def _apply_record_write_echo(
             {
                 "index": index,
                 "ok": True,
-                "syncly_persisted": True,
+                "persisted": True,
                 "outcome_unknown": False,
                 "id": record_id,
                 "error": None,

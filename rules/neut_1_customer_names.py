@@ -54,11 +54,6 @@ _RELEASE = (
 REASONS: dict[str, str] = {
     ".github/workflows/auto-promote.yml": _RELEASE,
     ".github/workflows/release-cut.yml": _RELEASE,
-    "framework/evals/demo_simulation.py": (
-        "Wire key of the legacy_demo_v1 eval simulation. Not fixable in Core alone: the customer's extension artifact "
-        "model validates this exact field on the simulation's output, so renaming it breaks those evals. Fix: move "
-        "the simulation into that extension and default interaction_mode to generic_v1 (cross-repo follow-up)."
-    ),
     "scripts/release/auto_promote.py": _RELEASE,
     "scripts/release/evidence.py": _RELEASE,
     "tests/release/test_auto_promote.py": "Fixture for the release machinery above; moves with it.",

@@ -1027,7 +1027,6 @@
     "NEUT-1/customer-names": {
       ".github/workflows/auto-promote.yml": 5,
       ".github/workflows/release-cut.yml": 17,
-      "framework/evals/demo_simulation.py": 1,
       "scripts/release/auto_promote.py": 18,
       "scripts/release/evidence.py": 3,
       "tests/release/test_auto_promote.py": 2,
