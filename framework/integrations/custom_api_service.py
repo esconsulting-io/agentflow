@@ -127,7 +127,7 @@ async def _catalog_sha256(session: AsyncSession, integration_id: str) -> str:
                 'description', description, 'configuration', configuration,
                 'available', available, 'archived', archived_at IS NOT NULL) ORDER BY id) FROM managed),
             'grants', (SELECT jsonb_agg(jsonb_build_object('tool_id', a.tool_id, 'agent_id', a.agent_id,
-                'active', a.is_active, 'config', a.config, 'source', a.assignment_source)
+                'active', a.archived_at IS NULL, 'config', a.config, 'source', a.assignment_source)
                 ORDER BY a.tool_id, a.agent_id)
                 FROM agent_tools a JOIN managed m ON m.id=a.tool_id)
         )::text, 'UTF8')), 'hex')
@@ -187,7 +187,7 @@ class CustomApiIntegrationService:
                         """
                             SELECT t.name, t.extra_metadata->>'custom_api_integration_id' AS integration_id,
                                    array_agg(at.agent_id ORDER BY at.agent_id)
-                                       FILTER (WHERE at.is_active = true) AS agent_ids
+                                       FILTER (WHERE at.archived_at IS NULL) AS agent_ids
                             FROM tools t
                             LEFT JOIN agent_tools at ON at.tool_id = t.id
                             WHERE t.extra_metadata->>'created_via' = :created_via
@@ -565,7 +565,7 @@ class CustomApiIntegrationService:
             await session.execute(
                 sa.text(
                     """
-                        UPDATE agent_tools SET is_active = false, updated_at = :now
+                        UPDATE agent_tools SET archived_at = COALESCE(archived_at, :now), updated_at = :now
                         WHERE tool_id IN (
                             SELECT id FROM tools
                             WHERE extra_metadata->>'created_via' = :created_via
@@ -773,7 +773,7 @@ class CustomApiIntegrationService:
             await session.execute(
                 sa.text(
                     """
-                    UPDATE agent_tools SET is_active = false, updated_at = :now
+                    UPDATE agent_tools SET archived_at = COALESCE(archived_at, :now), updated_at = :now
                     WHERE tool_id = ANY(CAST(:tool_ids AS uuid[]))
                     """
                 ),
@@ -783,12 +783,12 @@ class CustomApiIntegrationService:
             await session.execute(
                 sa.text(
                     """
-                    INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
-                    SELECT agent_id, tool_id, '{}'::jsonb, true, 'user'
+                    INSERT INTO agent_tools (agent_id, tool_id, config, assignment_source)
+                    SELECT agent_id, tool_id, '{}'::jsonb, 'user'
                     FROM unnest(CAST(:agent_ids AS text[])) AS agent_id
                     CROSS JOIN unnest(CAST(:tool_ids AS uuid[])) AS tool_id
                     ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                        is_active = true, assignment_source = 'user', updated_at = now()
+                        archived_at = NULL, assignment_source = 'user', updated_at = now()
                     """
                 ),
                 {"agent_ids": agent_ids, "tool_ids": active_tool_ids},

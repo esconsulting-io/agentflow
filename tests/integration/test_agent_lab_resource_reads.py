@@ -114,8 +114,8 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                 ],
                 AgentSkills(agent_id=other_agent, skill_id=skills[4]),
                 AgentArtifacts(agent_id=other_agent, artifact_id=artifacts[4]),
-                AgentTools(agent_id=agent_id, tool_id=tools[0], is_active=True),
-                AgentTools(agent_id=agent_id, tool_id=tools[1], is_active=True),
+                AgentTools(agent_id=agent_id, tool_id=tools[0]),
+                AgentTools(agent_id=agent_id, tool_id=tools[1]),
             ]
         )
         await session.commit()
@@ -335,7 +335,7 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
         assert set(await db.get_artifacts(source_id)) == set(map(str, artifact_ids))
         async with db.async_session_factory() as session:
             selected_tools = await session.scalars(
-                select(AgentTools.tool_id).where(AgentTools.agent_id == created_id, AgentTools.is_active.is_(True))
+                select(AgentTools.tool_id).where(AgentTools.agent_id == created_id, AgentTools.live())
             )
             assert hidden_tool in set(selected_tools)
             assert await session.scalar(

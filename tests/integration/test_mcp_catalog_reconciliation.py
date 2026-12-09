@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import UTC, datetime
 import uuid
 
 import pytest
@@ -255,7 +256,7 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
                 AgentTools(
                     agent_id=agent_id,
                     tool_id=uuid.UUID(retained_id),
-                    is_active=False,
+                    archived_at=datetime.now(UTC),
                     assignment_source="user",
                     config={"require_approval": False},
                 )

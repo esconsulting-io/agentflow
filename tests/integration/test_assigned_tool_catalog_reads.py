@@ -1,5 +1,6 @@
 """The agent's assigned-tool list is one bounded read that reflects fresh overrides and availability."""
 
+from datetime import UTC, datetime
 import os
 from uuid import uuid4
 
@@ -54,7 +55,7 @@ async def _seed(monkeypatch, size: int) -> tuple[str, list]:
                 for tool_id in tool_ids[:size]
             ]
         )
-        session.add(AgentTools(agent_id=agent_id, tool_id=tool_ids[size], is_active=False))
+        session.add(AgentTools(agent_id=agent_id, tool_id=tool_ids[size], archived_at=datetime.now(UTC)))
         session.add(AgentTools(agent_id=agent_id, tool_id=tool_ids[size + 1]))
         await session.commit()
     return agent_id, tool_ids

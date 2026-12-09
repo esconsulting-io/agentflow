@@ -201,7 +201,7 @@ _AGENT_CATALOG_SQL = """
                     FROM agent_tools at
                     JOIN tools t ON t.id = at.tool_id AND (t.available = true AND t.archived_at IS NULL)
                     JOIN agents visible ON visible.id = at.agent_id AND visible.is_active = true
-                    WHERE at.is_active = true GROUP BY at.agent_id
+                    WHERE at.archived_at IS NULL GROUP BY at.agent_id
                 ) t ON t.agent_id = a.id
                 LEFT JOIN (
                     SELECT ak.agent_id, count(*) AS kb_count FROM agent_knowledge_bases ak

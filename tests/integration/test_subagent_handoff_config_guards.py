@@ -641,7 +641,11 @@ async def test_clone_rejects_hidden_resources_without_an_active_available_source
             await session.flush()
             if invalid_state != "unassigned":
                 assignment = (
-                    AgentTools(agent_id=agent_id, tool_id=resource_id, is_active=invalid_state != "inactive_assignment")
+                    AgentTools(
+                        agent_id=agent_id,
+                        tool_id=resource_id,
+                        archived_at=datetime.now(UTC) if invalid_state == "inactive_assignment" else None,
+                    )
                     if resource_kind == "tool"
                     else AgentArtifacts(
                         agent_id=agent_id,

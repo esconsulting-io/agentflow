@@ -220,7 +220,7 @@ async def test_tool_assignment_bulk_cost_and_override_semantics(processing_tenan
             rows = (await session.execute(sa.select(AgentTools).where(AgentTools.tool_id == tool_id))).scalars().all()
             assert {row.agent_id for row in rows} == set(ids)
             assert all(
-                row.is_active and row.assignment_source == "user" and row.config == {"execution_timeout": 60}
+                row.archived_at is None and row.assignment_source == "user" and row.config == {"execution_timeout": 60}
                 for row in rows
             )
         # A missing target must roll back all updates in the caller's transaction.

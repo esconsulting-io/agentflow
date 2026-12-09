@@ -4000,10 +4000,18 @@ class AgentTools(Base):
         postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True
     )
     config: Mapped[Any] = mapped_column(JSONB, server_default="{}", nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, server_default=sa.text("true"), nullable=False)
+    # NULL = linked; set = removed (the row stays, so a removal and its config are remembered). Migration 0485 keeps
+    # the legacy is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a tool link is live until archived (removed)."""
+        return cls.archived_at.is_(None)
 
     __table_args__ = (
         CheckConstraint(
@@ -4013,7 +4021,7 @@ class AgentTools(Base):
         CheckConstraint("jsonb_typeof(config) = 'object'", name="check_agent_tools_config_object"),
         Index("idx_agent_tools_agent", "agent_id"),
         Index("idx_agent_tools_tool", "tool_id"),
-        Index("idx_agent_tools_active", "is_active"),
+        Index("idx_agent_tools_live", "agent_id", postgresql_where=sa.text("archived_at IS NULL")),
     )
 
 

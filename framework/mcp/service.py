@@ -338,7 +338,7 @@ async def _reconcile_imported_catalog(
     rows = await write_session.execute(
         sa.text("""
             SELECT id, name, configuration, description,
-                EXISTS (SELECT 1 FROM agent_tools WHERE tool_id = tools.id AND is_active = true) AS assigned
+                EXISTS (SELECT 1 FROM agent_tools WHERE tool_id = tools.id AND archived_at IS NULL) AS assigned
             FROM tools
             WHERE id = ANY(CAST(:tool_ids AS uuid[]))
               AND source = 'mcp_server'

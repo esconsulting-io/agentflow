@@ -336,7 +336,7 @@ async def validate_tool_ids(
                             SELECT 1 FROM agent_tools active_existing
                             WHERE active_existing.agent_id = :agent_id
                               AND active_existing.tool_id = t.id
-                              AND active_existing.is_active = true
+                              AND active_existing.archived_at IS NULL
                         ) AS actively_assigned
                     FROM tools t
                     WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
@@ -344,7 +344,7 @@ async def validate_tool_ids(
                             SELECT 1 FROM agent_tools hidden_existing
                             WHERE hidden_existing.agent_id = :agent_id
                               AND hidden_existing.tool_id = t.id
-                              AND hidden_existing.is_active = true
+                              AND hidden_existing.archived_at IS NULL
                       )
                 """),
                 {"tool_ids": canonical_ids, "agent_id": assignment_owner_id},
@@ -409,7 +409,7 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
         UPDATE agent_tools AS target SET config = source.config || target.config
         FROM agent_tools AS source
         WHERE target.agent_id = :agent_id AND source.agent_id = :source_agent_id
-          AND target.tool_id = source.tool_id AND target.is_active = true AND source.is_active = true
+          AND target.tool_id = source.tool_id AND target.archived_at IS NULL AND source.archived_at IS NULL
     """),
         {"agent_id": agent_id, "source_agent_id": source_agent_id},
     )
@@ -737,8 +737,8 @@ class AgentConfigurationService:
                     (
                         await session.execute(
                             text("""
-                    INSERT INTO agent_tools (agent_id,tool_id,is_active,assignment_source,config)
-                    SELECT :agent_id,id,false,'user','{}'::jsonb FROM tools
+                    INSERT INTO agent_tools (agent_id,tool_id,archived_at,assignment_source,config)
+                    SELECT :agent_id,id,CURRENT_TIMESTAMP,'user','{}'::jsonb FROM tools
                     WHERE id=ANY(CAST(:ids AS uuid[])) AND available AND archived_at IS NULL
                     RETURNING tool_id::text
                 """),
@@ -827,7 +827,7 @@ class AgentConfigurationService:
                 assigned_tools = set(
                     (
                         await session.execute(
-                            text("SELECT tool_id::text FROM agent_tools WHERE agent_id=:id AND is_active"),
+                            text("SELECT tool_id::text FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL"),
                             {"id": agent_id},
                         )
                     ).scalars()
@@ -846,7 +846,7 @@ class AgentConfigurationService:
                         UPDATE agent_tools AS target SET config=target.config || source.value
                         FROM jsonb_each(CAST(:overrides AS jsonb)) AS source
                         WHERE target.agent_id=:agent_id AND target.tool_id=CAST(source.key AS uuid)
-                          AND target.is_active
+                          AND target.archived_at IS NULL
                     """),
                         {
                             "agent_id": agent_id,

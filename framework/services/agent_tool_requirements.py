@@ -112,7 +112,7 @@ async def require_resource_not_included(
     rows = await session.execute(
         text("""
             SELECT 'tool' AS kind, t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id
-            WHERE a.agent_id = :agent_id AND a.is_active = true AND (t.available = true AND t.archived_at IS NULL)
+            WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND (t.available = true AND t.archived_at IS NULL)
               AND (a.assignment_source <> 'system_default'
                    OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')
             UNION ALL
@@ -152,7 +152,7 @@ async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind,
                     "WITH owners AS (SELECT kind, name FROM jsonb_to_recordset(CAST(:owners AS jsonb)) "
                     "AS owner(kind text, name text)), consumers AS ("
                     "SELECT a.agent_id FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
-                    "JOIN owners o ON o.kind = 'tool' AND o.name = t.name WHERE a.is_active = true "
+                    "JOIN owners o ON o.kind = 'tool' AND o.name = t.name WHERE a.archived_at IS NULL "
                     "UNION SELECT a.agent_id FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id "
                     "JOIN owners o ON o.kind = 'artifact' AND o.name = r.name WHERE a.archived_at IS NULL "
                     "UNION SELECT a.agent_id FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
@@ -255,7 +255,7 @@ async def get_agent_tool_requirements(
                        'agent'::text AS root_kind, reason AS root_name FROM agent_requirements
                 UNION ALL
                 SELECT a.id, 'tool', t.name, 'Selected tool', 'tool', t.name
-                FROM targets a JOIN agent_tools r ON r.agent_id = a.id AND r.is_active = true
+                FROM targets a JOIN agent_tools r ON r.agent_id = a.id AND r.archived_at IS NULL
                 JOIN tools t ON t.id = r.tool_id AND (t.available = true AND t.archived_at IS NULL)
                 WHERE r.assignment_source <> 'system_default'
                    OR r.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
@@ -379,7 +379,7 @@ class ToolGrantChanges:
         result = await session.execute(
             text("""
             SELECT agent_id, tool_id::text FROM agent_tools
-            WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND is_active
+            WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND archived_at IS NULL
         """),
             {"agent_ids": list(agent_ids)},
         )
@@ -459,7 +459,8 @@ async def sync_agent_tool_requirements(
     """
     await session.execute(
         text(f"""
-            UPDATE agent_tools at SET is_active = false, assignment_source = 'user',
+            UPDATE agent_tools at SET archived_at = COALESCE(at.archived_at, CURRENT_TIMESTAMP),
+                assignment_source = 'user',
                 config = at.config - '_managed_by_tool_requirement' - '_managed_by_kb_capability'
                                    - '_user_disabled_before_requirement' - '_required_by',
                 updated_at = CURRENT_TIMESTAMP
@@ -484,25 +485,25 @@ async def sync_agent_tool_requirements(
     )
     result = await session.execute(
         text("""
-            INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+            INSERT INTO agent_tools (agent_id, tool_id, config, assignment_source)
             SELECT r.agent_id, r.tool_id,
                    jsonb_build_object('_managed_by_tool_requirement', true, '_required_by', r.reasons),
-                   true, 'system_default'
+                   'system_default'
             FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS r(agent_id text, tool_id uuid, reasons jsonb)
             ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                is_active = true,
-                assignment_source = CASE WHEN NOT agent_tools.is_active THEN 'system_default'
+                archived_at = NULL,
+                assignment_source = CASE WHEN agent_tools.archived_at IS NOT NULL THEN 'system_default'
                                          ELSE agent_tools.assignment_source END,
                 config = (agent_tools.config - '_managed_by_kb_capability' - 'disabled_reason')
                     || jsonb_build_object('_required_by', EXCLUDED.config->'_required_by')
-                    || CASE WHEN NOT agent_tools.is_active
+                    || CASE WHEN agent_tools.archived_at IS NOT NULL
                                   OR (agent_tools.assignment_source = 'system_default'
                                       AND agent_tools.config->>'_managed_by_kb_capability' = 'true')
                             THEN jsonb_build_object('_managed_by_tool_requirement', true) ELSE '{}'::jsonb END
-                    || CASE WHEN agent_tools.assignment_source = 'user' AND NOT agent_tools.is_active
+                    || CASE WHEN agent_tools.assignment_source = 'user' AND agent_tools.archived_at IS NOT NULL
                             THEN jsonb_build_object('_user_disabled_before_requirement', true) ELSE '{}'::jsonb END,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE NOT agent_tools.is_active
+            WHERE agent_tools.archived_at IS NOT NULL
                OR agent_tools.config->>'_managed_by_kb_capability' = 'true'
                OR agent_tools.config->'_required_by' IS DISTINCT FROM EXCLUDED.config->'_required_by'
         """),

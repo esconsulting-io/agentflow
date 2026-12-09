@@ -123,8 +123,9 @@ class _LinkLifecycle:
         return "" if self.archived else ", true"
 
 
-# agent_skills and agent_artifacts carry archived_at (migration 0484); the other assignment tables are later steps.
-_ARCHIVED_AT_ASSIGNMENT_TABLES = frozenset({"agent_skills", "agent_artifacts"})
+# agent_skills and agent_artifacts carry archived_at (migration 0484), agent_tools too (migration 0485); the other
+# assignment tables are later steps.
+_ARCHIVED_AT_ASSIGNMENT_TABLES = frozenset({"agent_skills", "agent_artifacts", "agent_tools"})
 
 
 def _link_lifecycle(table: str) -> _LinkLifecycle:
@@ -489,7 +490,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     FROM jsonb_each(CAST(:overrides AS jsonb)) AS incoming
                     WHERE assignment.agent_id = :agent_id
                       AND assignment.tool_id = CAST(incoming.key AS uuid)
-                      AND assignment.is_active = true
+                      AND assignment.archived_at IS NULL
                     RETURNING assignment.tool_id::text
                 """),
                 {"agent_id": agent_id, "overrides": json.dumps(tool_approval_overrides)},
@@ -803,13 +804,12 @@ class _AgentCatalogMixin(AgentCatalogHost):
         result = await session.execute(
             text("""
                 INSERT INTO agent_tools (
-                    agent_id, tool_id, config, is_active, assignment_source
+                    agent_id, tool_id, config, assignment_source
                 )
                 SELECT
                     a.id,
                     t.id,
                     COALESCE(CAST(:overrides AS jsonb), '{}'::jsonb),
-                    true,
                     :assignment_source
                 FROM agents a
                 JOIN tools t ON t.id = CAST(:tool_id AS uuid) AND (t.available = true AND t.archived_at IS NULL)
@@ -820,7 +820,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                               - CASE WHEN CAST(:overrides AS jsonb) IS NULL THEN ARRAY[]::text[]
                                      ELSE CAST(:override_keys AS text[]) END)
                              || COALESCE(CAST(:overrides AS jsonb), '{}'::jsonb),
-                    is_active = true,
+                    archived_at = NULL,
                     assignment_source = :assignment_source,
                     updated_at = CURRENT_TIMESTAMP
                 RETURNING (
@@ -846,7 +846,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
     async def unassign_tool_from_agent(
         self, agent_id: str, tool_id: str, *, session: AsyncSession | None = None
     ) -> bool:
-        """Persist a user-owned inactive tool assignment."""
+        """Persist a user-owned removed (archived) tool assignment; the row stays."""
         try:
             async with write_scope(self, session) as session:
                 await acquire_locks(
@@ -862,20 +862,20 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 result = await session.execute(
                     text("""
                         INSERT INTO agent_tools (
-                            agent_id, tool_id, config, is_active, assignment_source
+                            agent_id, tool_id, config, archived_at, assignment_source
                         )
                         SELECT
                             a.id,
                             t.id,
                             '{}'::jsonb,
-                            false,
+                            CURRENT_TIMESTAMP,
                             :assignment_source
                         FROM agents a
                         JOIN tools t ON t.id = CAST(:tool_id AS uuid)
                         WHERE a.id = :agent_id AND a.is_active = true
                         ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                             config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
-                            is_active = false,
+                            archived_at = COALESCE(agent_tools.archived_at, CURRENT_TIMESTAMP),
                             assignment_source = :assignment_source,
                             updated_at = CURRENT_TIMESTAMP
                         RETURNING tool_id
@@ -947,9 +947,9 @@ class _AgentCatalogMixin(AgentCatalogHost):
         # when a skill/artifact selected in this same save also requires them.
         await session.execute(
             text("""
-                INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                INSERT INTO agent_tools (agent_id, tool_id, config, archived_at, assignment_source)
                 SELECT CAST(:agent_id AS text), t.id, '{}'::jsonb,
-                       t.id = ANY(CAST(:tool_ids AS uuid[])), 'user'
+                       CASE WHEN t.id = ANY(CAST(:tool_ids AS uuid[])) THEN NULL ELSE CURRENT_TIMESTAMP END, 'user'
                 FROM tools t
                 WHERE ((t.available = true AND t.archived_at IS NULL) OR EXISTS (
                     SELECT 1 FROM agent_tools old
@@ -965,7 +965,8 @@ class _AgentCatalogMixin(AgentCatalogHost):
                              OR managed.config->>'_managed_by_kb_capability' = 'true')
                   )
                 ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                    is_active = EXCLUDED.is_active,
+                    archived_at = CASE WHEN EXCLUDED.archived_at IS NULL THEN NULL
+                                       ELSE COALESCE(agent_tools.archived_at, EXCLUDED.archived_at) END,
                     config = agent_tools.config - 'disabled_reason',
                     assignment_source = 'user',
                     updated_at = CURRENT_TIMESTAMP
@@ -988,7 +989,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     text(
                         "SELECT tools.name, agent_tools.config FROM agent_tools "
                         "JOIN tools ON tools.id = agent_tools.tool_id "
-                        "WHERE agent_tools.agent_id = :agent_id AND agent_tools.is_active = true"
+                        "WHERE agent_tools.agent_id = :agent_id AND agent_tools.archived_at IS NULL"
                     ),
                     {"agent_id": agent_id},
                 )

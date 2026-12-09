@@ -49,8 +49,8 @@ async def complete_initial_server_assignments(
     if tools:
         await session.execute(
             text("""
-            INSERT INTO agent_tools(agent_id,tool_id,config,is_active,assignment_source)
-            SELECT assignment.agent_id,tool.id,'{}'::jsonb,true,'user'
+            INSERT INTO agent_tools(agent_id,tool_id,config,assignment_source)
+            SELECT assignment.agent_id,tool.id,'{}'::jsonb,'user'
             FROM agent_mcp_servers assignment CROSS JOIN tools tool
             WHERE assignment.server_id=CAST(:server AS uuid) AND assignment.archived_at IS NULL
               AND assignment.initial_import_pending AND assignment.agent_id=ANY(CAST(:agents AS text[]))

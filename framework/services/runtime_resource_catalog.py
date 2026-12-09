@@ -43,7 +43,7 @@ async def _independent_tools(session: AsyncSession, agent_id: str, names: Collec
     rows = await session.execute(
         text(
             "SELECT t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
-            "WHERE a.agent_id = :agent_id AND a.is_active = true AND (t.available = true AND t.archived_at IS NULL) "
+            "WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND (t.available = true AND t.archived_at IS NULL) "
             "AND t.name = ANY(CAST(:names AS text[])) AND (a.assignment_source <> 'system_default' "
             "OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')"
         ),

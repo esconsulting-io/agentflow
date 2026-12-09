@@ -18,7 +18,7 @@ async def converge_agent_control_approvals() -> int:
                 config = current.config || jsonb_strip_nulls(jsonb_build_object(
                     'require_approval', legacy.configuration->'require_approval',
                     'approval_timeout', legacy.configuration->'approval_timeout')) || old.config,
-                is_active = old.is_active, assignment_source = 'user', updated_at = CURRENT_TIMESTAMP
+                archived_at = old.archived_at, assignment_source = 'user', updated_at = CURRENT_TIMESTAMP
             FROM agent_tools old, tools legacy, tools canonical,
                 (VALUES ('get_sub_agent_progress', 'get_agent_progress'), ('stop_sub_agent', 'stop_agent'))
                 AS names(legacy_name, canonical_name)
@@ -43,7 +43,7 @@ async def converge_agent_control_approvals() -> int:
                 FROM agent_tools old JOIN tools legacy ON legacy.id = old.tool_id
                 JOIN names ON names.legacy_name = legacy.name
                 WHERE legacy.source = 'system'
-                  AND old.is_active
+                  AND old.archived_at IS NULL
                   AND CASE WHEN old.config ? 'require_approval'
                         THEN old.config->'require_approval'
                         ELSE legacy.configuration->'require_approval' END = 'true'::jsonb

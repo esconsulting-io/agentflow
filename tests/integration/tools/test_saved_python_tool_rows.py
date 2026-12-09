@@ -58,8 +58,8 @@ async def test_migration_archives_python_function_code_tools_and_the_catalog_loa
         await session.flush()
         session.add_all(
             [
-                AgentTools(agent_id=agent_id, tool_id=python_id, is_active=True),
-                AgentTools(agent_id=agent_id, tool_id=javascript_id, is_active=True),
+                AgentTools(agent_id=agent_id, tool_id=python_id),
+                AgentTools(agent_id=agent_id, tool_id=javascript_id),
             ]
         )
         await session.commit()

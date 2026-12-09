@@ -1733,7 +1733,7 @@ async def _agent_tool_summaries(
             for row in await scoped.execute(
                 text("""
                     SELECT at.tool_id, at.config FROM agent_tools at
-                    WHERE at.agent_id = :agent_id AND at.is_active = true
+                    WHERE at.agent_id = :agent_id AND at.archived_at IS NULL
                       AND (CAST(:tool_id AS uuid) IS NULL OR at.tool_id = CAST(:tool_id AS uuid))
                 """),
                 {"agent_id": agent.id, "tool_id": tool_id},

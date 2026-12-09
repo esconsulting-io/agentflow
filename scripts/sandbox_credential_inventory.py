@@ -56,8 +56,13 @@ async def inventory_tenant(tenant: str, *, read_module_blobs: bool = False) -> d
         lifecycle_known = {"available", "archived_at"} <= columns["tools"]
         if not lifecycle_known:
             query = query.replace("t.available, t.archived_at", "NULL AS available, NULL AS archived_at")
-        if not {"tool_id", "is_active"} <= columns["agent_tools"]:
+        if "tool_id" not in columns["agent_tools"]:
             return {"tenant": tenant, "source_complete": False, "error_type": "UnsupportedAssignmentsSchema"}
+        if "archived_at" not in columns["agent_tools"]:
+            # A tenant not yet migrated past the CQ-093 expand still spells a live link as is_active.
+            if "is_active" not in columns["agent_tools"]:
+                return {"tenant": tenant, "source_complete": False, "error_type": "UnsupportedAssignmentsSchema"}
+            query = query.replace("FROM agent_tools WHERE archived_at IS NULL", "FROM agent_tools WHERE is_active")
         cursor = await connection.execute("SELECT to_regclass('sandbox_credential_policy') AS policy")
         policy_present = (await cursor.fetchone())["policy"] is not None
         revision = None

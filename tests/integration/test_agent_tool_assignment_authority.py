@@ -15,7 +15,10 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions.contributions import extension_contribution_registry
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.agent_tool_assignment_service import (
+    get_active_agent_tool_assignments,
+    get_active_agent_tool_counts,
+)
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.customer_toolkit_service import _archive_tool, _restore_tool
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
@@ -952,5 +955,66 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
                 text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
                 {"tool_names": [active_tool_name, disabled_tool_name, never_assigned_inactive_name]},
             )
+            await session.commit()
+        await database.close()
+
+
+async def test_archived_tool_link_is_hidden_and_reassigning_restores_the_row() -> None:
+    """Fails when a tool link removed through the catalog (which sets ``archived_at``) still reaches a reader, when
+    assigning the tool again does not restore the same row with its overrides, or when the legacy ``is_active`` stops
+    following ``archived_at`` (CQ-093)."""
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"archived-tool-link-{suffix}"
+    tool_id = uuid4()
+    tool_name = f"archived_tool_link_{suffix}"
+    tool = str(tool_id)
+    async with database.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=f"ArchivedToolLink{suffix}", is_system_agent=False))
+        await session.commit()
+    await _seed_active_tool(database, tool_id, tool_name)
+
+    async def readers() -> list[object]:
+        assignments = (await get_active_agent_tool_assignments(database, [agent_id]))[agent_id]
+        refs = await database.get_agent_refs_by_tool([tool])
+        return [
+            tool in assignments.tool_ids,
+            tool_name in await database.get_agent_tool_configs(agent_id),
+            [ref.id for ref in refs.get(tool, [])] == [agent_id],
+        ]
+
+    async def stored() -> tuple[bool, bool, object, object]:
+        async with database.async_session_factory() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT archived_at IS NULL AS live, is_active, created_at, config FROM agent_tools "
+                        "WHERE agent_id = :agent_id AND tool_id = CAST(:tool_id AS uuid)"
+                    ),
+                    {"agent_id": agent_id, "tool_id": tool},
+                )
+            ).one()
+        return row.live, row.is_active, row.created_at, row.config
+
+    try:
+        assert await database.assign_tool_to_agent(agent_id, tool, overrides={"require_approval": True})
+        assert await readers() == [True, True, True]
+        live, legacy, created_at, config = await stored()
+        assert (live, legacy, config) == (True, True, {"require_approval": True})
+
+        assert await database.unassign_tool_from_agent(agent_id, tool)
+        assert await readers() == [False, False, False]
+        # Removal converges requirement grants; the count is taken after it so only this link differs below.
+        archived_count = (await get_active_agent_tool_counts(database, [agent_id]))[agent_id]
+        assert (await stored())[:2] == (False, False)
+
+        assert await database.assign_tool_to_agent(agent_id, tool)
+        assert await readers() == [True, True, True]
+        assert (await get_active_agent_tool_counts(database, [agent_id]))[agent_id] == archived_count + 1
+        assert await stored() == (True, True, created_at, {"require_approval": True})
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
             await session.commit()
         await database.close()

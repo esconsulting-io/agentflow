@@ -42,13 +42,15 @@ _PROJECTIONS = {
     "FROM agents a JOIN reachable r ON r.id=a.id",
     "relationships": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at'] AS value "
     "FROM agent_subagents a JOIN reachable r ON r.id=a.parent_id WHERE a.is_active",
-    "tool_assignments": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at','assignment_source'] AS value "
-    "FROM agent_tools a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
+    # archived_at is the link's lifecycle (always NULL here), not authored state; leaving it out keeps fingerprints
+    # captured before CQ-093's expand comparable.
+    "tool_assignments": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at','assignment_source','archived_at'] "
+    "AS value FROM agent_tools a JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL",
     "tools": "SELECT jsonb_build_object('id',t.id,'name',t.name,'description',t.description,"
     "'function_code',t.function_code,'configuration',t.configuration,'source',t.source,"
     "'available',t.available,'archived_at',t.archived_at) AS value "
     "FROM tools t WHERE t.id IN (SELECT a.tool_id FROM agent_tools a JOIN reachable r ON r.id=a.agent_id "
-    "WHERE a.is_active)",
+    "WHERE a.archived_at IS NULL)",
     "skills": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM skills s "
     "WHERE s.id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.archived_at IS NULL)",

@@ -100,7 +100,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
         session.add(AgentSubagents(parent_id=inactive, child_id=orphan, is_active=True))
         session.add_all(
             [
-                AgentTools(agent_id=ident, tool_id=tool, is_active=index != 1)
+                AgentTools(agent_id=ident, tool_id=tool, archived_at=datetime(2026, 1, 1) if index == 1 else None)
                 for ident in ids
                 for index, tool in enumerate(tools)
             ]

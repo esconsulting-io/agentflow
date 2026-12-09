@@ -206,7 +206,7 @@ async def _load_active_agent_tool_rows(
                 FROM agents a
                 LEFT JOIN agent_tools at
                   ON at.agent_id = a.id
-                 AND at.is_active = true
+                 AND at.archived_at IS NULL
                 LEFT JOIN tools t
                   ON t.id = at.tool_id
                  AND (t.available = true AND t.archived_at IS NULL)
@@ -348,7 +348,7 @@ async def get_active_agent_tool_counts(
             text("""
                 SELECT a.id, count(t.id) AS tool_count
                 FROM agents a
-                LEFT JOIN agent_tools at ON at.agent_id = a.id AND at.is_active = true
+                LEFT JOIN agent_tools at ON at.agent_id = a.id AND at.archived_at IS NULL
                 LEFT JOIN tools t
                   ON t.id = at.tool_id AND t.available = true AND t.archived_at IS NULL
                  AND t.name <> ALL(CAST(:hidden_tool_names AS text[]))

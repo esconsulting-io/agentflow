@@ -15,6 +15,7 @@ PAIRED_LIFECYCLE_COLUMNS: dict[str, frozenset[str]] = {
     "MentionTypeModel": frozenset({"archived_at", "is_active"}),
     "AgentSkills": frozenset({"archived_at", "is_active"}),
     "AgentArtifacts": frozenset({"archived_at", "is_active"}),
+    "AgentTools": frozenset({"archived_at", "is_active"}),
 }
 
 

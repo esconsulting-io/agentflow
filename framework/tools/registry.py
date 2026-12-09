@@ -381,20 +381,20 @@ class TenantToolState:
                 for offset in range(0, len(desired_assignments), 256):
                     result = await session.execute(
                         text("""
-                            INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
-                            SELECT desired.agent_id, desired.tool_id, '{}'::jsonb, true, :assignment_source
+                            INSERT INTO agent_tools (agent_id, tool_id, config, assignment_source)
+                            SELECT desired.agent_id, desired.tool_id, '{}'::jsonb, :assignment_source
                             FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
                                 AS desired(agent_id text, tool_id uuid)
                             ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                                 config = COALESCE(agent_tools.config, '{}'::jsonb)
                                     - 'disabled_reason' - '_managed_by_kb_capability',
-                                is_active = true,
+                                archived_at = NULL,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE agent_tools.assignment_source = :assignment_source
                               AND agent_tools.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                               AND COALESCE(agent_tools.config, '{}'::jsonb)->>'_managed_by_kb_capability'
                                   IS DISTINCT FROM 'true'
-                              AND (agent_tools.is_active IS DISTINCT FROM true
+                              AND (agent_tools.archived_at IS NOT NULL
                                    OR agent_tools.config IS DISTINCT FROM (
                                        COALESCE(agent_tools.config, '{}'::jsonb)
                                        - 'disabled_reason' - '_managed_by_kb_capability'))

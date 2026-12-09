@@ -495,7 +495,7 @@ async def _archive_tool(session: AsyncSession, tool_id: str) -> None:
         sa.text(
             """
             UPDATE agent_tools
-            SET is_active = false,
+            SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
                 updated_at = CURRENT_TIMESTAMP
             WHERE tool_id = CAST(:tool_id AS uuid)
             """

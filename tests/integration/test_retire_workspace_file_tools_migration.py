@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import AgentTools, PromptConfig
+from framework.database.migration_models import PromptConfig
 from framework.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -104,10 +104,19 @@ def _seed(session: Session) -> dict[str, uuid.UUID]:
     session.flush()
 
     def assign(agent_id: str, tool: str, *, source: str, active: bool = True, config: dict | None = None) -> None:
-        session.add(
-            AgentTools(
-                agent_id=agent_id, tool_id=tools[tool], assignment_source=source, is_active=active, config=config or {}
-            )
+        # Raw SQL: the head ORM maps agent_tools.archived_at, which this parent-revision schema does not have yet.
+        session.execute(
+            sa.text(
+                "INSERT INTO agent_tools (agent_id, tool_id, assignment_source, is_active, config) "
+                "VALUES (:agent_id, :tool_id, :source, :active, CAST(:config AS jsonb))"
+            ),
+            {
+                "agent_id": agent_id,
+                "tool_id": tools[tool],
+                "source": source,
+                "active": active,
+                "config": json.dumps(config or {}),
+            },
         )
 
     assign("custom", "read_file", source="user", config={"require_approval": True})

@@ -1563,7 +1563,9 @@ class ToolService:
             # assign committed before we acquired it, abort the delete and
             # surface the change to the caller.
             active = await session.execute(
-                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_id = CAST(:tool_id AS uuid) AND is_active = true"),
+                sa.text(
+                    "SELECT COUNT(*) FROM agent_tools WHERE tool_id = CAST(:tool_id AS uuid) AND archived_at IS NULL"
+                ),
                 {"tool_id": tool_id},
             )
             if int(active.scalar() or 0) > 0:
@@ -1582,7 +1584,7 @@ class ToolService:
             await session.execute(
                 sa.text("""
                     UPDATE agent_tools
-                    SET is_active = false,
+                    SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE tool_id = CAST(:tool_id AS uuid)
                 """),
@@ -1598,7 +1600,9 @@ class ToolService:
         """Count active agent assignments for a tool ID."""
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
-                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_id = CAST(:tool_id AS uuid) AND is_active = true"),
+                sa.text(
+                    "SELECT COUNT(*) FROM agent_tools WHERE tool_id = CAST(:tool_id AS uuid) AND archived_at IS NULL"
+                ),
                 {"tool_id": tool_id},
             )
             return int(result.scalar() or 0)

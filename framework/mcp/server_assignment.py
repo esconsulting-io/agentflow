@@ -20,7 +20,7 @@ _EFFECTIVE_SERVER_ASSIGNMENT = """
     EXISTS (SELECT 1 FROM agent_mcp_servers assignment
         WHERE assignment.agent_id = a.id AND assignment.server_id = s.id AND assignment.archived_at IS NULL)
     OR EXISTS (SELECT 1 FROM agent_tools assignment JOIN tools tool ON tool.id = assignment.tool_id
-        WHERE assignment.agent_id = a.id AND assignment.is_active AND tool.source = 'mcp_server'
+        WHERE assignment.agent_id = a.id AND assignment.archived_at IS NULL AND tool.source = 'mcp_server'
           AND tool.available AND tool.archived_at IS NULL
           AND tool.configuration->'mcp'->>'server_id' = s.id::text)
 """
@@ -175,8 +175,8 @@ async def assign_integration_to_agent(
         if tools:
             await write_session.execute(
                 text("""
-                INSERT INTO agent_tools(agent_id,tool_id,config,is_active,assignment_source)
-                SELECT :agent_id,id,'{}'::jsonb,true,'user' FROM tools WHERE id=ANY(CAST(:ids AS uuid[]))
+                INSERT INTO agent_tools(agent_id,tool_id,config,assignment_source)
+                SELECT :agent_id,id,'{}'::jsonb,'user' FROM tools WHERE id=ANY(CAST(:ids AS uuid[]))
                 ON CONFLICT(agent_id,tool_id) DO NOTHING
             """),
                 {"agent_id": agent_id, "ids": [str(row.id) for row in tools]},

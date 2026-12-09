@@ -132,7 +132,7 @@ async def _agent_tool_requirements(session: AsyncSession, agent_id: str) -> tupl
                 sa.text("""
         SELECT tool.name, tool.source, tool.configuration
         FROM agent_tools AS assignment JOIN tools AS tool ON tool.id = assignment.tool_id
-        WHERE assignment.agent_id = :agent_id AND assignment.is_active
+        WHERE assignment.agent_id = :agent_id AND assignment.archived_at IS NULL
           AND tool.available AND tool.archived_at IS NULL
     """),
                 {"agent_id": agent_id},

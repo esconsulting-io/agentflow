@@ -15,7 +15,7 @@ SELECT t.id::text AS tool_id, t.source, t.available, t.archived_at, t.function_c
        t.configuration, t.extra_metadata,
        COALESCE(a.active_assignments, 0) AS active_assignments
 FROM tools t
-LEFT JOIN (SELECT tool_id, count(*) AS active_assignments FROM agent_tools WHERE is_active GROUP BY tool_id) a
+LEFT JOIN (SELECT tool_id, count(*) AS active_assignments FROM agent_tools WHERE archived_at IS NULL GROUP BY tool_id) a
   ON a.tool_id = t.id
 WHERE t.source IN ('custom', 'toolkit')
    OR (t.function_code IS NOT NULL AND t.function_code <> '')
