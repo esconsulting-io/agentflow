@@ -119,7 +119,9 @@ async def _shielded_bounded_cleanup(
         raise asyncio.CancelledError
 
 
-SSE_RESPONSE = {200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}}
+SSE_RESPONSE: dict[int | str, dict[str, Any]] = {
+    200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}
+}
 
 
 class _LeaseOwnedStreamingResponse(StreamingResponse):

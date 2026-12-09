@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
@@ -284,7 +284,7 @@ def build_agent_prompt_block_catalog(
     *,
     agent_name: str,
     owner_agent_id: str | None,
-    db_prompt_blocks: list[PromptBlockDefinition],
+    db_prompt_blocks: Sequence[PromptBlockDefinition],
     role: Any = None,
 ) -> list[PromptBlockCatalogItem]:
     """Project shared rows plus one agent's owned snapshots into its catalog."""

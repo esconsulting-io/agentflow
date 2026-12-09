@@ -300,15 +300,21 @@ def validate_bound_arguments(
     return validated
 
 
-def configured_locked_arguments(tool: ArgumentOwner, configuration: Mapping[str, Any]) -> dict[str, Any]:
+def configured_locked_arguments(tool: ArgumentOwner | None, configuration: Mapping[str, Any]) -> dict[str, Any]:
     """The locked arguments a tool row's ``configuration`` carries: each fixed value and a
-    :class:`SystemValueBinding` for each bound argument; empty when it carries neither."""
+    :class:`SystemValueBinding` for each bound argument; empty when it carries neither.
+
+    ``tool`` is ``None`` for an executable with no parameter model, which can carry no locks."""
     locked_arguments = configuration.get(LOCKED_ARGUMENTS_KEY, {})
     bound_arguments = configuration.get(BOUND_ARGUMENTS_KEY, {})
     if not isinstance(locked_arguments, Mapping):
         raise ValueError("tools.configuration.locked_arguments must be an object")
     if not isinstance(bound_arguments, Mapping):
         raise ValueError("tools.configuration.bound_arguments must be an object")
+    if tool is None:
+        if locked_arguments or bound_arguments:
+            raise ValueError("Only tools and sub-agents have arguments a workspace can lock")
+        return {}
     fixed = validate_locked_arguments(tool, locked_arguments) if locked_arguments else {}
     bound = validate_bound_arguments(tool, bound_arguments, locked_arguments=fixed) if bound_arguments else {}
     return {**fixed, **{name: SystemValueBinding(get_system_value(value)) for name, value in bound.items()}}
@@ -561,6 +567,8 @@ async def chat_model_choices() -> ChatModelChoices:
     )
 
     tenant_id = get_tenant_id()
+    if tenant_id is None:  # The model policy is per tenant; get_model_policy cannot resolve one without it.
+        raise ValueError("Model argument defaults require a tenant context")
     principal = get_auth_principal()
     tenant_policy = await get_tenant_llm_service().get_model_policy(tenant_id)
     policy = merge_runtime_effective_model_policy(tenant_policy, principal)
@@ -671,7 +679,10 @@ async def _seated_council_models(
     from framework.context.tool_context import get_tenant_id
     from framework.services.tenant_llm_service import get_tenant_llm_service
 
-    default_council_models = (await get_tenant_llm_service().get_model_policy(get_tenant_id())).default_council_models
+    tenant_id = get_tenant_id()
+    if tenant_id is None:  # The model policy is per tenant; get_model_policy cannot resolve one without it.
+        raise ValueError("Council model defaults require a tenant context")
+    default_council_models = (await get_tenant_llm_service().get_model_policy(tenant_id)).default_council_models
     seated: dict[str, list[str]] = {}
     for name, marker in seats.items():
         try:

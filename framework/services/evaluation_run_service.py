@@ -79,6 +79,7 @@ from framework.evals.run_builder import (
     turn_rows,
     validate_run_request,
 )
+from framework.evals.run_status import EvaluationRunStatus, stored_run_status
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.extensions.eval_environment_registry import eval_environment_registry
@@ -116,7 +117,6 @@ class EvaluationModelConfig:
     label: str | None = None
 
 
-EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationBulkKind = Literal["rerun_failed", "rejudge"]
 EvaluationVerdict = Literal["pass", "fail"]
 _BULK_TARGETS: dict[EvaluationBulkKind, str] = {
@@ -884,7 +884,7 @@ def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _Atte
 
     return EvaluationRunReport(
         run_id=run.id,
-        status=run.status,
+        status=stored_run_status(run.status),
         max_cost_usd=run.max_cost_usd,
         judge=run_judge(run),
         scoring_judges=scoring_judges,
@@ -2294,7 +2294,7 @@ class EvaluationRunService:
                     judge_agent_id=source.judge_agent_id,
                     model_id=run.judge_model_id,
                     reasoning=run.judge_reasoning,
-                    attempt_number=int(next_number) + 1,
+                    attempt_number=int(next_number or 0) + 1,
                     status="pending",
                     created_at=now,
                     updated_at=now,

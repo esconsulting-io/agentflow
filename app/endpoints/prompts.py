@@ -10,6 +10,7 @@ The prompt block library is ``app/endpoints/prompt_blocks.py``. Errors are ``Api
 """
 
 import asyncio
+from collections.abc import Sequence
 import contextlib
 from typing import Annotated, Any, Awaitable, cast
 import uuid
@@ -223,7 +224,7 @@ async def _prompt_catalog(
     agent_id: str | None,
     *,
     role: Any = None,
-    rows: list[PromptBlockDefinition] | None = None,
+    rows: Sequence[PromptBlockDefinition] | None = None,
 ) -> list[PromptBlockCatalogItem]:
     return await load_agent_prompt_block_catalog(agent_name, owner_agent_id=agent_id, role=role, rows=rows)
 

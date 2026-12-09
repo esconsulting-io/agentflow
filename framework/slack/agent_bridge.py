@@ -287,7 +287,7 @@ class SlackAgentBridge:
                 text=REGENERATE_ALREADY_UPDATED_TEXT,
             )
         elif sink.started and turn.thread_ts is not None:
-            await _post_interrupted_notice(self._slack_client, turn, message_id=message_id)
+            await _post_interrupted_notice(self._slack_client, turn, thread_ts=turn.thread_ts, message_id=message_id)
         else:
             await post_slack_message(
                 self._slack_client,
@@ -358,7 +358,7 @@ def build_runtime_request(
     )
 
 
-async def _post_interrupted_notice(slack_client: Any, turn: SlackTurn, *, message_id: str) -> None:
+async def _post_interrupted_notice(slack_client: Any, turn: SlackTurn, *, thread_ts: str, message_id: str) -> None:
     """Post the interrupted notice + Regenerate button after a mid-stream failure.
 
     The Regenerate button targets the effective persisted user part (``message_id``),
@@ -368,7 +368,7 @@ async def _post_interrupted_notice(slack_client: Any, turn: SlackTurn, *, messag
     target = SlackRegenerateRequest(
         team_id=turn.team_id,
         channel_id=turn.channel_id,
-        thread_ts=turn.thread_ts,
+        thread_ts=thread_ts,
         user_part_id=message_id,
     )
     try:

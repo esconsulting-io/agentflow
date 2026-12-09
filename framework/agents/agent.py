@@ -248,6 +248,7 @@ from framework.tools.tool import (
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
+from framework.utils.invariants import present
 from framework.vision.attachment_images import count_attachment_images
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
@@ -1134,7 +1135,7 @@ class Agent(PromptMixin, Executable):
                 # ``await_with_cancellation``). The response-root binding is set and reset
                 # within one step and never held across a ``yield``.
                 def bound_to_response_root() -> contextlib.AbstractContextManager[None]:
-                    if conversation_id is None:
+                    if conversation_id is None or response_root is None:
                         return contextlib.nullcontext()
                     return bind_response_root(response_root)
 
@@ -1213,9 +1214,8 @@ class Agent(PromptMixin, Executable):
             name: run_tool_fingerprint(row) for name, row in agent._run_tool_candidates.items()
         }
         for name, row in agent._run_tool_candidates.items():
-            agent.tool_manager.register_tool(tool_registry.get_tool(name))
-            timeout = row.configuration.get("execution_timeout")
-            if timeout is not None:
+            agent.tool_manager.register_tool(present(tool_registry.get_tool(name), "run catalog tools are registered"))
+            if (timeout := row.configuration.get("execution_timeout")) is not None:
                 agent.tool_manager.set_execution_timeout_override(name, timeout)
         agent.tool_manager.apply_catalog_policies(
             self._db_agent_id,
@@ -3258,10 +3258,10 @@ class Agent(PromptMixin, Executable):
                     {},
                     surface="unadmitted_stream",
                 )
-            rendered = event.content
+            rendered = present(event.content, "every caller passes a text delta")
             if turn_citations is not None and not (channel == "text" and params is not None and params.response_format):
                 citation_stream_events[channel] = event
-                rendered = turn_citations.feed(channel, event.content)
+                rendered = turn_citations.feed(channel, rendered)
             if channel == "text":
                 outward_content_length += len(rendered)
             return dataclasses.replace(event, content=rendered)
@@ -4606,7 +4606,7 @@ class Agent(PromptMixin, Executable):
             reasoning_summary=reasoning_summary,
             show_reasoning=show_reasoning,
             tool_choice=tool_choice,
-            response_format=validated_response_format,
+            response_format=dict(validated_response_format) if validated_response_format is not None else None,
         )
 
         llmobs_handle = start_llmobs_span(

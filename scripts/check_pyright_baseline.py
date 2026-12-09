@@ -3,6 +3,9 @@
 Each legacy warning is keyed by (file, rule, message) with a count. The containing function and statement are
 deliberately not part of the key: splitting a function (ORG-1) moves warnings onto new helpers without adding any,
 and that must not fail the gate. A new message, a new rule, or a higher count in a file still fails.
+
+The baseline only shrinks: ``--write-baseline`` records resolved warnings and refuses to record any warning the
+current baseline lacks. Once the baseline is empty the gate therefore blocks every warning, with no way to reopen it.
 """
 
 from __future__ import annotations
@@ -66,11 +69,21 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     actual = diagnostic_counts(json.loads(args.report.read_text()), root)
     baseline_path = root / "verification/pyright_warning_baseline.json"
+    baseline = load_baseline(baseline_path) if baseline_path.exists() else None
     if args.write_baseline:
+        grown = actual - baseline if baseline is not None else Counter()
+        if grown:
+            for key, count in sorted(grown.items()):
+                diagnostic = json.loads(key)
+                print(f"Not recorded, fix it: {diagnostic['path']} {diagnostic['rule']} x{count}")
+                print(diagnostic["message"])
+            print("The warning baseline only shrinks; --write-baseline records resolved warnings, never new ones.")
+            return 1
         baseline_path.write_text(serialize(actual))
         print(f"Recorded {actual.total()} reviewed legacy warnings across {len(actual)} (file, rule, message) keys.")
         return 0
-    baseline = load_baseline(baseline_path)
+    if baseline is None:
+        raise ValueError(f"Missing {baseline_path.relative_to(root)}; it lists the legacy warnings, [] for none")
     for label, difference in (("New", actual - baseline), ("Resolved; remove from baseline", baseline - actual)):
         for key, count in sorted(difference.items()):
             diagnostic = json.loads(key)
@@ -78,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
             print(diagnostic["message"])
     if actual != baseline:
         return 1
+    if not baseline:
+        print("Pyright passed: zero errors and zero warnings; any warning fails the gate.")
+        return 0
     print(f"Pyright passed: zero errors, {actual.total()} unchanged legacy warnings; new diagnostics are blocked.")
     return 0
 

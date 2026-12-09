@@ -224,7 +224,7 @@ def redact_text(value: str, *, max_chars: int = 4096) -> str:
     return bounded
 
 
-def error_payload_from_exception(exc: Exception) -> dict[str, str]:
+def error_payload_from_exception(exc: BaseException) -> dict[str, str]:
     """Build a redacted, bounded error payload for persisted diagnostics."""
     return {
         "error_type": redact_text(type(exc).__name__, max_chars=256),

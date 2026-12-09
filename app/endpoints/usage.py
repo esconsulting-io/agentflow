@@ -64,6 +64,7 @@ from app.endpoints.decimal_response import (
 from app.endpoints.download_headers import download_responses
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
+from app.endpoints.usage_balance import admission_balance_amounts
 from app.endpoints.usage_stage_reads import UsageStageRead, stage_reads as _stage_reads
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import (
@@ -1660,15 +1661,11 @@ async def _admission_diagnostics_response(
         policy_id=page.policy_id,
         policy_version=page.policy_version,
         primary_budget=UsageFunderDiagnostic(
-            subject=context.funder_subject.model_dump(),
+            subject=BudgetSubjectResponse.model_validate(context.funder_subject.model_dump()),
             generation=str(fence.generation),
             policy_digest=fence.policy_digest,
             active_attempts=state.active_attempts,
-            settled_usd=state.settled_usd,
-            reserved_usd=state.reserved_usd,
-            authorized_usd=state.settled_usd + state.reserved_usd,
-            cap_usd=fence.cap_usd,
-            remaining_usd=state.available_usd,
+            **admission_balance_amounts(state.settled_usd, state.reserved_usd, fence.cap_usd, state.available_usd),
         ),
         user_budget_enabled=page.user_budget_enabled,
         projection_revision=page.projection_revision,
@@ -1679,11 +1676,7 @@ async def _admission_diagnostics_response(
                 principal=bot_displays.get(row.user_id),
                 limit_enabled=row.cap is not None,
                 can_update=can_update_user or is_chat_bot_principal(row.user_id),
-                settled_usd=row.settled,
-                reserved_usd=row.reserved,
-                authorized_usd=row.settled + row.reserved,
-                cap_usd=row.cap,
-                remaining_usd=human_remaining(row),
+                **admission_balance_amounts(row.settled, row.reserved, row.cap, human_remaining(row)),
             )
             for row in page.principals
         ],
@@ -2077,8 +2070,11 @@ async def get_usage_summary(
     # Financial history uses recorded charges. Live reservations are served by enforcement diagnostics.
     budget = UsageBudget(
         tenant_cap_usd=cap,
+        tenant_cap_usd_exact=cap,
         recorded_monthly_cost_usd=durable_spend,
+        recorded_monthly_cost_usd_exact=durable_spend,
         remaining_usd=max(cap - durable_spend, Decimal(0)),
+        remaining_usd_exact=max(cap - durable_spend, Decimal(0)),
         percent_used=float(durable_spend / cap * Decimal(100)) if cap > 0 else 0.0,
     )
 

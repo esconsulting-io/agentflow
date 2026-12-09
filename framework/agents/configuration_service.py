@@ -76,6 +76,7 @@ from framework.services.resource_drafts import ResourceDraftCreation
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
+from framework.utils.invariants import present
 
 logger = get_logger()
 
@@ -104,7 +105,7 @@ async def _apply_prompt_composition_in_session(
     prompt_config_service = await get_prompt_config_service()
     try:
         projected_config, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
-            agent_id=source_agent.id if source_agent is not None else agent_id,
+            agent_id=present(source_agent.id, "a stored agent has an ID") if source_agent is not None else agent_id,
             agent_name=source_agent.name if source_agent is not None else agent_name,
             role=ExecutionType.SUB_AGENT,
             block_ids=block_ids,
@@ -711,7 +712,7 @@ class AgentConfigurationService:
                 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
 
                 await require_configuration_fingerprint(
-                    source_agent.id,
+                    present(source_agent.id, "a stored agent has an ID"),
                     user_id,
                     clone_source_config_fingerprint,
                     session=session,
@@ -788,10 +789,10 @@ class AgentConfigurationService:
                 )
             if source_agent is not None:
                 agent_config.sub_agent_count = await _copy_source_configuration_in_session(
-                    session, source_agent_id=source_agent.id, agent_id=agent_id
+                    session, source_agent_id=present(source_agent.id, "a stored agent has an ID"), agent_id=agent_id
                 )
                 await require_configuration_fingerprint(
-                    source_agent.id,
+                    present(source_agent.id, "a stored agent has an ID"),
                     user_id,
                     clone_source_config_fingerprint,
                     session=session,

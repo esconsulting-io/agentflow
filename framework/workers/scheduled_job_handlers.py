@@ -43,6 +43,7 @@ from framework.conversation_topics.runner import run as run_conversation_topics
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.batched_reaper import ReapResult, reap_in_batches
 from framework.database.connection import get_async_session, get_database
+from framework.database.dml_result import affected_rows
 from framework.database.queue_claim import skip_locked_claim
 from framework.extensions.contributions import (
     ExtensionContributionError,
@@ -155,7 +156,7 @@ async def _reap(statement: TextClause, params: dict[str, Any], config: dict[str,
 
     async def delete_batch(limit: int) -> int:
         async with get_async_session() as session, session.begin():
-            return (await session.execute(statement, {**params, "limit": limit})).rowcount
+            return affected_rows(await session.execute(statement, {**params, "limit": limit}))
 
     return await reap_in_batches(
         delete_batch,
@@ -305,7 +306,7 @@ async def handle_conversation_wake_budget_reaper(_tenant_id: str, _config: dict[
             WHERE (b.conversation_id,b.chain_id)=(e.conversation_id,e.chain_id)
         """)
         )
-    return {"deleted_budgets": deleted.rowcount}
+    return {"deleted_budgets": affected_rows(deleted)}
 
 
 async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:

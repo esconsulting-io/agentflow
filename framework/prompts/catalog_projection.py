@@ -7,6 +7,7 @@ the new-agent template and sub-agent creation all read it through this module.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from framework.database.base import PromptBlockDefinition
@@ -19,7 +20,7 @@ async def load_agent_prompt_block_catalog(
     *,
     owner_agent_id: str | None,
     role: Any = None,
-    rows: list[PromptBlockDefinition] | None = None,
+    rows: Sequence[PromptBlockDefinition] | None = None,
 ) -> list[PromptBlockCatalogItem]:
     """Load the canonical Prompt Builder catalog for one agent.
 

@@ -3991,7 +3991,7 @@ class PostgreSQLDatabase(
         merge_content_base: JsonObject | None = None,
         bump_conversation_activity: bool = True,
         *,
-        review_marker_projection: ArtifactReviewMarkerProjection,
+        review_marker_projection: ArtifactPersistenceProjection,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
@@ -4152,7 +4152,7 @@ class PostgreSQLDatabase(
             Awaitable[Sequence[JsonObject]] | Sequence[JsonObject],
         ]
         | None = None,
-        review_marker_projection: ArtifactReviewMarkerProjection,
+        review_marker_projection: ArtifactPersistenceProjection,
         published_draft_revision_id: str | None = None,
         selected_draft: ArtifactData | None = None,
     ) -> ArtifactData | None:

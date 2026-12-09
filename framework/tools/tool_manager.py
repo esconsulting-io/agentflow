@@ -7,11 +7,13 @@ import copy
 import re
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import TypeIs
+
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
-from framework.tools.argument_locks import configured_locked_arguments
+from framework.tools.argument_locks import ArgumentOwner, configured_locked_arguments
 
 if TYPE_CHECKING:
     from framework.models.approval_models import ApprovalConfig
@@ -21,6 +23,16 @@ logger = get_logger()
 _LLM_TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 _LLM_TOOL_NAME_INVALID_CHARS = re.compile(r"[^a-zA-Z0-9_-]+")
 _MAX_LLM_TOOL_NAME_LENGTH = 64
+
+
+def _argument_owner(tool: Executable) -> ArgumentOwner | None:
+    """The tool as an argument owner when it has a parameter model (a ``Tool`` or ``SubAgent``), else ``None``."""
+    return tool if _has_parameter_model(tool) else None
+
+
+def _has_parameter_model(tool: object) -> TypeIs[ArgumentOwner]:
+    # Looks the method up without evaluating ``args_schema``, which a sub-agent builds on first access.
+    return callable(getattr(tool, "parameters_schema_without", None))
 
 
 def _registered_tool_id(tool: Executable) -> str:
@@ -101,7 +113,9 @@ class ToolManager:
                 if not isinstance(cfg, dict):
                     raise ValueError("tool catalog configuration must be an object")
                 self._apply_approval_setting(tool_name, cfg)
-                self.set_locked_arguments(tool_name, configured_locked_arguments(self._tools_by_name[tool_name], cfg))
+                self.set_locked_arguments(
+                    tool_name, configured_locked_arguments(_argument_owner(self._tools_by_name[tool_name]), cfg)
+                )
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
                 self.remove_tool(tool_name)
                 self.logger.error(
@@ -368,7 +382,10 @@ class ToolManager:
         function = {**function, "name": self._llm_tool_alias_for_tool(tool)}
         locked_arguments = self._locked_arguments.get(tool.name)
         if locked_arguments:
-            function["parameters"] = tool.parameters_schema_without(frozenset(locked_arguments))
+            owner = _argument_owner(tool)
+            if owner is None:  # Locks are only ever configured on an argument owner (configured_locked_arguments).
+                raise TypeError(f"Tool '{tool.name}' carries locked arguments but has no parameter model")
+            function["parameters"] = owner.parameters_schema_without(frozenset(locked_arguments))
         return {**definition, "function": function}
 
     def _build_llm_tool_name_map(self) -> dict[str, str]:

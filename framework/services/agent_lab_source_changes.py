@@ -229,7 +229,7 @@ async def apply_source_change(
     request_id: UUID,
     request_sha256: str,
     settings: RetainedSourceSettings,
-    block_ids: list[str],
+    block_ids: list[str] | None,
     block_mutations: list[JsonObject],
     source_fingerprint: str,
     evidence: AgentLabPromotionEvidence,
@@ -260,6 +260,8 @@ async def apply_source_change(
                 raise SourceChangeConflict("The source version changed. Reload it before applying this improvement")
             await require_configuration_fingerprint(agent_id, principal.user_id, source_fingerprint, session=session)
             before, personal = await _state(session, agent, principal.user_id, role)
+            if block_ids is None:  # No effective composition; _state rejects a missing shared one the same way.
+                raise SourceChangeConflict("Save the source's prompt composition before applying a Lab change")
             _require_prompt_read(before, principal)
             if personal:
                 raise SourceChangeConflict("Source apply requires the shared prompt composition; create a fork instead")

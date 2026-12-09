@@ -40,7 +40,8 @@ if TYPE_CHECKING:
 
 
 class _NamedTool(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...
 
 
 _NamedToolT = TypeVar("_NamedToolT", bound=_NamedTool)
@@ -121,7 +122,11 @@ async def resolve_request_cached_integration_availability(
     )
     resolution = tasks.get(key)
     if resolution is None or resolution.closing:
-        resolution = SharedRead(asyncio.ensure_future(resolver()))
+
+        async def resolve() -> object:  # The request cache holds lookups of every availability type.
+            return await resolver()
+
+        resolution = SharedRead(asyncio.ensure_future(resolve()))
         tasks[key] = resolution
     try:
         async with resolution.join() as availability:

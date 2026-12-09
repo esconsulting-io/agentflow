@@ -3,7 +3,8 @@
 Runs as the CI job ``typecheck``, not in ``make rules``, because pyright needs the whole environment and minutes.
 ``scripts/check_pyright_baseline.py`` reads a complete ``pyright --outputjson`` report and fails on any error or on a
 warning beyond ``verification/pyright_warning_baseline.json`` (keyed by file, rule and message, with a count; it only
-shrinks). The job then runs ``pyright --project pyright-contracts.json``, which allows no error on its hardened paths.
+shrinks: ``--write-baseline`` refuses to record a warning the baseline lacks, so once it is empty any warning fails).
+The job then runs ``pyright --project pyright-contracts.json``, which allows no error on its hardened paths.
 
 ``python scripts/af_rules.py --rule TYPE-1/pyright-baseline`` runs both steps locally.
 """

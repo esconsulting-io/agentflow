@@ -35,10 +35,8 @@ from framework.batch.subtree_cancellation import (
     enqueue_subtree_cancellation_job_in_session,
     schedule_subtree_cancellation,
 )
-from framework.database.connection import (
-    get_database,
-    require_resolved_tenant_name,
-)
+from framework.database.connection import get_database, require_resolved_tenant_name
+from framework.database.dml_result import affected_rows
 from framework.database.queue_claim import skip_locked_claim
 from framework.execution import root_turn_authority
 from framework.execution.completion_callback import enqueue_batch_completion
@@ -1223,7 +1221,7 @@ async def defer_queued_job_if_generation(
                 "delay_seconds": delay_seconds,
             },
         )
-        return (result.rowcount or 0) > 0
+        return (affected_rows(result) or 0) > 0
 
 
 async def fail_unfinished_job_if_stale(
@@ -1260,7 +1258,7 @@ async def fail_unfinished_job_if_stale(
             ),
             {"job_id": job_id, "stale_after_seconds": stale_after_seconds, "error": error},
         )
-    return (result.rowcount or 0) > 0
+    return (affected_rows(result) or 0) > 0
 
 
 async def claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership | None:
@@ -1662,7 +1660,7 @@ async def retry_processing_job(
                     "retry_backoff_seconds": retry_backoff_seconds,
                 },
             )
-            if (result.rowcount or 0) > 0:
+            if (affected_rows(result) or 0) > 0:
                 return RetryProcessingOutcome.REQUEUED
 
             if normal_producer_outcome is not None:
@@ -3006,7 +3004,7 @@ async def delete_job(job_id: str, *, session: AsyncSession | None = None) -> boo
             sa.text("DELETE FROM batch_jobs WHERE id=:job_id"),
             {"job_id": job_id},
         )
-        return (result.rowcount or 0) > 0
+        return (affected_rows(result) or 0) > 0
 
 
 async def recover_stale_batch_jobs(
@@ -3145,7 +3143,7 @@ async def recover_stale_batch_jobs(
                 "fail_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY,
             },
         )
-        recovered = int(result.rowcount or 0)
+        recovered = int(affected_rows(result) or 0)
     if recovered or failed_managed or ambiguous_provider_jobs:
         logger.info(
             f"Recovered {recovered} stale batch job(s) and failed {failed_managed} non-replayable "

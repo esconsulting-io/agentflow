@@ -193,6 +193,7 @@ from framework.tools.catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
+from framework.utils.invariants import present
 from framework.utils.validation import require_exact_str
 
 _CANDIDATES_DETAIL = "Tenant admin permission required to configure Lab candidates."
@@ -1034,6 +1035,7 @@ async def _load_agent_lab_seed(
         ) from exc
 
     [assistant_part] = await expand_visible_citation_parts([assistant_part], surface="agent_lab_seed")
+    observed_response = present(assistant_part.content, "expansion keeps the checked text row's content")
     source_attachment_ids = (
         [item["file_id"] for item in user_part.enrichment_data.get("attachments", [])]
         if user_part.enrichment_data is not None
@@ -1053,7 +1055,7 @@ async def _load_agent_lab_seed(
             "source_user_part_id": user_part.id,
             "source_assistant_part_id": assistant_part.id,
             "source_prompt_sha256": hashlib.sha256(user_part.content.encode()).hexdigest(),
-            "source_response_sha256": hashlib.sha256(assistant_part.content.encode()).hexdigest(),
+            "source_response_sha256": hashlib.sha256(observed_response.encode()).hexdigest(),
         },
     )
     return AgentLabSeed(
@@ -1062,7 +1064,7 @@ async def _load_agent_lab_seed(
         source_user_part_id=user_part.id,
         source_agent_id=request.source_agent_id,
         prompt=user_part.content,
-        response=assistant_part.content,
+        response=observed_response,
         source_runtime_defaults=source_runtime_defaults,
         attachments=[_attachment_file_metadata_response(item) for item in source_attachments.values()],
     )
@@ -1390,7 +1392,7 @@ async def _persist_current_agent_lab_message(
                         id=message_id,
                         tool_behavior=stored_tool_behavior(cast(dict[str, Any], existing.extra_metadata)),
                         request_id=request_id,
-                        prompt=existing.content,
+                        prompt=present(existing.content, "a stored Lab prompt part has content"),
                         created_at=_iso(existing.started_at),
                         attachments=existing.extra_metadata.get("attachments", []),
                         responses=[
@@ -1583,7 +1585,7 @@ async def _build_agent_lab_recommendation_evidence(
     source_tool_assignment = tool_assignments.get(source_agent_id)
     source_tool_ids = list(source_tool_assignment.tool_ids) if source_tool_assignment is not None else []
     tool_catalog = await ToolService.list_tools_by_ids(source_tool_ids)
-    tool_catalog.sort(key=lambda tool: tool.created_at, reverse=True)
+    tool_catalog.sort(key=lambda tool: present(tool.created_at, "ToolData stamps created_at"), reverse=True)
     tool_options = []
     for tool in tool_catalog:
         tool_options.append(
@@ -2047,22 +2049,18 @@ async def generate_agent_lab_recommendations(
     evidence_part_id = f"labrec_evidence_{attempt_id}"
     job_id = recommendation_job_id(attempt_id)
     retry_of_attempt_id = auto.attempt.id if auto.attempt is not None and auto.attempt.status == "failed" else None
+    queued_attempt = AgentLabRecommendationAttempt(
+        id=attempt_id,
+        job_id=job_id,
+        status="queued",
+        retry_of_attempt_id=retry_of_attempt_id,
+        evidence_part_id=evidence_part_id,
+        evidence_sha256=hashlib.sha256(evidence_content.encode()).hexdigest(),
+        evidence_bytes=len(evidence_content.encode()),
+        analyst_model_id=request.analyst_model_id,
+    )
     queued_auto = auto.model_copy(
-        update={
-            "mode": "auto",
-            "feedback": request.feedback,
-            "attempt": AgentLabRecommendationAttempt(
-                id=attempt_id,
-                job_id=job_id,
-                status="queued",
-                retry_of_attempt_id=retry_of_attempt_id,
-                evidence_part_id=evidence_part_id,
-                evidence_sha256=hashlib.sha256(evidence_content.encode()).hexdigest(),
-                evidence_bytes=len(evidence_content.encode()),
-                analyst_model_id=request.analyst_model_id,
-            ),
-            "proposals": [],
-        }
+        update={"mode": "auto", "feedback": request.feedback, "attempt": queued_attempt, "proposals": []}
     )
     updated: ConversationData | None = None
     try:
@@ -2101,7 +2099,7 @@ async def generate_agent_lab_recommendations(
         if updated is not None:
             failed_auto = queued_auto.model_copy(
                 update={
-                    "attempt": queued_auto.attempt.model_copy(
+                    "attempt": queued_attempt.model_copy(
                         update={"status": "failed", "error": "Recommendation job could not be queued"}
                     )
                 }
@@ -2818,7 +2816,7 @@ async def _create_improved_agent(
     ) as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return AgentLabPromotedAgent(
-        agent_id=created.id,
+        agent_id=present(created.id, "a stored agent has an ID"),
         name=created.name,
         description=created.description,
         **_promotion_receipt_fields(created.metadata),
@@ -2834,7 +2832,7 @@ async def _source_change_result(
     if agent is None or evidence is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Applied source agent not found")
     return AgentLabPromotedAgent(
-        agent_id=agent.id,
+        agent_id=present(agent.id, "a stored agent has an ID"),
         name=agent.name,
         description=agent.description,
         source_change=receipt,
@@ -2997,7 +2995,9 @@ async def _create_agent_lab_session(
         seed = seed.model_copy(update={"source_runtime_defaults": overrides})
     behavior = request.tool_behavior
     if behavior is None and seed is not None:
-        behavior = ToolBehavior(mode="isolated", tool_mocks=evaluation_source.tool_mocks if evaluation_source else [])
+        behavior = ToolBehavior.model_validate(
+            {"mode": "isolated", "tool_mocks": evaluation_source.tool_mocks if evaluation_source else []}
+        )
     if behavior is not None:
         try:
             await validate_saved_tool_mocks(behavior.tool_mocks)

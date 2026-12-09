@@ -25,6 +25,7 @@ from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
     require_configuration_fingerprint,
 )
+from framework.utils.invariants import present
 
 AGENT_LAB_EVENT_KEY = "agent_lab_event"
 AGENT_LAB_MESSAGE_EVENT = "message"
@@ -127,7 +128,7 @@ async def require_writable_agent_lab_session(conversation: ConversationData) -> 
         await require_source_unchanged(
             EvaluationLabSource.model_validate(source),
             payload["source_seed"]["source_agent_id"],
-            conversation.owner_user_id,
+            present(conversation.owner_user_id, "an Agent Lab session belongs to its creator"),
         )
     available_agent_ids = await available_agent_lab_agent_ids()
     unavailable_candidates = [

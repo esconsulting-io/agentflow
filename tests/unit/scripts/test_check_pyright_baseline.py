@@ -95,3 +95,36 @@ def test_write_baseline_round_trips(tmp_path: Path) -> None:
     )
     written = check_pyright_baseline.load_baseline(tmp_path / "verification/pyright_warning_baseline.json")
     assert written == Counter({check_pyright_baseline._key(_BASELINE[0]): 2})
+
+
+def _write_baseline(root: Path, report: dict, baseline: list[dict]) -> int:
+    (root / "verification").mkdir(exist_ok=True)
+    (root / "verification/pyright_warning_baseline.json").write_text(json.dumps(baseline))
+    (root / "report.json").write_text(json.dumps(report))
+    return check_pyright_baseline.main([str(root / "report.json"), "--root", str(root), "--write-baseline"])
+
+
+def test_write_baseline_refuses_to_record_a_new_warning(tmp_path: Path) -> None:
+    report = _report(
+        tmp_path,
+        ("framework/x.py", 1, "reportCallIssue", "Argument missing"),
+        ("framework/x.py", 2, "reportCallIssue", "Argument missing"),
+        ("framework/y.py", 3, "reportCallIssue", "Argument missing"),
+    )
+    assert _write_baseline(tmp_path, report, _BASELINE) == 1
+    written = check_pyright_baseline.load_baseline(tmp_path / "verification/pyright_warning_baseline.json")
+    assert written == Counter({check_pyright_baseline._key(_BASELINE[0]): 2})
+
+
+def test_write_baseline_records_a_resolved_warning(tmp_path: Path) -> None:
+    report = _report(tmp_path, ("framework/x.py", 1, "reportCallIssue", "Argument missing"))
+    assert _write_baseline(tmp_path, report, _BASELINE) == 0
+    written = check_pyright_baseline.load_baseline(tmp_path / "verification/pyright_warning_baseline.json")
+    assert written == Counter({check_pyright_baseline._key(_BASELINE[0]): 1})
+
+
+def test_an_empty_baseline_blocks_every_warning(tmp_path: Path) -> None:
+    report = _report(tmp_path, ("framework/x.py", 1, "reportCallIssue", "Argument missing"))
+    assert _run(tmp_path, _report(tmp_path), []) == 0
+    assert _run(tmp_path, report, []) == 1
+    assert _write_baseline(tmp_path, report, []) == 1

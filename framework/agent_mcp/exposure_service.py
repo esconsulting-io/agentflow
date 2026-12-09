@@ -7,6 +7,7 @@ creating it again yields a new URL.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -32,7 +33,7 @@ class AgentMcpExposure:
     updated_at: datetime
 
 
-def validate_enabled_tools(value: list[str]) -> tuple[AgentMcpToolName, ...]:
+def validate_enabled_tools(value: Sequence[str]) -> tuple[AgentMcpToolName, ...]:
     """Exact tool-name contract: known names only, no duplicates, stored in canonical order."""
     unknown = sorted(set(value) - set(AGENT_MCP_TOOL_NAMES))
     if unknown:

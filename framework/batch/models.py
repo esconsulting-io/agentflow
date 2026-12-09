@@ -393,8 +393,8 @@ class JobStatusResponse(BaseModel):
     completed_at: str | None = Field(None, description="ISO timestamp when job completed")
     error: str | None = Field(None, description="Error message if job failed")
     failed_items: int | None = Field(None, ge=0, description="Failed file checkpoints for knowledge-base ingestion")
-    empty_items: int | None = Field(None, ge=0, description="KB ingestion files with no extractable chunks")
-    indexed_items: int | None = Field(None, ge=0, description="KB ingestion files with searchable chunks")
+    empty_items: int | None = Field(default=None, ge=0, description="KB ingestion files with no extractable chunks")
+    indexed_items: int | None = Field(default=None, ge=0, description="KB ingestion files with searchable chunks")
     metadata: dict[str, Any] | None = Field(None, description="Job metadata and configuration")
 
 

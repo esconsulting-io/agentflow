@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
 from framework.conversation_visibility import ConversationReadVisibility
+from framework.database import base as conversation_rows
 from framework.database._sqlstate import (
     PG_UNIQUE_VIOLATION,
     constraint_name,
@@ -44,7 +45,6 @@ from framework.database._sqlstate import (
     sqlstate,
 )
 from framework.database.base import (
-    AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -388,7 +388,7 @@ class ConversationService:
         title: str | None = None,
         agent_id: str | None = None,
         metadata: JsonObject | None = None,
-        origin_type: str = "user_chat",
+        origin_type: conversation_rows.ConversationOriginType = "user_chat",
         origin_id: str | None = None,
         origin_metadata: JsonObject | None = None,
         scope_partition_key: str | None = None,
@@ -510,7 +510,7 @@ class ConversationService:
     async def get_or_create_conversation_by_origin(
         *,
         owner_user_id: str,
-        origin_type: str,
+        origin_type: conversation_rows.ConversationOriginType,
         origin_id: str | None,
         title: str | None = None,
         agent_id: str | None = None,
@@ -919,7 +919,7 @@ class ConversationService:
 
     @staticmethod
     def _agent_lab_candidate_conversation_ids(conversation: ConversationData | None) -> list[str]:
-        if conversation is None or conversation.origin_type != AGENT_LAB_ORIGIN_TYPE:
+        if conversation is None or conversation.origin_type != conversation_rows.AGENT_LAB_ORIGIN_TYPE:
             return []
         metadata = conversation.metadata if isinstance(conversation.metadata, Mapping) else {}
         payload = metadata.get(AGENT_LAB_METADATA_KEY)
@@ -989,9 +989,9 @@ class ConversationService:
     async def upsert_grant(
         *,
         conversation_id: str,
-        grantee_type: str,
+        grantee_type: conversation_rows.ConversationGrantGranteeType,
         grantee_id: str,
-        access_level: str,
+        access_level: conversation_rows.ConversationGrantAccessLevel,
         grant_source: str | None = None,
         granted_by_user_id: str | None = None,
     ) -> ConversationGrantData:
@@ -1197,7 +1197,7 @@ class ConversationService:
         message_id: str | None = None,
         root_call_id: str | None = None,
         user_id: str,
-        status: str = "running",
+        status: conversation_rows.ConversationRunStatus = "running",
         metadata: JsonObject | None = None,
         run_id: str | None = None,
         session: AsyncSession | None = None,
@@ -1478,10 +1478,10 @@ class ConversationService:
     async def create_marker(
         *,
         conversation_id: str,
-        kind: str,
+        kind: conversation_rows.ConversationMarkerKind,
         user_id: str | None = None,
-        state: str = "active",
-        source_type: str | None = None,
+        state: conversation_rows.ConversationMarkerState = "active",
+        source_type: conversation_rows.ConversationMarkerSourceType | None = None,
         source_id: str | None = None,
         value: JsonObject | None = None,
         marker_id: str | None = None,

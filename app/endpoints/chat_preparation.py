@@ -992,7 +992,7 @@ def _should_auto_title(origin_type: str | None) -> bool:
     return origin_type in USER_VISIBLE_CHAT_ORIGIN_TYPES
 
 
-def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) -> bool:
+def _resolve_automated_turn(automated: bool | None, origin_type: str | None) -> bool:
     """Whether THIS turn was machine-initiated (no human author).
 
     Honors the explicit per-turn ``request.automated`` flag. When unset, falls
@@ -1000,8 +1000,8 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
     memory writes for workflow/system kickoffs — is preserved until callers
     send the flag.
     """
-    if request.automated is not None:
-        return request.automated
+    if automated is not None:
+        return automated
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
@@ -1924,7 +1924,7 @@ async def _prepare_agent_chat_run(
         regenerated_root_agent_event,
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
-    automated_turn = _resolve_automated_turn(request, conversation_origin_type)
+    automated_turn = _resolve_automated_turn(request.automated, conversation_origin_type)
     schedule_memory = not automated_turn and not is_evaluation
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
     snapshot_metadata = _conversation_start_prompt_snapshot_metadata(

@@ -3311,7 +3311,7 @@ async def resolve_task_model(
     )
 
 
-async def resolve_vision_model(tenant_id: str, model: str | None) -> str:
+async def resolve_vision_model(tenant_id: str | None, model: str | None) -> str:
     """The model for a call that carries images: ``model`` when it accepts images, else the waterfall's vision model.
 
     The waterfall (tenant Default model, then the cheapest enabled vision model) raises

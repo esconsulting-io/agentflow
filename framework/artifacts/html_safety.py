@@ -221,7 +221,7 @@ class _BoundedHtmlParser(html5lib.HTMLParser):
 
 
 def validate_html_canvas_document(
-    html: str, *, require_motion: bool = False, max_bytes: int = MAX_HTML_BYTES
+    html: object, *, require_motion: bool = False, max_bytes: int = MAX_HTML_BYTES
 ) -> HtmlValidationResult:
     """Validate a self-contained HTML artifact document and return its canonical form.
 

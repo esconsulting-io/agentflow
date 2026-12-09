@@ -525,7 +525,8 @@ async def _prompt_block_row_mutation(
 
 def _require_block_management(row: Any, principal: AuthenticatedPrincipal) -> None:
     owner_scope = row.owner_scope if row is not None else None
-    if not can_read_catalog_owner(owner_scope, principal):
+    # A missing row (a code-registered block) has no owner, which every caller reads.
+    if row is not None and not can_read_catalog_owner(owner_scope, principal):
         raise _not_found(row.name)
     if not can_manage_catalog_owner(owner_scope, principal):
         raise ApiError(

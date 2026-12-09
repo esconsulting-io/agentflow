@@ -2704,6 +2704,7 @@ class GoalService:
             return None
         return GoalService._continuation_from_row(row)
 
+    @staticmethod
     async def _mark_continuation_completed(
         session: Any, *, continuation_id: str, now: Any
     ) -> GoalContinuationData | None:
@@ -2721,8 +2722,7 @@ class GoalService:
             ),
             {"continuation_id": continuation_id, "updated_at": now},
         )
-        row = result.mappings().one_or_none()
-        return GoalService._continuation_from_row(row) if row is not None else None
+        return GoalService._continuation_from_row(row) if (row := result.mappings().one_or_none()) is not None else None
 
     @staticmethod
     async def _complete_requested_continuation(

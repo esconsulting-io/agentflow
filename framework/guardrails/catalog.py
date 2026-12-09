@@ -39,6 +39,7 @@ from framework.guardrails.validation import (
     validate_guardrail_policy,
     validate_guardrail_replacement_message,
 )
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import (
@@ -83,9 +84,10 @@ class GuardrailSetting(TypedDict):
     default_replacement_message: str
     model: str | None
     default_model: str | None
-    config: dict[str, object]
-    default_config: dict[str, object]
-    config_schema: dict[str, object]
+    # Extension-owned JSON objects: each guardrail's config_schema decides their keys.
+    config: JsonObject
+    default_config: JsonObject
+    config_schema: JsonObject
     cadence: GuardrailCadence
     default_cadence: GuardrailCadence
     check_every_n_messages: int

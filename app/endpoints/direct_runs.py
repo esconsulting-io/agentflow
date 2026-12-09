@@ -49,6 +49,7 @@ from app.middleware.auth0_middleware import (
 )
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from app.sub_agent_start_service import _adopt_direct_root, start_sub_agent
+from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import (
     get_knowledge_base_scope,
     get_user_id,
@@ -67,7 +68,6 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
-from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy, effective_memory_policy
 from framework.observability.request_debug import request_debug_capture
@@ -93,6 +93,7 @@ from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_fille
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
@@ -135,7 +136,7 @@ def _direct_tool_runtime_context(
         memory_policy=memory_policy,
         knowledge_base_scope=get_knowledge_base_scope(),
         tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
-        automated=_resolve_automated_turn(request, origin_type),
+        automated=_resolve_automated_turn(request.automated, origin_type),
         origin_type=origin_type,
     )
 
@@ -425,7 +426,7 @@ async def run_tool_directly(
             resource_id=str(getattr(tool_owner, "id", None) or tool_owner.name),
         ):
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
-        if getattr(tool, "role", None) == ExecutionType.SUB_AGENT:
+        if isinstance(tool, SubAgent):  # The only executable whose role is SUB_AGENT.
             raise HTTPException(
                 status_code=400,
                 detail=(
@@ -599,6 +600,8 @@ async def run_tool_directly(
                     expected_fingerprints,
                 )
 
+            if not isinstance(tool, Tool):  # Sub-agents were refused above; every other registered callable is a Tool.
+                raise TypeError(f"Registered tool '{tool_id}' is a {type(tool).__name__}, not a Tool")
             locked_arguments = tool_owner.tool_manager.get_locked_arguments(tool.name)
             filled_arguments = await framework_filled_arguments(tool, request.arguments, locked_arguments)
             tool_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)

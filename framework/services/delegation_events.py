@@ -406,6 +406,15 @@ def _event_digest(event: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def _delegated_job_status(status: str) -> Literal["queued", "processing", "completed", "failed", "cancelled"]:
+    """A delegated invocation's job status; provider-batch statuses never apply to one."""
+    if status == "queued" or status == "processing" or status == "completed":
+        return status
+    if status == "failed" or status == "cancelled":
+        return status
+    raise ValueError(f"Delegated invocation job has status {status!r}, which no invocation reaches")
+
+
 async def inspect_delegation_event_target(target: DelegatedExecutionTarget) -> DelegationEventState:
     """Validate a target for authoring without dispatching or changing wait state."""
     async with _authorized_target_scope(target) as access, get_async_session() as session:
@@ -416,7 +425,7 @@ async def inspect_delegation_event_target(target: DelegatedExecutionTarget) -> D
         return DelegationEventState(
             **target.model_dump(),
             state=slot["state"],
-            job_status=job.status,
+            job_status=_delegated_job_status(job.status),
             accepts_event=(
                 job.status in {"queued", "processing"}
                 and slot["state"] in {"bound", "parked"}

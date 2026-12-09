@@ -174,7 +174,7 @@ RUN_SSE_MEDIA = {
     "x-sse-data-schema": {"$ref": "#/components/schemas/RunStreamEvent"},
 }
 
-AGENT_CHAT_RESPONSES = {
+AGENT_CHAT_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {"model": AgentChatReceipt, "content": {"text/event-stream": RUN_SSE_MEDIA}},
     202: {"model": CallbackChatAccepted, "description": "Accepted for callback delivery"},
 }

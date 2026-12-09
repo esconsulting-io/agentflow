@@ -16,7 +16,7 @@ import copy
 from dataclasses import dataclass, replace
 import hashlib
 import json
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, Protocol, TypedDict
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
@@ -33,6 +33,7 @@ from pydantic import (
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from typing_extensions import TypeIs
 
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import AGENT_RESOURCE_ADMIN, authorize, resource_writer
@@ -883,6 +884,16 @@ def _integration_availability(
     return availability.to_dict() if availability.dependencies else None
 
 
+class _ToolWithExamples(Protocol):
+    """A runtime tool that publishes call examples; the detail view keeps them only when they form a list."""
+
+    def get_examples(self) -> object: ...
+
+
+def _offers_examples(tool: object) -> TypeIs[_ToolWithExamples]:
+    return callable(getattr(tool, "get_examples", None))
+
+
 async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> ToolDetail:
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -897,7 +908,7 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
         workspace_models = await _workspace_models(current_user, session=session)
         server_names = await _mcp_server_names(rows, session=session)
     runtime = _runtime_tool(tool)
-    examples = runtime.get_examples() if callable(getattr(runtime, "get_examples", None)) else []
+    examples = runtime.get_examples() if _offers_examples(runtime) else []
     execution_timeout = getattr(runtime, "execution_timeout", None)
     dependencies = _catalog_tool_dependencies(row)
     return ToolDetail(

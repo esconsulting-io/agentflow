@@ -141,10 +141,10 @@ from collections.abc import Callable, Mapping, Sequence
 import inspect
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, NamedTuple, get_args
+from typing import TYPE_CHECKING, Any, NamedTuple, get_args
 
 from pydantic import ValidationError
-from pydantic_core import ErrorDetails
+from typing_extensions import NotRequired, ReadOnly, TypedDict
 
 from config.settings import MAIN_AGENT_NAME
 from framework.artifacts.action_specs import (
@@ -208,10 +208,21 @@ _CONTENT_EDIT_ACTIONS: dict[str, ContentEditAction] = {}
 _TOOL_ACTIONS: dict[tuple[str, str], ArtifactToolActionConfig] = {}
 
 
+class ArtifactFieldError(TypedDict):
+    """One field error: a pydantic ``ErrorDetails`` or a service-authored check, which may omit ``input``."""
+
+    type: ReadOnly[str]
+    loc: ReadOnly[tuple[int | str, ...]]
+    msg: ReadOnly[str]
+    input: ReadOnly[NotRequired[Any]]
+    ctx: ReadOnly[NotRequired[dict[str, Any]]]
+    url: ReadOnly[NotRequired[str]]
+
+
 class ArtifactStateValidationError(ValueError):
     """Raised when artifact runtime state does not match its declared schema."""
 
-    def __init__(self, name: str, errors: list[ErrorDetails]) -> None:
+    def __init__(self, name: str, errors: Sequence[ArtifactFieldError]) -> None:
         self.type_name = name
         self.errors = errors
         super().__init__(f"State for artifact type '{name}' does not match its declared schema.")
@@ -220,7 +231,7 @@ class ArtifactStateValidationError(ValueError):
 class ArtifactContentValidationError(ValueError):
     """Raised when artifact content does not match its declared schema."""
 
-    def __init__(self, name: str, errors: list[ErrorDetails]) -> None:
+    def __init__(self, name: str, errors: Sequence[ArtifactFieldError]) -> None:
         self.type_name = name
         self.errors = errors
         super().__init__(f"Content for artifact type '{name}' does not match its declared schema.")
@@ -1019,6 +1030,7 @@ def _sibling_prompt_md(fn: Summarizer) -> Path | None:
 
 
 __all__ = [
+    "ArtifactFieldError",
     "MAX_ARTIFACT_SPEC_BODY_CHARS",
     "ArtifactContentValidationError",
     "ArtifactStateValidationError",

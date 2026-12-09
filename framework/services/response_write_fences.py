@@ -2250,7 +2250,7 @@ def _expected_intent_part_ids(target: WriterIntentTarget) -> frozenset[str]:
 async def standalone_conversation_writer(
     *,
     conversation_id: str | None,
-    call_id: str,
+    call_id: str | None,
     parent_call_id: str | None,
     user_id: str | None,
     message_id: str | None,

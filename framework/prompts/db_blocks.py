@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, TypeVar
 
 from framework.database.base import PromptBlockDefinition
@@ -41,7 +41,7 @@ def _block_targets_agent(
 
 
 def filter_db_prompt_blocks_for_agent(
-    blocks: list[BlockT],
+    blocks: Sequence[BlockT],
     agent_name: str | None,
     *,
     owner_agent_id: str | None = None,

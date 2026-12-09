@@ -151,7 +151,7 @@ class PromptConfigService:
         *,
         agent_id: str,
         agent_name: str,
-        role: ExecutionType | str,
+        role: ExecutionType | str | None,
         block_ids: list[str],
         block_mutations: Sequence[Mapping[str, Any]],
         session: AsyncSession | None = None,
@@ -211,7 +211,7 @@ class PromptConfigService:
         *,
         agent_id: str,
         agent_name: str,
-        role: ExecutionType | str,
+        role: ExecutionType | str | None,
         rows: list[Any],
         block_mutations: Sequence[Mapping[str, Any]],
     ) -> list[PromptBlockShadowMutation]:

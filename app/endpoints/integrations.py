@@ -533,6 +533,13 @@ def _integration_response(
     )
 
 
+def _custom_api_test_method(value: str) -> Literal["GET", "HEAD"]:
+    """The stored probe method; ``check_custom_api_test_method`` admits only these two."""
+    if value == "GET" or value == "HEAD":
+        return value
+    raise ValueError(f"Stored custom API test_method {value!r} is not GET or HEAD")
+
+
 def _custom_integration_response(record: CustomApiIntegrationRecord) -> IntegrationResponse:
     field = IntegrationFieldSpecResponse(
         id="api_key",
@@ -583,7 +590,7 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         last_test_error=record.last_test_error,
         slug=record.slug,
         auth_query_param=record.auth_query_param,
-        test_method=record.test_method,
+        test_method=_custom_api_test_method(record.test_method),
         test_path=record.test_path,
         base_url=record.base_url,
         auth_header_name=record.auth_header_name,
