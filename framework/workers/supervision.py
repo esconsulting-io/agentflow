@@ -63,6 +63,7 @@ class SupervisedLoop:
 
 
 # Process-local and bounded: one record per distinct loop name, and names are fixed at the call sites.
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by supervise() as lifespan starts its workers
 _loops: dict[str, SupervisedLoop] = {}
 # The supervised loop the running code belongs to. ``supervise`` sets it inside its own task, so every task the loop
 # starts (poller lanes, task groups) inherits it and reports heartbeats to the right record.

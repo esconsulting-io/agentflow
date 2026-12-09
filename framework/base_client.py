@@ -59,6 +59,7 @@ class BaseClientSingleton(Generic[T]):
 
 
 # Registry to store client singletons.
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by @client import and extension startup, under lock
 _client_registry: dict[str, BaseClientSingleton] = {}
 _client_registry_lock = threading.RLock()
 
