@@ -45,11 +45,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
-async def bootstrapped_tenant(processing_tenant):
-    yield processing_tenant
-
-
-@pytest.fixture
 async def replay_reads():
     tasks = []
     try:
@@ -79,7 +74,7 @@ async def replay_reads():
     ],
 )
 async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restart(
-    chat, restartable_redis, bootstrapped_tenant, monkeypatch, tmp_path, outcome, replay_reads, lease_released
+    chat, restartable_redis, processing_tenant, monkeypatch, tmp_path, outcome, replay_reads, lease_released
 ):
     _original_client, agent_id, conversation_id = chat
     is_chat = outcome.startswith("chat-")
@@ -93,7 +88,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
     final_answer = "The request was denied." if denied else "The approved delivery is complete."
     principal = authenticated_principal_fixture(
         user_id=admission_fixture.OWNER,
-        tenant_name=bootstrapped_tenant,
+        tenant_name=processing_tenant,
         email="approved-owner@example.test",
         name="Approved owner",
     )
@@ -287,7 +282,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
             assert not sink.exists()
             assert (await ConversationService.get_run(run.id)).status == "cancelled"
             register_app_job_runtimes()
-            worker = BatchJobWorker(tenant=bootstrapped_tenant)
+            worker = BatchJobWorker(tenant=processing_tenant)
             try:
                 await worker.poll()
             finally:
@@ -318,14 +313,14 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 "-m",
                 "tests.fixtures.foreground_step_process",
                 request.dispatch_wait_job_id,
-                bootstrapped_tenant,
+                processing_tenant,
                 principal.user_id,
                 tool.name,
                 str(sink),
                 crash_phase,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env={**os.environ, "TENANT": bootstrapped_tenant},
+                env={**os.environ, "TENANT": processing_tenant},
             )
             try:
                 output, _ = await asyncio.wait_for(process.communicate(), 30)
@@ -374,9 +369,9 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
 
             redis = await get_shared_redis()
             # Advance only this dead producer's compatibility TTL; retain its journal.
-            await redis.pexpire(_LegacyTurnKey(bootstrapped_tenant, conversation_id).key, 1)
+            await redis.pexpire(_LegacyTurnKey(processing_tenant, conversation_id).key, 1)
             await asyncio.sleep(0.02)
-            assert await recover_stale_async_jobs(bootstrapped_tenant) == 1
+            assert await recover_stale_async_jobs(processing_tenant) == 1
             assert not sink.exists() if crash_phase == "prepared" else len(sink.read_text().splitlines()) == 1
             if terminal_successor:
                 from framework.batch.job_store import fail_queued_job_if_generation
@@ -401,7 +396,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 assert stopped.json()["status"] == "cancellation_requested"
 
         register_app_job_runtimes()
-        worker = BatchJobWorker(tenant=bootstrapped_tenant)
+        worker = BatchJobWorker(tenant=processing_tenant)
         try:
             await worker.poll()
             tasks = tuple(worker._async_job_tasks.values())
@@ -479,7 +474,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 sa.text("UPDATE batch_jobs SET status='queued', completed_at=NULL WHERE id=:id"),
                 {"id": request.dispatch_wait_job_id},
             )
-        replay_worker = BatchJobWorker(tenant=bootstrapped_tenant)
+        replay_worker = BatchJobWorker(tenant=processing_tenant)
         try:
             await replay_worker.poll()
             await asyncio.wait_for(asyncio.gather(*replay_worker._async_job_tasks.values()), 15)

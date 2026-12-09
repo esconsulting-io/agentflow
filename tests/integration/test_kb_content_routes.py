@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 
 @pytest.fixture
-def owner(processing_tenant, monkeypatch):
+def content_owner(processing_tenant, monkeypatch):
     async def forbid_object_store(*_args, **_kwargs):
         raise AssertionError("KB content routes must not read the object store")
 
@@ -47,16 +47,16 @@ async def _index(database, kb_id, *, file_size):
     )
 
 
-async def test_chunk_lookup_returns_the_chunk_or_a_standard_404(source_kb, owner):
+async def test_chunk_lookup_returns_the_chunk_or_a_standard_404(source_kb, content_owner):
     """Fails when a missing chunk is reported as a 200 or the found chunk keeps a status discriminator."""
     kb, database = source_kb
-    await _set_access(kb, owner)
+    await _set_access(kb, content_owner)
     await _index(database, kb.id, file_size=4096)
     async with get_async_session() as session:
         chunk_id = await session.scalar(sa.text("SELECT id FROM kb_documents WHERE kb_id = :kb"), {"kb": UUID(kb.id)})
 
-    found = await _get(owner, f"/{kb.id}/chunks/{chunk_id}")
-    missing = await _get(owner, f"/{kb.id}/chunks/doc-1-missing")
+    found = await _get(content_owner, f"/{kb.id}/chunks/{chunk_id}")
+    missing = await _get(content_owner, f"/{kb.id}/chunks/doc-1-missing")
 
     assert found.status_code == 200, found.text
     assert (found.json()["chunk_id"], found.json()["kb_id"], found.json()["content"]) == (
@@ -81,13 +81,13 @@ async def test_chunk_lookup_returns_the_chunk_or_a_standard_404(source_kb, owner
     }
 
 
-async def test_file_listing_reports_the_size_recorded_at_ingestion(source_kb, owner):
+async def test_file_listing_reports_the_size_recorded_at_ingestion(source_kb, content_owner):
     """Fails when the file listing reads object-store metadata or drops the size recorded with the chunks."""
     kb, database = source_kb
-    await _set_access(kb, owner)
+    await _set_access(kb, content_owner)
     await _index(database, kb.id, file_size=4096)
 
-    response = await _get(owner, f"/{kb.id}/files")
+    response = await _get(content_owner, f"/{kb.id}/files")
 
     assert response.status_code == 200, response.text
     (listed,) = response.json()
@@ -95,17 +95,17 @@ async def test_file_listing_reports_the_size_recorded_at_ingestion(source_kb, ow
     assert "s3_status" not in listed
 
 
-async def test_detail_lists_retained_originals_without_readable_content(source_kb, owner):
+async def test_detail_lists_retained_originals_without_readable_content(source_kb, content_owner):
     """Fails when the detail omits empty originals or still carries the constant capabilities block."""
     kb, database = source_kb
-    await _set_access(kb, owner)
+    await _set_access(kb, content_owner)
     readable, empty = _source(kb.id, "readable", filename="Plan.pdf"), _source(kb.id, "empty", filename="Scan.pdf")
     _readable_version, empty_version = await _register(kb.id, [readable, empty])
     await database.publish_empty_source(
         version=empty_version, s3_key=empty.object_key, source_file=empty.source_file, file_hash=empty.checksum_sha256
     )
 
-    response = await _get(owner, f"/{kb.id}")
+    response = await _get(content_owner, f"/{kb.id}")
 
     assert response.status_code == 200, response.text
     assert response.json()["files_without_readable_content"] == ["Scan.pdf"]

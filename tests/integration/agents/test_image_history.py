@@ -125,7 +125,7 @@ def provider_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-async def client(app_dependency_overrides, provider_boundary: None) -> AsyncIterator[AsyncClient]:
+async def image_history_client(app_dependency_overrides, provider_boundary: None) -> AsyncIterator[AsyncClient]:
     tenant = os.environ["TENANT"]
     set_current_tenant(tenant)
     await close_database()
@@ -152,7 +152,7 @@ async def client(app_dependency_overrides, provider_boundary: None) -> AsyncIter
 
 
 @pytest.fixture
-async def chat(client: AsyncClient) -> AsyncIterator[dict[str, str]]:
+async def image_chat(image_history_client: AsyncClient) -> AsyncIterator[dict[str, str]]:
     agent_id = str(uuid4())
     await (await get_database()).create_agent(
         AgentConfig(
@@ -174,16 +174,18 @@ async def chat(client: AsyncClient) -> AsyncIterator[dict[str, str]]:
             await session.commit()
 
 
-def _bind_context(chat: dict[str, str]) -> None:
+def _bind_context(image_chat: dict[str, str]) -> None:
     set_full_context_fixture(
-        bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=chat["agent_id"]
+        bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=image_chat["agent_id"]
     )
 
 
-async def _upload(client: AsyncClient, chat: dict[str, str], image: bytes, name: str = "chart.png") -> str:
-    response = await client.post(
-        f"/api/v1/agents/{chat['agent_id']}/attachments",
-        data={"conversation_id": chat["conversation_id"]},
+async def _upload(
+    image_history_client: AsyncClient, image_chat: dict[str, str], image: bytes, name: str = "chart.png"
+) -> str:
+    response = await image_history_client.post(
+        f"/api/v1/agents/{image_chat['agent_id']}/attachments",
+        data={"conversation_id": image_chat["conversation_id"]},
         files={"file": (name, image, "image/png")},
     )
     assert response.status_code == 200, response.text
@@ -197,7 +199,7 @@ async def _attachment_contents(file_ids: list[str]) -> list[dict[str, Any]]:
     return await gather_authorized_attachment_contents(file_ids, principal)
 
 
-async def _user_turn(chat: dict[str, str], seq: int, message: str, file_ids: list[str] | None = None) -> str:
+async def _user_turn(image_chat: dict[str, str], seq: int, message: str, file_ids: list[str] | None = None) -> str:
     """Persist one user turn the way chat preparation does; return the live enriched text the model received."""
     file_contents = await _attachment_contents(file_ids) if file_ids else []
     enriched = message
@@ -208,7 +210,7 @@ async def _user_turn(chat: dict[str, str], seq: int, message: str, file_ids: lis
         )
         enriched, enrichment_data = packed.llm_input, packed.enrichment_data
     await ConversationService.add_user_message_part(
-        conversation_id=chat["conversation_id"],
+        conversation_id=image_chat["conversation_id"],
         content=message,
         seq=seq,
         enrichment_data=enrichment_data,
@@ -218,12 +220,12 @@ async def _user_turn(chat: dict[str, str], seq: int, message: str, file_ids: lis
     return enriched
 
 
-async def _assistant_turn(chat: dict[str, str], seq: int, reply: str) -> None:
+async def _assistant_turn(image_chat: dict[str, str], seq: int, reply: str) -> None:
     async with (await get_database()).async_session_factory() as session:
         session.add(
             ConversationPart(
                 id=f"at_{uuid4().hex[:12]}",
-                conversation_id=chat["conversation_id"],
+                conversation_id=image_chat["conversation_id"],
                 part_type="agent_text",
                 seq=seq,
                 started_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -233,11 +235,11 @@ async def _assistant_turn(chat: dict[str, str], seq: int, reply: str) -> None:
         await session.commit()
 
 
-async def _next_request(chat: dict[str, str], message: str, *, model: str) -> list[dict[str, Any]]:
+async def _next_request(image_chat: dict[str, str], message: str, *, model: str) -> list[dict[str, Any]]:
     """Rebuild stored history, add the new user turn, and load images as the agent does before each model request."""
-    history = strip_seq_keys(await history_rebuilder.rebuild(chat["conversation_id"]))
+    history = strip_seq_keys(await history_rebuilder.rebuild(image_chat["conversation_id"]))
     messages = [{"role": "system", "content": "You are helpful."}, *history, {"role": "user", "content": message}]
-    _bind_context(chat)
+    _bind_context(image_chat)
     return await resolve_attachment_images(messages, model=model)
 
 
@@ -254,18 +256,18 @@ def _texts(message: dict[str, Any]) -> str:
 
 
 async def test_a_follow_up_turn_resends_the_earlier_image_inside_the_cached_history(
-    client: AsyncClient, chat: dict[str, str]
+    image_history_client: AsyncClient, image_chat: dict[str, str]
 ) -> None:
     """Fails when turn 2 gets a description instead of the image, or the image is outside the cached prefix."""
     image = _png()
-    file_id = await _upload(client, chat, image)
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
+    file_id = await _upload(image_history_client, image_chat, image)
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
 
-    stored = strip_seq_keys(await history_rebuilder.rebuild(chat["conversation_id"]))
+    stored = strip_seq_keys(await history_rebuilder.rebuild(image_chat["conversation_id"]))
     assert "data:image" not in json.dumps(stored)
 
-    request = await _next_request(chat, "What color is it?", model=_CLAUDE)
+    request = await _next_request(image_chat, "What color is it?", model=_CLAUDE)
 
     turn_one = request[1]
     assert turn_one["role"] == "user"
@@ -282,18 +284,18 @@ async def test_a_follow_up_turn_resends_the_earlier_image_inside_the_cached_hist
     assert cached[breakpoint_index]["role"] == "assistant"
     assert breakpoint_index > 1, "the image turn must sit inside the cached prefix"
 
-    again = await _next_request(chat, "What color is it?", model=_CLAUDE)
+    again = await _next_request(image_chat, "What color is it?", model=_CLAUDE)
     assert json.dumps(again) == json.dumps(request), "each replay must send identical bytes to keep the cache"
 
 
 async def test_a_model_that_cannot_view_images_is_told_so_instead_of_getting_a_description(
-    client: AsyncClient, chat: dict[str, str]
+    image_history_client: AsyncClient, image_chat: dict[str, str]
 ) -> None:
-    file_id = await _upload(client, chat, _png())
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
+    file_id = await _upload(image_history_client, image_chat, _png())
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
 
-    request = await _next_request(chat, "And the title?", model=_TEXT_ONLY_MODEL)
+    request = await _next_request(image_chat, "And the title?", model=_TEXT_ONLY_MODEL)
 
     turn_one = request[1]
     assert _image_parts(turn_one) == []
@@ -304,30 +306,32 @@ async def test_a_model_that_cannot_view_images_is_told_so_instead_of_getting_a_d
     assert "A red rectangle." not in _texts(turn_one)
 
 
-async def test_a_deleted_image_becomes_an_explicit_unavailable_note(client: AsyncClient, chat: dict[str, str]) -> None:
-    file_id = await _upload(client, chat, _png())
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
+async def test_a_deleted_image_becomes_an_explicit_unavailable_note(
+    image_history_client: AsyncClient, image_chat: dict[str, str]
+) -> None:
+    file_id = await _upload(image_history_client, image_chat, _png())
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
     async with (await get_database()).async_session_factory() as session:
         await session.execute(text("DELETE FROM attachments WHERE id = :id"), {"id": file_id})
         await session.commit()
 
-    request = await _next_request(chat, "Again?", model=_CLAUDE)
+    request = await _next_request(image_chat, "Again?", model=_CLAUDE)
 
     assert _image_parts(request[1]) == []
     assert f'Image "chart.png" (attachment {file_id}) was deleted, so it cannot be shown' in _texts(request[1])
 
 
 async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_which_returns_the_pixels(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     image = _png()
-    file_id = await _upload(client, chat, image)
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
-    await _user_turn(chat, 3, "Thanks.")
-    await _assistant_turn(chat, 4, "You're welcome.")
-    history = await history_rebuilder.rebuild(chat["conversation_id"])
+    file_id = await _upload(image_history_client, image_chat, image)
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
+    await _user_turn(image_chat, 3, "Thanks.")
+    await _assistant_turn(image_chat, 4, "You're welcome.")
+    history = await history_rebuilder.rebuild(image_chat["conversation_id"])
 
     prompts: list[str] = []
 
@@ -337,11 +341,11 @@ async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_w
 
     monkeypatch.setattr(ConversationMemoryManager, "_run_summary_prompt", _summarizer)
     manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=object())
-    _bind_context(chat)
+    _bind_context(image_chat)
     compacted = await manager.compact_history(
         [{"role": "system", "content": "You are helpful."}, *history],
         request=SummaryRequest(model=_CLAUDE),
-        conversation_id=chat["conversation_id"],
+        conversation_id=image_chat["conversation_id"],
         persist_checkpoint=True,
         trigger_reason="test",
     )
@@ -349,7 +353,7 @@ async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_w
     [prompt] = prompts
     assert f'[image "chart.png" (attachment {file_id})]' in prompt and "data:image" not in prompt
     checkpoint = MemoryCheckpoint.model_validate(
-        await ConversationService.get_memory_checkpoint(chat["conversation_id"])
+        await ConversationService.get_memory_checkpoint(image_chat["conversation_id"])
     )
     assert checkpoint.summary_text == "The user shared a chart and the assistant described it."
     assert [image.model_dump() for image in checkpoint.summarized_images] == [
@@ -367,8 +371,8 @@ async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_w
             {"previous_observations": "", **arguments},
             tenant=os.environ["TENANT"],
             user_id=_USER_ID,
-            agent_id=chat["agent_id"],
-            conversation_id=chat["conversation_id"],
+            agent_id=image_chat["agent_id"],
+            conversation_id=image_chat["conversation_id"],
         )
     )
     assert result["kind"] == "image"
@@ -387,18 +391,18 @@ async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_w
         },
         {"role": "tool", "name": "view_file", "tool_call_id": "view", "content": json.dumps(result)},
     ]
-    _bind_context(chat)
-    request = await file_views.append_view_images(turn, model=_CLAUDE, conversation_id=chat["conversation_id"])
+    _bind_context(image_chat)
+    request = await file_views.append_view_images(turn, model=_CLAUDE, conversation_id=image_chat["conversation_id"])
     assert _image_parts(request[-1]) == [
         {"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}
     ]
 
 
 async def test_a_stored_turn_that_said_read_attachment_for_an_image_now_points_to_view_file(
-    client: AsyncClient, chat: dict[str, str]
+    image_history_client: AsyncClient, image_chat: dict[str, str]
 ) -> None:
     """Existing conversations keep rendering: a stored image turn without references replays with the new note."""
-    file_id = await _upload(client, chat, _png())
+    file_id = await _upload(image_history_client, image_chat, _png())
     legacy_text = (
         f'What is this?\n<attached_document id="{file_id}" file="chart.png" type="file" status="deferred">'
         "Content was omitted from this turn because the remaining model context was insufficient. The original "
@@ -406,15 +410,15 @@ async def test_a_stored_turn_that_said_read_attachment_for_an_image_now_points_t
         "from each page's Next start_line.</attached_document>"
     )
     await ConversationService.add_user_message_part(
-        conversation_id=chat["conversation_id"],
+        conversation_id=image_chat["conversation_id"],
         content="What is this?",
         seq=1,
         turn_input={"kind": "parts", "content": [{"type": "text", "text": legacy_text}]},
         attachment_ids=[file_id],
     )
-    await _assistant_turn(chat, 2, "A chart.")
+    await _assistant_turn(image_chat, 2, "A chart.")
 
-    request = await _next_request(chat, "Again?", model=_CLAUDE)
+    request = await _next_request(image_chat, "Again?", model=_CLAUDE)
 
     turn_one = _texts(request[1])
     assert "read_attachment" not in turn_one
@@ -423,7 +427,7 @@ async def test_a_stored_turn_that_said_read_attachment_for_an_image_now_points_t
 
 
 async def _search_with_images(
-    chat: dict[str, str], monkeypatch: pytest.MonkeyPatch, file_ids: list[str], model: str
+    image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch, file_ids: list[str], model: str
 ) -> tuple[Any, list[str]]:
     queries: list[str] = []
 
@@ -432,7 +436,7 @@ async def _search_with_images(
         return AutomaticKnowledgeSearch({"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}, ())
 
     monkeypatch.setattr(chat_preparation, "automatic_knowledge_search", _search)
-    _bind_context(chat)
+    _bind_context(image_chat)
     outcome = await chat_preparation.search_knowledge_bases_best_effort(
         ["kb-1"],
         message="what does this show?",
@@ -446,9 +450,9 @@ async def _search_with_images(
 
 
 async def test_a_caption_is_added_to_the_search_query(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    file_id = await _upload(client, chat, _png())
+    file_id = await _upload(image_history_client, image_chat, _png())
     seen: list[list[dict[str, Any]]] = []
 
     async def _caption(self, content, *, model: str, context) -> str:
@@ -457,7 +461,7 @@ async def test_a_caption_is_added_to_the_search_query(
 
     monkeypatch.setattr(VisionAnalyzer, "_complete", _caption)
 
-    outcome, queries = await _search_with_images(chat, monkeypatch, [file_id], _VISION_MODEL)
+    outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _VISION_MODEL)
 
     assert queries == ["what does this show?\n\n[image: a red rectangle]"]
     assert outcome.warnings == []
@@ -465,16 +469,16 @@ async def test_a_caption_is_added_to_the_search_query(
 
 
 async def test_a_caption_failure_warns_and_still_searches_the_text(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    file_id = await _upload(client, chat, _png())
+    file_id = await _upload(image_history_client, image_chat, _png())
 
     async def _provider_down(self, content, *, model: str, context) -> str:
         raise ConnectionError("vision provider unreachable")
 
     monkeypatch.setattr(VisionAnalyzer, "_complete", _provider_down)
 
-    outcome, queries = await _search_with_images(chat, monkeypatch, [file_id], _VISION_MODEL)
+    outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _VISION_MODEL)
 
     assert queries == ["what does this show?"]
     assert outcome.results == {"results": [{"id": "r1"}], "total_results": 1, "search_metadata": {}}
@@ -485,14 +489,14 @@ async def test_a_caption_failure_warns_and_still_searches_the_text(
 
 
 async def test_no_vision_model_for_the_caption_warns_and_still_searches_the_text(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    file_id = await _upload(client, chat, _png())
+    file_id = await _upload(image_history_client, image_chat, _png())
     use_tenant_model_policy(
         monkeypatch, platform_model_policy(enabled={_TEXT_ONLY_MODEL}), tenant_id=os.environ["TENANT"]
     )
 
-    outcome, queries = await _search_with_images(chat, monkeypatch, [file_id], _TEXT_ONLY_MODEL)
+    outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _TEXT_ONLY_MODEL)
 
     assert queries == ["what does this show?"]
     [warning] = outcome.warnings
@@ -500,57 +504,59 @@ async def test_no_vision_model_for_the_caption_warns_and_still_searches_the_text
     assert "no vision-capable model is available" in warning.message
 
 
-async def test_gif_is_not_advertised_or_accepted(client: AsyncClient, chat: dict[str, str]) -> None:
+async def test_gif_is_not_advertised_or_accepted(image_history_client: AsyncClient, image_chat: dict[str, str]) -> None:
     assert ".gif" not in VISION_FILE_TYPES
     assert ".gif" not in view_file.get().description
     assert "(.jpeg, .jpg, .png, .webp)" in _unsupported("clip.gif").message
 
     buffer = io.BytesIO()
     Image.new("RGB", (8, 8), (0, 0, 0)).save(buffer, format="GIF")
-    response = await client.post(
-        f"/api/v1/agents/{chat['agent_id']}/attachments",
-        data={"conversation_id": chat["conversation_id"]},
+    response = await image_history_client.post(
+        f"/api/v1/agents/{image_chat['agent_id']}/attachments",
+        data={"conversation_id": image_chat["conversation_id"]},
         files={"file": ("clip.gif", buffer.getvalue(), "image/gif")},
     )
     assert response.status_code == 400
     assert ".gif" not in response.json()["detail"].split("Supported types:")[-1]
 
 
-async def test_an_image_turn_replays_unchanged_as_later_turns_arrive(client: AsyncClient, chat: dict[str, str]) -> None:
+async def test_an_image_turn_replays_unchanged_as_later_turns_arrive(
+    image_history_client: AsyncClient, image_chat: dict[str, str]
+) -> None:
     """Fails when an older image turn is re-rendered on a later request instead of replaying as persisted."""
     image = _png()
-    file_id = await _upload(client, chat, image)
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
-    await _user_turn(chat, 3, "Follow-up 3")
-    await _assistant_turn(chat, 4, "Ok.")
+    file_id = await _upload(image_history_client, image_chat, image)
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
+    await _user_turn(image_chat, 3, "Follow-up 3")
+    await _assistant_turn(image_chat, 4, "Ok.")
 
-    early = (await _next_request(chat, "Next?", model=_CLAUDE))[1]
+    early = (await _next_request(image_chat, "Next?", model=_CLAUDE))[1]
     for seq in (5, 7):
-        await _user_turn(chat, seq, f"Follow-up {seq}")
-        await _assistant_turn(chat, seq + 1, "Ok.")
-    late = (await _next_request(chat, "One more?", model=_CLAUDE))[1]
+        await _user_turn(image_chat, seq, f"Follow-up {seq}")
+        await _assistant_turn(image_chat, seq + 1, "Ok.")
+    late = (await _next_request(image_chat, "One more?", model=_CLAUDE))[1]
 
     assert late == early
     assert _image_parts(late) == [{"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}]
 
 
 async def test_request_snapshot_names_the_attachment_and_verifies_the_image_turn(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a snapshot stores pixels, or an image turn's first dispatch is flagged as drift."""
     monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
     image = _png()
-    file_id = await _upload(client, chat, image)
-    live_text = await _user_turn(chat, 1, "What is in this chart?", [file_id])
+    file_id = await _upload(image_history_client, image_chat, image)
+    live_text = await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
 
     # The first dispatch of the turn: the rebuilt prefix plus the live input, whose attached-document body is still
     # inline (history defers it).
-    [turn] = strip_seq_keys(await history_rebuilder.rebuild(chat["conversation_id"]))
+    [turn] = strip_seq_keys(await history_rebuilder.rebuild(image_chat["conversation_id"]))
     anchor, replayed_text, reference = turn["content"]
     assert reference["type"] == "attachment_image" and replayed_text["text"] != live_text
     live_turn = {**turn, "content": [anchor, {"type": "text", "text": live_text}, reference]}
-    _bind_context(chat)
+    _bind_context(image_chat)
     sent = await resolve_attachment_images(
         [{"role": "system", "content": "You are helpful."}, live_turn], model=_CLAUDE
     )
@@ -559,15 +565,15 @@ async def test_request_snapshot_names_the_attachment_and_verifies_the_image_turn
     usage_event_key = f"usage_{uuid4().hex[:12]}"
 
     run = await ConversationService.create_run(
-        conversation_id=chat["conversation_id"], root_call_id=call_id, user_id=_USER_ID, message_id=None
+        conversation_id=image_chat["conversation_id"], root_call_id=call_id, user_id=_USER_ID, message_id=None
     )
     async with hold_root_turn(
-        tenant_id=os.environ["TENANT"], conversation_id=chat["conversation_id"], run_id=run.id
+        tenant_id=os.environ["TENANT"], conversation_id=image_chat["conversation_id"], run_id=run.id
     ) as lease:
         with bind_root_turn(lease):
             assert await record_llm_request_snapshot(
                 tenant_id=os.environ["TENANT"],
-                context=SimpleNamespace(call_id=call_id, conversation_id=chat["conversation_id"]),
+                context=SimpleNamespace(call_id=call_id, conversation_id=image_chat["conversation_id"]),
                 usage_event_key=usage_event_key,
                 messages=sent,
                 tools=None,
@@ -617,17 +623,17 @@ async def _request_in(conversation_id: str, *, model: str) -> list[dict[str, Any
 
 
 async def test_an_image_reused_from_another_conversation_follows_the_attachment_read_rule(
-    client: AsyncClient, chat: dict[str, str]
+    image_history_client: AsyncClient, image_chat: dict[str, str]
 ) -> None:
     """Fails when an image linked to another conversation the caller can read is dropped, or one it cannot is sent."""
     image = _png()
-    file_id = await _upload(client, chat, image)
+    file_id = await _upload(image_history_client, image_chat, image)
     other = await ConversationService.create_conversation(
-        owner_user_id=_USER_ID, title="Reuse", agent_id=chat["agent_id"]
+        owner_user_id=_USER_ID, title="Reuse", agent_id=image_chat["agent_id"]
     )
     try:
         await _referencing_turn(other.id, 1, "Compare with this chart.", [file_id])
-        _bind_context(chat)
+        _bind_context(image_chat)
         request = await _request_in(other.id, model=_CLAUDE)
         assert _image_parts(request[1]) == [
             {"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}
@@ -637,7 +643,7 @@ async def test_an_image_reused_from_another_conversation_follows_the_attachment_
             bearer_token=None,
             tenant_id=os.environ["TENANT"],
             user_id=canonical_test_user_id("image-history-outsider"),
-            agent_id=chat["agent_id"],
+            agent_id=image_chat["agent_id"],
         )
         denied = await _request_in(other.id, model=_CLAUDE)
         assert _image_parts(denied[1]) == []
@@ -646,11 +652,13 @@ async def test_an_image_reused_from_another_conversation_follows_the_attachment_
         await ConversationService.delete_conversation(other.id)
 
 
-async def test_an_agent_lab_candidate_run_sees_the_seed_image(client: AsyncClient, chat: dict[str, str]) -> None:
+async def test_an_agent_lab_candidate_run_sees_the_seed_image(
+    image_history_client: AsyncClient, image_chat: dict[str, str]
+) -> None:
     """Fails when a Lab candidate conversation, which references the source turn's attachment, loses the image."""
     image = _png()
-    file_id = await _upload(client, chat, image)
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
+    file_id = await _upload(image_history_client, image_chat, image)
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
     async with (await get_database()).async_session_factory() as session, session.begin():
         _, candidate_conversation = await _create_agent_lab_candidate_conversation(
             session=session,
@@ -660,7 +668,7 @@ async def test_an_agent_lab_candidate_run_sees_the_seed_image(client: AsyncClien
             candidate=AgentLabCandidate(
                 id="candidate-1",
                 kind="agent",
-                agent_id=chat["agent_id"],
+                agent_id=image_chat["agent_id"],
                 name="ImageLab",
                 display_name="Image",
                 tool_count=0,
@@ -668,7 +676,7 @@ async def test_an_agent_lab_candidate_run_sees_the_seed_image(client: AsyncClien
         )
     try:
         await _referencing_turn(candidate_conversation.id, 1, "What is in this chart?", [file_id])
-        _bind_context(chat)
+        _bind_context(image_chat)
         request = await _request_in(candidate_conversation.id, model=_CLAUDE)
         assert _image_parts(request[1]) == [
             {"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}
@@ -699,32 +707,33 @@ def _decoded(part: dict[str, Any]) -> tuple[bytes, Image.Image]:
 
 
 async def test_a_large_image_and_many_screenshots_stay_within_provider_limits_on_every_later_turn(
-    client: AsyncClient, chat: dict[str, str]
+    image_history_client: AsyncClient, image_chat: dict[str, str]
 ) -> None:
     """Fails when a replayed request would exceed a provider's per-image, dimension, count or byte limits."""
     large = _noise_png(1700, 1250, seed=7)
     assert len(large) > 5 * 1024 * 1024
-    large_id = await _upload(client, chat, large, name="photo.png")
-    await _user_turn(chat, 1, "Here is a photo.", [large_id])
-    await _assistant_turn(chat, 2, "Got it.")
+    large_id = await _upload(image_history_client, image_chat, large, name="photo.png")
+    await _user_turn(image_chat, 1, "Here is a photo.", [large_id])
+    await _assistant_turn(image_chat, 2, "Got it.")
     screenshot_ids = [
-        await _upload(client, chat, _screenshot_png(index), name=f"shot{index}.png") for index in range(22)
+        await _upload(image_history_client, image_chat, _screenshot_png(index), name=f"shot{index}.png")
+        for index in range(22)
     ]
-    await _user_turn(chat, 3, "And these screenshots.", screenshot_ids)
-    await _assistant_turn(chat, 4, "Got them.")
+    await _user_turn(image_chat, 3, "And these screenshots.", screenshot_ids)
+    await _assistant_turn(image_chat, 4, "Got them.")
 
     for seq in (5, 7):
-        request = await _next_request(chat, "What changed?", model=_CLAUDE)
+        request = await _next_request(image_chat, "What changed?", model=_CLAUDE)
         parts = [part for message in request for part in _image_parts(message)]
         assert len(parts) == 23
         encoded = [len(part["image_url"]["url"]) for part in parts]
         assert max(encoded) <= 3_700_000 + len("data:image/jpeg;base64,")
         assert sum(encoded) <= PROVIDER_IMAGE_BUDGETS["anthropic"].max_encoded_bytes
         assert all(max(_decoded(part)[1].size) <= 1568 for part in parts)
-        await _user_turn(chat, seq, "What changed?")
-        await _assistant_turn(chat, seq + 1, "Nothing.")
+        await _user_turn(image_chat, seq, "What changed?")
+        await _assistant_turn(image_chat, seq + 1, "Nothing.")
 
-    bedrock = await _next_request(chat, "Again?", model=_BEDROCK_CLAUDE)
+    bedrock = await _next_request(image_chat, "Again?", model=_BEDROCK_CLAUDE)
     sent = [part for message in bedrock for part in _image_parts(message)]
     assert len(sent) == PROVIDER_IMAGE_BUDGETS["bedrock"].max_images
     notes = "\n".join(_texts(message) for message in bedrock if message["role"] == "user")
@@ -733,12 +742,12 @@ async def test_a_large_image_and_many_screenshots_stay_within_provider_limits_on
 
 
 async def test_a_transient_storage_error_is_retried_once_then_reported_as_temporary(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     image = _png()
-    file_id = await _upload(client, chat, image)
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
+    file_id = await _upload(image_history_client, image_chat, image)
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
     storage = type(get_s3_service(os.environ["TENANT"]))
     real_download = storage.download_file
     failures = {"left": 1}
@@ -751,19 +760,21 @@ async def test_a_transient_storage_error_is_retried_once_then_reported_as_tempor
 
     monkeypatch.setattr(storage, "download_file", _flaky_download)
     attachment_images._normalized_images.clear()
-    request = await _next_request(chat, "Again?", model=_CLAUDE)
+    request = await _next_request(image_chat, "Again?", model=_CLAUDE)
     assert _image_parts(request[1]) == [{"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}]
 
     failures["left"] = 2
     attachment_images._normalized_images.clear()
-    unreachable = await _next_request(chat, "Again?", model=_CLAUDE)
+    unreachable = await _next_request(image_chat, "Again?", model=_CLAUDE)
     assert _image_parts(unreachable[1]) == []
     assert f'Image "chart.png" (attachment {file_id}) is temporarily unavailable' in _texts(unreachable[1])
 
 
-async def test_a_row_without_a_checksum_records_it_on_first_load(client: AsyncClient, chat: dict[str, str]) -> None:
-    file_id = await _upload(client, chat, _png())
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
+async def test_a_row_without_a_checksum_records_it_on_first_load(
+    image_history_client: AsyncClient, image_chat: dict[str, str]
+) -> None:
+    file_id = await _upload(image_history_client, image_chat, _png())
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
     async with (await get_database()).async_session_factory() as session:
         await session.execute(
             text(
@@ -775,16 +786,16 @@ async def test_a_row_without_a_checksum_records_it_on_first_load(client: AsyncCl
     assert (await get_attachment_metadata(file_id, tenant=os.environ["TENANT"]))["content_hash"] is None
     attachment_images._normalized_images.clear()
 
-    request = await _next_request(chat, "Again?", model=_CLAUDE)
+    request = await _next_request(image_chat, "Again?", model=_CLAUDE)
 
     assert _image_parts(request[1])
     recorded = (await get_attachment_metadata(file_id, tenant=os.environ["TENANT"]))["content_hash"]
     assert recorded == hashlib.sha256(_png()).hexdigest()
 
 
-async def test_a_malformed_stored_reference_becomes_a_note_not_a_failed_request(chat: dict[str, str]) -> None:
+async def test_a_malformed_stored_reference_becomes_a_note_not_a_failed_request(image_chat: dict[str, str]) -> None:
     await ConversationService.add_user_message_part(
-        conversation_id=chat["conversation_id"],
+        conversation_id=image_chat["conversation_id"],
         content="Look",
         seq=1,
         turn_input={
@@ -792,36 +803,36 @@ async def test_a_malformed_stored_reference_becomes_a_note_not_a_failed_request(
             "content": [{"type": "text", "text": "Look"}, {"type": "attachment_image", "file_id": "not-a-uuid"}],
         },
     )
-    _bind_context(chat)
-    history = strip_seq_keys(await history_rebuilder.rebuild(chat["conversation_id"]))
+    _bind_context(image_chat)
+    history = strip_seq_keys(await history_rebuilder.rebuild(image_chat["conversation_id"]))
     request = await resolve_attachment_images(history, model=_CLAUDE)
     assert "An image reference in this message is malformed" in _texts(request[0])
 
 
-def _request(message: str, chat: dict[str, str]) -> BaseAgentRequest:
+def _request(message: str, image_chat: dict[str, str]) -> BaseAgentRequest:
     return BaseAgentRequest(
         message=message,
-        conversation_id=chat["conversation_id"],
+        conversation_id=image_chat["conversation_id"],
         message_id=f"m_{uuid4().hex[:12]}",
         model=_TEXT_ONLY_CHAT_MODEL,
     )
 
 
 async def test_a_follow_up_on_a_text_only_model_runs_on_a_vision_model_while_images_are_in_history(
-    client: AsyncClient, chat: dict[str, str]
+    image_history_client: AsyncClient, image_chat: dict[str, str]
 ) -> None:
-    file_id = await _upload(client, chat, _png())
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
-    history = strip_seq_keys(await history_rebuilder.rebuild(chat["conversation_id"]))
+    file_id = await _upload(image_history_client, image_chat, _png())
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
+    history = strip_seq_keys(await history_rebuilder.rebuild(image_chat["conversation_id"]))
     principal = authenticated_principal_fixture(
         user_id=_USER_ID, tenant_name=os.environ["TENANT"], principal_type="user", token_scopes=[]
     )
 
-    request = _request("And now?", chat)
+    request = _request("And now?", image_chat)
     await chat_preparation._use_vision_model_for_images(request, [], history, principal)
     first = request.model
-    again = _request("Again?", chat)
+    again = _request("Again?", image_chat)
     await chat_preparation._use_vision_model_for_images(again, [], history, principal)
 
     assert first is not None and supports_vision(first)
@@ -831,7 +842,7 @@ async def test_a_follow_up_on_a_text_only_model_runs_on_a_vision_model_while_ima
     assert [message["role"] for message in rewrite_history] == ["user", "assistant"]
     assert "What is in this chart?" in rewrite_history[0]["content"]
 
-    plain = _request("Hi", chat)
+    plain = _request("Hi", image_chat)
     await chat_preparation._use_vision_model_for_images(plain, [], [{"role": "user", "content": "Hi"}], principal)
     assert plain.model == _TEXT_ONLY_CHAT_MODEL
 
@@ -842,62 +853,67 @@ def test_every_vision_provider_has_an_image_budget() -> None:
 
 
 async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the source check rebuilds the leading summary without its image list and refuses the save."""
-    file_id = await _upload(client, chat, _png())
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
-    await _user_turn(chat, 3, "Thanks.")
-    await _assistant_turn(chat, 4, "You're welcome.")
+    file_id = await _upload(image_history_client, image_chat, _png())
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
+    await _user_turn(image_chat, 3, "Thanks.")
+    await _assistant_turn(image_chat, 4, "You're welcome.")
 
     async def _summarizer(self, prompt: str, **_kwargs: Any) -> str:
         return f"Summary of {prompt.count('User:')} user messages."
 
     monkeypatch.setattr(ConversationMemoryManager, "_run_summary_prompt", _summarizer)
     manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=object())
-    _bind_context(chat)
+    _bind_context(image_chat)
     await manager.compact_history(
-        [{"role": "system", "content": "You are helpful."}, *await history_rebuilder.rebuild(chat["conversation_id"])],
+        [
+            {"role": "system", "content": "You are helpful."},
+            *await history_rebuilder.rebuild(image_chat["conversation_id"]),
+        ],
         request=SummaryRequest(model=_CLAUDE),
-        conversation_id=chat["conversation_id"],
+        conversation_id=image_chat["conversation_id"],
         persist_checkpoint=True,
         trigger_reason="test",
     )
-    first = MemoryCheckpoint.model_validate(await ConversationService.get_memory_checkpoint(chat["conversation_id"]))
+    first = MemoryCheckpoint.model_validate(
+        await ConversationService.get_memory_checkpoint(image_chat["conversation_id"])
+    )
     assert [image.file_id for image in first.summarized_images] == [file_id]
 
     # The first compaction recorded a timeline event after seq 4; later turns take seqs above it.
     for seq in (20, 22):
-        await _user_turn(chat, seq, f"Follow-up {seq}")
-        await _assistant_turn(chat, seq + 1, "Ok.")
+        await _user_turn(image_chat, seq, f"Follow-up {seq}")
+        await _assistant_turn(image_chat, seq + 1, "Ok.")
     # The checkpoint window preparation sends: the summary (with its image list), then the turns after it.
     window = [
         conversation_summary_message(first),
-        *await history_rebuilder.rebuild(chat["conversation_id"], min_seq=first.covered_until_seq),
+        *await history_rebuilder.rebuild(image_chat["conversation_id"], min_seq=first.covered_until_seq),
     ]
     root_call_id = f"call_{uuid4().hex[:12]}"
     run = await ConversationService.create_run(
-        conversation_id=chat["conversation_id"],
+        conversation_id=image_chat["conversation_id"],
         root_call_id=root_call_id,
         user_id=_USER_ID,
         message_id=None,
     )
     async with hold_root_turn(
-        tenant_id=os.environ["TENANT"], conversation_id=chat["conversation_id"], run_id=run.id
+        tenant_id=os.environ["TENANT"], conversation_id=image_chat["conversation_id"], run_id=run.id
     ) as lease:
         with bind_root_turn(lease):
-            _bind_context(chat)
+            _bind_context(image_chat)
             await manager.compact_history(
                 [{"role": "system", "content": "You are helpful."}, *window],
                 request=SummaryRequest(model=_CLAUDE),
-                conversation_id=chat["conversation_id"],
+                conversation_id=image_chat["conversation_id"],
                 persist_checkpoint=True,
                 root_call_id=root_call_id,
                 trigger_reason="test",
             )
             refreshed = MemoryCheckpoint.model_validate(
-                await ConversationService.get_memory_checkpoint(chat["conversation_id"])
+                await ConversationService.get_memory_checkpoint(image_chat["conversation_id"])
             )
             await ConversationService.finalize_run(run.id, status="completed")
 
@@ -906,18 +922,18 @@ async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
 
 
 async def test_an_image_attached_twice_sends_its_pixels_once_at_the_newest_occurrence(
-    client: AsyncClient, chat: dict[str, str]
+    image_history_client: AsyncClient, image_chat: dict[str, str]
 ) -> None:
     """Fails when a re-attached image is sent at every occurrence or counted once against the budget twice over."""
     image = _png()
-    file_id = await _upload(client, chat, image)
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
-    await _referencing_turn(chat["conversation_id"], 3, "Same chart again: what color?", [file_id])
-    await _assistant_turn(chat, 4, "Red.")
+    file_id = await _upload(image_history_client, image_chat, image)
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
+    await _referencing_turn(image_chat["conversation_id"], 3, "Same chart again: what color?", [file_id])
+    await _assistant_turn(image_chat, 4, "Red.")
 
-    first = await _next_request(chat, "Thanks.", model=_CLAUDE)
-    again = await _next_request(chat, "Thanks.", model=_CLAUDE)
+    first = await _next_request(image_chat, "Thanks.", model=_CLAUDE)
+    again = await _next_request(image_chat, "Thanks.", model=_CLAUDE)
 
     assert _image_parts(first[1]) == []
     assert f'Image "chart.png" (attachment {file_id}) is attached again later in this conversation' in _texts(first[1])
@@ -934,7 +950,7 @@ def test_a_vision_model_from_a_provider_without_an_image_budget_is_refused_at_re
 
 
 async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
-    client: AsyncClient, chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an agent run without chat preparation keeps a text-only model while history carries images."""
     use_tenant_model_policy(
@@ -942,10 +958,10 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
         platform_model_policy(enabled={_VISION_MODEL, _CLAUDE, _TEXT_ONLY_CHAT_MODEL}),
         tenant_id=os.environ["TENANT"],
     )
-    file_id = await _upload(client, chat, _png())
-    await _user_turn(chat, 1, "What is in this chart?", [file_id])
-    await _assistant_turn(chat, 2, "A red chart.")
-    history = await history_rebuilder.rebuild(chat["conversation_id"])
+    file_id = await _upload(image_history_client, image_chat, _png())
+    await _user_turn(image_chat, 1, "What is in this chart?", [file_id])
+    await _assistant_turn(image_chat, 2, "A red chart.")
+    history = await history_rebuilder.rebuild(image_chat["conversation_id"])
 
     agent = Agent(name="HeadlessImageAgent", llm_config={"model": _TEXT_ONLY_CHAT_MODEL})
 
@@ -968,7 +984,7 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
 
     context = ExecutionContext(call_id="headless_call", root_call_id="headless_call")
     context.conversation_history = list(history)
-    _bind_context(chat)
+    _bind_context(image_chat)
     await agent._prepare_run(
         input="Scheduled check: anything new?",
         context=context,

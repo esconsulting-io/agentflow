@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
-async def history_api(processing_tenant):
+async def artifact_history_api(processing_tenant):
     db = await get_database()
     await bootstrap_tenant(db)
     owner = authenticated_principal_fixture(
@@ -55,8 +55,8 @@ async def create(client, **fields):
     return response.json()
 
 
-async def test_artifact_restore_retains_assignments_availability_and_physical_contract(history_api):
-    client, owner, actor = history_api
+async def test_artifact_restore_retains_assignments_availability_and_physical_contract(artifact_history_api):
+    client, owner, actor = artifact_history_api
     db = await get_database()
     agent_id = str(uuid4())
     await db.create_agent(AgentConfig(id=agent_id, name="ArtifactHistory" + uuid4().hex, is_system_agent=False))
@@ -116,8 +116,8 @@ async def test_artifact_restore_retains_assignments_availability_and_physical_co
     assert denied.status_code == 403
 
 
-async def test_artifact_restore_audit_rollback_and_concurrent_retry_have_one_winner(history_api):
-    client, _owner, _actor = history_api
+async def test_artifact_restore_audit_rollback_and_concurrent_retry_have_one_winner(artifact_history_api):
+    client, _owner, _actor = artifact_history_api
     db = await get_database()
     created = await create(client)
     path = f"/api/v1/artifact-types/{created['id']}"
@@ -155,8 +155,8 @@ async def test_artifact_restore_audit_rollback_and_concurrent_retry_have_one_win
     assert (await client.get(path)).json()["revision"] == 3
 
 
-async def test_mdx_restore_preserves_renderer_identity_and_saved_contract(history_api):
-    client, _owner, _actor = history_api
+async def test_mdx_restore_preserves_renderer_identity_and_saved_contract(artifact_history_api):
+    client, _owner, _actor = artifact_history_api
     mdx = await create(
         client,
         body=None,
@@ -174,7 +174,9 @@ async def test_mdx_restore_preserves_renderer_identity_and_saved_contract(histor
         assert restored.json()[field] == mdx[field]
 
 
-async def test_artifact_history_upgrade_is_metadata_only_and_retains_populated_source(history_api, monkeypatch):
+async def test_artifact_history_upgrade_is_metadata_only_and_retains_populated_source(
+    artifact_history_api, monkeypatch
+):
     import importlib
 
     from alembic.migration import MigrationContext
@@ -226,8 +228,10 @@ async def test_artifact_history_upgrade_is_metadata_only_and_retains_populated_s
             await transaction.rollback()
 
 
-async def test_programmatic_authored_upsert_retains_history_without_inventing_idempotent_revisions(history_api):
-    client, _owner, _actor = history_api
+async def test_programmatic_authored_upsert_retains_history_without_inventing_idempotent_revisions(
+    artifact_history_api,
+):
+    client, _owner, _actor = artifact_history_api
     created = await create(client)
     db = await get_database()
     fields = {

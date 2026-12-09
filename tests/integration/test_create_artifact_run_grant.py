@@ -45,7 +45,7 @@ _FORMAT = strict_json_schema("workflow_response", properties={"answer": {"type":
 
 
 @pytest.fixture
-async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+async def artifact_grant_tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with disposable_guardrail_tenant("create-artifact-grant") as (name, _db):
         monkeypatch.setenv("TENANT", name)
         yield name
@@ -77,7 +77,7 @@ def _create_report_call() -> tuple[None, list[SimpleNamespace]]:
 
 
 async def test_a_structured_output_run_gains_create_artifact_and_saves_through_it(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    artifact_grant_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an agent without a dependency on create_artifact sees it in a plain run, or when a
@@ -108,7 +108,7 @@ async def test_a_structured_output_run_gains_create_artifact_and_saves_through_i
 
 
 async def test_structured_output_without_an_authoring_catalog_or_with_an_explicit_selection_adds_no_tool(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    artifact_grant_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a response_format run gains create_artifact without any authorable artifact type (the tool-free
@@ -144,7 +144,7 @@ async def test_structured_output_without_an_authoring_catalog_or_with_an_explici
 
 
 async def test_upgrading_a_seeded_main_agent_keeps_create_artifact_through_the_tool_sync(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    artifact_grant_tenant: str,  # noqa: ARG001 - binds the disposable tenant
 ) -> None:
     """Fails when the tool sync commits MainAgent without create_artifact after pruning the seed row an older
     release wrote, leaving a gap until a later requirement convergence."""
@@ -187,7 +187,7 @@ async def test_upgrading_a_seeded_main_agent_keeps_create_artifact_through_the_t
     ],
 )
 async def test_an_unattended_goal_turn_waits_only_on_a_draft_that_requires_review(
-    tenant: str,
+    artifact_grant_tenant: str,
     monkeypatch: pytest.MonkeyPatch,
     artifact_type: str,
     draft: dict[str, str],
@@ -248,7 +248,9 @@ async def test_an_unattended_goal_turn_waits_only_on_a_draft_that_requires_revie
                 GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(
                     BudgetContext(
                         provider="default",
-                        funder_subject=BudgetSubject(provider="default", subject_type="tenant", subject_id=tenant),
+                        funder_subject=BudgetSubject(
+                            provider="default", subject_type="tenant", subject_id=artifact_grant_tenant
+                        ),
                     )
                 )
             },
@@ -257,9 +259,9 @@ async def test_an_unattended_goal_turn_waits_only_on_a_draft_that_requires_revie
     goal_context = await load_goal_follow_up_context(conversation_id=conversation_id, goal_id=snapshot.goal.id)
     assert goal_context is not None and goal_context.request_context.goal_mode_active
     clear_context()
-    set_full_context_fixture(None, tenant, harness.user_id)
+    set_full_context_fixture(None, artifact_grant_tenant, harness.user_id)
     # clear_context() unbinds the routing tenant too; the batch worker running a goal wake keeps it bound.
-    set_current_tenant(tenant)
+    set_current_tenant(artifact_grant_tenant)
 
     result = await trigger_agent_follow_up(
         conversation_id=conversation_id,

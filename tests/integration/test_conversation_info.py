@@ -11,7 +11,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.services.conversation_info_service import get_conversation_info
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
@@ -24,17 +24,9 @@ from tests.integration.api.canonical_usage_columns import (
 )
 
 pytestmark = [
+    pytest.mark.usefixtures("requires_database"),
     pytest.mark.integration,
 ]
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(os.getenv("TENANT", "contoso"))
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
 
 
 @pytest.mark.asyncio

@@ -16,11 +16,6 @@ from tests.integration.test_durable_approval_dispatch import restartable_redis  
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-@pytest.fixture
-async def bootstrapped_tenant(processing_tenant):
-    yield processing_tenant
-
-
 async def test_populated_successor_upgrade_keeps_waiting_and_completed_checkpoint_evidence(
     processing_tenant, monkeypatch
 ):
@@ -107,7 +102,7 @@ async def test_populated_successor_upgrade_keeps_waiting_and_completed_checkpoin
 async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating_effects_or_charges(
     chat,  # noqa: F811
     restartable_redis,  # noqa: F811
-    bootstrapped_tenant,
+    processing_tenant,
     monkeypatch,
     tmp_path,
     block_external_provider_http,  # noqa: F811
@@ -161,7 +156,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     _client, agent_id, conversation_id = chat
     principal = authenticated_principal_fixture(
         user_id=OWNER,
-        tenant_name=bootstrapped_tenant,
+        tenant_name=processing_tenant,
         email="chain-owner@example.test",
         name="Chain owner",
     )
@@ -293,13 +288,13 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
                 "-m",
                 "tests.fixtures.foreground_successor_process",
                 first.dispatch_wait_job_id,
-                bootstrapped_tenant,
+                processing_tenant,
                 OWNER,
                 tool.name,
                 str(sink),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env={**os.environ, "TENANT": bootstrapped_tenant},
+                env={**os.environ, "TENANT": processing_tenant},
             )
             try:
                 output, _ = await asyncio.wait_for(process.communicate(), 60)
@@ -374,9 +369,9 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
                     )
                     == 0
                 )
-            assert await recover_stale_async_jobs(bootstrapped_tenant) == 1
+            assert await recover_stale_async_jobs(processing_tenant) == 1
             register_app_job_runtimes()
-            worker = BatchJobWorker(tenant=bootstrapped_tenant)
+            worker = BatchJobWorker(tenant=processing_tenant)
             try:
                 await worker.poll()
                 await asyncio.wait_for(asyncio.gather(*worker._async_job_tasks.values()), 20)
@@ -387,7 +382,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
                 with pytest.raises(BatchJobDeletionConflict, match="retains this predecessor"):
                     await delete_job(first.dispatch_wait_job_id)
                 other = authenticated_principal_fixture(
-                    user_id=canonical_test_user_id("chain-other"), tenant_name=bootstrapped_tenant
+                    user_id=canonical_test_user_id("chain-other"), tenant_name=processing_tenant
                 )
                 app.dependency_overrides[approval.get_current_user] = lambda: other
                 refused = await client.post(f"/api/v1/approvals/{second.id}/respond", json={"status": "approved"})
@@ -443,7 +438,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
                 assert await reconcile_users(
                     get_async_session,
                     authority,
-                    tenant_id=bootstrapped_tenant,
+                    tenant_id=processing_tenant,
                     shard=fence.shard,
                     period_start=fence.period_start,
                 )

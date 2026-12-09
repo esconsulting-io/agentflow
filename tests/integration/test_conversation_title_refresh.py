@@ -40,7 +40,7 @@ async def sql(statement: str, **params):
 
 
 @pytest.fixture
-async def chat(requires_database, monkeypatch):
+async def title_chat(requires_database, monkeypatch):
     await close_database()
     user = canonical_test_user_id(uuid4().hex)
     conversation = await ConversationService.create_conversation(owner_user_id=user)
@@ -79,8 +79,8 @@ async def user_message(identity: str, seq: int, content: str = "Plan the hiring 
     )
 
 
-async def initialized(chat):
-    identity, service, llm, client = chat
+async def initialized(title_chat):
+    identity, service, llm, client = title_chat
     await user_message(identity, 0, "Review quarterly sales")
     await jobs.generate_title_background(identity, "Review quarterly sales", user_seq=0, budget_context=None)
     assert (await store.read_state(identity)) == ("Quarterly sales review", store.TitleState(last_user_seq=0))
@@ -88,8 +88,8 @@ async def initialized(chat):
     return identity, service, llm, client
 
 
-async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat, monkeypatch):
-    identity, service, llm, _ = await initialized(chat)
+async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(title_chat, monkeypatch):
+    identity, service, llm, _ = await initialized(title_chat)
     await user_message(identity, 10)
     await user_message(identity, 20, automated=True)
     await user_message(identity, 22, regenerated=True)
@@ -150,8 +150,8 @@ async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat
         ('"Spring yoga promotion ideas', '"Spring yoga promotion ideas'),
     ],
 )
-async def test_generated_title_quotes_roundtrip_through_database_and_http(chat, content, expected):
-    identity, service, llm, client = await initialized(chat)
+async def test_generated_title_quotes_roundtrip_through_database_and_http(title_chat, content, expected):
+    identity, service, llm, client = await initialized(title_chat)
     llm.create_chat_completion.return_value.choices[0].message.content = content
     assert await service.generate_title("Plan spring promotions", identity, force=True) == expected
     assert (await store.read_state(identity))[0] == expected
@@ -160,8 +160,8 @@ async def test_generated_title_quotes_roundtrip_through_database_and_http(chat, 
     assert response.json()["title"] == expected
 
 
-async def test_title_reads_see_renames_from_another_server(chat):
-    identity, _, _, client = await initialized(chat)
+async def test_title_reads_see_renames_from_another_server(title_chat):
+    identity, _, _, client = await initialized(title_chat)
     observer = ConversationTitleService()
     assert await observer.get_title(identity) == "Quarterly sales review"
     response = await client.patch(f"/conversations/{identity}", json={"title": "My saved name"})
@@ -171,8 +171,8 @@ async def test_title_reads_see_renames_from_another_server(chat):
     assert (await store.read_state(identity))[1].mode == "manual"
 
 
-async def test_manual_title_and_metadata_write_are_both_persisted(chat):
-    identity, _, _, _ = chat
+async def test_manual_title_and_metadata_write_are_both_persisted(title_chat):
+    identity, _, _, _ = title_chat
     db = await get_database()
     updates = {"title": "My saved name", "metadata": {"category": "planning"}}
     updated = await db.update_conversation(identity, updates)
@@ -186,8 +186,8 @@ async def test_manual_title_and_metadata_write_are_both_persisted(chat):
     assert (saved.title, saved.metadata) == (updated.title, updated.metadata)
 
 
-async def test_concurrent_forced_titles_from_one_seed_share_one_provider_call_and_persist(chat):
-    identity, service, llm, _ = await initialized(chat)
+async def test_concurrent_forced_titles_from_one_seed_share_one_provider_call_and_persist(title_chat):
+    identity, service, llm, _ = await initialized(title_chat)
     started, release = asyncio.Event(), asyncio.Event()
 
     async def complete(**_kwargs):
@@ -206,8 +206,8 @@ async def test_concurrent_forced_titles_from_one_seed_share_one_provider_call_an
     assert (await store.read_state(identity))[0] == "Shared generated title"
 
 
-async def test_creation_preserves_reusable_caller_metadata(chat):
-    identity, _, _, _ = chat
+async def test_creation_preserves_reusable_caller_metadata(title_chat):
+    identity, _, _, _ = title_chat
     owner = (await ConversationService.get_conversation(identity)).owner_user_id
     metadata = {"surface": "chat"}
     created = []
@@ -222,8 +222,8 @@ async def test_creation_preserves_reusable_caller_metadata(chat):
             await sql("DELETE FROM conversations WHERE id=:id", id=conversation_id)
 
 
-async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_refresh(chat, monkeypatch):
-    identity, _, llm, client = chat
+async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_refresh(title_chat, monkeypatch):
+    identity, _, llm, client = title_chat
     monkeypatch.setattr(
         "framework.services.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None)),
@@ -243,8 +243,10 @@ async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_re
     llm.create_chat_completion.assert_not_awaited()
 
 
-async def test_generation_of_the_same_chat_id_is_isolated_between_tenant_databases(chat, disposable_processing_tenant):
-    identity, service, llm, _ = chat
+async def test_generation_of_the_same_chat_id_is_isolated_between_tenant_databases(
+    title_chat, disposable_processing_tenant
+):
+    identity, service, llm, _ = title_chat
     started, release = asyncio.Event(), asyncio.Event()
 
     async def complete(**kwargs):
@@ -281,8 +283,8 @@ async def test_generation_of_the_same_chat_id_is_isolated_between_tenant_databas
 
 
 @pytest.mark.parametrize("saved_title", [None, "My saved name", "New Conversation"])
-async def test_legacy_and_manually_renamed_titles_are_preserved(chat, saved_title):
-    identity, service, llm, client = await initialized(chat)
+async def test_legacy_and_manually_renamed_titles_are_preserved(title_chat, saved_title):
+    identity, service, llm, client = await initialized(title_chat)
     if saved_title is None:
         await sql("UPDATE conversations SET extra_metadata=extra_metadata-'title_generation' WHERE id=:id", id=identity)
     else:
@@ -295,8 +297,8 @@ async def test_legacy_and_manually_renamed_titles_are_preserved(chat, saved_titl
     assert llm.create_chat_completion.await_count == 1
 
 
-async def test_initial_title_uses_two_checkouts_and_releases_sql_before_provider(chat):
-    identity, _, llm, _ = chat
+async def test_initial_title_uses_two_checkouts_and_releases_sql_before_provider(title_chat):
+    identity, _, llm, _ = title_chat
     db = await get_database()
     assert db.engine is not None
     engine = db.engine.sync_engine
@@ -319,8 +321,8 @@ async def test_initial_title_uses_two_checkouts_and_releases_sql_before_provider
     assert await store.read_state(identity) == ("Quarterly sales review", store.TitleState(last_user_seq=0))
 
 
-async def test_manual_rename_wins_over_inflight_refresh(chat):
-    identity, service, llm, client = await initialized(chat)
+async def test_manual_rename_wins_over_inflight_refresh(title_chat):
+    identity, service, llm, client = await initialized(title_chat)
     await user_message(identity, 10)
     started, release = asyncio.Event(), asyncio.Event()
 
@@ -341,8 +343,8 @@ async def test_manual_rename_wins_over_inflight_refresh(chat):
 
 
 @pytest.mark.parametrize("failure", ["provider_error", "empty_choices", "empty_title"])
-async def test_failed_refresh_keeps_checkpoint_and_next_send_retries(chat, failure):
-    identity, service, llm, _ = await initialized(chat)
+async def test_failed_refresh_keeps_checkpoint_and_next_send_retries(title_chat, failure):
+    identity, service, llm, _ = await initialized(title_chat)
     await user_message(identity, 10)
     completion = llm.create_chat_completion.return_value
     if failure == "provider_error":
@@ -363,15 +365,15 @@ async def test_failed_refresh_keeps_checkpoint_and_next_send_retries(chat, failu
     assert (await store.read_state(identity))[1].last_user_seq == 20
 
 
-async def test_stale_refresh_cannot_replace_a_newer_checkpoint(chat):
-    identity, _, _, _ = await initialized(chat)
+async def test_stale_refresh_cannot_replace_a_newer_checkpoint(title_chat):
+    identity, _, _, _ = await initialized(title_chat)
     assert await store.write_generated_title(identity, "Newest topic", user_seq=20)
     assert not await store.write_generated_title(identity, "Stale topic", user_seq=10)
     assert await store.read_state(identity) == ("Newest topic", store.TitleState(last_user_seq=20))
 
 
-async def test_pending_refresh_keeps_idle_http_stream_open_until_title_published(chat, monkeypatch):
-    identity, _, llm, client = await initialized(chat)
+async def test_pending_refresh_keeps_idle_http_stream_open_until_title_published(title_chat, monkeypatch):
+    identity, _, llm, client = await initialized(title_chat)
     await user_message(identity, 10)
     started, release = asyncio.Event(), asyncio.Event()
 
@@ -407,8 +409,8 @@ async def test_pending_refresh_keeps_idle_http_stream_open_until_title_published
     assert events[-1]["type"] == "conversation_stream_complete"
 
 
-async def test_refresh_claim_is_exclusive_and_expired_worker_cannot_publish(chat):
-    identity, _, _, _ = await initialized(chat)
+async def test_refresh_claim_is_exclusive_and_expired_worker_cannot_publish(title_chat):
+    identity, _, _, _ = await initialized(title_chat)
     first, second = await asyncio.gather(
         store.claim_refresh(identity, after_seq=0), store.claim_refresh(identity, after_seq=0)
     )
@@ -426,8 +428,8 @@ async def test_refresh_claim_is_exclusive_and_expired_worker_cannot_publish(chat
     assert (await store.read_state(identity))[0] == "Current worker"
 
 
-async def test_replacement_refresh_does_not_join_an_expired_owners_generation(chat, monkeypatch):
-    identity, _, llm, _ = await initialized(chat)
+async def test_replacement_refresh_does_not_join_an_expired_owners_generation(title_chat, monkeypatch):
+    identity, _, llm, _ = await initialized(title_chat)
     await user_message(identity, 10)
     started, replacement_claimed, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     calls = 0
@@ -470,8 +472,8 @@ async def test_replacement_refresh_does_not_join_an_expired_owners_generation(ch
     assert await store.read_state(identity) == ("Current worker title", store.TitleState(last_user_seq=10))
 
 
-async def test_automatic_custom_placeholder_can_generate_its_first_title(chat):
-    identity, service, _, _ = chat
+async def test_automatic_custom_placeholder_can_generate_its_first_title(title_chat):
+    identity, service, _, _ = title_chat
     await sql("UPDATE conversations SET title='Agent Lab' WHERE id=:id", id=identity)
     assert await service.get_title(identity) == "Agent Lab"
     assert await store.reset_auto_title(identity)
@@ -479,8 +481,8 @@ async def test_automatic_custom_placeholder_can_generate_its_first_title(chat):
     assert await service.get_title(identity) == "Quarterly sales review"
 
 
-async def test_title_context_queries_stay_bounded_as_chat_grows(chat):
-    identity, _, _, _ = await initialized(chat)
+async def test_title_context_queries_stay_bounded_as_chat_grows(title_chat):
+    identity, _, _, _ = await initialized(title_chat)
     await sql(
         """INSERT INTO conversation_parts(id,conversation_id,seq,part_type,content)
         SELECT :id || '_' || n, :id, n, 'user', 'Topic ' || n FROM generate_series(1,100) n""",
@@ -508,8 +510,8 @@ async def test_title_context_queries_stay_bounded_as_chat_grows(chat):
         event.remove(engine, "before_cursor_execute", count_queries)
 
 
-async def test_idle_stream_closes_after_an_abandoned_title_claim_expires(chat):
-    identity, _, _, _ = await initialized(chat)
+async def test_idle_stream_closes_after_an_abandoned_title_claim_expires(title_chat):
+    identity, _, _, _ = await initialized(title_chat)
     token = await store.claim_refresh(identity, after_seq=0)
     assert token is not None
     await sql(

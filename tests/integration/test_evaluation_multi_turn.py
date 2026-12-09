@@ -98,7 +98,7 @@ class _TurnScriptedProvider(_SlowProviderLLM):
 
 
 @pytest.fixture
-async def harness(funded_processing_tenant, monkeypatch):
+async def multi_turn_harness(funded_processing_tenant, monkeypatch):
     provider = _TurnScriptedProvider(("A1", "A2", "B1", "C1", "C2", "C3", "D1", "D2"))
     async for api, database in evaluation_harness(funded_processing_tenant, monkeypatch, provider):
         yield api, provider, database
@@ -114,14 +114,14 @@ def _judged(attempt: dict) -> tuple:
 
 
 async def test_a_two_turn_question_runs_both_turns_in_one_conversation_and_passes_only_when_every_turn_passes(
-    harness, monkeypatch
+    multi_turn_harness, monkeypatch
 ) -> None:
     """Fails when a two-turn question is stored or returned without its turns; when its second turn is not sent
     into the conversation the first created, after the first completed, so the candidate does not see its own
     earlier answer; when the judge does not see both turns in order with their own expected and candidate answers
     and the trace's turn boundaries, or records no per-turn verdicts; when the attempt's cost, calls and tokens do
     not sum across its turns; or when the report scores a question whose second turn failed as passed."""
-    api, provider, database = harness
+    api, provider, database = multi_turn_harness
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
     created = await api.run([["A1: six times seven?", "A2: and that plus nothing?"], "B1: six times seven?"])
     run_id = created["id"]
@@ -231,10 +231,10 @@ async def test_a_two_turn_question_runs_both_turns_in_one_conversation_and_passe
     ]
 
 
-async def test_a_failing_turn_fails_the_attempt_at_that_turn_and_a_rerun_replays_every_turn(harness) -> None:
+async def test_a_failing_turn_fails_the_attempt_at_that_turn_and_a_rerun_replays_every_turn(multi_turn_harness) -> None:
     """Fails when a provider failure on the second turn does not fail the attempt at turn 2, when the third turn is
     sent anyway, or when rerunning the failed slot does not answer every turn again in a fresh conversation."""
-    api, provider, _database = harness
+    api, provider, _database = multi_turn_harness
     provider.fail_once = {"candidate:C2"}
     created = await api.run([["C1: six times seven?", "C2: again?", "C3: once more?"]])
     run_id = created["id"]
@@ -262,10 +262,10 @@ async def test_a_failing_turn_fails_the_attempt_at_that_turn_and_a_rerun_replays
     assert provider.requests[2:] == ["candidate:C1", "candidate:C2", "candidate:C3", "judge:C1"]
 
 
-async def test_cancelling_a_run_between_turns_sends_no_further_turn(harness, monkeypatch) -> None:
+async def test_cancelling_a_run_between_turns_sends_no_further_turn(multi_turn_harness, monkeypatch) -> None:
     """Fails when a run cancelled after a question's first turn completed still sends its second turn, or when the
     attempt is not failed at the turn that was never sent."""
-    api, provider, _database = harness
+    api, provider, _database = multi_turn_harness
     created = await api.run([["D1: six times seven?", "D2: again?"]])
     run_id = created["id"]
     first_turn_answered = asyncio.Event()
@@ -299,11 +299,11 @@ async def test_cancelling_a_run_between_turns_sends_no_further_turn(harness, mon
     assert provider.requests == ["candidate:D1"]
 
 
-async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(harness) -> None:
+async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(multi_turn_harness) -> None:
     """Fails when a re-judge of a candidate attempt whose one user message was sent under the message id of the
     time before turns cannot find that turn's answer, or counts the run's own user-role parts (a parent agent's
     message inside a sub-agent scope, a hidden follow-up seed) as turns, so every re-judge of an older run fails."""
-    api, provider, database = harness
+    api, provider, database = multi_turn_harness
     created = await api.run(["B1: six times seven?"])
     run_id = created["id"]
     finished = await api.process(run_id)

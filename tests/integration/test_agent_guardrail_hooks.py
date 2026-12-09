@@ -44,7 +44,7 @@ _REVISED = "Several accounts renew soon."
 
 
 @pytest.fixture
-async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+async def guardrail_hooks_tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with disposable_guardrail_tenant("agent-hooks") as (name, _db):
         monkeypatch.setenv("TENANT", name)
         yield name
@@ -110,7 +110,7 @@ async def _assign_every_second_message(agent_id: str, slug: str) -> None:
 
 
 async def test_a_sub_agent_prompt_guardrail_counts_the_conversation_user_messages(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    guardrail_hooks_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a delegated sub-agent's ``first_message`` prompt guardrail runs on a later user message's
@@ -127,7 +127,7 @@ async def test_a_sub_agent_prompt_guardrail_counts_the_conversation_user_message
 
 
 async def test_follow_ups_share_the_cadence_number_of_the_user_message_they_continue(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    guardrail_hooks_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a follow-up counts as a user message, or earlier follow-up seeds shift the cadence count."""
@@ -151,7 +151,7 @@ async def test_follow_ups_share_the_cadence_number_of_the_user_message_they_cont
 
 
 async def test_an_audit_only_prompt_verdict_is_flagged_and_replaces_nothing(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    guardrail_hooks_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a follow-up's background prompt verdict is recorded as ``blocked`` although no answer was
@@ -172,7 +172,7 @@ async def test_an_audit_only_prompt_verdict_is_flagged_and_replaces_nothing(
 
 
 async def test_a_persisted_turn_counts_visible_user_messages_and_reads_their_dialogue(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    guardrail_hooks_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the turn of a follow-up seed counts hidden seeds, shows them in the dialogue, or an input that is
@@ -220,7 +220,7 @@ async def test_a_persisted_turn_counts_visible_user_messages_and_reads_their_dia
     ids=["corrected", "correction-rejected", "replace"],
 )
 async def test_a_background_response_verdict_records_how_the_published_answer_changed(
-    tenant: str,  # noqa: ARG001 - binds the disposable tenant
+    guardrail_hooks_tenant: str,  # noqa: ARG001 - binds the disposable tenant
     monkeypatch: pytest.MonkeyPatch,
     on_violation: str,
     verdicts: int,

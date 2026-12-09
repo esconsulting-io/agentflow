@@ -19,11 +19,6 @@ from tests.integration.test_durable_approval_dispatch import restartable_redis  
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("block_external_provider_http")]
 
 
-@pytest.fixture
-async def bootstrapped_tenant(processing_tenant):
-    yield processing_tenant
-
-
 @pytest.mark.protected_behavior("foreground-safe-join-recovery")
 @pytest.mark.parametrize(
     "scenario",
@@ -44,7 +39,7 @@ async def bootstrapped_tenant(processing_tenant):
 async def test_ordinary_root_recovers_only_its_certified_join(
     chat,  # noqa: F811
     restartable_redis,  # noqa: F811
-    bootstrapped_tenant,
+    processing_tenant,
     monkeypatch,
     tmp_path,
     scenario,  # noqa: F811
@@ -80,7 +75,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     monkeypatch.setattr(settings, "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED", True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-ordinary-key")
     model = "openrouter/anthropic/claude-sonnet-4.6"
-    principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=bootstrapped_tenant)
+    principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=processing_tenant)
     sink = tmp_path / "deliveries.jsonl"
 
     async def forbidden(body: str, *, runtime: ToolRuntimeContext):
@@ -223,7 +218,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
 
     async def poll():
         register_app_job_runtimes()
-        worker = BatchJobWorker(tenant=bootstrapped_tenant)
+        worker = BatchJobWorker(tenant=processing_tenant)
         try:
             await worker.poll()
             await asyncio.wait_for(asyncio.gather(*worker._async_job_tasks.values()), 30)
@@ -235,7 +230,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             sys.executable,
             "-m",
             "tests.fixtures.foreground_join_process",
-            bootstrapped_tenant,
+            processing_tenant,
             OWNER,
             agent_id,
             conversation_id,
@@ -247,7 +242,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             else "joined",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            env={**os.environ, "TENANT": bootstrapped_tenant},
+            env={**os.environ, "TENANT": processing_tenant},
         )
         if scenario == "live":
             for _ in range(600):
@@ -325,7 +320,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
         assert await reconcile_users(
             get_async_session,
             authority,
-            tenant_id=bootstrapped_tenant,
+            tenant_id=processing_tenant,
             shard=fence.shard,
             period_start=fence.period_start,
         )

@@ -132,7 +132,7 @@ _RICH_MOTION = """<!doctype html>
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def tenant() -> AsyncIterator[str]:
+async def canvas_tenant() -> AsyncIterator[str]:
     """Provision, migrate, and bootstrap one disposable tenant database."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("html canvas integration tests require DATABASE_URL for a disposable tenant database")
@@ -154,9 +154,9 @@ async def tenant() -> AsyncIterator[str]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def conversation(tenant: str) -> AsyncIterator[tuple[str, str]]:
+async def canvas_conversation(canvas_tenant: str) -> AsyncIterator[tuple[str, str]]:
     """A real owned conversation; its attribution part is written by the actual consuming root."""
-    async with tenant_context(tenant):
+    async with tenant_context(canvas_tenant):
         agent = await (await get_database()).get_agent_by_name("MainAgent")
         assert agent is not None
         conv = await ConversationService.create_conversation(
@@ -166,17 +166,17 @@ async def conversation(tenant: str) -> AsyncIterator[tuple[str, str]]:
     try:
         yield conv.id, message_id
     finally:
-        async with tenant_context(tenant):
+        async with tenant_context(canvas_tenant):
             await ConversationService.delete_conversation(conv.id)
 
 
 @asynccontextmanager
-async def _canvas_writer(tenant: str, conversation: tuple[str, str]):
-    conversation_id, message_id = conversation
-    async with tenant_context(tenant):
+async def _canvas_writer(canvas_tenant: str, canvas_conversation: tuple[str, str]):
+    conversation_id, message_id = canvas_conversation
+    async with tenant_context(canvas_tenant):
         saved = await ConversationService.get_conversation(conversation_id)
         assert saved is not None and saved.agent_id is not None
-        set_full_context_fixture(None, tenant, _OWNER, agent_id=saved.agent_id)
+        set_full_context_fixture(None, canvas_tenant, _OWNER, agent_id=saved.agent_id)
         root_call_id = RealTestDataFactory.create_unique_id("root")
         try:
             async with standalone_conversation_writer(
@@ -209,9 +209,11 @@ async def _canvas_writer(tenant: str, conversation: tuple[str, str]):
             clear_context()
 
 
-async def _save(tenant: str, conversation: tuple[str, str], artifact_type: str, content: dict[str, Any]) -> Any:
-    conversation_id, message_id = conversation
-    async with _canvas_writer(tenant, conversation):
+async def _save(
+    canvas_tenant: str, canvas_conversation: tuple[str, str], artifact_type: str, content: dict[str, Any]
+) -> Any:
+    conversation_id, message_id = canvas_conversation
+    async with _canvas_writer(canvas_tenant, canvas_conversation):
         return await ArtifactService.create_artifact(
             conversation_id=conversation_id,
             artifact_type=artifact_type,
@@ -226,8 +228,8 @@ def _content(artifact_type: str, html: str) -> dict[str, Any]:
     return {"title": "Q3", "html": html}
 
 
-async def _artifacts(tenant: str, conversation_id: str) -> list[Any]:
-    async with tenant_context(tenant):
+async def _artifacts(canvas_tenant: str, conversation_id: str) -> list[Any]:
+    async with tenant_context(canvas_tenant):
         return await ArtifactService.get_artifacts_by_conversation(conversation_id)
 
 
@@ -242,14 +244,14 @@ def _assert_csp_anchor_is_real_head(stored_html: str) -> None:
 @pytest.mark.parametrize("artifact_type", ["html_canvas", "motion_html_canvas"])
 @pytest.mark.parametrize("probe", ["noscript_parser_differential"])
 async def test_unsafe_canvas_is_rejected_without_an_artifact_row(
-    tenant: str, conversation: tuple[str, str], artifact_type: str, probe: str
+    canvas_tenant: str, canvas_conversation: tuple[str, str], artifact_type: str, probe: str
 ) -> None:
     """Fails when a sandbox-bypass payload is stored or its violation is not reported at the html field."""
     html, violation = _REJECTED[probe]
     supplied = _motion(html) if artifact_type == "motion_html_canvas" else html
 
-    conversation_id, message_id = conversation
-    async with _canvas_writer(tenant, conversation):
+    conversation_id, message_id = canvas_conversation
+    async with _canvas_writer(canvas_tenant, canvas_conversation):
         with pytest.raises(ArtifactContentValidationError) as rejected:
             await ArtifactService.create_artifact(
                 conversation_id=conversation_id,
@@ -259,7 +261,7 @@ async def test_unsafe_canvas_is_rejected_without_an_artifact_row(
             )
 
     assert [(error["loc"], error["msg"]) for error in rejected.value.errors] == [(("html",), violation)]
-    assert await _artifacts(tenant, conversation[0]) == []
+    assert await _artifacts(canvas_tenant, canvas_conversation[0]) == []
 
 
 @pytest.mark.parametrize(
@@ -293,11 +295,11 @@ async def test_unsafe_canvas_is_rejected_without_an_artifact_row(
     ],
 )
 async def test_rich_canvas_is_stored_as_canonical_html(
-    tenant: str, conversation: tuple[str, str], artifact_type: str, html: str, expected_markers: list[str]
+    canvas_tenant: str, canvas_conversation: tuple[str, str], artifact_type: str, html: str, expected_markers: list[str]
 ) -> None:
     """Fails when legitimate gradients, data: images, SVG charts or CSS animation are rejected or stored raw, or
     when a motion canvas keeps authored timing that disagrees with its frames."""
-    artifact = await _save(tenant, conversation, artifact_type, _content(artifact_type, html))
+    artifact = await _save(canvas_tenant, canvas_conversation, artifact_type, _content(artifact_type, html))
 
     stored = artifact.content["html"]
     assert stored == validate_html_canvas_document(html, require_motion=artifact_type == "motion_html_canvas").html
@@ -310,11 +312,13 @@ async def test_rich_canvas_is_stored_as_canonical_html(
         assert (artifact.content["frame_count"], artifact.content["duration_seconds"]) == (2, 9.5)
 
 
-async def test_header_without_head_is_stored_with_a_real_head_first(tenant: str, conversation: tuple[str, str]) -> None:
+async def test_header_without_head_is_stored_with_a_real_head_first(
+    canvas_tenant: str, canvas_conversation: tuple[str, str]
+) -> None:
     """Fails when a document whose first ``<head`` match is ``<header>`` is stored without a leading real head."""
     html = "<!doctype html><html><body><header>Account plan</header><p>Ready.</p></body></html>"
 
-    artifact = await _save(tenant, conversation, "html_canvas", _content("html_canvas", html))
+    artifact = await _save(canvas_tenant, canvas_conversation, "html_canvas", _content("html_canvas", html))
 
     assert artifact.content["html"] == (
         "<!DOCTYPE html><html><head></head><body><header>Account plan</header><p>Ready.</p></body></html>"

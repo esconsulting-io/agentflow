@@ -39,7 +39,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixt
 
 
 @pytest_asyncio.fixture
-async def world(processing_tenant, monkeypatch):
+async def directory_world(processing_tenant, monkeypatch):
     from framework.database.connection import set_current_tenant
     from framework.utils.encryption import get_encryption_service
 
@@ -115,14 +115,14 @@ async def world(processing_tenant, monkeypatch):
                 sys.modules.pop(name)
 
 
-def runtime(world, *, turn="offer-root", automated=False, interactive_client=True, goal_unattended=False):
+def runtime(directory_world, *, turn="offer-root", automated=False, interactive_client=True, goal_unattended=False):
     return build_tool_runtime_context(
         call_id=turn + "-call",
         root_call_id=turn,
-        conversation_id=world.conversation_id,
-        agent_id=world.agent_id,
-        tenant_id=world.tenant,
-        user_id=world.principal.user_id,
+        conversation_id=directory_world.conversation_id,
+        agent_id=directory_world.agent_id,
+        tenant_id=directory_world.tenant,
+        user_id=directory_world.principal.user_id,
         request_context=RuntimeContext(
             memory_enabled=True,
             interactive_client=interactive_client and not automated,
@@ -132,7 +132,7 @@ def runtime(world, *, turn="offer-root", automated=False, interactive_client=Tru
     )
 
 
-async def server(world, *, auth="none", assigned=False, name=None, endpoint=None):
+async def server(directory_world, *, auth="none", assigned=False, name=None, endpoint=None):
     suffix = uuid.uuid4().hex[:10]
     result = await McpService.create_server(
         name=name if name is not None else "directory_" + suffix,
@@ -145,18 +145,18 @@ async def server(world, *, auth="none", assigned=False, name=None, endpoint=None
         async with (await get_database()).async_session_factory() as session:
             await session.execute(
                 sa.text("INSERT INTO agent_mcp_servers(agent_id,server_id) VALUES(:agent,:server)"),
-                {"agent": world.agent_id, "server": result.id},
+                {"agent": directory_world.agent_id, "server": result.id},
             )
             await session.commit()
     return result
 
 
-async def test_directory_deduplicates_explicit_services_and_preserves_custom_servers(world):
-    notion = await server(world, auth="oauth", name="notion", endpoint="https://mcp.notion.com/mcp")
+async def test_directory_deduplicates_explicit_services_and_preserves_custom_servers(directory_world):
+    notion = await server(directory_world, auth="oauth", name="notion", endpoint="https://mcp.notion.com/mcp")
     async with (await get_database()).async_session_factory() as session:
         await record_catalog_install(server_id=notion.id, catalog_id="notion", session=session)
         await session.commit()
-    custom = await server(world)
+    custom = await server(directory_world)
     db = await get_database()
     statements = []
 
@@ -204,20 +204,20 @@ async def test_directory_deduplicates_explicit_services_and_preserves_custom_ser
         "not_installed",
     ],
 )
-async def test_states_and_actions_use_current_grants_and_caller_role(world, role, state):
+async def test_states_and_actions_use_current_grants_and_caller_role(directory_world, role, state):
     principal = (
-        world.principal
+        directory_world.principal
         if role == "owner"
         else authenticated_principal_fixture(
             user_id="other-" + uuid.uuid4().hex,
-            tenant_name=world.tenant,
+            tenant_name=directory_world.tenant,
             token_scopes=["agentflow:admin"] if role == "admin" else [],
         )
     )
     if state == "not_installed":
         entry_id = "mcp:linear"
     else:
-        item = await server(world, auth="oauth", assigned=state != "not_on_agent")
+        item = await server(directory_world, auth="oauth", assigned=state != "not_on_agent")
         entry_id = f"mcp:{item.id}"
         if state not in {"not_on_agent", "not_connected"}:
             credential = await McpService.upsert_credential(
@@ -243,7 +243,7 @@ async def test_states_and_actions_use_current_grants_and_caller_role(world, role
                     await record_integration_failure(
                         session,
                         user_id=principal.user_id,
-                        agent_id=world.agent_id,
+                        agent_id=directory_world.agent_id,
                         entry_id=entry_id,
                         reason="missing_capabilities",
                         missing_capabilities=("write",),
@@ -253,14 +253,14 @@ async def test_states_and_actions_use_current_grants_and_caller_role(world, role
                         await record_integration_failure(
                             session,
                             user_id=principal.user_id,
-                            agent_id=world.agent_id,
+                            agent_id=directory_world.agent_id,
                             entry_id=entry_id,
                             reason="transport",
                         )
                 await session.commit()
     async with (await get_database()).async_session_factory() as session:
         states = await resolve_integration_states(
-            session, principal=principal, agent_id=world.agent_id, entry_ids=[entry_id]
+            session, principal=principal, agent_id=directory_world.agent_id, entry_ids=[entry_id]
         )
     assert len(states) == 1
     actual = states[0]
@@ -280,8 +280,8 @@ async def test_states_and_actions_use_current_grants_and_caller_role(world, role
         assert actual.missing_capabilities == ("write",)
 
 
-async def test_state_query_count_is_constant_for_one_and_twenty_servers(world):
-    items = [await server(world, assigned=True) for _ in range(20)]
+async def test_state_query_count_is_constant_for_one_and_twenty_servers(directory_world):
+    items = [await server(directory_world, assigned=True) for _ in range(20)]
     counts = []
     database = await get_database()
     for selected in (items[:1], items):
@@ -295,8 +295,8 @@ async def test_state_query_count_is_constant_for_one_and_twenty_servers(world):
             try:
                 states = await resolve_integration_states(
                     session,
-                    principal=world.principal,
-                    agent_id=world.agent_id,
+                    principal=directory_world.principal,
+                    agent_id=directory_world.agent_id,
                     entry_ids=[f"mcp:{item.id}" for item in selected],
                 )
             finally:
@@ -306,10 +306,10 @@ async def test_state_query_count_is_constant_for_one_and_twenty_servers(world):
     assert counts == [6, 6]
 
 
-async def test_offer_is_durable_deduplicated_and_unauthorized_dismissal_cannot_change_it(world):
+async def test_offer_is_durable_deduplicated_and_unauthorized_dismissal_cannot_change_it(directory_world):
     first = await offer_integrations(
-        principal=world.principal,
-        runtime=runtime(world),
+        principal=directory_world.principal,
+        runtime=runtime(directory_world),
         entry_ids=["mcp:linear"],
         topic="issues",
         trigger="user_asked",
@@ -318,7 +318,7 @@ async def test_offer_is_durable_deduplicated_and_unauthorized_dismissal_cannot_c
     assert first.result["status"] == "offered"
     assert first.payload["entries"][0]["actions"][0]["kind"] == "request_access"
     action_id = first.payload["id"]
-    other = authenticated_principal_fixture(user_id="other", tenant_name=world.tenant)
+    other = authenticated_principal_fixture(user_id="other", tenant_name=directory_world.tenant)
     async with (await get_database()).async_session_factory() as session:
         assert not await dismiss_integration_action(session, request_id=action_id, principal=other)
         row = (
@@ -335,15 +335,15 @@ async def test_offer_is_durable_deduplicated_and_unauthorized_dismissal_cannot_c
             .one()
         )
         assert row["entries"][0]["entry_id"] == "mcp:linear"
-        assert row["original_user_seq"] == world.user_seq and row["dismissed_at"] is None
-        assert row["action_context"]["budget_context"] == world.principal.runtime_budget_context.model_dump(
+        assert row["original_user_seq"] == directory_world.user_seq and row["dismissed_at"] is None
+        assert row["action_context"]["budget_context"] == directory_world.principal.runtime_budget_context.model_dump(
             mode="json", by_alias=True
         )
-        assert await dismiss_integration_action(session, request_id=action_id, principal=world.principal)
+        assert await dismiss_integration_action(session, request_id=action_id, principal=directory_world.principal)
         await session.commit()
     repeated = await offer_integrations(
-        principal=world.principal,
-        runtime=runtime(world, turn="later-root"),
+        principal=directory_world.principal,
+        runtime=runtime(directory_world, turn="later-root"),
         entry_ids=["mcp:linear"],
         topic="issues",
         trigger="user_asked",
@@ -354,10 +354,10 @@ async def test_offer_is_durable_deduplicated_and_unauthorized_dismissal_cannot_c
 
 @pytest.mark.protected_behavior("security-0343")
 @pytest.mark.parametrize("unattended", ["no_interactive_client", "automated", "goal_unattended"])
-async def test_proactive_limit_and_unattended_gate_persist_no_extra_card(world, unattended):
+async def test_proactive_limit_and_unattended_gate_persist_no_extra_card(directory_world, unattended):
     first = await offer_integrations(
-        principal=world.principal,
-        runtime=runtime(world),
+        principal=directory_world.principal,
+        runtime=runtime(directory_world),
         entry_ids=["mcp:linear"],
         topic="issues",
         trigger="proactive",
@@ -365,8 +365,8 @@ async def test_proactive_limit_and_unattended_gate_persist_no_extra_card(world, 
     )
     assert first.result["status"] == "offered"
     second = await offer_integrations(
-        principal=world.principal,
-        runtime=runtime(world, turn="new-root"),
+        principal=directory_world.principal,
+        runtime=runtime(directory_world, turn="new-root"),
         entry_ids=["mcp:figma"],
         topic="designs",
         trigger="proactive",
@@ -375,9 +375,9 @@ async def test_proactive_limit_and_unattended_gate_persist_no_extra_card(world, 
     assert second.payload is None and second.result["status"] == "rate_limited"
     with pytest.raises(ToolError) as rejected:
         await offer_integrations(
-            principal=world.principal,
+            principal=directory_world.principal,
             runtime=runtime(
-                world,
+                directory_world,
                 turn="scheduled-root",
                 interactive_client=unattended != "no_interactive_client",
                 automated=unattended == "automated",
@@ -393,13 +393,13 @@ async def test_proactive_limit_and_unattended_gate_persist_no_extra_card(world, 
         assert (
             await session.execute(
                 sa.text("SELECT count(*) FROM integration_action_requests WHERE conversation_id=:id"),
-                {"id": world.conversation_id},
+                {"id": directory_world.conversation_id},
             )
         ).scalar_one() == 1
 
 
 @pytest.mark.parametrize("eligible_first", [False, True])
-async def test_prompt_cache_separates_agents_and_per_run_tool_eligibility(world, eligible_first):
+async def test_prompt_cache_separates_agents_and_per_run_tool_eligibility(directory_world, eligible_first):
     registration = prompt_block_registry.get_block("integration_directory")
     assert registration is not None
     registry = PromptBlockRegistry()
@@ -422,20 +422,20 @@ async def test_prompt_cache_separates_agents_and_per_run_tool_eligibility(world,
     )
 
 
-async def test_successful_read_does_not_clear_write_scope_step_up(world):
-    item = await server(world, assigned=True)
+async def test_successful_read_does_not_clear_write_scope_step_up(directory_world):
+    item = await server(directory_world, assigned=True)
     entry_id = f"mcp:{item.id}"
     async with (await get_database()).async_session_factory() as session:
         await record_integration_failure(
             session,
-            user_id=world.principal.user_id,
-            agent_id=world.agent_id,
+            user_id=directory_world.principal.user_id,
+            agent_id=directory_world.agent_id,
             entry_id=entry_id,
             reason="missing_capabilities",
             missing_capabilities=("write",),
         )
         await record_integration_success(
-            session, user_id=world.principal.user_id, agent_id=world.agent_id, entry_id=entry_id
+            session, user_id=directory_world.principal.user_id, agent_id=directory_world.agent_id, entry_id=entry_id
         )
         assert (
             await session.execute(
@@ -448,8 +448,8 @@ async def test_successful_read_does_not_clear_write_scope_step_up(world):
         ).one() == (["write"], 0)
         await record_integration_success(
             session,
-            user_id=world.principal.user_id,
-            agent_id=world.agent_id,
+            user_id=directory_world.principal.user_id,
+            agent_id=directory_world.agent_id,
             entry_id=entry_id,
             auth_succeeded=True,
             granted_capabilities=("write",),
@@ -461,14 +461,14 @@ async def test_successful_read_does_not_clear_write_scope_step_up(world):
         ).scalar_one() == 0
 
 
-async def test_failure_evidence_isolated_by_member_and_agent(world):
-    item = await server(world, assigned=True)
+async def test_failure_evidence_isolated_by_member_and_agent(directory_world):
+    item = await server(directory_world, assigned=True)
     entry_id = f"mcp:{item.id}"
     async with (await get_database()).async_session_factory() as session:
         await record_integration_failure(
             session,
-            user_id=world.principal.user_id,
-            agent_id=world.agent_id,
+            user_id=directory_world.principal.user_id,
+            agent_id=directory_world.agent_id,
             entry_id=entry_id,
             reason="needs_reauth",
         )
@@ -476,13 +476,13 @@ async def test_failure_evidence_isolated_by_member_and_agent(world):
             await record_integration_failure(
                 session,
                 user_id="another-member",
-                agent_id=world.agent_id,
+                agent_id=directory_world.agent_id,
                 entry_id=entry_id,
                 reason="transport",
             )
         await record_integration_failure(
             session,
-            user_id=world.principal.user_id,
+            user_id=directory_world.principal.user_id,
             agent_id="another-agent",
             entry_id=entry_id,
             reason="missing_capabilities",
@@ -499,12 +499,12 @@ async def test_failure_evidence_isolated_by_member_and_agent(world):
             )
         ).all()
         assert len(rows) == 3
-        assert ("another-member", world.agent_id, "transport", 3) in rows
-        assert (world.principal.user_id, world.agent_id, "needs_reauth", 0) in rows
-        assert (world.principal.user_id, "another-agent", "missing_capabilities", 0) in rows
+        assert ("another-member", directory_world.agent_id, "transport", 3) in rows
+        assert (directory_world.principal.user_id, directory_world.agent_id, "needs_reauth", 0) in rows
+        assert (directory_world.principal.user_id, "another-agent", "missing_capabilities", 0) in rows
         await record_integration_success(
             session,
-            user_id=world.principal.user_id,
+            user_id=directory_world.principal.user_id,
             entry_id=entry_id,
             auth_succeeded=True,
             granted_capabilities=("read",),
@@ -516,12 +516,12 @@ async def test_failure_evidence_isolated_by_member_and_agent(world):
             )
         ).all()
         assert set(rows) == {
-            ("another-member", world.agent_id, "transport"),
-            (world.principal.user_id, "another-agent", "missing_capabilities"),
+            ("another-member", directory_world.agent_id, "transport"),
+            (directory_world.principal.user_id, "another-agent", "missing_capabilities"),
         }
 
 
-async def test_member_http_states_and_dismiss_contract(world):
+async def test_member_http_states_and_dismiss_contract(directory_world):
     from fastapi import FastAPI
     import httpx
 
@@ -530,10 +530,10 @@ async def test_member_http_states_and_dismiss_contract(world):
 
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
-    app.dependency_overrides[get_current_user] = lambda: world.principal
+    app.dependency_overrides[get_current_user] = lambda: directory_world.principal
     offer = await offer_integrations(
-        principal=world.principal,
-        runtime=runtime(world),
+        principal=directory_world.principal,
+        runtime=runtime(directory_world),
         entry_ids=["mcp:linear"],
         topic="issues",
         trigger="user_asked",
@@ -541,7 +541,7 @@ async def test_member_http_states_and_dismiss_contract(world):
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         states = await client.get(
-            f"/api/v1/agents/{world.agent_id}/integrations/states", params={"entry_ids": "mcp:linear"}
+            f"/api/v1/agents/{directory_world.agent_id}/integrations/states", params={"entry_ids": "mcp:linear"}
         )
         assert states.status_code == 200, states.text
         (entry,) = states.json()["entries"]
@@ -559,7 +559,7 @@ async def test_member_http_states_and_dismiss_contract(world):
             {
                 "kind": "request_access",
                 "label": "Ask an admin",
-                "href": f"/agent-configuration/agents?agent={world.agent_id}",
+                "href": f"/agent-configuration/agents?agent={directory_world.agent_id}",
             }
         ]
         invalid = await client.post(
@@ -579,7 +579,7 @@ async def test_member_http_states_and_dismiss_contract(world):
     ],
 )
 async def test_live_model_indirect_need_dispatches_durable_card(
-    world, funded_processing_tenant, qualification_openrouter_key, monkeypatch, prompt, topic
+    directory_world, funded_processing_tenant, qualification_openrouter_key, monkeypatch, prompt, topic
 ):
     """Opt-in provider choice + real tool dispatch + PostgreSQL persistence, without a forced tool choice."""
     import json
@@ -598,8 +598,8 @@ async def test_live_model_indirect_need_dispatches_durable_card(
     key = qualification_openrouter_key
     budget, _, _ = funded_processing_tenant
     principal = authenticated_principal_fixture(
-        user_id=world.principal.user_id,
-        tenant_name=world.tenant,
+        user_id=directory_world.principal.user_id,
+        tenant_name=directory_world.tenant,
         runtime_budget_context=budget,
     )
     model = os.environ.get("INTEGRATION_QUALIFICATION_MODEL", "openrouter/openai/gpt-5.4-mini")
@@ -627,7 +627,9 @@ async def test_live_model_indirect_need_dispatches_durable_card(
         registration = prompt_block_registry.get_block("integration_directory")
         registry = PromptBlockRegistry()
         registry._register(registration)
-        blocks = await registry.build_blocks(world.agent_id, names=["integration_directory"], raise_on_error=True)
+        blocks = await registry.build_blocks(
+            directory_world.agent_id, names=["integration_directory"], raise_on_error=True
+        )
         tool = suggest_integrations.get()
         messages = [
             {
@@ -644,7 +646,7 @@ async def test_live_model_indirect_need_dispatches_durable_card(
             tools=[tool.get_tool_definition()],
             tool_choice="auto",
             max_tokens=600,
-            tenant_id=world.tenant,
+            tenant_id=directory_world.tenant,
         )
         calls = response.choices[0].message.tool_calls
         assert calls is not None and len(calls) == 1
@@ -653,7 +655,7 @@ async def test_live_model_indirect_need_dispatches_durable_card(
         args = json.loads(call.function.arguments)
 
         async def dispatch(turn):
-            return [event async for event in tool.run(args, stream=False, runtime=runtime(world, turn=turn))]
+            return [event async for event in tool.run(args, stream=False, runtime=runtime(directory_world, turn=turn))]
 
         first = await dispatch("live-root")
         cards = [event for event in first if event.type == EventType.INTEGRATION_ACTION]
@@ -665,7 +667,7 @@ async def test_live_model_indirect_need_dispatches_durable_card(
             count = (
                 await session.execute(
                     sa.text("SELECT count(*) FROM integration_action_requests WHERE conversation_id=:id"),
-                    {"id": world.conversation_id},
+                    {"id": directory_world.conversation_id},
                 )
             ).scalar_one()
         assert count == 1
@@ -673,7 +675,7 @@ async def test_live_model_indirect_need_dispatches_durable_card(
         current_auth_principal.reset(token)
 
 
-async def test_explicit_oauth_configuration_fails_before_startup_when_incomplete(world, monkeypatch):
+async def test_explicit_oauth_configuration_fails_before_startup_when_incomplete(directory_world, monkeypatch):
     from config import settings as deployment_settings
     from config.settings import settings
     from framework.bootstrap import startup
@@ -687,24 +689,26 @@ async def test_explicit_oauth_configuration_fails_before_startup_when_incomplete
         await startup.Application().startup()
 
 
-async def test_installed_oauth_tenant_cannot_become_ready_without_oauth_configuration(world, monkeypatch):
+async def test_installed_oauth_tenant_cannot_become_ready_without_oauth_configuration(directory_world, monkeypatch):
     from config import settings as deployment_settings
     from config.settings import settings
     from framework.bootstrap.startup import Application
 
-    await server(world, auth="oauth")
+    await server(directory_world, auth="oauth")
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "")
     monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", None)
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
     monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", None)
     application = Application()
-    await application._prewarm_tenant(world.tenant)
-    readiness = application.startup_tenant_readiness()[world.tenant]
+    await application._prewarm_tenant(directory_world.tenant)
+    readiness = application.startup_tenant_readiness()[directory_world.tenant]
     assert readiness["status"] == "failed"
     assert "MCP_OAUTH_PUBLIC_CALLBACK_URL" in readiness["reason"]
 
 
-async def test_oauth_configuration_derives_tenant_urls_and_rejects_invalid_explicit_origin(world, monkeypatch):
+async def test_oauth_configuration_derives_tenant_urls_and_rejects_invalid_explicit_origin(
+    directory_world, monkeypatch
+):
     from config import settings as deployment_settings
     from config.settings import settings
     from framework.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
@@ -715,13 +719,13 @@ async def test_oauth_configuration_derives_tenant_urls_and_rejects_invalid_expli
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
     monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", "https://{tenant}.example.com")
     assert oauth_callback_url() == "https://api.example.com/api/v1/mcp/oauth/callback"
-    assert oauth_completion_origins(tenant_id=world.tenant) == f"https://{world.tenant}.example.com"
+    assert oauth_completion_origins(tenant_id=directory_world.tenant) == f"https://{directory_world.tenant}.example.com"
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "not-an-origin")
     with pytest.raises(ValueError):
-        oauth_completion_origins(tenant_id=world.tenant)
+        oauth_completion_origins(tenant_id=directory_world.tenant)
 
 
-async def test_custom_topic_update_invalidates_rendered_directory_after_commit(world, monkeypatch):
+async def test_custom_topic_update_invalidates_rendered_directory_after_commit(directory_world, monkeypatch):
     from fastapi import FastAPI
     import httpx
 
@@ -730,17 +734,17 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(w
     from app.endpoints.mcp_servers import router as mcp_router
     from app.middleware.auth0_middleware import get_current_user
 
-    item = await server(world)
-    installed = await server(world, name="linear", endpoint="https://mcp.linear.app/mcp")
+    item = await server(directory_world)
+    installed = await server(directory_world, name="linear", endpoint="https://mcp.linear.app/mcp")
     async with (await get_database()).async_session_factory() as session:
         await record_catalog_install(server_id=installed.id, catalog_id="linear", session=session)
         await session.commit()
     before = await prompt_block_registry.build_blocks(
-        world.agent_id, names=["integration_directory"], raise_on_error=True
+        directory_world.agent_id, names=["integration_directory"], raise_on_error=True
     )
     assert f"mcp:{item.id} | {item.display_name} | tools |" in before["integration_directory"]
     admin = authenticated_principal_fixture(
-        user_id=world.principal.user_id, tenant_name=world.tenant, token_scopes=["agentflow:admin"]
+        user_id=directory_world.principal.user_id, tenant_name=directory_world.tenant, token_scopes=["agentflow:admin"]
     )
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
@@ -753,7 +757,7 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(w
         curated = await client.patch(f"/api/v1/mcp-servers/{installed.id}/directory", json={"topic": "designs"})
         assert curated.status_code == 422
     after = await prompt_block_registry.build_blocks(
-        world.agent_id, names=["integration_directory"], raise_on_error=True
+        directory_world.agent_id, names=["integration_directory"], raise_on_error=True
     )
     assert f"mcp:{item.id} | {item.display_name} | designs |" in after["integration_directory"]
     async with (await get_database()).async_session_factory() as session:
@@ -784,7 +788,7 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(w
             )
             == 0
         )
-    app.dependency_overrides[get_current_user] = lambda: world.principal
+    app.dependency_overrides[get_current_user] = lambda: directory_world.principal
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         denied = await client.patch(f"/api/v1/mcp-servers/{item.id}/directory", json={"topic": "tools"})
         assert denied.status_code == 403, denied.text
@@ -825,13 +829,15 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(w
         deleted = await client.delete(f"/api/v1/mcp-servers/{item.id}")
         assert deleted.status_code == 204, deleted.text
     final = await prompt_block_registry.build_blocks(
-        world.agent_id, names=["integration_directory"], raise_on_error=True
+        directory_world.agent_id, names=["integration_directory"], raise_on_error=True
     )
     assert f"mcp:{item.id}" not in final["integration_directory"]
 
 
 @pytest.mark.parametrize("catalog_id", ["linear", "x_api"])
-async def test_catalog_install_records_provenance_atomically_and_preserves_custom_oauth(world, monkeypatch, catalog_id):
+async def test_catalog_install_records_provenance_atomically_and_preserves_custom_oauth(
+    directory_world, monkeypatch, catalog_id
+):
     from fastapi import FastAPI
     import httpx
 
@@ -844,7 +850,7 @@ async def test_catalog_install_records_provenance_atomically_and_preserves_custo
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "https://app.example.com")
     admin = authenticated_principal_fixture(
-        user_id=world.principal.user_id, tenant_name=world.tenant, token_scopes=["agentflow:admin"]
+        user_id=directory_world.principal.user_id, tenant_name=directory_world.tenant, token_scopes=["agentflow:admin"]
     )
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
@@ -881,13 +887,15 @@ async def test_catalog_install_records_provenance_atomically_and_preserves_custo
     "credential_status,expected",
     [(None, "not_connected"), ("active", "connecting"), ("pending_projection", "connecting")],
 )
-async def test_initial_catalog_assignment_waits_for_import_without_hiding_connect(world, credential_status, expected):
-    item = await server(world, auth="oauth", assigned=True)
+async def test_initial_catalog_assignment_waits_for_import_without_hiding_connect(
+    directory_world, credential_status, expected
+):
+    item = await server(directory_world, auth="oauth", assigned=True)
     if credential_status is not None:
         credential = await McpService.upsert_credential(
             server_id=item.id,
             credential_scope="user",
-            user_id=world.principal.user_id,
+            user_id=directory_world.principal.user_id,
             auth_type="oauth",
             payload={"tokens": {"access_token": "fixture-access", "token_type": "Bearer"}},
             status="active",
@@ -904,26 +912,29 @@ async def test_initial_catalog_assignment_waits_for_import_without_hiding_connec
             sa.text(
                 "UPDATE agent_mcp_servers SET initial_import_pending=true WHERE agent_id=:agent AND server_id=:server"
             ),
-            {"agent": world.agent_id, "server": item.id},
+            {"agent": directory_world.agent_id, "server": item.id},
         )
         states = await resolve_integration_states(
-            session, principal=world.principal, agent_id=world.agent_id, entry_ids=[f"mcp:{item.id}"]
+            session,
+            principal=directory_world.principal,
+            agent_id=directory_world.agent_id,
+            entry_ids=[f"mcp:{item.id}"],
         )
     assert states[0].state == expected
     assert [action.kind for action in states[0].actions] == (["connect"] if credential_status is None else [])
 
 
 @pytest.mark.parametrize("refreshable", [False, True])
-async def test_expired_oauth_preflight_offers_reconnect_only_when_refresh_is_impossible(world, refreshable):
+async def test_expired_oauth_preflight_offers_reconnect_only_when_refresh_is_impossible(directory_world, refreshable):
     from datetime import timedelta
 
     from framework.utils.datetime_utils import utc_now_aware
 
-    item = await server(world, auth="oauth", assigned=True)
+    item = await server(directory_world, auth="oauth", assigned=True)
     credential = await McpService.upsert_credential(
         server_id=item.id,
         credential_scope="user",
-        user_id=world.principal.user_id,
+        user_id=directory_world.principal.user_id,
         auth_type="oauth",
         payload={
             "tokens": {
@@ -937,8 +948,8 @@ async def test_expired_oauth_preflight_offers_reconnect_only_when_refresh_is_imp
         refreshable=refreshable,
     )
     offer = await offer_integrations(
-        principal=world.principal,
-        runtime=runtime(world),
+        principal=directory_world.principal,
+        runtime=runtime(directory_world),
         entry_ids=[f"mcp:{item.id}"],
         topic="documents",
         trigger="user_asked",
@@ -950,15 +961,15 @@ async def test_expired_oauth_preflight_offers_reconnect_only_when_refresh_is_imp
         assert offer.payload["entries"][0]["state"] == "needs_reauth"
         assert [action["kind"] for action in offer.payload["entries"][0]["actions"]] == ["reconnect"]
     stored = await McpService.get_credential(
-        server_id=item.id, credential_id=credential.id, user_id=world.principal.user_id
+        server_id=item.id, credential_id=credential.id, user_id=directory_world.principal.user_id
     )
     assert stored.status == "active"
 
 
-async def test_offer_dedup_fetches_one_history_projection_after_many_cards(world):
+async def test_offer_dedup_fetches_one_history_projection_after_many_cards(directory_world):
     first = await offer_integrations(
-        principal=world.principal,
-        runtime=runtime(world),
+        principal=directory_world.principal,
+        runtime=runtime(directory_world),
         entry_ids=["mcp:linear"],
         topic="issues",
         trigger="user_asked",
@@ -989,8 +1000,8 @@ async def test_offer_dedup_fetches_one_history_projection_after_many_cards(world
     event.listen(db.engine.sync_engine, "after_cursor_execute", count)
     try:
         repeated = await offer_integrations(
-            principal=world.principal,
-            runtime=runtime(world, turn="later-root"),
+            principal=directory_world.principal,
+            runtime=runtime(directory_world, turn="later-root"),
             entry_ids=["mcp:linear"],
             topic="issues",
             trigger="user_asked",
@@ -1002,13 +1013,13 @@ async def test_offer_dedup_fetches_one_history_projection_after_many_cards(world
     assert counts == [1]
 
 
-async def test_transport_outage_cannot_erase_unresolved_auth_evidence(world):
+async def test_transport_outage_cannot_erase_unresolved_auth_evidence(directory_world):
     entry_id = "mcp:linear"
     async with (await get_database()).async_session_factory() as session, session.begin():
         await record_integration_failure(
             session,
-            user_id=world.principal.user_id,
-            agent_id=world.agent_id,
+            user_id=directory_world.principal.user_id,
+            agent_id=directory_world.agent_id,
             entry_id=entry_id,
             reason="missing_capabilities",
             missing_capabilities=("write",),
@@ -1018,7 +1029,7 @@ async def test_transport_outage_cannot_erase_unresolved_auth_evidence(world):
                 "UPDATE integration_failure_ledger SET last_failure_at=now()-interval '1 minute' "
                 "WHERE user_id=:user AND agent_id=:agent AND entry_id=:entry"
             ),
-            {"user": world.principal.user_id, "agent": world.agent_id, "entry": entry_id},
+            {"user": directory_world.principal.user_id, "agent": directory_world.agent_id, "entry": entry_id},
         )
         original = (
             await session.execute(
@@ -1026,12 +1037,16 @@ async def test_transport_outage_cannot_erase_unresolved_auth_evidence(world):
                     "SELECT last_failure_at,reason,missing_capabilities,consecutive_failures "
                     "FROM integration_failure_ledger WHERE user_id=:user AND agent_id=:agent AND entry_id=:entry"
                 ),
-                {"user": world.principal.user_id, "agent": world.agent_id, "entry": entry_id},
+                {"user": directory_world.principal.user_id, "agent": directory_world.agent_id, "entry": entry_id},
             )
         ).one()
         for _ in range(4):
             await record_integration_failure(
-                session, user_id=world.principal.user_id, agent_id=world.agent_id, entry_id=entry_id, reason="transport"
+                session,
+                user_id=directory_world.principal.user_id,
+                agent_id=directory_world.agent_id,
+                entry_id=entry_id,
+                reason="transport",
             )
         after = (
             await session.execute(
@@ -1039,7 +1054,7 @@ async def test_transport_outage_cannot_erase_unresolved_auth_evidence(world):
                     "SELECT last_failure_at,reason,missing_capabilities,consecutive_failures "
                     "FROM integration_failure_ledger WHERE user_id=:user AND agent_id=:agent AND entry_id=:entry"
                 ),
-                {"user": world.principal.user_id, "agent": world.agent_id, "entry": entry_id},
+                {"user": directory_world.principal.user_id, "agent": directory_world.agent_id, "entry": entry_id},
             )
         ).one()
         assert after == original
@@ -1050,13 +1065,17 @@ async def test_transport_outage_cannot_erase_unresolved_auth_evidence(world):
         )
         await record_integration_success(
             session,
-            user_id=world.principal.user_id,
+            user_id=directory_world.principal.user_id,
             entry_id=entry_id,
             auth_succeeded=True,
             granted_capabilities=("write",),
         )
         await record_integration_failure(
-            session, user_id=world.principal.user_id, agent_id=world.agent_id, entry_id=entry_id, reason="protocol"
+            session,
+            user_id=directory_world.principal.user_id,
+            agent_id=directory_world.agent_id,
+            entry_id=entry_id,
+            reason="protocol",
         )
         recovered = (
             await session.execute(
@@ -1064,7 +1083,7 @@ async def test_transport_outage_cannot_erase_unresolved_auth_evidence(world):
                     "SELECT reason,missing_capabilities,consecutive_failures FROM integration_failure_ledger "
                     "WHERE user_id=:user AND agent_id=:agent AND entry_id=:entry"
                 ),
-                {"user": world.principal.user_id, "agent": world.agent_id, "entry": entry_id},
+                {"user": directory_world.principal.user_id, "agent": directory_world.agent_id, "entry": entry_id},
             )
         ).one()
         assert recovered == ("protocol", [], 1)

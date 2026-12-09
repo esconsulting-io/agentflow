@@ -93,7 +93,7 @@ def _efforts(turns: list[dict[str, Any]]) -> set[Any]:
 
 
 @pytest_asyncio.fixture
-async def client(dev_auth_bypass) -> AsyncIterator[httpx.AsyncClient]:
+async def asgi_lifespan_client(dev_auth_bypass) -> AsyncIterator[httpx.AsyncClient]:
     assert os.environ.get("AGENTFLOW_E2E_CAPTURE_DIR"), "Run against the isolated E2E stack env"
     from app.asgi import app
 
@@ -103,14 +103,16 @@ async def client(dev_auth_bypass) -> AsyncIterator[httpx.AsyncClient]:
             yield live
 
 
-async def _main_agent_id(client: httpx.AsyncClient) -> str:
-    response = await client.get("/agents")
+async def _main_agent_id(asgi_lifespan_client: httpx.AsyncClient) -> str:
+    response = await asgi_lifespan_client.get("/agents")
     assert response.status_code == 200, response.text
     return next(row["id"] for row in response.json() if row["name"] == "MainAgent")
 
 
-async def _set_main_reasoning(client: httpx.AsyncClient, main_id: str, reasoning: dict[str, Any] | None) -> None:
-    response = await client.patch(f"/agents/{main_id}", json={"llm_config": {"reasoning": reasoning}})
+async def _set_main_reasoning(
+    asgi_lifespan_client: httpx.AsyncClient, main_id: str, reasoning: dict[str, Any] | None
+) -> None:
+    response = await asgi_lifespan_client.patch(f"/agents/{main_id}", json={"llm_config": {"reasoning": reasoning}})
     assert response.status_code == 200, response.text
 
 
@@ -151,10 +153,10 @@ async def _slack_turn(text: str) -> None:
     assert any(event.get("type") == "end" and event.get("parent_call_id") is None for event in events), events[-3:]
 
 
-async def _automation_turn(client: httpx.AsyncClient, agent_id: str, message: str) -> dict[str, Any]:
+async def _automation_turn(asgi_lifespan_client: httpx.AsyncClient, agent_id: str, message: str) -> dict[str, Any]:
     """The body ``agentflowChatNode.ts`` posts for an Agent Request node with no overrides."""
     correlation = uuid.uuid4().hex[:16]
-    response = await client.post(
+    response = await asgi_lifespan_client.post(
         f"/agents/{agent_id}/chat",
         json={
             "message": message,
@@ -182,43 +184,43 @@ async def _automation_turn(client: httpx.AsyncClient, agent_id: str, message: st
     return response.json()
 
 
-async def test_slack_turn_sends_the_catalog_default_and_a_saved_setting_wins(client) -> None:
+async def test_slack_turn_sends_the_catalog_default_and_a_saved_setting_wins(asgi_lifespan_client) -> None:
     """Fails when a Slack turn runs without reasoning, or ignores the agent's saved reasoning."""
-    main_id = await _main_agent_id(client)
+    main_id = await _main_agent_id(asgi_lifespan_client)
 
     capture = _Capture()
     await _slack_turn("Reply with just the word ready.")
     assert _efforts(capture.main_agent_turns()) == {"low"}
 
-    await _set_main_reasoning(client, main_id, {"mode": "effort", "effort": "medium"})
+    await _set_main_reasoning(asgi_lifespan_client, main_id, {"mode": "effort", "effort": "medium"})
     try:
         capture = _Capture()
         await _slack_turn("Reply with just the word steady.")
         assert _efforts(capture.main_agent_turns()) == {"medium"}
     finally:
-        await _set_main_reasoning(client, main_id, None)
+        await _set_main_reasoning(asgi_lifespan_client, main_id, None)
 
 
-async def test_automation_turn_sends_the_catalog_default_and_a_saved_setting_wins(client) -> None:
+async def test_automation_turn_sends_the_catalog_default_and_a_saved_setting_wins(asgi_lifespan_client) -> None:
     """Fails when a workflow Agent Request turn runs without reasoning, or ignores the saved reasoning."""
-    main_id = await _main_agent_id(client)
+    main_id = await _main_agent_id(asgi_lifespan_client)
 
     capture = _Capture()
-    await _automation_turn(client, main_id, "Reply with just the word ready.")
+    await _automation_turn(asgi_lifespan_client, main_id, "Reply with just the word ready.")
     assert _efforts(await _settled(capture.main_agent_turns)) == {"low"}
 
-    await _set_main_reasoning(client, main_id, {"mode": "effort", "effort": "medium"})
+    await _set_main_reasoning(asgi_lifespan_client, main_id, {"mode": "effort", "effort": "medium"})
     try:
         capture = _Capture()
-        await _automation_turn(client, main_id, "Reply with just the word steady.")
+        await _automation_turn(asgi_lifespan_client, main_id, "Reply with just the word steady.")
         assert _efforts(await _settled(capture.main_agent_turns)) == {"medium"}
     finally:
-        await _set_main_reasoning(client, main_id, None)
+        await _set_main_reasoning(asgi_lifespan_client, main_id, None)
 
 
-async def test_budget_model_without_room_for_thinking_sends_no_reasoning(client, caplog) -> None:
+async def test_budget_model_without_room_for_thinking_sends_no_reasoning(asgi_lifespan_client, caplog) -> None:
     """Fails when the catalog default turns a small-``max_tokens`` budget-model turn into a rejected request."""
-    response = await client.post(
+    response = await asgi_lifespan_client.post(
         "/agents",
         json={
             "name": f"RBud{uuid.uuid4().hex[:6]}",
@@ -237,7 +239,7 @@ async def test_budget_model_without_room_for_thinking_sends_no_reasoning(client,
     try:
         capture = _Capture()
         with caplog.at_level(logging.WARNING):
-            result = await _automation_turn(client, agent_id, "Reply with just the word ready.")
+            result = await _automation_turn(asgi_lifespan_client, agent_id, "Reply with just the word ready.")
         assert result["conversation_id"]
         anthropic = await _settled(lambda: capture.records("anthropic"))
         for record in anthropic:
@@ -249,5 +251,5 @@ async def test_budget_model_without_room_for_thinking_sends_no_reasoning(client,
             for record in caplog.records
         )
     finally:
-        response = await client.delete(f"/agents/{agent_id}")
+        response = await asgi_lifespan_client.delete(f"/agents/{agent_id}")
         assert response.status_code == 204, response.text

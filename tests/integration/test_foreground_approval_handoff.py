@@ -43,7 +43,7 @@ OWNER = canonical_test_user_id("foreground-approval-handoff-owner")
 
 
 @pytest.fixture
-async def conversation(processing_tenant):
+async def handoff_conversation(processing_tenant):
     set_full_context_fixture(None, processing_tenant, OWNER)
     database = await get_database()
     agent_id = f"approval-handoff-agent-{uuid4().hex}"
@@ -58,13 +58,13 @@ async def conversation(processing_tenant):
         await database.delete_agent(agent_id)
 
 
-async def _start_run(conversation):
+async def _start_run(handoff_conversation):
     return await start_conversation_run(
-        conversation_id=conversation.id,
+        conversation_id=handoff_conversation.id,
         message_id=f"approval-message-{uuid4().hex}",
         root_call_id=f"approval-root-{uuid4().hex}",
         user_id=OWNER,
-        agent_id=conversation.agent_id,
+        agent_id=handoff_conversation.agent_id,
         stream=False,
         origin_type="user_chat",
         execution_kind="foreground",
@@ -72,7 +72,7 @@ async def _start_run(conversation):
 
 
 @pytest.fixture
-async def journal_client(conversation, processing_tenant, monkeypatch):
+async def journal_client(handoff_conversation, processing_tenant, monkeypatch):
     monkeypatch.setattr(settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
     await close_shared_redis()
     redis = await get_shared_redis()
@@ -97,14 +97,14 @@ async def journal_client(conversation, processing_tenant, monkeypatch):
 
 
 async def test_approved_successor_drains_original_intents_and_never_revives_the_old_writer(
-    conversation, journal_client
+    handoff_conversation, journal_client
 ):
     redis, client, reads, keys = journal_client
-    run_id = await _start_run(conversation)
-    grant = await acquire_root_turn(conversation.id, "original-producer", run_id=run_id)
+    run_id = await _start_run(handoff_conversation)
+    grant = await acquire_root_turn(handoff_conversation.id, "original-producer", run_id=run_id)
     assert grant is not None and grant.root_call_id is not None
     lease = RootTurnLease(grant.authority, time.monotonic() + 60, run_id=run_id, root_call_id=grant.root_call_id)
-    journal = RunEventJournal(redis, grant.authority.tenant_name, conversation.id, grant.root_call_id)
+    journal = RunEventJournal(redis, grant.authority.tenant_name, handoff_conversation.id, grant.root_call_id)
     keys.append(journal.key)
     with bind_root_turn(lease):
         await journal.start()
@@ -123,7 +123,7 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
         tool_id="handoff-tool",
         tool_name="handoff-tool",
         arguments={"recipient": "accepted"},
-        conversation_id=conversation.id,
+        conversation_id=handoff_conversation.id,
         call_id=grant.root_call_id,
         user_id=OWNER,
         timeout_seconds=None,
@@ -131,7 +131,7 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
     job_id = f"foreground_approval_{uuid4().hex}"
     request.dispatch_wait_job_id = job_id
     payload = {
-        "conversation_id": conversation.id,
+        "conversation_id": handoff_conversation.id,
         "call_id": grant.root_call_id,
         "parent_call_id": None,
         "root_call_id": grant.root_call_id,
@@ -153,7 +153,7 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
                 metadata=JobMetadata(
                     operation="foreground_approval",
                     config={
-                        "conversation_id": conversation.id,
+                        "conversation_id": handoff_conversation.id,
                         "run_id": run_id,
                         "root_call_id": grant.root_call_id,
                         "tool_call_id": request.call_id,
@@ -200,14 +200,18 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
     claim = await mark_processing(job_id)
     assert claim is not None
     with job_claim_scope(claim), pytest.raises(BackgroundTurnDeferred, match="draining"):
-        await acquire_root_turn(conversation.id, "blocked-successor", run_id=run_id, approval_resume_job_id=job_id)
+        await acquire_root_turn(
+            handoff_conversation.id, "blocked-successor", run_id=run_id, approval_resume_job_id=job_id
+        )
     # Saved intent replay has no live old lease and cannot issue any new intent.
     await _apply_with_claim(outbox_id, HANDLER_RECORD_AGENT_TEXT_SEGMENT, payload)
-    preamble = await ConversationService.get_conversation_part(payload["part_id"], conversation_id=conversation.id)
+    preamble = await ConversationService.get_conversation_part(
+        payload["part_id"], conversation_id=handoff_conversation.id
+    )
     assert preamble is not None and preamble.content == payload["content"]
     with job_claim_scope(claim):
         successor = await acquire_root_turn(
-            conversation.id, "approved-successor", run_id=run_id, approval_resume_job_id=job_id
+            handoff_conversation.id, "approved-successor", run_id=run_id, approval_resume_job_id=job_id
         )
     assert successor is not None and successor.authority.generation > grant.authority.generation
     with bind_root_turn(lease), pytest.raises(RootTurnAuthorityLost):
@@ -218,9 +222,9 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
     resumed_payload = {**payload, "part_id": "approved-successor-output", "content": "Resumed once.", "seq": 2}
     with job_claim_scope(claim), bind_root_turn(next_lease):
         await enqueue_outbox_and_apply(HANDLER_RECORD_AGENT_TEXT_SEGMENT, resumed_payload)
-        continued = RunEventJournal(redis, grant.authority.tenant_name, conversation.id, grant.root_call_id)
+        continued = RunEventJournal(redis, grant.authority.tenant_name, handoff_conversation.id, grant.root_call_id)
         await continued.resume(previous_generation=grant.authority.generation)
-        competitor = RunEventJournal(redis, grant.authority.tenant_name, conversation.id, grant.root_call_id)
+        competitor = RunEventJournal(redis, grant.authority.tenant_name, handoff_conversation.id, grant.root_call_id)
         with pytest.raises(ResponseError, match="matching parked producer"):
             await competitor.resume(previous_generation=grant.authority.generation)
         with pytest.raises(ResponseError, match="replaced or closed"):
@@ -248,23 +252,25 @@ async def test_approved_successor_drains_original_intents_and_never_revives_the_
     assert frames[0][1] == frames[1][0]
     await redis.delete(journal.key)
     assert (await client.get(route)).status_code == 410
-    snapshot = await client.get(f"/api/v1/conversations/{conversation.id}/stream")
+    snapshot = await client.get(f"/api/v1/conversations/{handoff_conversation.id}/stream")
     assert snapshot.status_code == 200
     assert "Resumed once." in snapshot.text
     resumed = await ConversationService.get_conversation_part(
-        resumed_payload["part_id"], conversation_id=conversation.id
+        resumed_payload["part_id"], conversation_id=handoff_conversation.id
     )
     assert resumed is not None and resumed.content == "Resumed once."
     await release_root_turn(successor.authority)
     with job_claim_scope(claim), pytest.raises(RootTurnAuthorityLost, match="unstarted parked successor"):
-        await acquire_root_turn(conversation.id, "duplicate-resume", run_id=run_id, approval_resume_job_id=job_id)
+        await acquire_root_turn(
+            handoff_conversation.id, "duplicate-resume", run_id=run_id, approval_resume_job_id=job_id
+        )
     async with get_async_session() as session:
         saved = await session.get(ForegroundApprovalCheckpoint, job_id)
         assert saved is not None and saved.started_at is not None and saved.parked_at is not None
         assert (
             await session.scalar(
                 sa.text("SELECT count(*) FROM conversation_parts WHERE conversation_id=:id AND content=:content"),
-                {"id": conversation.id, "content": payload["content"]},
+                {"id": handoff_conversation.id, "content": payload["content"]},
             )
             == 1
         )

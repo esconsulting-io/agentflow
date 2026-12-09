@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.endpoints.manifests import tools as manifest_tools
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import close_database, get_database
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_tool_assignment_service import (
@@ -123,16 +123,7 @@ async def _delete_lifecycle_state(db, *, agent_id: str, kb_id: str) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(TENANT)
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
-
-
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance(_tenant_context):
+async def _fresh_db_with_kb_tools(requires_database):
     await close_database()
     for module in (
         "tools.internal.retrieval",

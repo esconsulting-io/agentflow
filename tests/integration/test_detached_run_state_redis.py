@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.fixture
-async def shared_redis(monkeypatch):
+async def detached_redis(monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
@@ -26,17 +26,17 @@ async def shared_redis(monkeypatch):
     await redis_pool.close_shared_redis()
 
 
-async def test_rejected_attach_raises_and_leaves_no_invisible_subscriber(shared_redis):
+async def test_rejected_attach_raises_and_leaves_no_invisible_subscriber(detached_redis):
     root_call_id = f"detached-run-attach-{uuid.uuid4().hex}"
     key = detached_run_state._subscribers_key(root_call_id)
     # A string at the presence key makes Redis reject the sorted-set write with WRONGTYPE.
-    await shared_redis.set(key, "not-a-sorted-set")
+    await detached_redis.set(key, "not-a-sorted-set")
     try:
         try:
             outcome: str | ResponseError = await detached_run_state.attach_subscriber(root_call_id)
         except ResponseError as exc:
             outcome = exc
-        await shared_redis.delete(key)
+        await detached_redis.delete(key)
         count = await detached_run_state.subscriber_count(root_call_id)
         assert isinstance(outcome, ResponseError), (
             f"rejected attach reported success (token={outcome!r}) while subscriber_count={count}"

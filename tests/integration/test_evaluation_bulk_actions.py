@@ -204,7 +204,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
 
 
 @pytest.fixture
-async def harness(funded_processing_tenant, monkeypatch):
+async def bulk_actions_harness(funded_processing_tenant, monkeypatch):
     provider = _ScriptedProvider(("Q1", "Q2", "Q3", "Q4"))
     async for bulk, database in evaluation_harness(funded_processing_tenant, monkeypatch, provider):
         yield bulk, provider, database
@@ -235,7 +235,7 @@ def _slots(run: dict) -> list[list[tuple]]:
 
 
 async def test_rerun_failed_and_rejudge_each_queue_one_job_that_runs_concurrently_and_records_its_judge(
-    harness, monkeypatch
+    bulk_actions_harness, monkeypatch
 ) -> None:
     """Fails when rerun-failed misses or adds a slot (a passing or earlier attempt; a wrong-verdict or unknown one it
     was asked to include), queues more than one job or runs its items one at a time, lets a second bulk request or a
@@ -243,7 +243,7 @@ async def test_rerun_failed_and_rejudge_each_queue_one_job_that_runs_concurrentl
     dispatch its override judge, does not record the judge each verdict came from, re-judges attempts outside its
     verdict filter, or numbers a new judge so it is not the newest; when the run detail hides bulk progress; or when
     the queries a bulk request makes grow with the attempts it queues."""
-    bulk, provider, database = harness
+    bulk, provider, database = bulk_actions_harness
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     provider.fail_once = {"candidate:Q2", "candidate:Q4"}
     provider.wrong = {"Q3"}
@@ -401,10 +401,10 @@ async def test_rerun_failed_and_rejudge_each_queue_one_job_that_runs_concurrentl
     assert clean_preflight.json()["count"] == 0
 
 
-async def test_bulk_rerun_is_refused_when_its_projected_cost_exceeds_the_run_cap(harness) -> None:
+async def test_bulk_rerun_is_refused_when_its_projected_cost_exceeds_the_run_cap(bulk_actions_harness) -> None:
     """Fails when a rerun-failed that would outspend what its run cap has left is queued anyway, or its refusal does
     not say how many attempts would run, at what projected cost, and against which budget."""
-    bulk, provider, _database = harness
+    bulk, provider, _database = bulk_actions_harness
     provider.fail_once = {"candidate:Q2", "candidate:Q3"}
     created = await bulk.run(["Q1: six times seven?", "Q2: six times seven?", "Q3: six times seven?"], max_cost_usd="1")
     run_id = created["id"]
@@ -431,10 +431,10 @@ async def test_bulk_rerun_is_refused_when_its_projected_cost_exceeds_the_run_cap
     assert await bulk.get(run_id) == finished
 
 
-async def test_cancelling_a_run_stops_its_bulk_job(harness, monkeypatch) -> None:
+async def test_cancelling_a_run_stops_its_bulk_job(bulk_actions_harness, monkeypatch) -> None:
     """Fails when cancelling a run whose bulk rerun is in flight does not stop the in-flight chat at its provider,
     still dispatches the items it has not started, or leaves the run processing the job."""
-    bulk, provider, _database = harness
+    bulk, provider, _database = bulk_actions_harness
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
     provider.fail_once = {"candidate:Q1", "candidate:Q2"}
     created = await bulk.run(["Q1: six times seven?", "Q2: six times seven?"])
@@ -470,10 +470,10 @@ async def test_cancelling_a_run_stops_its_bulk_job(harness, monkeypatch) -> None
 
 @pytest.mark.parametrize("question_count", [1, 6])
 async def test_slow_judge_does_not_hold_candidate_capacity_and_setup_reads_stay_constant(
-    harness, monkeypatch, question_count
+    bulk_actions_harness, monkeypatch, question_count
 ):
     """A blocked scorer allows only candidate slots + judge slots + bounded handoff candidates to advance."""
-    bulk, provider, database = harness
+    bulk, provider, database = bulk_actions_harness
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_JUDGE_CONCURRENCY_LIMIT", 1)
     third_candidate = asyncio.Event()
@@ -534,8 +534,8 @@ async def test_slow_judge_does_not_hold_candidate_capacity_and_setup_reads_stay_
         event.remove(database.engine.sync_engine, "before_cursor_execute", count_setup)
 
 
-async def test_multiturn_tool_violation_persists_a_deterministic_failure_without_judge_spend(harness):
-    bulk, provider, _database = harness
+async def test_multiturn_tool_violation_persists_a_deterministic_failure_without_judge_spend(bulk_actions_harness):
+    bulk, provider, _database = bulk_actions_harness
     saved = await bulk.client.post(
         "/api/v1/evals/question-sets",
         json={

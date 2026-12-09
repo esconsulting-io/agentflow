@@ -32,7 +32,7 @@ _STARTED_AT = datetime(2026, 11, 28, 9, 0)
 
 
 @pytest_asyncio.fixture
-async def admin_client(bootstrapped_tenant: str) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
+async def agent_lab_client(bootstrapped_tenant: str) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
     await bootstrap_tenant(await get_database())
     user_id = f"lab-seed-{uuid.uuid4().hex[:8]}"
     principal = authenticated_principal_fixture(
@@ -45,8 +45,8 @@ async def admin_client(bootstrapped_tenant: str) -> AsyncIterator[tuple[httpx.As
         yield client, principal.user_id
 
 
-async def test_seed_response_expands_source_citations_to_canonical_tags(admin_client) -> None:
-    client, user_id = admin_client
+async def test_seed_response_expands_source_citations_to_canonical_tags(agent_lab_client) -> None:
+    client, user_id = agent_lab_client
     agent = await (await get_database()).get_agent_by_name("MainAgent")
     assert agent is not None
     conversation = await ConversationService.create_conversation(

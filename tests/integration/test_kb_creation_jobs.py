@@ -39,7 +39,7 @@ _DELETE_BINDINGS = sa.text("DELETE FROM scoped_resource_bindings WHERE resource_
 
 
 @pytest.fixture
-def api(app_dependency_overrides, processing_tenant, pipeline, monkeypatch, tmp_path):
+def kb_admin_api(app_dependency_overrides, processing_tenant, pipeline, monkeypatch, tmp_path):
     """An admin client on the processing tenant; every KB and job it creates is removed afterwards."""
     monkeypatch.chdir(tmp_path)
     principal = authenticated_principal_fixture(
@@ -57,10 +57,10 @@ def api(app_dependency_overrides, processing_tenant, pipeline, monkeypatch, tmp_
 
 
 @pytest.fixture
-async def cleanup(api):
-    yield api
+async def cleanup(kb_admin_api):
+    yield kb_admin_api
     async with get_async_session() as session:
-        for kb_id in api.created:
+        for kb_id in kb_admin_api.created:
             await session.execute(
                 sa.text("DELETE FROM batch_jobs WHERE metadata->'config'->>'kb_id' = :id"), {"id": kb_id}
             )
@@ -143,7 +143,7 @@ def _serve_website(monkeypatch, *, robots_disallow: bool = False) -> None:
     monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", fetch)
 
 
-async def _create_website(api, name: str):
+async def _create_website(kb_admin_api, name: str):
     response = await _post(
         "/api/v1/knowledge-bases/from-url",
         data={
@@ -158,7 +158,7 @@ async def _create_website(api, name: str):
     assert response.status_code == 202, response.text
     payload = response.json()
     assert set(payload) == {"knowledge_base_id", "job_id"}
-    api.created.append(payload["knowledge_base_id"])
+    kb_admin_api.created.append(payload["knowledge_base_id"])
     return payload
 
 
@@ -624,9 +624,9 @@ async def _patch(path: str, **kwargs):
         return await client.patch(path, **kwargs)
 
 
-async def _published_website(api, monkeypatch, name: str) -> str:
+async def _published_website(kb_admin_api, monkeypatch, name: str) -> str:
     _serve_website(monkeypatch)
-    payload = await _create_website(api, name)
+    payload = await _create_website(kb_admin_api, name)
     await run_creation_job(payload["job_id"])
     assert (await get_status(payload["job_id"]))["status"] == "completed"
     return payload["knowledge_base_id"]

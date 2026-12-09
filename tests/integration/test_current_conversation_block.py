@@ -48,7 +48,7 @@ _SYSTEM_AGENTS = (
 
 
 @pytest_asyncio.fixture
-async def bootstrapped_tenant(processing_tenant: str, monkeypatch: pytest.MonkeyPatch) -> str:
+async def conversation_block_tenant(processing_tenant: str, monkeypatch: pytest.MonkeyPatch) -> str:
     register_runtime_catalog_modules()
     await bootstrap_tenant(await get_database())
     monkeypatch.setattr(config_settings, "WEB_BASE_URL", _ORIGIN)
@@ -64,7 +64,7 @@ async def _render(agent_name: str, conversation_id: str | None) -> str | None:
     return blocks.get("current_conversation")
 
 
-async def test_bootstrap_assigns_block_to_every_agent(bootstrapped_tenant: str) -> None:
+async def test_bootstrap_assigns_block_to_every_agent(conversation_block_tenant: str) -> None:
     db = await get_database()
     for agent_name in _SYSTEM_AGENTS:
         agent = await db.get_agent_by_name(agent_name)
@@ -74,7 +74,7 @@ async def test_bootstrap_assigns_block_to_every_agent(bootstrapped_tenant: str) 
         assert "current_conversation" in config.block_ids, agent_name
 
 
-async def test_block_renders_exact_url_per_conversation(bootstrapped_tenant: str) -> None:
+async def test_block_renders_exact_url_per_conversation(conversation_block_tenant: str) -> None:
     first = f"conv {uuid.uuid4().hex}/a"
     second = f"conv-{uuid.uuid4().hex}"
 
@@ -89,11 +89,11 @@ async def test_block_renders_exact_url_per_conversation(bootstrapped_tenant: str
         ]
 
 
-async def test_block_is_omitted_without_a_conversation(bootstrapped_tenant: str) -> None:
+async def test_block_is_omitted_without_a_conversation(conversation_block_tenant: str) -> None:
     assert await _render("MainAgent", None) is None
 
 
-async def test_stored_retired_tool_call_replays_into_a_valid_provider_request(bootstrapped_tenant: str) -> None:
+async def test_stored_retired_tool_call_replays_into_a_valid_provider_request(conversation_block_tenant: str) -> None:
     assert tool_registry.get_tool(_RETIRED_TOOL) is None
     conversation = await ConversationService.create_conversation(title="retired link replay")
     started_at = datetime(2026, 9, 1, 12, 0, 0)
