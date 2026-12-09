@@ -35,6 +35,7 @@ from framework.goals.models import (
     GoalSnapshot,
     merge_json_objects,
 )
+from framework.goals.store import GoalStore
 from framework.json_types import JsonObject
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
@@ -83,7 +84,7 @@ async def request_durable_goal_wait(payload: GoalContinuationCreate, *, primitiv
                 raise GoalServiceError("Goal wait setup identity was reused with different accepted input")
             elif existing.status in {"failed", "cancelled", "submission_unknown"}:
                 raise GoalServiceError("Goal wait setup stopped; inspect its retained receipt before retrying")
-            snapshot = await GoalService._fetch_snapshot(session, continuation.goal_id)
+            snapshot = await GoalStore.fetch_snapshot(session, continuation.goal_id)
             return GoalWorkflowPrimitiveResult(continuation=continuation, snapshot=snapshot)
         for branch_id, run_after in _timer_branches(continuation, config=config):
             await enqueue_goal_timer(
@@ -229,7 +230,7 @@ async def _record_setup_failure(job_id: str) -> None:
         job: Any = await session.get(BatchJob, job_id, with_for_update=True)
         if job is None or job.status != "failed":
             return
-        goal = await GoalService._fetch_goal_for_update(session, job.job_metadata["config"]["goal_id"])
+        goal = await GoalStore.fetch_goal_for_update(session, job.job_metadata["config"]["goal_id"])
         row = (
             (
                 await session.execute(
@@ -240,7 +241,7 @@ async def _record_setup_failure(job_id: str) -> None:
             .mappings()
             .one()
         )
-        continuation = GoalService._continuation_from_row(dict(row))
+        continuation = GoalStore.continuation_from_row(dict(row))
         if continuation.status != "active" or goal.status != "waiting" or goal.archived_at is not None:
             return
         checkpoint = GoalCheckpoint(
@@ -282,7 +283,7 @@ async def _read_setup_continuation(session, request: WorkflowEventWaitRequest, c
         .mappings()
         .one()
     )
-    continuation = GoalService._continuation_from_row(dict(row))
+    continuation = GoalStore.continuation_from_row(dict(row))
     return continuation, continuation.status == "active" and row["goal_active"] is True
 
 

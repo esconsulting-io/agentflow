@@ -233,7 +233,8 @@ async def test_goal_progress_budget_breach_stops_before_run_creation(monkeypatch
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)
     enforce_budget = AsyncMock(return_value=waiting)
-    create_run = AsyncMock()
+    find_run = AsyncMock(return_value=None)
+    start_run = AsyncMock()
     trigger_follow_up = AsyncMock()
     monkeypatch.setattr(
         goal_progress_follow_up,
@@ -242,13 +243,15 @@ async def test_goal_progress_budget_breach_stops_before_run_creation(monkeypatch
     )
     monkeypatch.setattr(goal_progress_follow_up, "ensure_goal_background_run_slot", AsyncMock())
     monkeypatch.setattr(goal_progress_follow_up, "enforce_goal_background_turn_budget", enforce_budget)
-    monkeypatch.setattr(goal_progress_follow_up, "_create_progress_run", create_run)
+    monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_run_by_root_call_id", find_run)
+    monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", start_run)
     monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
 
     result = await run_goal_progress_follow_up(snapshot)
 
     assert result is waiting
-    create_run.assert_not_awaited()
+    find_run.assert_not_awaited()
+    start_run.assert_not_awaited()
     trigger_follow_up.assert_not_awaited()
 
 
@@ -269,12 +272,14 @@ async def test_continuation_callback_preserves_payload_and_open_wait_when_budget
     ensure_slot = AsyncMock()
     enforce_budget = AsyncMock(return_value=waiting)
     complete_continuation = AsyncMock()
-    create_run = AsyncMock()
+    find_run = AsyncMock(return_value=None)
+    start_run = AsyncMock()
     trigger_follow_up = AsyncMock()
     monkeypatch.setattr(goal_continuation_runner, "ensure_goal_background_run_slot", ensure_slot)
     monkeypatch.setattr(goal_continuation_runner, "enforce_goal_background_turn_budget", enforce_budget)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
-    monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", create_run)
+    monkeypatch.setattr(goal_continuation_runner.ConversationService, "get_run_by_root_call_id", find_run)
+    monkeypatch.setattr(goal_continuation_runner, "start_conversation_run", start_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
 
     result = await run_goal_wake_follow_up(record)
@@ -282,5 +287,6 @@ async def test_continuation_callback_preserves_payload_and_open_wait_when_budget
     assert result is waiting
     assert record.metadata == callback_payload
     complete_continuation.assert_not_awaited()
-    create_run.assert_not_awaited()
+    find_run.assert_not_awaited()
+    start_run.assert_not_awaited()
     trigger_follow_up.assert_not_awaited()

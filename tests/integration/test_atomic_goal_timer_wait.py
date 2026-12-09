@@ -355,9 +355,9 @@ async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal
                 )
         for days in (-1, 1):
             with _application_clock_skew(monkeypatch, days):
-                stale = await reconciliation._list_stale_active_continuations(stale_after_seconds=3600, limit=20)
-                overdue = await reconciliation._list_overdue_goal_ids(limit=20)
-                reminders = await reconciliation._list_attention_reminder_goal_ids(
+                stale = await reconciliation.list_stale_active_continuations(stale_after_seconds=3600, limit=20)
+                overdue = await reconciliation.list_overdue_goal_ids(limit=20)
+                reminders = await reconciliation.list_attention_reminder_goal_ids(
                     attention_reminder_after_seconds=48 * 3600,
                     limit=20,
                 )

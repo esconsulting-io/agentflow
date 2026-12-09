@@ -20,6 +20,7 @@ from framework.goals.models import (
     GoalEvidence,
     GoalSnapshot,
 )
+from framework.goals.store import GoalStore
 from framework.services import goal_service as goal_service_module
 from framework.services.goal_service import GoalService
 
@@ -235,8 +236,8 @@ async def test_mixed_add_and_update_uses_two_criterion_mutations_and_rolls_back_
             raise SQLAlchemyError("forced failure after batched criterion mutations")
 
         monkeypatch.setattr(
-            GoalService,
-            "_bump_goal_version_for_criteria_update",
+            GoalStore,
+            "bump_goal_version_for_criteria_update",
             staticmethod(_fail_after_criterion_mutations),
         )
         counter.reset()

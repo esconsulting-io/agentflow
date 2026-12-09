@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.goals.models import GoalCreate, GoalDetailsUpdate
+from framework.goals.store import GoalStore
 from framework.services.goal_service import GoalService
 from framework.utils.datetime_utils import utc_now_aware
 
@@ -115,11 +116,11 @@ async def test_legacy_writer_invalidates_projection_and_terminal_repair_is_concu
     db, conversation_id = goal_conversation
     created = await GoalService.create_goal(_create(conversation_id))
     async with db.async_session_factory() as session:
-        goal = await GoalService._fetch_goal_for_update(session, created.goal.id)
+        goal = await GoalStore.fetch_goal_for_update(session, created.goal.id)
         await session.execute(
             sa.text("UPDATE goal_runs SET objective='Legacy writer objective' WHERE id=:id"), {"id": goal.id}
         )
-        await GoalService._append_event(
+        await GoalStore.append_event(
             session,
             event_type="details_updated",
             goal_id=goal.id,

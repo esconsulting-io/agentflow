@@ -131,7 +131,7 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
             )
             await session.commit()
 
-        eligible_goal_ids = await reconciliation._list_attention_reminder_goal_ids(
+        eligible_goal_ids = await reconciliation.list_attention_reminder_goal_ids(
             attention_reminder_after_seconds=REMINDER_AFTER_SECONDS,
             limit=1000,
         )
@@ -181,14 +181,14 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
         assert event["from_version"] == waiting.goal.version
         assert event["to_version"] == first_reminder.goal.version
         assert event["payload"]["outcome"] == "ask_user"
-        eligible_goal_ids = await reconciliation._list_attention_reminder_goal_ids(
+        eligible_goal_ids = await reconciliation.list_attention_reminder_goal_ids(
             attention_reminder_after_seconds=REMINDER_AFTER_SECONDS,
             limit=1000,
         )
         assert created.goal.id not in eligible_goal_ids
 
         clock["now"] += timedelta(days=2)
-        eligible_goal_ids = await reconciliation._list_attention_reminder_goal_ids(
+        eligible_goal_ids = await reconciliation.list_attention_reminder_goal_ids(
             attention_reminder_after_seconds=REMINDER_AFTER_SECONDS,
             limit=1000,
         )
@@ -316,7 +316,7 @@ async def test_stale_continuation_sweep_lists_only_overdue_active_waits(monkeypa
             )
         ]
 
-        stale = await reconciliation._list_stale_active_continuations(stale_after_seconds=3600, limit=1000)
+        stale = await reconciliation.list_stale_active_continuations(stale_after_seconds=3600, limit=1000)
 
         stale_ids = {continuation.id for continuation in stale}
         assert overdue.id in stale_ids

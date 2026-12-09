@@ -13,8 +13,8 @@ from framework.services.goal_wake_types import WakeReason
 
 @pytest.fixture(autouse=True)
 def _no_overdue_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(reconciliation, "_list_overdue_goal_ids", AsyncMock(return_value=[]))
-    monkeypatch.setattr(reconciliation, "_list_attention_reminder_goal_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation, "list_overdue_goal_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation, "list_attention_reminder_goal_ids", AsyncMock(return_value=[]))
 
 
 def _now() -> datetime:
@@ -66,12 +66,12 @@ async def test_reconcile_stale_goal_continuations_wakes_with_original_wait_conte
 
     monkeypatch.setattr(
         reconciliation,
-        "_list_stale_active_continuations",
+        "list_stale_active_continuations",
         AsyncMock(return_value=[continuation]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         AsyncMock(return_value=[]),
     )
     get_goal = AsyncMock(return_value=_snapshot())
@@ -105,12 +105,12 @@ async def test_reconcile_stale_goal_continuations_does_not_preclose_wait(
     continuation = _continuation()
     monkeypatch.setattr(
         reconciliation,
-        "_list_stale_active_continuations",
+        "list_stale_active_continuations",
         AsyncMock(return_value=[continuation]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
@@ -133,12 +133,12 @@ async def test_reconcile_stale_goal_continuations_skips_checkpoint_for_already_b
     continuation = _continuation()
     monkeypatch.setattr(
         reconciliation,
-        "_list_stale_active_continuations",
+        "list_stale_active_continuations",
         AsyncMock(return_value=[continuation]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot(status="blocked")))
@@ -157,12 +157,12 @@ async def test_reconcile_orphaned_waiting_goal_reassesses_without_active_continu
     wake = AsyncMock(return_value=SimpleNamespace(record=None))
     monkeypatch.setattr(
         reconciliation,
-        "_list_stale_active_continuations",
+        "list_stale_active_continuations",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         AsyncMock(return_value=["goal_1"]),
     )
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
@@ -194,17 +194,17 @@ async def test_reconcile_overdue_deadline_reassesses_goal(
     wake = AsyncMock(return_value=SimpleNamespace(record=None))
     monkeypatch.setattr(
         reconciliation,
-        "_list_stale_active_continuations",
+        "list_stale_active_continuations",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_overdue_goal_ids",
+        "list_overdue_goal_ids",
         AsyncMock(return_value=["goal_1"]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(
@@ -237,12 +237,12 @@ async def test_reconcile_orphaned_goal_skips_non_waiting_snapshot(
     wake = AsyncMock()
     monkeypatch.setattr(
         reconciliation,
-        "_list_stale_active_continuations",
+        "list_stale_active_continuations",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         list_orphaned,
     )
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot(status="in_progress")))
@@ -275,12 +275,12 @@ async def test_reconcile_orphaned_waits_continues_after_version_conflict(
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_stale_active_continuations",
+        "list_stale_active_continuations",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         AsyncMock(return_value=["goal_bad", "goal_good"]),
     )
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", _get_goal)
@@ -312,8 +312,8 @@ async def test_reconcile_orphaned_waits_continues_after_version_conflict(
     ],
 )
 async def test_reconciliation_surfaces_failed_wakes_instead_of_reporting_success(monkeypatch, error):
-    monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[_continuation()]))
-    monkeypatch.setattr(reconciliation, "_list_waiting_goals_without_active_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation, "list_stale_active_continuations", AsyncMock(return_value=[_continuation()]))
+    monkeypatch.setattr(reconciliation, "list_waiting_goals_without_active_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(reconciliation, "wake_goal", AsyncMock(side_effect=error))
 
@@ -322,8 +322,8 @@ async def test_reconciliation_surfaces_failed_wakes_instead_of_reporting_success
 
 
 async def test_reconciliation_skips_goal_that_disappeared_during_the_sweep(monkeypatch):
-    monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[_continuation()]))
-    monkeypatch.setattr(reconciliation, "_list_waiting_goals_without_active_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation, "list_stale_active_continuations", AsyncMock(return_value=[_continuation()]))
+    monkeypatch.setattr(reconciliation, "list_waiting_goals_without_active_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(reconciliation, "wake_goal", AsyncMock(side_effect=reconciliation.GoalNotFoundError("removed")))
 

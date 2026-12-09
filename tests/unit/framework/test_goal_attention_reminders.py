@@ -8,6 +8,7 @@ import pytest
 
 from framework.database import clock as database_clock
 from framework.database.base import ConversationMarkerData
+from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_continuation_reconciliation as reconciliation
 from framework.services.goal_service import GoalVersionConflictError
@@ -21,6 +22,7 @@ def _now() -> datetime:
 
 def _snapshot(
     *,
+    goal_id: str = "goal_1",
     version: int = 3,
     status_message: str = "Review the draft.",
     reminder_state: dict[str, Any] | None = None,
@@ -35,7 +37,7 @@ def _snapshot(
         extra_metadata["attention_reminders"] = reminder_state
     return GoalSnapshot(
         goal=GoalRunData(
-            id="goal_1",
+            id=goal_id,
             conversation_id="conv_1",
             objective="Send the reviewed draft",
             status="waiting",
@@ -48,13 +50,15 @@ def _snapshot(
     )
 
 
-def _marker(*, created_at: datetime, updated_at: datetime | None = None) -> ConversationMarkerData:
+def _marker(
+    *, created_at: datetime, updated_at: datetime | None = None, goal_id: str = "goal_1"
+) -> ConversationMarkerData:
     return ConversationMarkerData(
         id="cm_goal_1",
         conversation_id="conv_1",
         kind="needs_review",
         source_type="goal",
-        source_id="goal_1",
+        source_id=goal_id,
         value={"status_message": "Review the draft."},
         created_at=created_at,
         updated_at=updated_at or created_at,
@@ -74,11 +78,11 @@ async def _reconcile() -> reconciliation.GoalContinuationReconciliationResult:
 def isolated_reconciler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now().replace(tzinfo=None)))
     monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now()))
-    monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[]))
-    monkeypatch.setattr(reconciliation, "_list_overdue_goal_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation, "list_stale_active_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation, "list_overdue_goal_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         reconciliation,
-        "_list_waiting_goals_without_active_continuations",
+        "list_waiting_goals_without_active_continuations",
         AsyncMock(return_value=[]),
     )
 
@@ -91,12 +95,12 @@ async def test_artifact_attention_records_one_system_checkpoint_then_honors_cade
     snapshot = _snapshot()
     marker = _marker(created_at=episode_started_at)
     record_checkpoint = AsyncMock()
-    run_reassessment = AsyncMock()
-    monkeypatch.setattr(reconciliation, "_list_attention_reminder_goal_ids", AsyncMock(return_value=["goal_1"]))
+    wake_goal = AsyncMock()
+    monkeypatch.setattr(reconciliation, "list_attention_reminder_goal_ids", AsyncMock(return_value=["goal_1"]))
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(reconciliation.ConversationService, "get_marker", AsyncMock(return_value=marker))
     monkeypatch.setattr(reconciliation.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(reconciliation, "_run_wake", run_reassessment)
+    monkeypatch.setattr(reconciliation, "wake_goal", wake_goal)
 
     result = await _reconcile()
 
@@ -120,7 +124,7 @@ async def test_artifact_attention_records_one_system_checkpoint_then_honors_cade
     assert record_checkpoint.await_args.kwargs == {
         "expected_attention_episode_started_at": episode_started_at,
     }
-    run_reassessment.assert_not_awaited()
+    wake_goal.assert_not_awaited()
 
     inside_cadence = _snapshot(
         version=4,
@@ -139,23 +143,27 @@ async def test_stale_reminder_candidate_does_not_abort_later_candidates(
     isolated_reconciler: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    record_reminder = AsyncMock(
-        side_effect=[
-            GoalVersionConflictError("goal_stale", 2, 3),
-            None,
-        ]
-    )
+    episode_started_at = _now() - timedelta(days=3)
+    markers = {
+        goal_attention_marker_id(goal_id): _marker(created_at=episode_started_at, goal_id=goal_id)
+        for goal_id in ("goal_stale", "goal_fresh")
+    }
+    record_checkpoint = AsyncMock(side_effect=[GoalVersionConflictError("goal_stale", 2, 3), None])
     monkeypatch.setattr(
         reconciliation,
-        "_list_attention_reminder_goal_ids",
+        "list_attention_reminder_goal_ids",
         AsyncMock(return_value=["goal_stale", "goal_fresh"]),
     )
-    monkeypatch.setattr(reconciliation, "_record_attention_reminder", record_reminder)
+    monkeypatch.setattr(
+        reconciliation.GoalService, "get_goal", AsyncMock(side_effect=lambda goal_id: _snapshot(goal_id=goal_id))
+    )
+    monkeypatch.setattr(reconciliation.ConversationService, "get_marker", AsyncMock(side_effect=markers.get))
+    monkeypatch.setattr(reconciliation.GoalService, "record_checkpoint", record_checkpoint)
 
     result = await _reconcile()
 
     assert result.scanned == 2
-    assert [call.args[0] for call in record_reminder.await_args_list] == [
+    assert [call.args[0] for call in record_checkpoint.await_args_list] == [
         "goal_stale",
         "goal_fresh",
     ]
@@ -177,7 +185,7 @@ async def test_second_reminder_uses_episode_age_and_original_message(
         },
     )
     record_checkpoint = AsyncMock(return_value=snapshot)
-    monkeypatch.setattr(reconciliation, "_list_attention_reminder_goal_ids", AsyncMock(return_value=["goal_1"]))
+    monkeypatch.setattr(reconciliation, "list_attention_reminder_goal_ids", AsyncMock(return_value=["goal_1"]))
     monkeypatch.setattr(reconciliation.GoalService, "get_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(
         reconciliation.ConversationService,
@@ -201,7 +209,7 @@ async def test_reminder_cap_and_fresh_attention_do_not_checkpoint(
 ) -> None:
     list_reminders = AsyncMock(return_value=["goal_1"])
     record_checkpoint = AsyncMock()
-    monkeypatch.setattr(reconciliation, "_list_attention_reminder_goal_ids", list_reminders)
+    monkeypatch.setattr(reconciliation, "list_attention_reminder_goal_ids", list_reminders)
     monkeypatch.setattr(reconciliation.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(
         reconciliation.ConversationService,

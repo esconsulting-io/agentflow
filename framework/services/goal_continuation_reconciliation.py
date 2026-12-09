@@ -24,6 +24,7 @@ from framework.goals.conversation_markers import (
     visible_goal_attention_marker,
 )
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalContinuationData, GoalSnapshot
+from framework.goals.store import GoalStore
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
@@ -82,25 +83,25 @@ async def reconcile_stale_goal_continuations(
 
     candidates: list[GoalContinuationData] = []
     if stale_after_seconds > 0:
-        candidates = await _list_stale_active_continuations(
+        candidates = await list_stale_active_continuations(
             stale_after_seconds=stale_after_seconds,
             limit=limit,
         )
     remaining_limit = max(0, limit - len(candidates))
-    deadline_goal_ids = await _list_overdue_goal_ids(limit=remaining_limit)
+    deadline_goal_ids = await list_overdue_goal_ids(limit=remaining_limit)
     candidate_goal_ids = {item.goal_id for item in candidates}
     deadline_goal_ids = [goal_id for goal_id in deadline_goal_ids if goal_id not in candidate_goal_ids]
     remaining_limit = max(0, remaining_limit - len(deadline_goal_ids))
     attention_reminder_goal_ids: list[str] = []
     if attention_reminder_after_seconds > 0:
-        attention_reminder_goal_ids = await _list_attention_reminder_goal_ids(
+        attention_reminder_goal_ids = await list_attention_reminder_goal_ids(
             attention_reminder_after_seconds=attention_reminder_after_seconds,
             limit=remaining_limit,
         )
     remaining_limit = max(0, remaining_limit - len(attention_reminder_goal_ids))
     orphaned_goal_ids: list[str] = []
     if attention_nudge_after_seconds > 0:
-        orphaned_goal_ids = await _list_waiting_goals_without_active_continuations(
+        orphaned_goal_ids = await list_waiting_goals_without_active_continuations(
             attention_nudge_after_seconds=attention_nudge_after_seconds,
             limit=remaining_limit,
         )
@@ -218,7 +219,7 @@ async def _run_wake(
     return result.record is None or result.record.event_type == "continuation_requested"
 
 
-async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: int) -> list[GoalContinuationData]:
+async def list_stale_active_continuations(*, stale_after_seconds: int, limit: int) -> list[GoalContinuationData]:
     db = await get_database()
     async with db.async_session_factory() as session:
         now = await database_clock.utc_now(session)
@@ -244,10 +245,10 @@ async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: i
         )
         rows = result.mappings().all()
         await session.commit()
-    return [GoalService._continuation_from_row(row) for row in rows]
+    return [GoalStore.continuation_from_row(row) for row in rows]
 
 
-async def _list_overdue_goal_ids(*, limit: int) -> list[str]:
+async def list_overdue_goal_ids(*, limit: int) -> list[str]:
     """Find active goals whose deadline passed without a later goal update."""
     if limit <= 0:
         return []
@@ -275,7 +276,7 @@ async def _list_overdue_goal_ids(*, limit: int) -> list[str]:
     return [str(row["id"]) for row in rows]
 
 
-async def _list_waiting_goals_without_active_continuations(
+async def list_waiting_goals_without_active_continuations(
     *,
     attention_nudge_after_seconds: int,
     limit: int,
@@ -326,7 +327,7 @@ async def _list_waiting_goals_without_active_continuations(
     return [str(row["id"]) for row in rows]
 
 
-async def _list_attention_reminder_goal_ids(
+async def list_attention_reminder_goal_ids(
     *,
     attention_reminder_after_seconds: int,
     limit: int,
@@ -472,5 +473,9 @@ def _active_status_sql() -> str:
 
 __all__ = [
     "GoalContinuationReconciliationResult",
+    "list_attention_reminder_goal_ids",
+    "list_overdue_goal_ids",
+    "list_stale_active_continuations",
+    "list_waiting_goals_without_active_continuations",
     "reconcile_stale_goal_continuations",
 ]

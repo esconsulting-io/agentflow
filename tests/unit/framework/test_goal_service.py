@@ -30,6 +30,7 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
+from framework.goals.store import GoalStore
 from framework.goals.transition_events import (
     GoalTransitionState,
     goal_state_digest,
@@ -88,9 +89,9 @@ def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, A
                 return event["part_id"], event["metadata"]["goal_state_digest"]
         return None, None
 
-    monkeypatch.setattr(GoalService, "_capture_transition_state", staticmethod(_capture_transition_state))
-    monkeypatch.setattr(GoalService, "_last_persisted_transition_state_digest", staticmethod(_latest_transition_part))
-    monkeypatch.setattr(GoalService, "_mark_transition_projection", AsyncMock())
+    monkeypatch.setattr(GoalStore, "capture_transition_state", staticmethod(_capture_transition_state))
+    monkeypatch.setattr(GoalStore, "last_persisted_transition_state_digest", staticmethod(_latest_transition_part))
+    monkeypatch.setattr(GoalStore, "mark_transition_projection", AsyncMock())
     monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
     monkeypatch.setattr(goal_service_module, "write_system_event_in_session", _write_in_session)
     monkeypatch.setattr(goal_service_module, "get_database", AsyncMock(return_value=_Db(_Session())))
@@ -261,7 +262,7 @@ async def test_get_latest_conversation_goal_reads_latest_goal_without_open_statu
         return snapshot
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     assert await GoalService.get_latest_conversation_goal("conv_1") is snapshot
     assert session.sql is not None
@@ -337,15 +338,15 @@ async def test_update_goal_journal_does_not_overwrite_current_summary(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.update_goal_journal(
         "goal_1",
@@ -425,16 +426,16 @@ async def test_update_goal_details_updates_definition_and_records_event(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_has_event_idempotency_key", AsyncMock(return_value=False))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "has_event_idempotency_key", AsyncMock(return_value=False))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.update_goal_details(
         "goal_1",
@@ -525,18 +526,18 @@ async def test_pause_then_resume_cancels_wait_and_enqueues_one_reassessment(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        GoalService, "_fetch_current_open_goal_for_update", staticmethod(_fetch_current_open_goal_for_update)
+        GoalStore, "fetch_current_open_goal_for_update", staticmethod(_fetch_current_open_goal_for_update)
     )
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
         goal_service_module,
@@ -628,15 +629,15 @@ async def test_reopen_conversation_goal_enqueues_one_progress_reassessment(
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_latest_unarchived_goal_for_update",
+        GoalStore,
+        "fetch_latest_unarchived_goal_for_update",
         staticmethod(_fetch_latest_unarchived_goal_for_update),
     )
-    monkeypatch.setattr(GoalService, "_reopen_goal_run", staticmethod(_reopen_goal_run))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
-    monkeypatch.setattr(GoalService, "_refresh_conversation_goal_summary", staticmethod(_no_op))
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_no_op))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "reopen_goal_run", staticmethod(_reopen_goal_run))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "refresh_conversation_goal_summary", staticmethod(_no_op))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_no_op))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
     monkeypatch.setattr(
         goal_service_module,
         "enqueue_goal_progress_follow_up",
@@ -743,10 +744,10 @@ async def test_create_continuation_rejects_closed_duplicate_idempotency_key(
         return _continuation(status="failed")
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_continuation_by_idempotency_key",
+        GoalStore,
+        "fetch_continuation_by_idempotency_key",
         staticmethod(_fetch_continuation_by_idempotency_key),
     )
     with pytest.raises(GoalServiceError, match="already exists but is failed"):
@@ -789,9 +790,9 @@ async def test_record_checkpoint_rejects_stale_expected_version_before_mutation(
         return _goal(version=4)
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
 
     checkpoint = GoalCheckpoint(expected_version=2, outcome="continue", actor_type="agent", summary="Still working")
 
@@ -822,10 +823,10 @@ async def test_record_checkpoint_rejects_zero_criteria_before_mutation(
         return []
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(update_goal_run))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(update_goal_run))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(append_event))
 
     checkpoint = GoalCheckpoint(
         expected_version=3,
@@ -883,10 +884,10 @@ async def test_record_checkpoint_returns_snapshot_for_duplicate_idempotency_key(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_has_event_idempotency_key", staticmethod(_has_event_idempotency_key))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "has_event_idempotency_key", staticmethod(_has_event_idempotency_key))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
 
     checkpoint = GoalCheckpoint(
         expected_version=3,
@@ -933,22 +934,19 @@ async def test_record_checkpoint_duplicate_completed_retries_completion_event(
         assert goal_id == "goal_1"
         return snapshot
 
-    async def _add_goal_completed_system_event_best_effort(goal: GoalRunData) -> None:
-        completion_events.append((goal.id, session.committed))
+    async def _write_system_event(**kwargs: Any) -> None:
+        if kwargs["kind"] is goal_service_module.SystemEventKind.GOAL_COMPLETED:
+            completion_events.append((kwargs["metadata"]["goal_id"], session.committed))
 
     async def _notify(conversation_id: str) -> None:
         notifications.append((conversation_id, session.committed))
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_has_event_idempotency_key", staticmethod(_has_event_idempotency_key))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
-    monkeypatch.setattr(
-        GoalService,
-        "_add_goal_completed_system_event_best_effort",
-        staticmethod(_add_goal_completed_system_event_best_effort),
-    )
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "has_event_idempotency_key", staticmethod(_has_event_idempotency_key))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
 
     checkpoint = GoalCheckpoint(
         expected_version=3,
@@ -1020,18 +1018,18 @@ async def test_record_checkpoint_keeps_active_continuations_open_after_success(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     checkpoint = GoalCheckpoint(expected_version=3, outcome="continue", actor_type="agent", summary="Reply handled")
 
@@ -1056,7 +1054,7 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
     snapshot = GoalSnapshot(goal=cancelled_goal)
     continuation = _continuation()
     calls: list[tuple[str, dict[str, Any]]] = []
-    transport_cancellations: list[tuple[list[GoalContinuationData], str]] = []
+    transport_cancellations: list[tuple[str, str]] = []
 
     async def _get_database() -> _Db:
         return _Db(session)
@@ -1094,32 +1092,24 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
         assert goal_id == "goal_1"
         return snapshot
 
-    async def _cancel_transports(
-        continuations: list[GoalContinuationData],
-        *,
-        reason: str,
-    ) -> None:
-        transport_cancellations.append((continuations, reason))
+    async def _cancel_external_wait(*, workflow_run_id: str, reason: str) -> None:
+        transport_cancellations.append((workflow_run_id, reason))
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
-    monkeypatch.setattr(
-        GoalService,
-        "_cancel_transports_for_closed_continuations",
-        staticmethod(_cancel_transports),
-    )
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(goal_service_module, "cancel_goal_external_wait_best_effort", _cancel_external_wait)
 
     result = await GoalService.record_checkpoint(
         "goal_1",
@@ -1147,7 +1137,7 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
         "now": _now_utc(),
     }
     assert transport_cancellations == [
-        ((continuation,), "AgentFlow goal checkpointed cancelled."),
+        (continuation.workflow_run_id, "AgentFlow goal checkpointed cancelled."),
     ]
 
 
@@ -1197,18 +1187,18 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
         return snapshot
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     checkpoint = GoalCheckpoint(
         expected_version=3,
@@ -1277,18 +1267,18 @@ async def test_record_checkpoint_ask_user_persists_review_contract_and_projects_
         return snapshot
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     checkpoint = GoalCheckpoint(
         expected_version=3,
@@ -1373,31 +1363,28 @@ async def test_record_checkpoint_adds_goal_completed_event_before_stream_notific
         assert goal_id == "goal_1"
         return snapshot
 
-    async def _add_goal_completed_system_event(goal: GoalRunData) -> None:
-        side_effects.append((f"event:{goal.id}", session.committed))
+    async def _write_system_event(**kwargs: Any) -> None:
+        if kwargs["kind"] is goal_service_module.SystemEventKind.GOAL_COMPLETED:
+            side_effects.append((f"event:{kwargs['metadata']['goal_id']}", session.committed))
 
     async def _notify(conversation_id: str) -> None:
         side_effects.append((f"notify:{conversation_id}", session.committed))
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
-    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalStore, "update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
-    monkeypatch.setattr(
-        GoalService,
-        "_add_goal_completed_system_event",
-        staticmethod(_add_goal_completed_system_event),
-    )
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
 
     checkpoint = GoalCheckpoint(
         expected_version=3,
@@ -1497,12 +1484,12 @@ async def test_write_goal_transition_event_propagates_failure_to_its_transaction
 async def test_a_certified_goal_turn_does_not_read_or_repair_history(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshot = _snapshot()
     snapshot.goal.transition_event_part_id = "goal_transition_goal_1_1"
-    repair = AsyncMock()
-    monkeypatch.setattr(GoalService, "_repair_goal_transition_event", repair)
+    get_database = AsyncMock()
+    monkeypatch.setattr(goal_service_module, "get_database", get_database)
 
     await GoalService.reconcile_goal_state_event(snapshot)
 
-    repair.assert_not_awaited()
+    get_database.assert_not_awaited()
 
 
 async def test_add_goal_completed_system_event_includes_duration_and_summary(
@@ -1601,20 +1588,20 @@ async def test_archive_conversation_goal_clears_summary_without_remembering_last
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_latest_unarchived_goal_for_update",
+        GoalStore,
+        "fetch_latest_unarchived_goal_for_update",
         staticmethod(_fetch_latest_unarchived_goal_for_update),
     )
-    monkeypatch.setattr(GoalService, "_archive_goal_run", staticmethod(_archive_goal_run))
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "archive_goal_run", staticmethod(_archive_goal_run))
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     assert await GoalService.archive_conversation_goal("conv_1", user_id="auth0|user") is snapshot
 
@@ -1668,16 +1655,16 @@ async def test_archive_conversation_goal_raises_when_summary_has_no_conversation
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_latest_unarchived_goal_for_update",
+        GoalStore,
+        "fetch_latest_unarchived_goal_for_update",
         staticmethod(_fetch_latest_unarchived_goal_for_update),
     )
-    monkeypatch.setattr(GoalService, "_archive_goal_run", staticmethod(_archive_goal_run))
-    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "archive_goal_run", staticmethod(_archive_goal_run))
+    monkeypatch.setattr(GoalStore, "close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
 
@@ -1748,29 +1735,29 @@ async def test_record_continuation_request_records_callback_and_refreshes_goal_s
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_continuation_for_update",
+        GoalStore,
+        "fetch_continuation_for_update",
         staticmethod(_fetch_continuation_for_update),
     )
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_event_by_idempotency_key",
+        GoalStore,
+        "fetch_event_by_idempotency_key",
         staticmethod(_fetch_event_by_idempotency_key),
     )
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
-    monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
-        GoalService,
-        "_append_continuation_closed_event",
+        GoalStore,
+        "append_continuation_closed_event",
         staticmethod(_append_continuation_closed_event),
     )
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.record_continuation_request(
         "gcont_1",
@@ -1879,24 +1866,24 @@ async def test_record_continuation_request_refreshes_only_visible_goal_summary(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_continuation_for_update",
+        GoalStore,
+        "fetch_continuation_for_update",
         staticmethod(_fetch_continuation_for_update),
     )
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_event_by_idempotency_key",
+        GoalStore,
+        "fetch_event_by_idempotency_key",
         staticmethod(_fetch_event_by_idempotency_key),
     )
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
-    monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.record_continuation_request(
         "gcont_1",
@@ -1995,29 +1982,29 @@ async def test_record_continuation_request_accepts_active_continuation_armed_at_
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_continuation_for_update",
+        GoalStore,
+        "fetch_continuation_for_update",
         staticmethod(_fetch_continuation_for_update),
     )
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_event_by_idempotency_key",
+        GoalStore,
+        "fetch_event_by_idempotency_key",
         staticmethod(_fetch_event_by_idempotency_key),
     )
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
-    monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
-        GoalService,
-        "_append_continuation_closed_event",
+        GoalStore,
+        "append_continuation_closed_event",
         staticmethod(_append_continuation_closed_event),
     )
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.record_continuation_request(
         "gcont_1",
@@ -2075,24 +2062,24 @@ async def test_record_continuation_request_ignores_workflow_run_mismatch(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_continuation_for_update",
+        GoalStore,
+        "fetch_continuation_for_update",
         staticmethod(_fetch_continuation_for_update),
     )
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_event_by_idempotency_key",
+        GoalStore,
+        "fetch_event_by_idempotency_key",
         staticmethod(_fetch_event_by_idempotency_key),
     )
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
-    monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.record_continuation_request(
         "gcont_1",
@@ -2200,13 +2187,13 @@ async def test_close_continuation_marks_one_active_continuation_failed(
         "framework.services.goal_service.cancel_goal_external_wait_best_effort",
         _cancel_goal_external_wait_best_effort,
     )
-    monkeypatch.setattr(GoalService, "_fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
-    monkeypatch.setattr(GoalService, "_close_continuation", staticmethod(_close_continuation))
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
+    monkeypatch.setattr(GoalStore, "close_continuation", staticmethod(_close_continuation))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
 
@@ -2289,13 +2276,13 @@ async def test_complete_continuation_refreshes_goal_summary_for_panel(
         summary_refresh_calls.append(kwargs)
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
-    monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
+    monkeypatch.setattr(GoalStore, "mark_continuation_completed", staticmethod(_mark_continuation_completed))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
 
@@ -2341,7 +2328,7 @@ async def test_complete_continuation_refreshes_goal_summary_for_panel(
 async def test_close_open_continuations_uses_boolean_timestamp_markers() -> None:
     session = _CloseContinuationSession(None)
 
-    await GoalService._close_open_continuations(
+    await GoalStore.close_open_continuations(
         session,
         goal_id="goal_1",
         status="cancelled",
@@ -2475,29 +2462,29 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_continuation_for_update",
+        GoalStore,
+        "fetch_continuation_for_update",
         staticmethod(_fetch_continuation_for_update),
     )
-    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalStore, "fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
     monkeypatch.setattr(
-        GoalService,
-        "_fetch_event_by_idempotency_key",
+        GoalStore,
+        "fetch_event_by_idempotency_key",
         staticmethod(_fetch_event_by_idempotency_key),
     )
-    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
-    monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
+    monkeypatch.setattr(GoalStore, "append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalStore, "mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
-        GoalService,
-        "_append_continuation_closed_event",
+        GoalStore,
+        "append_continuation_closed_event",
         staticmethod(_append_continuation_closed_event),
     )
     monkeypatch.setattr(
-        GoalService,
-        "_refresh_conversation_goal_summary",
+        GoalStore,
+        "refresh_conversation_goal_summary",
         staticmethod(_refresh_conversation_goal_summary),
     )
-    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(GoalStore, "fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.record_continuation_request(
         "gcont_1",
@@ -2574,7 +2561,7 @@ async def test_record_continuation_request_and_enqueue_follow_up_commits_after_j
         return "goal_continuation_job_1"
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
+    monkeypatch.setattr(GoalService, "record_continuation_request_in_session", staticmethod(_record_in_session))
     monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", _enqueue)
 
     result = await GoalService.record_continuation_request_and_enqueue_follow_up(
@@ -2613,7 +2600,7 @@ async def test_record_continuation_request_does_not_enqueue_when_feature_is_disa
 
     enqueue = AsyncMock()
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
+    monkeypatch.setattr(GoalService, "record_continuation_request_in_session", staticmethod(_record_in_session))
     monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", enqueue)
 
     result = await GoalService.record_continuation_request_and_enqueue_follow_up(
@@ -2662,7 +2649,7 @@ async def test_record_continuation_request_and_enqueue_follow_up_does_not_commit
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
-    monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
+    monkeypatch.setattr(GoalService, "record_continuation_request_in_session", staticmethod(_record_in_session))
     monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", _enqueue)
 
     with pytest.raises(GoalContinuationFollowUpEnqueueError):
@@ -2709,7 +2696,7 @@ async def test_record_continuation_request_and_enqueue_follow_up_requires_goal_o
         return "goal_continuation_job_1"
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
-    monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
+    monkeypatch.setattr(GoalService, "record_continuation_request_in_session", staticmethod(_record_in_session))
     monkeypatch.setattr(goal_service_module, "enqueue_goal_continuation_follow_up", _enqueue)
 
     with pytest.raises(GoalServiceError, match="requires a goal owner"):
@@ -2755,7 +2742,7 @@ class _ContinuationLookupSession(_Session):
 async def test_fetch_continuation_for_update_locks_callback_row() -> None:
     session = _ContinuationLookupSession(_continuation().model_dump())
 
-    result = await GoalService._fetch_continuation_for_update(session, "gcont_1")
+    result = await GoalStore.fetch_continuation_for_update(session, "gcont_1")
 
     assert result.id == "gcont_1"
     assert session.sql is not None
@@ -2798,7 +2785,7 @@ async def test_append_event_uses_stable_idempotency_key_and_rejects_conflicts() 
     ]
 
     with pytest.raises(GoalServiceError, match="Could not append goal event"):
-        await GoalService._append_event(
+        await GoalStore.append_event(
             session,
             event_type="checkpointed",
             goal_id="goal_1",
@@ -2831,7 +2818,7 @@ async def test_append_event_uses_stable_idempotency_key_and_rejects_conflicts() 
     second_session = _AppendEventSession(result_value=2)
 
     assert (
-        await GoalService._append_event(
+        await GoalStore.append_event(
             second_session,
             event_type="checkpointed",
             goal_id="goal_1",
@@ -2961,7 +2948,7 @@ async def test_update_goal_run_rejects_journal_metadata_before_db() -> None:
         GoalServiceError,
         match="checkpoint metadata cannot include reserved key 'goal_journal'",
     ):
-        await GoalService._update_goal_run(
+        await GoalStore.update_goal_run(
             session,
             goal=_goal(version=3),
             status="in_progress",
@@ -2993,7 +2980,7 @@ async def test_update_goal_run_persists_current_status_message() -> None:
     }
     session = _UpdateGoalSession(row)
 
-    updated = await GoalService._update_goal_run(
+    updated = await GoalStore.update_goal_run(
         session,
         goal=_goal(version=3),
         status="blocked",
@@ -3028,7 +3015,7 @@ async def test_update_goal_run_sets_terminal_timestamps_without_status_sql_case(
     }
     session = _UpdateGoalSession(row)
 
-    updated = await GoalService._update_goal_run(
+    updated = await GoalStore.update_goal_run(
         session,
         goal=_goal(version=3),
         status="completed",
@@ -3065,7 +3052,7 @@ async def test_update_goal_run_preserves_current_summary_when_summary_is_absent(
     }
     session = _UpdateGoalSession(row)
 
-    updated = await GoalService._update_goal_run(
+    updated = await GoalStore.update_goal_run(
         session,
         goal=_goal(version=4).model_copy(update={"current_summary": "Waiting on approval"}),
         status="in_progress",
@@ -3101,7 +3088,7 @@ class _MarkerProjectionSession:
 async def test_refresh_terminal_conversation_goal_summary_preserves_newer_open_goal() -> None:
     session = _MarkerProjectionSession()
 
-    await GoalService._refresh_conversation_goal_summary(
+    await GoalStore.refresh_conversation_goal_summary(
         session,
         conversation_id="conv_1",
         goal_id="goal_old",
@@ -3130,7 +3117,7 @@ async def test_refresh_terminal_conversation_goal_summary_preserves_newer_open_g
 async def test_refresh_archived_conversation_goal_summary_clears_goal_fields() -> None:
     session = _MarkerProjectionSession()
 
-    await GoalService._refresh_conversation_goal_summary(
+    await GoalStore.refresh_conversation_goal_summary(
         session,
         conversation_id="conv_1",
         goal_id="goal_1",
@@ -3159,7 +3146,7 @@ async def test_refresh_conversation_goal_summary_raises_when_conversation_is_mis
     session = _MarkerProjectionSession(rowcount=0)
 
     with pytest.raises(GoalServiceError, match="Conversation conv_missing not found"):
-        await GoalService._refresh_conversation_goal_summary(
+        await GoalStore.refresh_conversation_goal_summary(
             session,
             conversation_id="conv_missing",
             goal_id="goal_1",
@@ -3201,7 +3188,7 @@ def test_continuation_request_ignores_callback_when_goal_feature_is_disabled() -
 
 
 def test_goal_from_row_maps_archived_at() -> None:
-    goal = GoalService._goal_from_row(
+    goal = GoalStore.goal_from_row(
         {
             "id": "goal_1",
             "conversation_id": "conv_1",
@@ -3244,7 +3231,7 @@ async def test_project_goal_attention_marker_uses_conversation_marker_surface(
         }
     )
 
-    await GoalService._project_goal_attention_marker(session, goal=goal, marker_kind=marker_kind, now=_now())
+    await GoalStore.project_goal_attention_marker(session, goal=goal, marker_kind=marker_kind, now=_now())
 
     assert len(session.executes) == 1
     sql, params = session.executes[0]
@@ -3275,7 +3262,7 @@ async def test_project_goal_attention_marker_uses_explicit_conversation_marker_k
         }
     )
 
-    await GoalService._project_goal_attention_marker(session, goal=goal, marker_kind="needs_approval", now=_now())
+    await GoalStore.project_goal_attention_marker(session, goal=goal, marker_kind="needs_approval", now=_now())
 
     _sql, params = session.executes[0]
     assert params["kind"] == "needs_approval"
@@ -3313,7 +3300,7 @@ async def test_project_goal_attention_marker_resolves_marker_for_non_attention_s
         }
     )
 
-    await GoalService._project_goal_attention_marker(session, goal=goal, now=_now())
+    await GoalStore.project_goal_attention_marker(session, goal=goal, now=_now())
 
     assert len(session.executes) == 1
     sql, params = session.executes[0]
@@ -3338,7 +3325,7 @@ async def test_project_goal_attention_marker_can_preserve_absent_projection() ->
         }
     )
 
-    await GoalService._project_goal_attention_marker(
+    await GoalStore.project_goal_attention_marker(
         session,
         goal=goal,
         now=_now(),

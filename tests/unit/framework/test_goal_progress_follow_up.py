@@ -284,14 +284,17 @@ async def test_run_goal_progress_follow_up_does_not_start_from_waiting_by_defaul
 ) -> None:
     from framework.services import goal_progress_follow_up
 
-    create_progress_run = AsyncMock()
-    monkeypatch.setattr(goal_progress_follow_up, "_create_progress_run", create_progress_run)
+    find_run = AsyncMock(return_value=None)
+    start_run = AsyncMock()
+    monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_run_by_root_call_id", find_run)
+    monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", start_run)
 
     snapshot = _snapshot(status="waiting")
     result = await run_goal_progress_follow_up(snapshot)
 
     assert result is snapshot
-    create_progress_run.assert_not_awaited()
+    find_run.assert_not_awaited()
+    start_run.assert_not_awaited()
 
 
 async def test_run_goal_progress_follow_up_propagates_background_run_conflict(
@@ -459,10 +462,10 @@ async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fai
 
     snapshot = _snapshot()
     blocked_snapshot = _snapshot(status="blocked", version=3)
-    create_progress_run = AsyncMock(side_effect=RuntimeError("database unavailable"))
+    find_run = AsyncMock(side_effect=RuntimeError("database unavailable"))
     record_checkpoint = AsyncMock(return_value=blocked_snapshot)
     warning = Mock()
-    monkeypatch.setattr(goal_progress_follow_up, "_create_progress_run", create_progress_run)
+    monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_run_by_root_call_id", find_run)
     monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_progress_follow_up.logger, "warning", warning)
     _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
