@@ -9,6 +9,7 @@ helpers to close clients.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import contextlib
 import inspect
 from typing import Any
@@ -67,9 +68,11 @@ class SharedRedis:
     and dropped, so a process that runs loops one after another holds one client at a time.
     """
 
-    __slots__ = ("_by_loop",)
+    __slots__ = ("_build", "_by_loop")
 
-    def __init__(self) -> None:
+    def __init__(self, build: Callable[[], Any | None] | None = None) -> None:
+        # Builds one loop's client, or None when Redis is unavailable; defaults to the ``REDIS_URL`` client.
+        self._build = build
         # Strong keys: a closed loop stays here until the next lookup closes its client.
         self._by_loop: dict[asyncio.AbstractEventLoop, _LoopRedis] = {}
 
@@ -77,18 +80,33 @@ class SharedRedis:
         """How many event loops hold an entry (tests)."""
         return len(self._by_loop)
 
+    def _add(self, loop: asyncio.AbstractEventLoop) -> tuple[_LoopRedis, list[Any]]:
+        """Build ``loop``'s entry and drop closed loops' entries, returning their clients to close."""
+        stale = [other for other in list(self._by_loop) if other.is_closed()]
+        entry = _LoopRedis((self._build or _build_client)())
+        self._by_loop[loop] = entry
+        dropped = [self._by_loop.pop(other, None) for other in stale]
+        return entry, [old.client for old in dropped if old is not None and old.client is not None]
+
     async def get(self) -> Any | None:
         loop = asyncio.get_running_loop()
         entry = self._by_loop.get(loop)
         if entry is not None:
             return entry.client
-        stale = [other for other in list(self._by_loop) if other.is_closed()]
-        entry = _LoopRedis(_build_client())
-        self._by_loop[loop] = entry
-        for other in stale:
-            dropped = self._by_loop.pop(other, None)
-            if dropped is not None and dropped.client is not None:
-                await close_redis_client(dropped.client)
+        entry, stale_clients = self._add(loop)
+        for client in stale_clients:
+            await close_redis_client(client)
+        return entry.client
+
+    def get_nowait(self) -> Any | None:
+        """``get`` for synchronous callers inside a running loop; closed loops' clients close in the background."""
+        loop = asyncio.get_running_loop()
+        entry = self._by_loop.get(loop)
+        if entry is not None:
+            return entry.client
+        entry, stale_clients = self._add(loop)
+        for client in stale_clients:
+            _close_redis_client_sync(client)
         return entry.client
 
     async def close(self) -> None:

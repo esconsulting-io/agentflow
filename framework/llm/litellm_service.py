@@ -270,6 +270,7 @@ from framework.services.tenant_llm_service import (
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.lru_cache import LruCache
 from framework.utils.rate_limit import increment_window_counter
+from framework.utils.redis_pool import SharedRedis
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match
@@ -1621,9 +1622,6 @@ def _emit_llm_histograms_async(
 # record_llm_usage outbox rows). This Redis client holds only the per-minute
 # rate-limit counters; it is never a spend ledger.
 
-_budget_redis: Any = None
-_budget_redis_checked = False
-
 _RATE_LIMIT_WINDOW_SECONDS = 60
 
 
@@ -1683,38 +1681,37 @@ async def _capture_chat_charge_plan(
     )
 
 
-def _get_budget_redis() -> Any:
-    global _budget_redis, _budget_redis_checked
-    if _budget_redis_checked:
-        return _budget_redis
-    _budget_redis_checked = True
+def _build_budget_redis() -> Any:
+    """One loop's budget and rate-limit counter client, or None when Redis is unset or the client cannot be made."""
     if not REDIS_URL:
         return None
     try:
         from framework.budget.escrow import create_budget_redis_client
 
-        _budget_redis = create_budget_redis_client(
+        client = create_budget_redis_client(
             REDIS_URL,
             max_connections=AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
             pool_wait_seconds=AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS / 1000,
             socket_timeout_seconds=AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS / 1000,
         )
-        logger.info(f"Budget enforcement: Redis-backed ({REDIS_URL.split('@')[-1]})")
     except Exception as e:  # noqa: BLE001 - callers decide whether Redis is required
         logger.warning(f"LLM shared counter Redis unavailable ({e})")
-    return _budget_redis
+        return None
+    logger.info(f"Budget enforcement: Redis-backed ({REDIS_URL.split('@')[-1]})")
+    return client
+
+
+# Budget and rate-limit counter clients, one per event loop (``redis.asyncio`` clients are loop-bound).
+budget_redis = SharedRedis(build=_build_budget_redis)
+
+
+def _get_budget_redis() -> Any:
+    return budget_redis.get_nowait()
 
 
 async def close_llm_counter_redis() -> None:
-    """Close the Redis client used for budget and rate-limit counters."""
-    global _budget_redis, _budget_redis_checked
-    redis_client = _budget_redis
-    _budget_redis = None
-    _budget_redis_checked = False
-    if redis_client is not None:
-        from framework.utils.redis_pool import close_redis_client
-
-        await close_redis_client(redis_client)
+    """Close the running loop's budget and rate-limit counter client."""
+    await budget_redis.close()
 
 
 def _llmobs_payloads_enabled() -> bool:
