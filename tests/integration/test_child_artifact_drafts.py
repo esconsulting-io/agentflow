@@ -38,7 +38,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.models.approval_models import ApprovalRequest
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, EventType
-from framework.registry import tool_registry
 from framework.services.artifact_draft_projection import (
     LiveDraftWithholder,
     load_artifact_privacy_context,
@@ -62,6 +61,7 @@ from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.streaming.event_json import event_to_public_dict
 from framework.streaming.response import create_sse_response
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

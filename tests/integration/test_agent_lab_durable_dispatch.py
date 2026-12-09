@@ -454,8 +454,8 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
     from framework.database.connection import tenant_context
     from framework.database.migration_models import AgentTools, ToolModel
     from framework.models.approval_models import ApprovalConfig, ApprovalPermissionError, ApprovalStatus
-    from framework.registry import tool_registry
     from framework.services.approval_manager import ApprovalManager, get_approval_manager
+    from framework.tools.registry import tool_registry
     from framework.tools.tool import Tool
     from framework.workers.batch_capacity import get_batch_job_background_capacity
 
@@ -677,8 +677,8 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
     import sys
 
     from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-    from framework.registry import tool_registry
     from framework.tenant_discovery import build_tenant_database_url
+    from framework.tools.registry import tool_registry
 
     _, agent_id, _ = chat
     tenant = get_current_tenant()

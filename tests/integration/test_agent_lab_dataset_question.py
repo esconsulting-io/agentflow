@@ -12,8 +12,8 @@ from app.endpoints import agent_lab_datasets as rows, evals
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRun, ToolModel
 from framework.evals.tool_behavior import tool_contract_hash
-from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

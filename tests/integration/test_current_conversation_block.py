@@ -28,8 +28,8 @@ from framework.llm.litellm_service import _strip_internal_message_keys
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including current_conversation
-from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 

@@ -47,7 +47,6 @@ from framework.llm import litellm_service as llm
 from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
-from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
 
@@ -58,6 +57,7 @@ import framework.tools.builtins.cached_result  # noqa: F401
 import framework.tools.builtins.read_conversation  # noqa: F401
 import framework.tools.builtins.search_current_conversation  # noqa: F401
 import framework.tools.builtins.search_past_conversations  # noqa: F401
+from framework.tools.registry import TenantToolState, tool_registry
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool

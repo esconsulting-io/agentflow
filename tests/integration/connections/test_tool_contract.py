@@ -26,7 +26,7 @@ from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import tool
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
 from framework.models.executable import EventType
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import API_BASE, AUTH_HOST, FakeProvider, provider_manifest

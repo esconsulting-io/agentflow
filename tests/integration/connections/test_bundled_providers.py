@@ -37,7 +37,7 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.integrations.manifests import CONNECTION_PROVIDERS
 from framework.models.executable import EventType
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.connections import CALLBACK_URL, COMPLETION_URL
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture

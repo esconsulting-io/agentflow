@@ -12,7 +12,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Agent, AgentTools, ToolModel
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

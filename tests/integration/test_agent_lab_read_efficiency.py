@@ -383,8 +383,8 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
     from httpx import ASGITransport, AsyncClient
 
     from framework.database.migration_models import ToolModel
-    from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
+    from framework.tools.registry import tool_registry
     from framework.tools.tool import Tool
 
     async def harmless() -> str:

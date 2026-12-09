@@ -15,9 +15,9 @@ from framework.database.migration_models import AgentSubagents
 from framework.evals.tool_behavior import EvaluationToolMock, ToolBehavior, tool_contract_hash
 from framework.llm.providers import litellm_transport
 from framework.models.agent_models import AgentConfig
-from framework.registry import tool_registry
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from tests.fixtures.internal_proxy import configure_test_internal_proxy

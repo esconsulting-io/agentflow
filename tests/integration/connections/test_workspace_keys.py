@@ -30,7 +30,7 @@ from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import tool
 from framework.integrations.probes import ProbeResult
 from framework.models.executable import EventType
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.workspace_keys import converge_platform_keys, delete_workspace_key, store_workspace_key

@@ -34,8 +34,8 @@ _OWNED_TENANT_PREFIX = "owned-test-"
 @pytest_asyncio.fixture
 async def processing_tool_catalog(processing_tenant):
     """Seed the production catalog for tests that converge agent resource grants."""
-    from framework.registry import TenantToolState
     from framework.tools.discovery import import_tool_modules
+    from framework.tools.registry import TenantToolState
 
     import_tool_modules()
     await TenantToolState().sync_system_tools_to_db(await get_database())
@@ -613,7 +613,7 @@ async def completion_intent(funded_agent_runtime) -> CompletionIntent:
 
 async def assign_calculator(agent_id: str) -> None:
     """Give an agent the real calculator tool so a turn can make a second model call."""
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     db = await get_database()
     await tool_registry.sync_system_tools_to_db(db)

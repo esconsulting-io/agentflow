@@ -24,13 +24,13 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
 from framework.llm.response_formats import strict_json_schema
-from framework.registry import tool_registry
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, bootstrapped_agents, root_answers

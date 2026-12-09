@@ -16,10 +16,10 @@ from framework.database.base import DatabaseConfig
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
-from framework.registry import TenantToolState
 from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
 from framework.tools.discovery import import_tool_modules
+from framework.tools.registry import TenantToolState
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

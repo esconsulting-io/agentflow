@@ -12,7 +12,7 @@ from app.endpoints import evals
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ToolModel
 from framework.evals.tool_behavior import tool_contract_hash
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture
 

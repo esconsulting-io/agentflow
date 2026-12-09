@@ -361,7 +361,7 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
             # Exercise the actual registered tool with a genuine running sibling.
             from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
             from framework.models.executable import EventType
-            from framework.registry import tool_registry
+            from framework.tools.registry import tool_registry
             from tests.integration.test_root_child_question_continuation import running_child
 
             sibling_call, sibling_ownership, sibling_root = await running_child(state)

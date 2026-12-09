@@ -127,7 +127,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
         assert secret not in json.dumps(parent_result)
         from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
         from framework.models.executable import EventType
-        from framework.registry import tool_registry
+        from framework.tools.registry import tool_registry
         from tests.integration.test_root_child_question_continuation import running_child
 
         sibling_call, sibling_ownership, sibling_root = await running_child(state)

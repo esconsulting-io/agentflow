@@ -19,10 +19,10 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
-from framework.registry import tool_registry
 from framework.services.artifact_service import ArtifactService
 from framework.services.goal_service import GoalService
 from framework.streaming.artifact_parsers import parse_artifact_xml
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from scripts.sync_system_catalog import register_runtime_catalog_modules

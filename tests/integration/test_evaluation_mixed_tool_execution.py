@@ -130,7 +130,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     app.dependency_overrides[conversations.resolve_conversation_principal] = lambda: principal
 
     from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     search_tool = tool_registry.get_tool("search_web")
     assert search_tool is not None

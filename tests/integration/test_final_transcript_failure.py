@@ -82,7 +82,7 @@ async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_m
     from app.endpoints import shared
     from framework.database.connection import get_database
     from framework.database.migration_models import ToolModel
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
     from framework.tools.tool import Tool
     from tests.integration.test_manager_wait_runtime import _function_call
 

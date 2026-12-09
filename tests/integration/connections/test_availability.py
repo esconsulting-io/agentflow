@@ -32,9 +32,9 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.decorators.tool import tool
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
 from framework.models.executable import Event, EventType
-from framework.registry import tool_registry
 from framework.services.agent_chat_error_classifier import TOOL_FAILURE_USER_MESSAGE
 from framework.streaming.event_json import event_to_public_dict
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware

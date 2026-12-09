@@ -29,7 +29,7 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.decorators.tool import tool
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest
 from framework.models.executable import EventType
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.connections import API_BASE, AUTH_HOST, COMPLETION_URL, FakeProvider
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture

@@ -251,7 +251,7 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
 
     owner, existing, ids = await experiment(processing_tenant)
     calculator_tool = calculator.get()
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     await tool_registry.sync_system_tools_to_db(await get_database())
     source_mock = EvaluationToolMock(

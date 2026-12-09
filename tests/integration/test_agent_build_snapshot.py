@@ -10,13 +10,13 @@ from sqlalchemy import event, text
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
-from framework.registry import tool_registry
 from framework.services.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     get_active_sub_agent_relationships,
     require_active_sub_agent_relationships,
 )
 from framework.tools import assigned_catalog
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
